@@ -1,0 +1,90 @@
+/// Small shapes and small sums. The camera works in 64 bits, because at the edge of a wall the last drop decides which way it goes.
+namespace gaze
+
+/// A place, or a way to one.
+@repr(C) @derive(Copy)
+priv struct Spot { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0 }
+
+priv fn spot_of(v: math.Vec3) -> Spot { Spot { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() } }
+
+priv fn plus(a: Spot, b: Spot) -> Spot { Spot { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+priv fn minus(a: Spot, b: Spot) -> Spot { Spot { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+priv fn times(a: Spot, k: f64) -> Spot { Spot { x: a.x * k, y: a.y * k, z: a.z * k } }
+
+/// The place `t` along the way `d` from `a`.
+priv fn along(a: Spot, d: Spot, t: f64) -> Spot { Spot { x: a.x + d.x * t, y: a.y + d.y * t, z: a.z + d.z * t } }
+
+/// From `a` to `b` by a share of the way.
+priv fn mix(a: Spot, b: Spot, w: f64) -> Spot {
+    Spot { x: a.x * (1.0 - w) + b.x * w, y: a.y * (1.0 - w) + b.y * w, z: a.z * (1.0 - w) + b.z * w }
+}
+
+priv fn size(a: Spot) -> f64 { std.f64.sqrt(a.x * a.x + a.y * a.y + a.z * a.z) }
+
+priv fn above(a: Spot, up: f64) -> Spot { Spot { x: a.x, y: a.y + up, z: a.z } }
+
+priv fn clamp(x: f64, low: f64, high: f64) -> f64 { if x < low { low } else if x > high { high } else { x } }
+
+priv fn smooth(low: f64, high: f64, x: f64) -> f64 {
+    let t = clamp((x - low) / (high - low), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The shortest turn from one heading to another, -PI to PI.
+priv fn turn_to(from: f64, to: f64) -> f64 {
+    let around = std.f64.PI * 2.0
+    let d = (to - from) % around
+    if d > std.f64.PI { d - around } else if d < -std.f64.PI { d + around } else { d }
+}
+
+/// The nearest whole number, halves upward.
+priv fn nearest(x: f64) -> f64 { std.f64.floor(x + 0.5) }
+
+/// Moves by at most a step.
+priv fn approach(value: f64, target: f64, step: f64) -> f64 {
+    if value < target { std.f64.min(value + step, target) } else if value > target { std.f64.max(value - step, target) } else { target }
+}
+
+priv const SETTLE_EPS: f64 = 0.002
+
+/// Bleeds off the distance to a target at a steady rate, exact for a target that moves at a steady pace.
+priv fn trail(from: f64, before: f64, target: f64, rate: f64, dt: f64, fastest: f64) -> f64 {
+    if dt <= 0.0 { return from }
+    let e = std.f64.exp(-rate * dt)
+    let delta = target - before
+    let next = if std.f64.abs(delta) > fastest * dt {
+        target + (from - target) * e
+    } else {
+        let v = delta / dt
+        target - v / rate + (from - before + v / rate) * e
+    }
+    if delta == 0.0 && std.f64.abs(target - next) < SETTLE_EPS { target } else { next }
+}
+
+/// A value on a soft spring: it starts and stops without a kick, however suddenly its target moves.
+@repr(C) @derive(Copy)
+priv struct Spring { value: f64 = 0.0, speed: f64 = 0.0, last: f64 = 0.0 }
+
+/// Rests at a value at once.
+priv fn rest(mut s: Spring, value: f64) {
+    s.value = value
+    s.speed = 0.0
+    s.last = value
+}
+
+/// Critically damped, exact for a target moving at a steady pace up to `fastest`, so it is the same at any frame rate.
+priv fn pull(mut s: Spring, target: f64, rate: f64, dt: f64, fastest: f64) -> f64 {
+    if dt <= 0.0 { return s.value }
+    let pace = if std.f64.abs(target - s.last) > fastest * dt { 0.0 } else { (target - s.last) / dt }
+    let from = if pace == 0.0 { target } else { s.last }
+    let lag = (2.0 * pace) / rate
+    let off = s.value - from + lag
+    let c = s.speed - pace + rate * off
+    let e = std.f64.exp(-rate * dt)
+    s.value = target - lag + (off + c * dt) * e
+    s.speed = pace + (s.speed - pace - rate * c * dt) * e
+    s.last = target
+    s.value
+}

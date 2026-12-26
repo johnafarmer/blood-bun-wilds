@@ -1,0 +1,67 @@
+/// How good a friend is at this. Every limit is one plain number.
+namespace friends
+
+@derive(Copy, Eq)
+pub enum Skill { Child, New, Good, Perfect }
+
+pub const SKILLS: [Skill; 4] = [.Child, .New, .Good, .Perfect]
+
+pub fn Skill.name(skill: Skill) -> str {
+    match skill {
+        .Child => "child"
+        .New => "new"
+        .Good => "good"
+        .Perfect => "perfect"
+    }
+}
+
+@derive(Copy)
+pub struct Limits {
+    /// Milliseconds before he acts on something new in his way.
+    reaction: f64 = 0.0
+    /// The furthest he can steer for along the path, in meters, and how far he looks ahead while sliding, in seconds.
+    ahead: f64 = 2.0
+    ice_ahead: f64 = 0.5
+    /// How far his hand drifts off, in radians.
+    wobble: f64 = 0.0
+    /// How far off his jumps are, either way, in milliseconds.
+    spread: f64 = 0.0
+    /// The chance that he lets go of a jump at once.
+    short_jump: f64 = 0.0
+    /// Times a second he stops to look around, or wanders off the path.
+    looks: f64 = 0.0
+    wanders: f64 = 0.0
+}
+
+pub fn Skill.limits(skill: Skill) -> Limits {
+    match skill {
+        .Child => Limits { reaction: 450.0, ahead: 0.88, ice_ahead: 0.38, wobble: 0.2, spread: 75.0, short_jump: 0.15, looks: 0.055, wanders: 0.03 }
+        .New => Limits { reaction: 280.0, ahead: 0.9, ice_ahead: 0.42, wobble: 0.16, spread: 60.0, short_jump: 0.12, looks: 0.045, wanders: 0.025 }
+        .Good => Limits { reaction: 190.0, ahead: 1.05, ice_ahead: 0.5, wobble: 0.08, spread: 25.0, short_jump: 0.05, looks: 0.02, wanders: 0.01 }
+        .Perfect => Limits {}
+    }
+}
+
+/// Steps until he notices, never twice quite the same.
+priv fn reaction_steps(limits: Limits, mut seed: marrow.Seed, scale: f64) -> u64 {
+    if !(limits.reaction > 0.0) { return 0 }
+    let steps = (limits.reaction / 1000.0 / STEP) * scale
+    let share = 0.5 + 0.4 * seed.next()
+    std.num.max(0i64, round(steps * share)).to_u64()
+}
+
+/// Now and then he lets go of a jump after its first step, and it becomes a small one.
+priv fn let_go_early(mut presses: Vec<Press>, chance: f64, mut seed: marrow.Seed) {
+    if !(chance > 0.0) { return }
+    let i: u64 = 0
+    while i < presses.len() {
+        if !presses[i].jump {
+            i += 1
+            continue
+        }
+        let end = i
+        while end < presses.len() && presses[end].jump { end += 1 }
+        if end - i > 1 && seed.next() < chance { for k in i + 1..end { presses[k].jump = false } }
+        i = end
+    }
+}

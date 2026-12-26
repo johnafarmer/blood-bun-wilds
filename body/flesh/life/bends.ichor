@@ -1,0 +1,127 @@
+// How the animals of a herd move their bodies: a gull, a sanderling, a crab, a fish, a dolphin, a hare and a reindeer, each from four
+// numbers of its own.
+choice GLIDES = false
+choice RUNS = false
+choice SIDLES = false
+choice WRIGGLES = false
+choice LEAPS = false
+choice BOUNDS = false
+choice PACES = false
+// How far from the middle a gliding wing begins, and how long its arm is up to the wrist.
+choice SHOULDER = 0.04
+choice WRIST = 0.27
+
+// `p` is the point at rest. `fold` is where it lies with the wings shut, how far it goes with the head or an arm, and 1 on a wing. `leg` is
+// -1 and 1 for legs that move against each other.
+fn bend(p: vec3, fold: vec4, leg: f32, own: vec4) -> vec3 {
+    let out = p
+    let head = fold.z
+    let wing = saturate(fold.w)
+    if GLIDES {
+        // A wing of two parts. The first number lifts the arm from the shoulder, the second bends the hand at the wrist, the third turns
+        // the head.
+        let far = max(abs(p.x) - SHOULDER, 0) * wing
+        let arm = min(far, WRIST)
+        let hand = max(far - WRIST, 0)
+        let reach = arm * cos(own.x) + hand * cos(own.x + own.y)
+        let spread = mix(p.x, sign(p.x) * (reach + min(abs(p.x), SHOULDER)), wing)
+        // The hand sweeps back as it bends, as it does when a gull trims itself to the wind.
+        let swept = p.z - hand * abs(own.y) * 0.35
+        let look = own.z * head
+        let dz = swept - 0.13
+        out = vec3(
+            mix(spread, p.x * cos(look) + dz * sin(look), head),
+            p.y + arm * sin(own.x) + hand * sin(own.x + own.y),
+            mix(swept, dz * cos(look) - p.x * sin(look) + 0.13, head)
+        )
+    }
+    if RUNS {
+        // The lift of the wings, how far they are open, a nod down to peck, and the stride.
+        let far = max(abs(p.x) - 0.02, 0) * wing
+        let open_x = p.x - sign(p.x) * far * (1 - cos(own.x))
+        let open_y = p.y + far * sin(own.x)
+        let is_leg = abs(leg)
+        let low = max(0.062 - p.y, 0)
+        let step = own.w + leg * PI / 2
+        // The foot swings from the hip and lifts on its way forward. In the air both trail behind.
+        let swing = sin(step) * (1 - own.y) * 0.62 - own.y * 1.25
+        let leg_z = p.z + low * sin(swing)
+        let leg_y = p.y + low * (1 - cos(swing)) + max(cos(step), 0) * 0.012 * (1 - own.y) * min(low * 16, 1)
+        // The whole body tips about the hips to reach the sand with its bill.
+        let dy = mix(p.y, open_y, own.y * wing) - 0.066
+        let body_x = mix(p.x, mix(fold.x, open_x, own.y), wing)
+        let body_z = mix(p.z, mix(fold.y, p.z, own.y), wing)
+        let nod = own.z * (1 - is_leg) * (head * 0.35 + 1)
+        let body_y = dy * cos(nod) - body_z * sin(nod) + 0.066
+        out = vec3(body_x, mix(body_y, leg_y, is_leg), mix(body_z * cos(nod) + dy * sin(nod), leg_z, is_leg))
+    }
+    if SIDLES {
+        // The stride, how much the legs move, and the lift of the claws.
+        let step = own.x + leg * PI / 2
+        let far = max(abs(p.x) - 0.036, 0) * abs(leg)
+        let arm_y = p.y - 0.028
+        let arm_z = p.z - 0.016
+        let up = own.z * head
+        out = vec3(
+            p.x + sin(step) * own.y * far * 0.34 + sign(p.x) * up * 0.008,
+            mix(p.y + max(cos(step), 0) * own.y * far * 0.42, arm_y * cos(up) + arm_z * sin(up) + 0.028, head),
+            mix(p.z, arm_z * cos(up) - arm_y * sin(up) + 0.016, head)
+        )
+    }
+    // The beat of the tail and its width.
+    if WRIGGLES { out.x = p.x + sin(own.x + p.z * 70) * own.y * max(0.03 - p.z, 0) * 0.34 }
+    if LEAPS {
+        // The arch of the back and the beat of the flukes.
+        let tail = min(p.z, 0)
+        out.y = p.y - own.x * p.z * p.z * 0.3 + own.y * tail * tail * 0.28
+    }
+    if BOUNDS {
+        // From gathered (-1) to stretched (1), how far it sits up, the turn of the head, and the ears laid back.
+        let is_leg = abs(leg)
+        let low = max(0.125 - p.y, 0) * is_leg
+        // Front legs reach forward as the hind ones push back, and both fold under it in between.
+        let swing = leg * own.x * 1.15
+        let reach = p.z + low * sin(swing)
+        let drawn = p.y + low * (1 - cos(swing))
+        // The back arches as it gathers and lies long as it stretches. Sitting, everything but the hind legs tips up.
+        let arch = own.x * -0.05 * max(1 - p.z * p.z * 27.04, 0)
+        let up = own.y * 0.72 * (1 - max(-leg, 0))
+        let dz = reach * (max(own.x, 0) * 0.16 + 1) + 0.13
+        let dy = drawn + arch - 0.08
+        let sit_z = dz * cos(up) - dy * sin(up) - 0.13
+        let sit_y = dy * cos(up) + dz * sin(up) + 0.08
+        // The ears lie along the back at speed.
+        let ear = max(p.y - 0.236, 0) * head
+        let laid = own.w * 1.25
+        let ear_z = sit_z - ear * sin(laid)
+        let look = own.z * head
+        let neck = mix(0.16, 0.05, own.y)
+        out = vec3(
+            mix(p.x, p.x * cos(look) + (ear_z - neck) * sin(look), head),
+            sit_y - ear * (1 - cos(laid)),
+            mix(ear_z, (ear_z - neck) * cos(look) - p.x * sin(look) + neck, head)
+        )
+    }
+    if PACES {
+        // The stride, how much it steps, and the head lowered to graze.
+        let low = max(0.78 - p.y, 0) * min(abs(leg) * 8, 1)
+        let step = own.x + leg * 2 * PI
+        let swing = sin(step) * own.y * 0.42
+        let lift = max(cos(step), 0) * own.y * 0.1 * low
+        let down = own.z * head
+        let dy = p.y - 0.95
+        let dz = p.z - 0.56
+        out.y = mix(p.y + low * (1 - cos(swing)) + lift, dy * cos(down) - dz * sin(down) + 0.95, head)
+        out.z = mix(p.z + low * sin(swing), dz * cos(down) + dy * sin(down) + 0.56, head)
+    }
+    out
+}
+
+// `facing` is yaw, pitch and roll. A positive roll drops the left side, and a positive pitch lifts the nose.
+fn face(p: vec3, facing: vec4) -> vec3 {
+    let right = p.x * cos(facing.z) + p.y * sin(facing.z)
+    let up = p.y * cos(facing.z) - p.x * sin(facing.z)
+    let high = up * cos(facing.y) + p.z * sin(facing.y)
+    let ahead = p.z * cos(facing.y) - up * sin(facing.y)
+    vec3(right * cos(facing.x) + ahead * sin(facing.x), high, ahead * cos(facing.x) - right * sin(facing.x))
+}

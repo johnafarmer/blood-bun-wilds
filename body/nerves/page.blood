@@ -1,0 +1,238 @@
+/// Where the nerves reach the page. It listens, passes on what it hears and does what it is told, and decides nothing itself.
+///
+///     page.wire(nerves, canvas, FIRST)          once, before the tray is marked
+///     page.twitch(mut nerves, code)             for every event from FIRST to FIRST + EVENTS
+///     page.set_playing(mut nerves, playing)     whenever that changes
+///     page.read(mut nerves, dt)                 once a frame
+namespace nerves
+
+/// How many event numbers it takes from the first one it is given.
+pub const EVENTS: u32 = 19
+
+/// What it listens to. Its place in this list, and the first number, make the number of the event.
+priv const KEY_DOWN: u32 = 0
+priv const KEY_UP: u32 = 1
+priv const BLUR: u32 = 2
+priv const HIDDEN: u32 = 3
+priv const LOCK: u32 = 4
+priv const MOUSE_DOWN: u32 = 5
+priv const MOUSE_MOVE: u32 = 6
+priv const MOUSE_UP: u32 = 7
+priv const FINGER_DOWN: u32 = 8
+priv const FINGER_MOVE: u32 = 9
+priv const FINGER_UP: u32 = 10
+priv const PAD_CAME: u32 = 11
+priv const PAD_LEFT: u32 = 12
+/// A gesture of the page's own. In play it is held back, whatever it was.
+priv const GESTURE: u32 = 13
+priv const WHEEL: u32 = 14
+/// The answer to asking for the mouse. No comes back below zero.
+priv const ASKED: u32 = 15
+/// The same no from a browser that does not answer.
+priv const REFUSED: u32 = 16
+priv const MOUSE_LEFT: u32 = 17
+priv const FOCUS: u32 = 18
+/// Of so many single moves at once the rest says nothing new.
+priv const CRUMBS: u64 = 256
+
+/// Handles that stay, and whose gamepad is whose.
+@repr(C)
+pub struct Page {
+    priv first: u32 = 0
+    priv canvas: u32 = 0
+    priv doc: u32 = 0
+    priv navigator: u32 = 0
+    /// Known by name, one bit each. Asking for a name takes a while, so it is asked once.
+    priv named: u32 = 0
+    priv arrow_hidden: bool = false
+    priv makers: [marrow.Maker; 8] = [.Other; 8]
+}
+
+pub fn Page.wire(mut p: Page, canvas: u32, first: u32) needs { veins.Page } {
+    p.first = first
+    p.canvas = canvas
+    p.named = 0
+    p.doc = veins.get(canvas, "ownerDocument")
+    p.navigator = veins.get(veins.WINDOW, "navigator")
+    for (name, code) in [("keydown", KEY_DOWN), ("keyup", KEY_UP), ("blur", BLUR), ("focus", FOCUS), ("gamepadconnected", PAD_CAME), ("gamepaddisconnected", PAD_LEFT)] {
+        veins.listen(veins.WINDOW, name, first + code)
+    }
+    for (name, code) in [
+        ("visibilitychange", HIDDEN), ("pointerlockchange", LOCK), ("pointerlockerror", REFUSED), ("mousemove", MOUSE_MOVE), ("mouseup", MOUSE_UP)
+        ("pointermove", FINGER_MOVE), ("pointerup", FINGER_UP), ("pointercancel", FINGER_UP)
+    ] { veins.listen(p.doc, name, first + code) }
+    veins.listen(veins.get(p.doc, "documentElement"), "mouseleave", first + MOUSE_LEFT)
+    veins.listen(canvas, "mousedown", first + MOUSE_DOWN)
+    veins.listen(canvas, "pointerdown", first + FINGER_DOWN)
+    for name in ["contextmenu", "selectstart", "dragstart", "dblclick", "auxclick", "gesturestart", "gesturechange", "gestureend"] {
+        veins.listen(canvas, name, first + GESTURE)
+    }
+    // A browser takes no for an answer to these only when it has been warned.
+    let warned = veins.object()
+    veins.set(warned, "passive", 0.0)
+    for name in ["touchstart", "touchmove", "touchend"] { insist(canvas, name, first + GESTURE, warned) }
+    insist(canvas, "wheel", first + WHEEL, warned)
+}
+
+priv fn insist(target: u32, name: str, code: u32, options: u32) needs { veins.Page } {
+    veins.send(target, "addEventListener", [veins.text(name), veins.at(veins.callback(code)), veins.at(options)])
+}
+
+/// One event, while it is still there to be asked. Numbers that are not its own do nothing.
+pub fn Page.twitch(mut p: Page, mut n: Nerves, code: i32) needs { veins.Page } {
+    let what = (if code < 0 { -code } else { code }).to_u32()
+    if what < p.first || what >= p.first + EVENTS { return }
+    let mark = veins.Page.mark()
+    let answer = p.feel(mut n, what - p.first, code < 0)
+    if answer.hold_back { veins.send(veins.EVENT, "preventDefault", []) }
+    if answer.catch_mouse { p.ask_for_mouse() }
+    if answer.let_go { veins.send(p.doc, "exitPointerLock", []) }
+    veins.Page.drain(mark)
+}
+
+priv fn Page.feel(mut p: Page, mut n: Nerves, what: u32, refused: bool) -> Answer needs { veins.Page } {
+    if what == KEY_DOWN { return n.key_down(word("code"), is_set("repeat"), chord()) }
+    if what == KEY_UP { return n.key_up(word("code"), word("key"), chord()) }
+    if what == MOUSE_MOVE { n.mouse_move(told("clientX"), told("clientY"), told("movementX"), told("movementY")) }
+    if what == MOUSE_DOWN { return n.mouse_down(told("button").to_i32(), told("clientX"), told("clientY")) }
+    if what == MOUSE_UP { n.mouse_up(told("button").to_i32()) }
+    if what == FINGER_DOWN && word("pointerType") != "mouse" { return n.finger_down(finger(), told("clientX"), told("clientY"), p.middle()) }
+    if what == FINGER_MOVE && n.doubts_mouse() && word("pointerType") == "mouse" { return crumble(mut n) }
+    if what == FINGER_MOVE { n.finger_move(finger(), told("clientX"), told("clientY")) }
+    if what == FINGER_UP { n.finger_up(finger()) }
+    if what == LOCK { return n.mouse_caught(veins.get(p.doc, "pointerLockElement") != 0) }
+    if what == REFUSED || (what == ASKED && refused) { n.mouse_refused() }
+    if what == MOUSE_LEFT { n.mouse_left() }
+    if what == BLUR { n.lose_focus() }
+    if what == FOCUS { n.find_focus() }
+    if what == HIDDEN && number_of(p.doc, "hidden") != 0.0 { n.look_away() }
+    if what == PAD_CAME { p.pad_came(mut n) }
+    if what == PAD_LEFT { n.pad_left(number_of(veins.get(veins.EVENT, "gamepad"), "index").to_u32()) }
+    Answer { hold_back: n.is_playing() && (what == GESTURE || (what == WHEEL && is_set("ctrlKey"))) }
+}
+
+/// Every single move of the mouse that this one event is made of.
+priv fn crumble(mut n: Nerves) -> Answer needs { veins.Page } {
+    let crumbs = veins.call(veins.EVENT, "getCoalescedEvents", [])
+    if crumbs == 0 { return Answer {} }
+    let count = std.num.min(number_of(crumbs, "length").to_u64(), CRUMBS)
+    for i in 0..count {
+        let crumb = veins.call(crumbs, "at", [i.to_f64()])
+        let answer = n.mouse_crumb(number_of(crumb, "movementX"), number_of(crumb, "movementY"))
+        if answer.let_go { return answer }
+    }
+    Answer {}
+}
+
+priv fn number_of(target: u32, key: str) -> f64 needs { veins.Page } { veins.Page.number(veins.get(target, key)) }
+
+priv fn told(key: str) -> f64 needs { veins.Page } {
+    let x = number_of(veins.EVENT, key)
+    if std.f64.is_finite(x) { x } else { 0.0 }
+}
+
+priv fn is_set(key: str) -> bool needs { veins.Page } { told(key) != 0.0 }
+
+priv fn finger() -> i32 needs { veins.Page } { told("pointerId").to_i32() }
+
+priv fn chord() -> bool needs { veins.Page } { is_set("ctrlKey") || is_set("metaKey") || is_set("altKey") }
+
+priv fn word(key: str) -> str needs { veins.Page } { spell(veins.get(veins.EVENT, key)) }
+
+/// Reads a short text off the page letter by letter. Only names come in this way, and no name of ours is long.
+priv fn spell(text: u32) -> str needs { veins.Page } {
+    if text == 0 { return "" }
+    let letters: Vec<u8> = []
+    let long = std.f64.min(number_of(text, "length"), 128.0).to_u64()
+    for i in 0..long {
+        let letter = veins.Page.number(veins.call(text, "charCodeAt", [i.to_f64()]))
+        letters.push(if letter < 128.0 { letter.to_u8() } else { '?' })
+    }
+    std.text.from_utf8_lossy(letters)
+}
+
+/// The line between the stick's half and the camera's.
+priv fn Page.middle(p: Page) -> f64 needs { veins.Page } {
+    let box = veins.call(p.canvas, "getBoundingClientRect", [])
+    number_of(box, "left") + number_of(box, "width") / 2.0
+}
+
+priv fn Page.ask_for_mouse(p: Page) needs { veins.Page } {
+    let promise = veins.call(p.canvas, "requestPointerLock", [])
+    if promise != 0 { veins.wait(promise, p.first + ASKED) }
+}
+
+/// Say when play begins and stops. The page's own touches and selections rest in between. When it is a click of the mouse that begins it, the
+/// mouse is asked for right then, because a browser only gives it away for a press.
+pub fn Page.set_playing(p: Page, mut n: Nerves, playing: bool) needs { veins.Page } {
+    if playing == n.is_playing() { return }
+    let mark = veins.Page.mark()
+    if n.set_playing(playing).let_go { veins.send(p.doc, "exitPointerLock", []) }
+    // The thumb that steered is mostly still down. He must not run on with it when play goes on.
+    if !playing { n.drop_fingers() }
+    if playing && word("type") == "click" && word("pointerType") == "mouse" && n.takes_mouse() { p.ask_for_mouse() }
+    let style = veins.get(p.canvas, "style")
+    for (name, still) in [
+        ("touch-action", "none"), ("user-select", "none"), ("-webkit-user-select", "none"), ("-webkit-touch-callout", "none")
+        ("-webkit-user-drag", "none"), ("overscroll-behavior", "none")
+    ] { veins.send(style, "setProperty", [veins.text(name), veins.text(if playing { still } else { "" })]) }
+    veins.Page.drain(mark)
+}
+
+/// The frame's wish. `dt` is 0 while paused, so a held stick does not turn the camera.
+pub fn Page.read(mut p: Page, mut n: Nerves, dt: f64) -> marrow.Wish needs { veins.Page } {
+    let pads: [Pad; 8] = [Pad {}; 8]
+    let mark = veins.Page.mark()
+    let list = veins.call(p.navigator, "getGamepads", [])
+    let count = if list == 0 { 0 } else { std.num.min(number_of(list, "length").to_u64(), 8) }
+    for i in 0..count {
+        let pad = veins.get(list, PLACES[i])
+        if pad != 0 && number_of(pad, "connected") != 0.0 { pads[i] = p.look_at_pad(pad, i) }
+    }
+    n.measure(number_of(veins.WINDOW, "innerWidth"), number_of(veins.WINDOW, "innerHeight"))
+    let wish = n.read(pads, dt)
+    p.hide_arrow(n.hides_arrow())
+    veins.Page.drain(mark)
+    wish
+}
+
+priv fn Page.hide_arrow(mut p: Page, hidden: bool) needs { veins.Page } {
+    if hidden == p.arrow_hidden { return }
+    p.arrow_hidden = hidden
+    veins.name(veins.get(p.canvas, "style"), "cursor", if hidden { "none" } else { "" })
+}
+
+/// The buttons that do something, by their names in the browser's list.
+priv const BUTTONS: [str; 10] = ["0", "1", "2", "7", "9", "11", "12", "13", "14", "15"]
+priv const NUMBERS: [u32; 10] = [0, 1, 2, 7, 9, 11, 12, 13, 14, 15]
+priv const PLACES: [str; 8] = ["0", "1", "2", "3", "4", "5", "6", "7"]
+
+priv fn Page.look_at_pad(mut p: Page, pad: u32, i: u64) -> Pad needs { veins.Page } {
+    p.learn_maker(pad, i)
+    let out = Pad { here: true, maker: p.makers[i] }
+    let axes = veins.get(pad, "axes")
+    for k in 0..4 { out.axes[k] = number_of(axes, PLACES[k]) }
+    let buttons = veins.get(pad, "buttons")
+    for k in 0..10 {
+        let button = veins.get(buttons, BUTTONS[k])
+        if button != 0 { out.press(NUMBERS[k], number_of(button, "pressed") != 0.0, number_of(button, "value")) }
+    }
+    out
+}
+
+priv fn Page.learn_maker(mut p: Page, pad: u32, i: u64) needs { veins.Page } {
+    let bit = 1u32 << i.to_u32()
+    if p.named & bit != 0 { return }
+    p.makers[i] = maker_of_name(spell(veins.get(pad, "id")))
+    p.named = p.named | bit
+}
+
+/// Another one may sit in the same place now, so its name is asked again.
+priv fn Page.pad_came(mut p: Page, mut n: Nerves) needs { veins.Page } {
+    let pad = veins.get(veins.EVENT, "gamepad")
+    let i = number_of(pad, "index").to_u64()
+    if i >= PADS { return }
+    p.named = p.named & (0xffffffffu32 ^ (1u32 << i.to_u32()))
+    p.learn_maker(pad, i)
+    n.pad_came(i.to_u32(), p.makers[i])
+}

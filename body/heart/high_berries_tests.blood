@@ -1,0 +1,47 @@
+/// The three berries over the side bank, tried with his real movement and the real rules.
+namespace heart
+
+priv const FIRST_HIGH: u64 = 84
+
+/// Runs along the bank from the first boulder and jumps when `go` says, with a hop at the top, and with a whirl and its jump or without. Says
+/// how many of the three he got.
+priv fn try_for_them(mut l: Life, floor: skeleton.Floor, go: u64, whirls: bool) -> u32 {
+    l.outing.start(l.bones, floor)
+    let from = l.bones.berries[3].at
+    let to = l.bones.berries[4].at
+    let way = std.f64.atan2((to.x - from.x).to_f64(), (to.z - from.z).to_f64())
+    l.outing.set_him_down(floor, math.Vec3 { x: from.x, y: 1.55, z: from.z }, way.to_f32())
+    for t in 0..260u64 {
+        let since = if t >= go { t - go } else { 9999 }
+        let w = marrow.Wish {
+            stick: math.Vec2 { y: if t < 40 { 0.25 } else { 0.55 } }
+            jump: since < 40 || (since >= 44 && since < 74) || (whirls && since >= 82 && since < 116)
+            spin: whirls && since >= 50 && since < 56
+        }
+        l.outing.wish(w, way)
+        l.outing.step(l.bones, floor, l.yard)
+    }
+    let got: u32 = 0
+    for i in FIRST_HIGH..FIRST_HIGH + 3 { if l.outing.rules.run.taken[i] { got += 1 } }
+    got
+}
+
+@tag("native")
+test "the high berries are out of reach of a jump and a hop, and a whirl's jump gets them" {
+    provide { std.sys.Host } {
+        let lives: Vec<Life> = []
+        raise(.Forest, mut lives)?
+        assert lives[0].bones.berry_count.to_u64() == FIRST_HIGH + 3
+        for i in FIRST_HIGH..FIRST_HIGH + 3 { assert !lives[0].bones.berries[i].golden }
+        let floor = skeleton.World.Forest.floor()
+        lives[0].open(floor)
+        let plain: u32 = 0
+        let best: u32 = 0
+        for go in 0..24u64 {
+            plain += try_for_them(mut lives[0], floor, go * 6, false)
+            best = std.num.max(best, try_for_them(mut lives[0], floor, go * 6, true))
+        }
+        assert plain == 0
+        assert best >= 1
+    }
+}

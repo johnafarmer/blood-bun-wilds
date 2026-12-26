@@ -1,0 +1,113 @@
+/// Poured by ichor from `splash.ichor`. Change the source, never this file: it heals over.
+namespace flesh.life.splash
+
+// `frame` is filled by the struct poured from `frame.ichor`.
+
+@derive(Copy, Eq)
+pub enum Cut { Still, Moving }
+
+pub fn pour(cut: Cut) -> stain.Stain {
+    match cut {
+        .Still => pour_still(),
+        .Moving => pour_moving(),
+    }
+}
+
+priv fn pour_still() -> stain.Stain {
+    stain.Stain {
+        name: "splash.still"
+        wgsl: r#"struct F{a:mat4x4f,b:vec3f,c:f32,d:vec3f,e:f32,g:vec4f,h:vec3f,j:f32,k:mat4x4f,l:mat4x4f,n:mat4x4f,p:array<mat4x4f,4>,s:vec4f,t:vec3f,u:f32,w:vec3f,x:f32,y:vec3f,z:f32,aa:vec3f,ab:f32,ac:vec3f,ad:f32,ae:vec3f,af:f32,ag:f32,ah:f32,ai:f32,aj:f32,ak:vec2f,al:f32,am:f32,an:vec3f,ao:f32,ap:vec4f,aq:f32,ar:f32,at:f32,au:f32,av:vec4f,aw:vec4f,ax:vec4f,ay:vec4f,az:vec4f,ba:vec4f,bb:vec4f,bc:vec4f,bd:vec4f,be:vec4f,bf:vec4f,bg:array<vec4f,4>,bh:array<vec4f,7>,}@group(0) @binding(0) var<uniform> f:F;
+fn c(g:vec3f)->vec3f{let h=saturate(dot(g,f.t));let j=h*h;let k=j*j;return f.ae+f.w*(k*(.034+k*.044));}
+fn d(g:f32,h:f32)->f32{let j=h-f.ag;let k=1.-smoothstep(-1.,4.,j);let l=exp(clamp(j*(-.082),-.84,.42)+k*.31)*f.af;let n=max(g-32.,.0);return (1.-exp((-n)*n*l/max(f.ah,1e-5)))*f.ah;}
+fn e(g:vec3f,h:vec3f)->vec3f{let j=h-f.b;let k=dot(j,j);if(k<=1024.){return g;}let l=sqrt(k);return mix(g,c(j/l),d(l,(h.y+f.b.y)*.5));}
+struct V{@builtin(position) p0:vec4f,@location(0) a:vec3f,@location(1) b:vec2f,}
+struct I{@location(0) a:vec4f,@location(1) b:vec3f,@builtin(vertex_index) n0:u32,@builtin(instance_index) n1:u32,}
+@vertex fn vs(i:I)->V{var v:V;let g=vec2f(f32(i.n0&1u),f32(i.n0>>1u))*2.-1.;let h=normalize(f.b-i.a.xyz);let j=normalize(cross(vec3f(.0,1.,.0),h));let k=i.a.xyz+(j*g.x+cross(h,j)*g.y)*(i.a.w*.5);v.a=k;v.b=g;v.p0=f.a*vec4f(k,1.);return v;}
+struct R{@location(0) a:vec4f,}
+@fragment fn fs(v:V,@builtin(front_facing) q:bool)->R{var r:R;let g=(1.-smoothstep(.1,1.,length(v.b)))*.6;r.a=vec4f(e(f.w*.1+vec3f(.16,.19,.22),v.a),g);return r;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;mat4 k;mat4 l;mat4 n;mat4[4] p;vec4 s;vec3 t;float u;vec3 w;float x;vec3 y;float z;vec3 aa;float ab;vec3 ac;float ad;vec3 ae;float af;float ag;float ah;float ai;float aj;vec2 ak;float al;float am;vec3 an;float ao;vec4 ap;float aq;float ar;float at;float au;vec4 av;vec4 aw;vec4 ax;vec4 ay;vec4 az;vec4 ba;vec4 bb;vec4 bc;vec4 bd;vec4 be;vec4 bf;vec4[4] bg;vec4[7] bh;}f;
+layout(location=0) in vec4 i0;layout(location=1) in vec3 i1;out vec3 v0;out vec2 v1;
+void main(){vec2 g=vec2(float(uint(gl_VertexID)&1u),float(uint(gl_VertexID)>>1u))*2.-1.;vec3 h=normalize(f.b-i0.xyz);vec3 j=normalize(cross(vec3(.0,1.,.0),h));vec3 k=i0.xyz+(j*g.x+cross(h,j)*g.y)*(i0.w*.5);v0=k;v1=g;gl_Position=f.a*vec4(k,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;mat4 k;mat4 l;mat4 n;mat4[4] p;vec4 s;vec3 t;float u;vec3 w;float x;vec3 y;float z;vec3 aa;float ab;vec3 ac;float ad;vec3 ae;float af;float ag;float ah;float ai;float aj;vec2 ak;float al;float am;vec3 an;float ao;vec4 ap;float aq;float ar;float at;float au;vec4 av;vec4 aw;vec4 ax;vec4 ay;vec4 az;vec4 ba;vec4 bb;vec4 bc;vec4 bd;vec4 be;vec4 bf;vec4[4] bg;vec4[7] bh;}f;
+layout(location=0) out vec4 r0;in vec3 v0;in vec2 v1;
+vec3 c(vec3 g){float h=clamp(dot(g,f.t),0.,1.);float j=h*h;float k=j*j;return f.ae+f.w*(k*(.034+k*.044));}
+float d(float g,float h){float j=h-f.ag;float k=1.-smoothstep(-1.,4.,j);float l=exp(clamp(j*(-.082),-.84,.42)+k*.31)*f.af;float n=max(g-32.,.0);return (1.-exp((-n)*n*l/max(f.ah,1e-5)))*f.ah;}
+vec3 e(vec3 g,vec3 h){vec3 j=h-f.b;float k=dot(j,j);if(k<=1024.){return g;}float l=sqrt(k);return mix(g,c(j/l),d(l,(h.y+f.b.y)*.5));}
+void main(){float g=(1.-smoothstep(.1,1.,length(v1)))*.6;r0=vec4(e(f.w*.1+vec3(.16,.19,.22),v0),g);}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 1120, stage: .Both }
+        ]
+        textures: [
+            stain.Texture { name: "t0", group: 0, binding: 1, sampler: .Some(2), shape: .Layers, sample: .Compare, stage: .Both }
+            stain.Texture { name: "t1", group: 0, binding: 3, sampler: .Some(4), shape: .Flat, sample: .Smooth, stage: .Both }
+            stain.Texture { name: "t2", group: 0, binding: 5, sampler: .Some(6), shape: .Flat, sample: .Smooth, stage: .Both }
+        ]
+        inputs: [
+            stain.Lane { name: "drop", location: 0, kind: .Float, width: 4 }
+            stain.Lane { name: "last", location: 1, kind: .Float, width: 3 }
+        ]
+        outputs: [
+            stain.Lane { name: "color", location: 0, kind: .Float, width: 4 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}
+
+priv fn pour_moving() -> stain.Stain {
+    stain.Stain {
+        name: "splash.moving"
+        wgsl: r#"struct F{a:mat4x4f,b:vec3f,c:f32,d:vec3f,e:f32,g:vec4f,h:vec3f,j:f32,k:mat4x4f,l:mat4x4f,n:mat4x4f,p:array<mat4x4f,4>,s:vec4f,t:vec3f,u:f32,w:vec3f,x:f32,y:vec3f,z:f32,aa:vec3f,ab:f32,ac:vec3f,ad:f32,ae:vec3f,af:f32,ag:f32,ah:f32,ai:f32,aj:f32,ak:vec2f,al:f32,am:f32,an:vec3f,ao:f32,ap:vec4f,aq:f32,ar:f32,at:f32,au:f32,av:vec4f,aw:vec4f,ax:vec4f,ay:vec4f,az:vec4f,ba:vec4f,bb:vec4f,bc:vec4f,bd:vec4f,be:vec4f,bf:vec4f,bg:array<vec4f,4>,bh:array<vec4f,7>,}@group(0) @binding(0) var<uniform> f:F;
+fn c(h:vec3f)->vec3f{let j=saturate(dot(h,f.t));let k=j*j;let l=k*k;return f.ae+f.w*(l*(.034+l*.044));}
+fn d(h:f32,j:f32)->f32{let k=j-f.ag;let l=1.-smoothstep(-1.,4.,k);let n=exp(clamp(k*(-.082),-.84,.42)+l*.31)*f.af;let p=max(h-32.,.0);return (1.-exp((-p)*p*n/max(f.ah,1e-5)))*f.ah;}
+fn e(h:vec3f,j:vec3f)->vec3f{let k=j-f.b;let l=dot(k,k);if(l<=1024.){return h;}let n=sqrt(l);return mix(h,c(k/n),d(n,(j.y+f.b.y)*.5));}
+fn g(h:vec4f,j:vec4f)->vec2f{return h.xy/max(h.w,1e-5)-j.xy/max(j.w,1e-5);}
+struct V{@builtin(position) p0:vec4f,@location(0) a:vec3f,@location(1) b:vec2f,@location(2) c:vec4f,@location(3) d:vec4f,@location(4) e:vec4f,}
+struct I{@location(0) a:vec4f,@location(1) b:vec3f,@builtin(vertex_index) n0:u32,@builtin(instance_index) n1:u32,}
+@vertex fn vs(i:I)->V{var v:V;let h=vec2f(f32(i.n0&1u),f32(i.n0>>1u))*2.-1.;let j=normalize(f.b-i.a.xyz);let k=normalize(cross(vec3f(.0,1.,.0),j));let l=i.a.xyz+(k*h.x+cross(j,k)*h.y)*(i.a.w*.5);v.a=l;v.b=h;v.c=f.k*vec4f(l,1.);v.d=f.l*vec4f(l-i.a.xyz+i.b,1.);v.e=f.l*vec4f(l,1.);v.p0=f.a*vec4f(l,1.);return v;}
+struct R{@location(0) a:vec4f,@location(1) b:vec4f,}
+@fragment fn fs(v:V,@builtin(front_facing) q:bool)->R{var r:R;let h=(1.-smoothstep(.1,1.,length(v.b)))*.6;r.a=vec4f(e(f.w*.1+vec3f(.16,.19,.22),v.a),h);r.b=vec4f(g(v.c,v.d)-g(v.c,v.e),.0,h);return r;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;mat4 k;mat4 l;mat4 n;mat4[4] p;vec4 s;vec3 t;float u;vec3 w;float x;vec3 y;float z;vec3 aa;float ab;vec3 ac;float ad;vec3 ae;float af;float ag;float ah;float ai;float aj;vec2 ak;float al;float am;vec3 an;float ao;vec4 ap;float aq;float ar;float at;float au;vec4 av;vec4 aw;vec4 ax;vec4 ay;vec4 az;vec4 ba;vec4 bb;vec4 bc;vec4 bd;vec4 be;vec4 bf;vec4[4] bg;vec4[7] bh;}f;
+layout(location=0) in vec4 i0;layout(location=1) in vec3 i1;out vec3 v0;out vec2 v1;out vec4 v2;out vec4 v3;out vec4 v4;
+void main(){vec2 h=vec2(float(uint(gl_VertexID)&1u),float(uint(gl_VertexID)>>1u))*2.-1.;vec3 j=normalize(f.b-i0.xyz);vec3 k=normalize(cross(vec3(.0,1.,.0),j));vec3 l=i0.xyz+(k*h.x+cross(j,k)*h.y)*(i0.w*.5);v0=l;v1=h;v2=f.k*vec4(l,1.);v3=f.l*vec4(l-i0.xyz+i1,1.);v4=f.l*vec4(l,1.);gl_Position=f.a*vec4(l,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;mat4 k;mat4 l;mat4 n;mat4[4] p;vec4 s;vec3 t;float u;vec3 w;float x;vec3 y;float z;vec3 aa;float ab;vec3 ac;float ad;vec3 ae;float af;float ag;float ah;float ai;float aj;vec2 ak;float al;float am;vec3 an;float ao;vec4 ap;float aq;float ar;float at;float au;vec4 av;vec4 aw;vec4 ax;vec4 ay;vec4 az;vec4 ba;vec4 bb;vec4 bc;vec4 bd;vec4 be;vec4 bf;vec4[4] bg;vec4[7] bh;}f;
+layout(location=0) out vec4 r0;layout(location=1) out vec4 r1;in vec3 v0;in vec2 v1;in vec4 v2;in vec4 v3;in vec4 v4;
+vec3 c(vec3 h){float j=clamp(dot(h,f.t),0.,1.);float k=j*j;float l=k*k;return f.ae+f.w*(l*(.034+l*.044));}
+float d(float h,float j){float k=j-f.ag;float l=1.-smoothstep(-1.,4.,k);float n=exp(clamp(k*(-.082),-.84,.42)+l*.31)*f.af;float p=max(h-32.,.0);return (1.-exp((-p)*p*n/max(f.ah,1e-5)))*f.ah;}
+vec3 e(vec3 h,vec3 j){vec3 k=j-f.b;float l=dot(k,k);if(l<=1024.){return h;}float n=sqrt(l);return mix(h,c(k/n),d(n,(j.y+f.b.y)*.5));}
+vec2 g(vec4 h,vec4 j){return h.xy/max(h.w,1e-5)-j.xy/max(j.w,1e-5);}
+void main(){float h=(1.-smoothstep(.1,1.,length(v1)))*.6;r0=vec4(e(f.w*.1+vec3(.16,.19,.22),v0),h);r1=vec4(g(v2,v3)-g(v2,v4),.0,h);}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 1120, stage: .Both }
+        ]
+        textures: [
+            stain.Texture { name: "t0", group: 0, binding: 1, sampler: .Some(2), shape: .Layers, sample: .Compare, stage: .Both }
+            stain.Texture { name: "t1", group: 0, binding: 3, sampler: .Some(4), shape: .Flat, sample: .Smooth, stage: .Both }
+            stain.Texture { name: "t2", group: 0, binding: 5, sampler: .Some(6), shape: .Flat, sample: .Smooth, stage: .Both }
+        ]
+        inputs: [
+            stain.Lane { name: "drop", location: 0, kind: .Float, width: 4 }
+            stain.Lane { name: "last", location: 1, kind: .Float, width: 3 }
+        ]
+        outputs: [
+            stain.Lane { name: "color", location: 0, kind: .Float, width: 4 }
+            stain.Lane { name: "velocity", location: 1, kind: .Float, width: 4 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}

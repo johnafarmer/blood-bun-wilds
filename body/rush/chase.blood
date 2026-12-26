@@ -1,0 +1,98 @@
+/// The wave breaks behind him and comes after him. Its mouth runs along by itself, a little slower than a good line, and in sets: calm for a
+/// while, and then it throws its lip far out and runs faster than he drifts. Whoever dawdles has the lip over him and then the tunnel, with
+/// the light ahead. At the tunnel's far end the roof falls in, and that is the foam.
+namespace rush
+
+/// Where the mouth likes to be, in meters ahead of a board that goes as fast as the wave does. Below zero it is behind him.
+priv const CARVES: f64 = -7.0
+priv const FLIES: f64 = -15.0
+priv const ROOFS: f64 = 19.0
+priv const LETS_GO: f64 = -26.0
+/// How fast the wave runs along by itself, in meters a second.
+priv const RUNS: f64 = 9.1
+/// What it makes up of every meter it is off, each second. So little that a good line keeps what it wins.
+priv const MINDS: f64 = 0.1
+/// In a set it wants to be so many meters further, and makes up this much of it. Never so fast that he does not see it come.
+priv const REACHES: f64 = 42.0
+priv const CLOSES: f64 = 0.45
+/// The same until it has closed over him once.
+priv const FIRST: f64 = 1.1
+priv const CATCHES: f64 = 7.0
+/// Where a dash out of the tunnel leaves the mouth, in the open and in the long barrel, and how fast it may rush up to him.
+priv const OUT: f64 = -7.0
+priv const STILL_IN: f64 = 8.0
+priv const RUSHES: f64 = 13.0
+/// Further behind than this he would forget it, and in the long barrel he shall not run out of the light by accident.
+priv const FARTHEST: f64 = 14.0
+priv const NEARLY_OUT: f64 = 4.0
+priv const HURRIES: f64 = 0.5
+/// How long the tunnel is, and how much of it a set takes away.
+const TUNNEL: f64 = 31.0
+priv const SHORTER: f64 = 5.0
+/// Where the foam is at his tail, in meters, and where he has got away from it.
+const AT_THE_TAIL: f64 = 3.5
+const AWAY: f64 = 8.0
+/// The foam comes no closer than this before it has him.
+priv const KEEPS_OFF: f64 = 1.0
+
+/// 1 in the long barrel.
+priv fn roofed_at(along: f64) -> f64 { soft(INSIDE.to_f64(), INSIDE.to_f64() + 65.0, along) * (1.0 - soft(HOMEWARD.to_f64(), HOMEWARD.to_f64() + 60.0, along)) }
+
+/// Where the mouth of the curl likes to be here, ahead of him.
+fn rest_at(along: f64) -> f64 {
+    let open = mix(CARVES, FLIES, soft(FLY.to_f64(), FLY.to_f64() + 80.0, along))
+    mix(if along < HOMEWARD.to_f64() { open } else { LETS_GO }, ROOFS, roofed_at(along))
+}
+
+/// How hard the lip throws after so many seconds, 0 to 1. The sets come about every 21 seconds, never quite as expected, and the last of
+/// them before the way home.
+fn sets(time: f64, seed: f64, along: f64) -> f64 {
+    let beat = 0.5 - 0.5 * std.f64.cos((time + seed * 7.0) * 0.3 + 0.9 * std.f64.sin(time * 0.071 + seed))
+    soft(0.45, 0.8, beat) * soft(60.0, 160.0, along) * (1.0 - soft(HOMEWARD.to_f64() - 20.0, HOMEWARD.to_f64() + 20.0, along))
+}
+
+/// The mouth and the foam, one step on.
+fn Ride.run_front(mut r: Ride) {
+    r.surge = sets(r.steps.to_f64() * STEP, r.seed.to_f64(), r.along)
+    let gap = r.front.now - r.along
+    let roofed = roofed_at(r.along)
+    // After a bath it hangs back for a while.
+    let eager = r.surge * (1.0 - soft(0.0, 3.0, r.wash.peace))
+    let off = rest_at(r.along) + REACHES * eager * (1.0 - 0.6 * roofed) - gap
+    let want = RUNS + mix(MINDS, if r.met { CLOSES } else { FIRST }, eager) * off
+    let far = mix(FARTHEST, NEARLY_OUT, roofed)
+    if off > far && eager < 0.1 { want += HURRIES * (off - far) }
+    let he = r.speed * std.f64.cos(r.turn.now)
+    want = std.f64.min(want, he + (if r.met { CATCHES } else { 1.6 * CATCHES }))
+    // Out of the bath he leaves it behind him first.
+    if r.wash.peace > PEACE - 2.0 && gap > -10.0 { want = std.f64.min(want, he - 7.0) }
+    // While he flies, the lip below him waits.
+    let waits = r.on == .Air || r.poised
+    if waits { want = std.f64.min(want, he + 0.8 * (-3.0 - gap)) }
+    // Shot out of the tunnel, he sees the mouth rush up to him.
+    if r.shot > 0.0 { want = std.f64.min(want, he - std.f64.clamp(2.4 * (gap - mix(OUT, STILL_IN, roofed)), 0.0, RUSHES)) }
+    // The foam does not run over him. It takes him, or it does not.
+    let near = gap - r.tunnel()
+    want = std.f64.min(want, he + 1.5 * (-KEEPS_OFF - 1.0 - near))
+    r.front.going += (std.f64.clamp(want, -4.0, 30.0) - r.front.going) * (1.0 - std.f64.exp((if waits || r.shot > 0.0 { -5.0 } else { -1.6 }) * STEP))
+    r.front.now += r.front.going * STEP
+    if gap > 14.0 { r.met = true }
+    r.foam = std.f64.min(r.front.now - r.tunnel(), r.along - KEEPS_OFF)
+}
+
+priv fn Ride.tunnel(r: Ride) -> f64 { TUNNEL - SHORTER * r.surge }
+
+/// How close the wave is, for the ear and the picture: 0 where it runs far behind him, about a half with the lip over him, 1 with the foam at
+/// his tail.
+pub fn Ride.danger(r: Ride) -> f32 {
+    if r.on == .Sand { return 0.0 }
+    let lip = 0.45 * soft(-13.0, 6.0, r.front.now - r.along)
+    let foam = soft(17.0, 2.5, r.along - r.foam)
+    std.f64.max(lip, foam).to_f32()
+}
+
+/// 1 where the curl is over him, and already a little before, when it is on its way.
+fn Ride.tucked(r: Ride) -> f64 { soft(-15.0, -5.0, r.front.now - r.along) }
+
+/// The lip will not roll over below him while he is up there.
+fn Ride.stays_open(r: Ride) -> bool { r.front.now + 0.4 * std.f64.max(0.0, r.front.going - r.speed) < r.along - 0.5 && r.along < INSIDE.to_f64() - 4.0 }

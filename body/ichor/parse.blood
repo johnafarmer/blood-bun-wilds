@@ -1,0 +1,238 @@
+/// Reads the tokens into the tree: first what stands at the top of a file.
+namespace ichor
+
+priv fn peek(v: Vat) -> Tok { v.toks[v.pos] }
+priv fn here(v: Vat) -> u32 { v.pos.to_u32() }
+
+priv fn sees(v: Vat, mark: str) -> bool { sees_at(v, v.pos, mark) }
+
+priv fn sees_at(v: Vat, at: u64, mark: str) -> bool {
+    if at >= v.toks.len() { return false }
+    let t = v.toks[at]
+    (t.cut is .Mark | .Word) && t.to - t.from == mark.len() && same_bytes(v.source, t.from, mark)
+}
+
+priv fn take(mut v: Vat, mark: str) -> bool {
+    let found = sees(v, mark)
+    if found { v.pos += 1 }
+    found
+}
+
+priv fn need(mut v: Vat, mark: str, whence: str) fails { Wound } {
+    if !take(mut v, mark) {
+        fail wound(v, here(v), "Expected `$mark` $whence, and found `${word_at(v, here(v))}`.", "")
+    }
+}
+
+/// A word, and the token it is.
+priv fn need_word(mut v: Vat, what: str) -> u32 fails { Wound } {
+    if peek(v).cut != .Word { fail wound(v, here(v), "Expected $what, and found `${word_at(v, here(v))}`.", "") }
+    v.pos += 1
+    here(v) - 1
+}
+
+priv fn deeper(mut v: Vat) fails { Wound } {
+    v.depth += 1
+    if v.depth > 200 { fail wound(v, here(v), "This is nested too deep to follow.", "Give a part of it a name with `let`.") }
+}
+
+priv fn node(mut v: Vat, n: Node) -> u32 {
+    v.nodes.push(n)
+    (v.nodes.len() - 1).to_u32()
+}
+
+priv fn keep_list(mut v: Vat, items: Vec<u32>) -> u32 {
+    let from = v.list.len().to_u32()
+    for x in items { v.list.push(x) }
+    from
+}
+
+/// Reads the shader and every file it uses, each once. The shelf is where those come from.
+priv fn parse_all(mut v: Vat, shelf: Shelf) fails { Wound } {
+    let i: u64 = 0
+    while i < v.unread.len() {
+        v.pos = v.unread[i]
+        parse_file(mut v, shelf, i == 0)?
+        i += 1
+    }
+}
+
+priv fn parse_use(mut v: Vat, shelf: Shelf) fails { Wound } {
+    let at = need_word(mut v, "the name of a file")?
+    let name = word_at(v, at)
+    let caller = v.pages[page_of(v, v.toks[at.to_u64()].from)].name
+    let qualified = take(mut v, ".")
+    let from = if qualified { name.clone() } else {
+        for s in shelf.linked { if s.file == caller { break plain_name(std.path.parent(caller) ?? "") } } else { "" }
+    }
+    if !from.is_empty() {
+        let which = if qualified { need_word(mut v, "a file in `$from`")? } else { at }
+        let stem = word_at(v, which)
+        for s in shelf.linked {
+            if plain_name(std.path.parent(s.file) ?? "") == from && plain_name(s.file) == stem { return bring(mut v, s)? }
+        }
+        fail wound(v, at, "Cannot use `body/$from/$stem.ichor` here.", "Check that the file exists and this folder may read it.")
+    }
+    if plain_name(v.pages[0].name) == name { return }
+    for s in shelf.sources { if plain_name(s.file) == name { return bring(mut v, s)? } }
+    let looked = if shelf.folders.is_empty() { "nowhere" } else { "in ${std.text.join(shelf.folders, ", ")}" }
+    fail wound(v, at, "There is no `$name.ichor` anywhere near. Looked $looked.", "A file is used by its name without the ending. It lies beside the shader or in a folder above it, inside the same package.")
+}
+
+priv fn bring(mut v: Vat, source: Source) fails { Wound } {
+    for p in v.pages { if p.name == source.file { return } }
+    add_page(mut v, source.file, source.text)?
+}
+
+/// `variants { name: CHOICE = value, .. }`, one to a line.
+priv fn parse_variants(mut v: Vat) fails { Wound } {
+    need(mut v, "{", "before the variants")?
+    while !take(mut v, "}") {
+        let x = Variant { at: need_word(mut v, "the name of a variant or `}`")? }
+        for other in v.variants {
+            if word_at(v, other.at) == word_at(v, x.at) { fail wound(v, x.at, "`${word_at(v, x.at)}` is here twice.", "") }
+        }
+        need(mut v, ":", "and what this variant chooses")?
+        while !peek(v).first && !sees(v, "}") {
+            let name = need_word(mut v, "a `choice`")?
+            need(mut v, "=", "and its value")?
+            x.sets.push((name, parse_value(mut v)?))
+            if !take(mut v, ",") { break }
+        }
+        v.variants.push(x)
+    }
+}
+
+priv fn parse_file(mut v: Vat, shelf: Shelf, own: bool) fails { Wound } {
+    while peek(v).cut != .End {
+        let at = here(v)
+        if take(mut v, "use") {
+            parse_use(mut v, shelf)?
+        } else if take(mut v, "variants") {
+            if !own { fail wound(v, at, "Only the shader itself says which variants there are.", "") }
+            parse_variants(mut v)?
+        } else if take(mut v, "choice") {
+            let name = need_word(mut v, "a name for the choice")?
+            need(mut v, "=", "and what it is when nobody chooses")?
+            let value = parse_value(mut v)?
+            v.constants.push(Constant { at: name, spelled: NONE, value, choice: true })
+        } else if take(mut v, "const") {
+            let name = need_word(mut v, "a name for the constant")?
+            let spelled = if take(mut v, ":") { parse_type(mut v)? } else { NONE }
+            need(mut v, "=", "and the value of the constant")?
+            let value = parse_value(mut v)?
+            v.constants.push(Constant { at: name, spelled, value })
+        } else if take(mut v, "struct") {
+            let name = need_word(mut v, "a name for the struct")?
+            v.records.push(Record { at: name, fields: parse_fields(mut v)? })
+        } else if take(mut v, "@") {
+            let mark = need_word(mut v, "`canvas`, `invariant` or `both`")?
+            let word = word_at(v, mark)
+            if word == "invariant" {
+                v.invariant = true
+                if take(mut v, "(") {
+                    v.invariant_when = parse_value(mut v)?
+                    need(mut v, ")", "after the choice")?
+                }
+            } else if word != "canvas" && word != "both" {
+                fail wound(v, mark, "There is no `@$word`.", "Mark a vertex with `@canvas` or `@invariant`, a shared function with `@both`.")
+            }
+            need(mut v, "fn", "after `@$word`")?
+            let stage = sees(v, "vertex") || sees(v, "fragment")
+            if word != "both" && !sees(v, "vertex") { fail wound(v, mark, "`@$word` stands before `fn vertex`, and nowhere else.", "") }
+            if word == "both" && stage { fail wound(v, mark, "A stage only runs on the card.", "Put what Blood needs in a function of its own.") }
+            parse_fn(mut v)?
+            if word == "canvas" { v.canvas = true }
+            if word == "both" { v.fns[v.fns.len() - 1].both = true }
+        } else if take(mut v, "fn") {
+            parse_fn(mut v)?
+        } else if take(mut v, "input") {
+            refuse_second(v, at, v.inputs.len() > 0)?
+            v.inputs = parse_fields(mut v)?
+        } else if take(mut v, "varying") {
+            refuse_second(v, at, v.varyings.len() > 0)?
+            v.varyings = parse_fields(mut v)?
+        } else if take(mut v, "output") {
+            refuse_second(v, at, v.outputs.len() > 0)?
+            v.outputs = parse_fields(mut v)?
+        } else {
+            let .Some(g) = group_named(word_at(v, at)) else {
+                fail wound(v, at, "`${word_at(v, at)}` cannot stand at the top of a file.",
+                    "Here go `use`, `fn`, `const`, `choice`, `variants`, `struct`, `frame`, `material`, `object`, `input`, `varying` and `output`.")
+            }
+            v.pos += 1
+            refuse_second(v, at, v.groups[g].at != NONE)?
+            v.groups[g] = Group { at, fields: parse_fields(mut v)? }
+        }
+    }
+}
+
+priv fn group_named(word: str) -> Option<u64> {
+    for g in 0..GROUPS.len() { if GROUPS[g] == word { return .Some(g) } }
+    .None
+}
+
+priv fn refuse_second(v: Vat, at: u32, already: bool) fails { Wound } {
+    if already { fail wound(v, at, "There is already an `${word_at(v, at)}` block.", "Put these fields in the first one.") }
+}
+
+/// `{ name: type, .. }`, one to a line or with commas between. `if CHOICE` behind one leaves it out of the variants that say no.
+priv fn parse_fields(mut v: Vat) -> Vec<Field> fails { Wound } {
+    need(mut v, "{", "before the fields")?
+    let out: Vec<Field> = []
+    while !take(mut v, "}") {
+        let at = need_word(mut v, "a field or `}`")?
+        for f in out {
+            if word_at(v, f.at) == word_at(v, at) { fail wound(v, at, "`${word_at(v, at)}` is here twice.", "") }
+        }
+        need(mut v, ":", "and the type of the field")?
+        let field = Field { at, spelled: parse_type(mut v)? }
+        if !peek(v).first && take(mut v, "if") { field.when = parse_value(mut v)? }
+        out.push(field)
+        if !take(mut v, ",") && !sees(v, "}") && !peek(v).first {
+            fail wound(v, here(v), "Expected the next field on a line of its own, and found `${word_at(v, here(v))}`.", "")
+        }
+    }
+    out
+}
+
+priv fn parse_type(mut v: Vat) -> u32 fails { Wound } {
+    let at = here(v)
+    let s = Spelled { at }
+    if take(mut v, "[") {
+        s.of = parse_type(mut v)?
+        need(mut v, ";", "and how many there are")?
+        s.count = parse_value(mut v)?
+        need(mut v, "]", "after the length")?
+    } else {
+        let _ = need_word(mut v, "a type")?
+        if word_at(v, at) == "texture" && take(mut v, "<") {
+            for i in 0..2 {
+                s.words[i] = need_word(mut v, "what kind of texture")?
+                if !take(mut v, ",") { break }
+            }
+            need(mut v, ">", "after the kind of texture")?
+        }
+    }
+    v.spelled.push(s)
+    (v.spelled.len() - 1).to_u32()
+}
+
+priv fn parse_fn(mut v: Vat) fails { Wound } {
+    let f = Fn { at: need_word(mut v, "a name for the function")? }
+    need(mut v, "(", "before the parameters")?
+    while !take(mut v, ")") {
+        let at = need_word(mut v, "a parameter or `)`")?
+        need(mut v, ":", "and the type of the parameter")?
+        f.params.push(Field { at, spelled: parse_type(mut v)? })
+        if !take(mut v, ",") && !sees(v, ")") { fail wound(v, here(v), "Expected `,` or `)`, and found `${word_at(v, here(v))}`.", "") }
+    }
+    if take(mut v, "->") { f.gives = parse_type(mut v)? }
+    f.body = parse_block(mut v)?
+    match word_at(v, f.at) {
+        "vertex" => { v.vertex = v.fns.len().to_u32() },
+        "fragment" => { v.fragment = v.fns.len().to_u32() },
+        _ => {},
+    }
+    v.fns.push(f)
+}

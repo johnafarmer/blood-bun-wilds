@@ -1,0 +1,134 @@
+namespace arteries
+
+/// The packed end of a lane. Ichor only sees the expanded values.
+@derive(Copy, Eq)
+pub enum Packing { Native, Half, Unorm8, Snorm8, Unorm16, Snorm16, Unorm1010102, Uint8, Uint16 }
+
+@derive(Copy)
+pub struct Attribute {
+    pub location: u32
+    pub offset: u32 = 0
+    pub packing: Packing = .Native
+}
+
+pub struct Layout {
+    pub stride: u32
+    pub instance: bool = false
+    pub lanes: Vec<Attribute>
+}
+
+priv struct Format {
+    gpu: str
+    gl: f64
+    normalized: bool = false
+    bytes: u32
+}
+
+priv fn format(kind: stain.Kind, width: u32, packing: Packing) -> Format {
+    assert width >= 1 && width <= 4
+    let suffix = if width == 1 { "" } else { "x$width" }
+    if packing != .Native {
+        assert width == 2 || width == 4
+        if packing is .Uint8 | .Uint16 { assert kind == .Uint }
+        else { assert kind == .Float }
+    }
+    match packing {
+        .Native => match kind {
+            .Float => Format { gpu: "float32$suffix", gl: 5126.0, bytes: width * 4 }
+            .Int => Format { gpu: "sint32$suffix", gl: 5124.0, bytes: width * 4 }
+            .Uint => Format { gpu: "uint32$suffix", gl: 5125.0, bytes: width * 4 }
+        }
+        .Half => Format { gpu: "float16$suffix", gl: 5131.0, bytes: width * 2 }
+        .Uint8 => Format { gpu: "uint8$suffix", gl: 5121.0, bytes: width }
+        .Uint16 => Format { gpu: "uint16$suffix", gl: 5123.0, bytes: width * 2 }
+        .Unorm8 => Format { gpu: "unorm8$suffix", gl: 5121.0, normalized: true, bytes: width }
+        .Snorm8 => Format { gpu: "snorm8$suffix", gl: 5120.0, normalized: true, bytes: width }
+        .Unorm16 => Format { gpu: "unorm16$suffix", gl: 5123.0, normalized: true, bytes: width * 2 }
+        .Snorm16 => Format { gpu: "snorm16$suffix", gl: 5122.0, normalized: true, bytes: width * 2 }
+        .Unorm1010102 => {
+            assert width == 4
+            Format { gpu: "unorm10-10-10-2", gl: 33640.0, normalized: true, bytes: 4 }
+        }
+    }
+}
+
+priv fn input(ink: stain.Stain, location: u32) -> view stain.Lane {
+    let index = for i in 0..ink.inputs.len() {
+        if ink.inputs[i].location == location { break i }
+    } else { ink.inputs.len() }
+    assert index < ink.inputs.len()
+    ink.inputs[index]
+}
+
+priv fn layouts(ink: stain.Stain, streams: Vec<Layout>) -> u32 needs { veins.Page } {
+    let buffers = veins.list()
+    for stream in streams {
+        let attrs = veins.list()
+        for a in stream.lanes {
+            let lane = input(ink, a.location)
+            let f = format(lane.kind, lane.width, a.packing)
+            assert a.offset + f.bytes <= stream.stride
+            let item = veins.object()
+            veins.name(item, "format", f.gpu)
+            veins.set(item, "shaderLocation", a.location.to_f64())
+            veins.set(item, "offset", a.offset.to_f64())
+            veins.send(attrs, "push", [veins.at(item)])
+        }
+        let layout = veins.object()
+        veins.put(layout, "attributes", attrs)
+        veins.set(layout, "arrayStride", stream.stride.to_f64())
+        if stream.instance { veins.name(layout, "stepMode", "instance") }
+        veins.send(buffers, "push", [veins.at(layout)])
+    }
+    buffers
+}
+
+priv fn vertex_array(gl: u32, p: Pipeline, streams: Vec<Stream>, index: Option<Buffer>) -> u32 needs { veins.Page } {
+    let vao = veins.call(gl, "createVertexArray", [])
+    veins.send(gl, "bindVertexArray", [veins.at(vao)])
+    for i in 0..streams.len() {
+        let stream = p.layout[i]
+        veins.send(gl, "bindBuffer", [34962.0, veins.at(streams[i].buffer.id)])
+        for a in stream.lanes {
+            let lane = input(p.ink, a.location)
+            let f = format(lane.kind, lane.width, a.packing)
+            assert a.offset + f.bytes <= stream.stride
+            let loc = a.location.to_f64()
+            let step = stream.stride.to_f64()
+            let offset = (a.offset + streams[i].offset).to_f64()
+            let width = lane.width.to_f64()
+            veins.send(gl, "enableVertexAttribArray", [loc])
+            if lane.kind == .Float {
+                let norm = if f.normalized { 1.0 } else { 0.0 }
+                veins.send(gl, "vertexAttribPointer", [loc, width, f.gl, norm, step, offset])
+            } else {
+                veins.send(gl, "vertexAttribIPointer", [loc, width, f.gl, step, offset])
+            }
+            if stream.instance { veins.send(gl, "vertexAttribDivisor", [loc, 1.0]) }
+        }
+    }
+    if index is .Some(b) { veins.send(gl, "bindBuffer", [34963.0, veins.at(b.id)]) }
+    veins.send(gl, "bindVertexArray", [veins.at(0)])
+    vao
+}
+
+@derive(Copy)
+pub struct Stream {
+    pub buffer: Buffer
+    pub offset: u32 = 0
+}
+
+pub struct Mesh {
+    id: u32
+    streams: Vec<Stream>
+    index: Option<Buffer>
+}
+
+pub fn Pipeline.mesh(p: Pipeline, move streams: Vec<Stream>, index: Option<Buffer>) -> Mesh needs { veins.Page } {
+    assert p.layout.len() == streams.len()
+    for stream in streams {
+        assert stream.offset % 4 == 0 && stream.offset < stream.buffer.size
+    }
+    let id = if p.surface.device == 0 { vertex_array(p.surface.context, p, streams, index) } else { veins.slot() }
+    Mesh { id, streams, index }
+}

@@ -1,0 +1,179 @@
+/// The woods behind the woods: five watersheds painted on a cylinder, one tree at a time, with a river glinting between the crowns.
+namespace flesh.sky
+
+pub const RIDGE_WIDTH: u32 = 4096
+pub const RIDGE_HEIGHT: u32 = 320
+priv const W: u64 = 4096
+priv const H: u64 = 320
+
+priv const LAYERS: u64 = 5
+
+/// The skyline on its way: one watershed after the other, far ones first, some columns at a time.
+///
+/// Meters in red, light on the leaves in green, water in blue, and whether there is anything at all in alpha. The sky puts the same air
+/// in front of it as in front of the nearest tree.
+pub struct Skyline {
+    pub pixels: Vec<u8> = []
+    dice: marrow.Seed
+    /// Where the river leaves, as a share of the way round, if there is one.
+    valley: Option<f64>
+    layer: u64 = 0
+    terrain: Vec<f32> = []
+    crowns: Vec<f32> = []
+    /// The next column of this layer, and later the next row of what goes over all of them.
+    at: u64 = 0
+}
+
+/// `downstream` is the way the big fall's river leaves, in radians from +x toward +z.
+pub fn Skyline.new(seed: u32, downstream: Option<f64>) -> Skyline {
+    let valley: Option<f64> = .None
+    if downstream is .Some(way) {
+        let turn = way / (std.f64.PI * 2.0) + 1.0
+        valley = .Some(turn - std.f64.floor(turn))
+    }
+    Skyline { dice: marrow.Seed.new(seed), valley }
+}
+
+pub fn ridges(seed: u32, downstream: Option<f64>) -> Vec<u8> {
+    let s = Skyline.new(seed, downstream)
+    while !s.step() {}
+    std.mem.take(mut s.pixels)
+}
+
+/// A little more of it. True once it is whole.
+pub fn Skyline.step(mut s: Skyline) -> bool {
+    if s.pixels.is_empty() { s.pixels = Vec.zeroed_u8(W * H * 4) }
+    if s.layer == LAYERS {
+        if s.valley is .Some(valley) { pour_river(mut s.dice, valley, mut s.pixels) }
+        s.layer += 1
+        s.at = 1
+        return false
+    }
+    if s.layer > LAYERS {
+        if s.at == H { return true }
+        let to = std.num.min(H, s.at + 32)
+        bleed_up(mut s.pixels, s.at, to)
+        s.at = to
+        return to == H
+    }
+    if s.at == 0 {
+        s.terrain = watershed(mut s.dice, s.layer, s.valley ?? 0.0, s.valley.is_some())
+        s.crowns = grow_crowns(mut s.dice, s.layer, s.terrain)
+    }
+    let to = std.num.min(W, s.at + 128)
+    paint(mut s.dice, s.layer, s.terrain, s.crowns, s.at, to, mut s.pixels)
+    s.at = to
+    if to == W {
+        s.at = 0
+        s.layer += 1
+    }
+    false
+}
+
+/// How many columns to the right of the valley a column stands, or to the left below zero.
+priv fn across(x: u64, valley: f64) -> f64 {
+    let t = x.to_f64() / W.to_f64() - valley + 1.5
+    (t - std.f64.floor(t) - 0.5) * W.to_f64()
+}
+
+priv fn watershed(mut dice: marrow.Seed, layer: u64, valley: f64, open: bool) -> Vec<f32> {
+    let depth = layer.to_f64()
+    let terrain: Vec<f32> = [(230.0 - depth * 40.0).to_f32() for _ in 0..W]
+    let period = W / 2
+    while period >= 2 {
+        let hills: Vec<f32> = [dice.next().to_f32() for _ in 0..W / period]
+        let high = std.f64.pow(period.to_f64(), 0.69)
+        for x in 0..W {
+            let i = x / period
+            let t = (x % period).to_f64() / period.to_f64()
+            let h = between(hills[i].to_f64(), hills[(i + 1) % hills.len()].to_f64(), eased(t))
+            terrain[x] = (terrain[x].to_f64() + (h - 0.5) * high * (1.0 - 0.095 * depth)).to_f32()
+        }
+        period /= 2
+    }
+    // The saddles stand apart, so the sides interlock and open up below the crest.
+    if open {
+        for x in 0..W {
+            let gap = std.f64.abs(across(x, valley) + std.f64.cos(depth * 3.8) * (170.0 - depth * 36.0))
+            let floor = 174.0 - depth * 34.0
+            let h = terrain[x].to_f64()
+            terrain[x] = between(floor + (h - floor) * 0.21, h + 22.0, ramp(25.0, 295.0, gap)).to_f32()
+        }
+    }
+    // The whole range is fitted in before a tree grows. Peaks cut off one by one leave a straight line across the sky.
+    let ceiling = H.to_f64() - 23.0
+    let peak = terrain[0].to_f64()
+    for h in terrain { peak = std.f64.max(peak, h.to_f64()) }
+    if peak > ceiling {
+        let relief = (ceiling - 150.0) / (peak - 150.0)
+        for h in mut terrain { if h > 150.0 { h = (150.0 + (h.to_f64() - 150.0) * relief).to_f32() } }
+    }
+    terrain
+}
+
+priv fn grow_crowns(mut dice: marrow.Seed, layer: u64, terrain: [f32]) -> Vec<f32> {
+    let crowns: Vec<f32> = [h for h in terrain]
+    let i: u64 = 0
+    while i < W {
+        let r = dice.next()
+        let h = (1.0 + (layer * layer).to_f64()) * (0.15 + r * r * 0.77)
+        let girth = 0.19 + dice.next() * 0.19
+        let half = std.f64.ceil(h * girth).to_i64()
+        for j in -half..=half {
+            let away = j.to_f64()
+            if away > h * girth { break }
+            let x = ((i + W).to_i64() + j).to_u64() % W
+            let top = terrain[i].to_f64() + h - std.f64.abs(away) / girth + (dice.next() - 0.55) * h * 0.3
+            crowns[x] = std.f64.max(crowns[x].to_f64(), top).to_f32()
+        }
+        i += 1 + std.f64.floor(dice.next() * 4.0).to_u64()
+    }
+    crowns
+}
+
+priv fn paint(mut dice: marrow.Seed, layer: u64, terrain: [f32], crowns: [f32], from: u64, to: u64, mut pixels: [u8]) {
+    let away = 213.0 - layer.to_f64() * 34.0
+    for x in from..to {
+        let light = std.f64.min(std.f64.max((terrain[(x + 25) % W].to_f64() - terrain[(x + W - 25) % W].to_f64()) / 34.0, -1.0), 1.0)
+        let pine = dice.next() * 0.09
+        let ground = terrain[x].to_f64()
+        let y: u64 = 0
+        while y < H - 2 && y.to_f64() < crowns[x].to_f64() {
+            let below = std.f64.max(0.0, ground - y.to_f64())
+            let ridge = terrain[(x + y) % W].to_f64() - terrain[(x + y + W - 32) % W].to_f64()
+            let billow = terrain[(x + 3 * y) % W].to_f64() - terrain[(x + 3 * y + 11) % W].to_f64()
+            let lit = 0.8 + light * 0.41 + (if below < 5.0 { pine } else { billow * 0.022 }) + dice.next() * 0.35
+            let at = 4 * (y * W + x)
+            pixels[at] = tone(away + below * 0.23 + ridge * 0.38)
+            pixels[at + 1] = tone(lit * 127.0)
+            pixels[at + 3] = 255
+            y += 1
+        }
+    }
+}
+
+/// Narrow glimpses of water between the crowns on the valley floor.
+priv fn pour_river(mut dice: marrow.Seed, valley: f64, mut pixels: [u8]) {
+    for y in 16u64..101 {
+        let t = (101 - y).to_f64() / 85.0
+        let bend = 30.0 * std.f64.sin(12.0 * t) + 34.0 * std.f64.sin(5.3 * t + 0.46) + 4.0 * std.f64.sin(32.0 * t)
+        let slope = 4.2 * std.f64.cos(12.0 * t) + 2.12 * std.f64.cos(5.3 * t + 0.46)
+        let half = (0.44 + t * 1.49) * std.f64.sqrt(slope * slope + 1.0)
+        for x in 0..W {
+            let gap = std.f64.abs(across(x, valley) - bend)
+            if gap > half + 2.0 { continue }
+            let opening = ramp(0.0, 0.22, t) * ramp(0.0, 0.21, 1.0 - t)
+            let share = (1.0 - ramp(half * 0.34, half + 1.0, gap + dice.next() * 1.48)) * opening
+            let sun = dice.next() * 0.15 + 0.12 * std.f64.sin(t * 57.0)
+            pixels[4 * (y * W + x) + 2] = tone(255.0 * (sun + 0.69) * share)
+        }
+    }
+}
+
+/// The color of the skyline goes on above it, where nothing is, so its soft edge does not darken.
+priv fn bleed_up(mut pixels: [u8], from: u64, to: u64) {
+    for i in from * W..to * W {
+        if pixels[4 * i + 3] != 0 { continue }
+        for c in 0u64..3 { pixels[4 * i + c] = pixels[4 * (i - W) + c] }
+    }
+}

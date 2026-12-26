@@ -1,0 +1,142 @@
+/// The lens is blind. It feels its way along walls, over ledges and through leaves with one question: how far to the nearest thing?
+namespace gaze
+
+/// Whoever can answer that. `paws` knows, and a test may stand in for it.
+pub trait Feeler {
+    /// Meters from a point to the nearest ground or solid, at most 4, negative inside.
+    fn room(f: Self, x: f64, y: f64, z: f64) -> f64;
+}
+
+/// What the camera may ask while it works on one frame.
+@derive(Copy)
+priv struct Sense<F> {
+    feeler: view F
+    bones: view marrow.Bones
+    /// Asks twice before it calls a place tight.
+    sure: bool
+}
+
+priv fn surely<F: Feeler>(s: Sense<F>, sure: bool) -> Sense<F> { Sense { feeler: s.feeler, bones: s.bones, sure } }
+
+priv const SURE_ROOM: f64 = TRACE_R * 1.25
+
+/// Over the lip of a cliff the distance to the ground is worked out from its slope and comes out far too small, with meters of air
+/// below. When `sure`, a small distance only counts if something is found that near.
+priv fn room<F: Feeler>(s: Sense<F>, p: Spot) -> f64 {
+    let d = F.room(s.feeler, p.x, p.y, p.z)
+    if !s.sure || d >= SURE_ROOM || d <= 0.0 { return d }
+    let r = TRACE_R
+    if F.room(s.feeler, p.x, p.y - r, p.z) <= 0.0 || F.room(s.feeler, p.x, p.y + r, p.z) <= 0.0 { return d }
+    if F.room(s.feeler, p.x - r, p.y, p.z) <= 0.0 || F.room(s.feeler, p.x + r, p.y, p.z) <= 0.0 { return d }
+    if F.room(s.feeler, p.x, p.y, p.z - r) <= 0.0 || F.room(s.feeler, p.x, p.y, p.z + r) <= 0.0 { return d }
+    SURE_ROOM
+}
+
+/// Enough for a low line that hugs the ground along a tunnel.
+priv const TRACE_STEPS: u32 = 160
+
+/// Rolls a ball of `radius` along a unit direction and answers how far it gets. `loose` lets a start that is slightly buried step out
+/// to where it is clear first.
+priv fn trace<F: Feeler>(s: Sense<F>, from: Spot, way: Spot, len: f64, radius: f64, loose: bool) -> f64 {
+    let t = 0.0
+    let d = room(s, from)
+    if d < radius {
+        if !loose || d <= 0.0 { return 0.0 }
+        let found = false
+        let last = d
+        let k: u32 = 0
+        while k < 100 && t < len && !found {
+            k += 1
+            t = std.f64.min(t + 0.02, len)
+            d = room(s, along(from, way, t))
+            if d <= 0.0 { return 0.0 }
+            if d >= radius {
+                found = true
+            } else {
+                // Only a start on its way out of a surface is let off, never one that moves into a tighter spot.
+                if d < last - 0.0001 { return 0.0 }
+                last = d
+            }
+        }
+        if !found { return 0.0 }
+    }
+    let safe = 0.0
+    for _ in 0..TRACE_STEPS {
+        if d < radius { return safe }
+        safe = t
+        let free = d - radius
+        if t + free >= len { return len }
+        if free < 0.0001 { return t }
+        t = std.f64.min(t + free, len)
+        d = room(s, along(from, way, t))
+    }
+    safe
+}
+
+/// How far the ball gets toward the end of `arm`, which starts at `from`.
+priv fn trace_arm<F: Feeler>(s: Sense<F>, from: Spot, arm: Spot, len: f64, radius: f64) -> f64 {
+    if len <= 0.00001 { return 0.0 }
+    trace(s, from, times(arm, 1.0 / len), len, radius, true)
+}
+
+/// Whether a line with this much room round it runs free from a start to a place.
+priv fn in_sight<F: Feeler>(s: Sense<F>, from: Spot, to: Spot, wide: f64) -> bool {
+    let d = minus(to, from)
+    let len = size(d)
+    if len <= 0.00001 { return true }
+    trace(s, from, Spot { x: d.x / len, y: d.y / len, z: d.z / len }, len, wide, true) >= len - 0.001
+}
+
+/// Slides a place off what it touches by the shortest way. False when it is still not clear after a short slide.
+priv fn slide_clear<F: Feeler>(s: Sense<F>, mut p: Spot, radius: f64, most: f64) -> bool {
+    let start = p
+    let h = 0.02
+    for _ in 0..6 {
+        let free = room(s, p)
+        if free >= radius { return true }
+        let gx = room(s, Spot { x: p.x + h, ..p }) - room(s, Spot { x: p.x - h, ..p })
+        let gy = room(s, Spot { y: p.y + h, ..p }) - room(s, Spot { y: p.y - h, ..p })
+        let gz = room(s, Spot { z: p.z + h, ..p }) - room(s, Spot { z: p.z - h, ..p })
+        let len = std.f64.sqrt(gx * gx + gy * gy + gz * gz)
+        if len < 0.000001 { return false }
+        let push = (radius - free + 0.0001) / len
+        p.x += gx * push
+        p.y += gy * push
+        p.z += gz * push
+        if std.f64.abs(p.x - start.x) + std.f64.abs(p.y - start.y) + std.f64.abs(p.z - start.z) > most * 1.7 { return false }
+    }
+    room(s, p) >= radius
+}
+
+/// Keeps a height over the water below it, if there is any.
+priv fn over_water<F: Feeler>(s: Sense<F>, x: f64, y: f64, z: f64) -> f64 {
+    let w = water_height(s.bones, x, z)
+    if std.f64.is_finite(w) && y < w + WATER_CLEAR { w + WATER_CLEAR } else { y }
+}
+
+/// The highest water at a point, or minus infinity on dry ground. A waterfall has no surface to stay over.
+priv fn water_height(bones: marrow.Bones, x: f64, z: f64) -> f64 {
+    let highest = std.f64.NEG_INFINITY
+    for i in 0..bones.water_count {
+        let body: view marrow.Water = bones.waters[i.to_u64()]
+        if body.flow == .Fall || body.bends == 0 { continue }
+        let last = body.bends - 1
+        for k in 0..std.num.max(last, 1) {
+            let a = body.line[k.to_u64()]
+            let b = body.line[std.num.min(k + 1, last).to_u64()]
+            let ax = a.x.to_f64()
+            let az = a.z.to_f64()
+            let abx = b.x.to_f64() - ax
+            let abz = b.z.to_f64() - az
+            let len2 = abx * abx + abz * abz
+            let t = if len2 > 0.000000000001 { clamp(((x - ax) * abx + (z - az) * abz) / len2, 0.0, 1.0) } else { 0.0 }
+            let half = a.w.to_f64() + (b.w.to_f64() - a.w.to_f64()) * t
+            let dx = x - (ax + abx * t)
+            let dz = z - (az + abz * t)
+            if dx * dx + dz * dz <= half * half {
+                highest = std.f64.max(highest, a.y.to_f64() + (b.y.to_f64() - a.y.to_f64()) * t)
+            }
+        }
+    }
+    highest
+}

@@ -1,0 +1,208 @@
+/// What shows while Bun runs: the counts, the short happy notes, the prompts, the thumbs' buttons and the soft dark of a way back.
+/// Decided here, one beat at a time. All of it goes away when it has nothing to say.
+namespace skin
+
+/// Things that are either lit or not. Each is one class on one element, and only a change crosses over to the page.
+priv const BERRIES_LIT: u32 = 1
+priv const GOLDEN_LIT: u32 = 2
+priv const NOTE_LIT: u32 = 4
+priv const NOTE_SAFE: u32 = 8
+priv const LESSON_LIT: u32 = 16
+priv const FIRST_PAW: u32 = 32
+priv const SECOND_PAW: u32 = 64
+priv const SKIP_LIT: u32 = 128
+priv const PAUSE_LIT: u32 = 256
+priv const THUMBS_LIT: u32 = 512
+priv const STICK_HELD: u32 = 1024
+priv const DASH_DIGS: u32 = 2048
+priv const DASH_READY: u32 = 4096
+priv const JUMP_DOWN: u32 = 8192
+priv const DASH_DOWN: u32 = 16384
+priv const SPIN_DOWN: u32 = 32768
+/// Bun is in a spin, and the curl on the button turns with him.
+priv const SPIN_TURNS: u32 = 65536
+/// The prompt is for something that is learned at once, so it has one paw and not two.
+priv const ONE_PAW: u32 = 131072
+priv const LAMPS: u32 = 18
+
+/// Seconds into the delivery when Skip may come up, and when it goes again, just before the card. It stays this long after a press.
+priv const SKIP_AFTER: f32 = 2.0
+priv const SKIP_UNTIL: f32 = 15.5
+priv const SKIP_SECONDS: f64 = 4.0
+/// Seconds until it is darkest on the way back to a haven, and again until it is light.
+priv const DUSK_SECONDS: f64 = 0.35
+
+/// The last thing told to somebody who listens.
+@repr(u8) @derive(Copy, Eq)
+priv enum Told { Haven, Golden, Arrive, Noses, Lesson }
+
+/// Out on the wave: nothing goes on just now, he has his paws full, or the curl is over him.
+@repr(u8) @derive(Copy, Eq)
+pub enum Water { Lively, Calm, Curling }
+
+/// Nowhere, when it reaches no distance.
+@repr(C) @derive(Copy)
+priv struct SpinPlace { x: f32 = 0.0, z: f32 = 0.0, reach: f32 = 0.0 }
+
+/// Once the prompt is up it stays a little farther out, so running along the rim makes it no flicker.
+priv const RIM: f32 = 1.4
+
+priv fn is_near(p: SpinPlace, at: math.Vec3, shown: bool) -> bool {
+    let x = at.x - p.x
+    let z = at.z - p.z
+    let reach = if shown { p.reach * RIM } else { p.reach }
+    x * x + z * z < reach * reach
+}
+
+@repr(C)
+pub struct Hud {
+    priv lessons: Lessons = Lessons {}
+    priv counts: Counts = Counts {}
+    /// The zone the world teaches in, or -1.
+    priv lessons_in: i32 = -1
+    priv spin_place: SpinPlace = SpinPlace {}
+    priv water: Water = .Lively
+    priv lamps: u32 = 4096
+    priv berries: u32 = 0
+    /// More berries than before, so the mark gives a little jump.
+    priv plump: bool = false
+    priv golden: u32 = 0
+    priv golden_total: u32 = 0
+    priv note: Note = .None
+    priv lesson: Lesson = .None
+    priv lesson_hand: marrow.Hand = .Keys
+    priv lesson_maker: marrow.Maker = .Other
+    priv lesson_left: bool = false
+    priv times: u32 = 0
+    priv nudged_at: f64 = -1.0e18
+    priv told: Told = .Haven
+    priv dusk: f64 = 0.0
+    priv stick: Stick = Stick {}
+}
+
+fn Hud.light(mut h: Hud, lamp: u32, on: bool) { if h.is_lit(lamp) != on { h.lamps ^= lamp } }
+
+fn Hud.is_lit(h: Hud, lamp: u32) -> bool { h.lamps & lamp > 0 }
+
+fn Mind.tell(mut m: Mind, what: Told) {
+    m.hud.told = what
+    m.stain(TELL)
+}
+
+/// The player touched something, which brings up Skip during the delivery.
+fn Mind.nudge(mut m: Mind, now: f64) { m.hud.nudged_at = now }
+
+fn Mind.update_hud(mut m: Mind, beat: marrow.Beat, now: f64) {
+    let hidden = m.screen != .None
+    m.hud.counts.update(beat, now)
+    let wave = is_ride(m.world)
+    // The wave teaches in two places, one right after the other.
+    let open = wave && beat.zone.to_i32() == m.hud.lessons_in + 1
+    let here = School { first: open || beat.zone.to_i32() == m.hud.lessons_in, spin: is_near(m.hud.spin_place, beat.bun.at, m.hud.lessons.current == .Spin), wave, open, calm: m.hud.water == .Calm, curl: wave && m.hud.water == .Curling }
+    m.hud.lessons.update(beat, here, now)
+    if m.hud.lessons.learned > 0 { m.write_down() }
+
+    if m.berries != m.hud.berries {
+        m.hud.plump = m.berries > m.hud.berries
+        m.hud.berries = m.berries
+        m.stain(BERRY_COUNT)
+    }
+    if m.golden != m.hud.golden || m.golden_total != m.hud.golden_total {
+        m.hud.golden = m.golden
+        m.hud.golden_total = m.golden_total
+        m.stain(GOLDEN_COUNT)
+    }
+    m.hud.light(BERRIES_LIT, !hidden && m.hud.counts.berries)
+    m.hud.light(GOLDEN_LIT, !hidden && m.hud.counts.golden && m.golden_total > 0 && m.hud.lesson == .None)
+
+    let note: Note = if hidden || beat.paused { .None } else { m.hud.counts.note }
+    if note != m.hud.note {
+        m.hud.note = note
+        m.hud.light(NOTE_LIT, note != .None)
+        if note != .None {
+            m.hud.light(NOTE_SAFE, note == .Haven)
+            m.stain(NOTE_WORDS)
+        }
+    }
+    for i in 0..beat.deed_count.to_u64() {
+        match beat.deeds[i].what {
+            .Haven => m.tell(.Haven)
+            .Golden => m.tell(.Golden)
+            .Arrive => m.tell(.Arrive)
+            .Noses => m.tell(.Noses)
+            _ => {}
+        }
+    }
+
+    // One thing at a time: a happy note goes before a prompt.
+    m.teach(if hidden || beat.paused || note != .None { .None } else { m.hud.lessons.current })
+
+    let phase = beat.run.phase
+    let time = beat.run.phase_time
+    let skip = !hidden && !beat.paused && phase == .Delivery && time >= SKIP_AFTER && time < SKIP_UNTIL && now - m.hud.nudged_at < SKIP_SECONDS
+    if skip && !m.hud.is_lit(SKIP_LIT) { m.stain(SKIP_MARK) }
+    m.hud.light(SKIP_LIT, skip)
+
+    let dusk = dusk_of(beat.run)
+    if dusk != m.hud.dusk {
+        m.hud.dusk = dusk
+        m.stain(DUSK)
+    }
+}
+
+/// Lessons learned twice over go into the save, by way of the heart.
+priv fn Mind.write_down(mut m: Mind) {
+    for lesson in LESSONS { if m.hud.lessons.learned & (1 << place_of(lesson).to_u32()) > 0 { m.ask(Errand.Learned(lesson)) } }
+    m.hud.lessons.learned = 0
+}
+
+priv fn Mind.teach(mut m: Mind, lesson: Lesson) {
+    let maker = m.maker
+    let left = m.settings.left_handed
+    let fresh = lesson != m.hud.lesson
+    if fresh || lesson != .None && (m.hand != m.hud.lesson_hand || maker != m.hud.lesson_maker || left != m.hud.lesson_left) {
+        m.hud.lesson = lesson
+        m.hud.lesson_hand = m.hand
+        m.hud.lesson_maker = maker
+        m.hud.lesson_left = left
+        m.hud.light(LESSON_LIT, lesson != .None)
+        if lesson != .None {
+            m.stain(LESSON_WORDS)
+            if fresh { m.tell(.Lesson) }
+        }
+    }
+    if lesson != .None {
+        let times = m.hud.lessons.times()
+        m.hud.light(FIRST_PAW, times > 0)
+        m.hud.light(SECOND_PAW, times > 1)
+        m.hud.light(ONE_PAW, lesson.takes() == 1)
+    }
+}
+
+/// It goes dark for a moment while Bun is put back on dry ground.
+priv fn dusk_of(run: marrow.Run) -> f64 {
+    if run.phase != .Returning { return 0.0 }
+    let t = run.phase_time.to_f64()
+    let through = std.f64.clamp(if t < DUSK_SECONDS { t / DUSK_SECONDS } else { 2.0 - t / DUSK_SECONDS }, 0.0, 1.0)
+    through * through * (3.0 - 2.0 * through)
+}
+
+/// The stick, the three buttons and the pause, for thumbs.
+fn Mind.update_thumbs(mut m: Mind, beat: marrow.Beat, thumb: Thumb) {
+    let phase = beat.run.phase
+    let playing = m.screen == .None && (phase == .Playing || phase == .Returning)
+    let thumbs = playing && m.hand == .Touch
+    m.hud.light(THUMBS_LIT, thumbs)
+    m.hud.light(PAUSE_LIT, m.hand == .Touch && m.screen == .None && (playing || phase == .Delivery))
+    if !thumbs { return }
+    m.hud.light(STICK_HELD, thumb.active)
+    if m.hud.stick.follow(thumb) { m.stain(STICK) }
+    // Standing on a mound, the same button digs.
+    let digs = is_on_mound(beat)
+    m.hud.light(DASH_DIGS, digs)
+    m.hud.light(DASH_READY, digs || beat.bun.dash_ready)
+    m.hud.light(JUMP_DOWN, beat.wish.jump)
+    m.hud.light(DASH_DOWN, beat.wish.dash)
+    m.hud.light(SPIN_DOWN, beat.wish.spin)
+    m.hud.light(SPIN_TURNS, beat.bun.spin > 0.0)
+}

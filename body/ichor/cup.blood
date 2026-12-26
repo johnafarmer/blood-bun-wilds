@@ -1,0 +1,52 @@
+/// The cups: how the bytes of a uniform block lie. `layout(std140)` and WGSL's uniform rules agree on everything let through here.
+namespace ichor
+
+/// One field in a cup.
+@derive(Eq)
+pub struct Sip { pub name: str, pub kind: Kind, pub at: u32 }
+
+/// One uniform block.
+@derive(Eq)
+pub struct Cup {
+    pub name: str
+    pub group: u32
+    pub size: u32
+    pub sips: Vec<Sip>
+    /// The file it is written in, by its plain name. That file's Blood has the struct.
+    pub home: str
+}
+
+priv fn fill_cups(v: Vat) -> Vec<Cup> fails { Wound } {
+    let out: Vec<Cup> = []
+    for g in 0..3 {
+        if v.groups[g].at == NONE { continue }
+        let home = plain_name(v.pages[page_of(v, v.toks[v.groups[g].at.to_u64()].from)].name)
+        let cup = Cup { home, name: GROUPS[g].clone(), group: g.to_u32(), size: 0, sips: [] }
+        for f in v.groups[g].fields {
+            if f.kind.base == .Texture { continue }
+            let (align, size) = room(v, f)?
+            let at = (cup.size + align - 1) / align * align
+            cup.sips.push(Sip { name: word_at(v, f.at), kind: f.kind, at })
+            cup.size = at + size
+        }
+        cup.size = (cup.size + 15) / 16 * 16
+        if cup.size > 16384 { fail wound(v, v.groups[g].at, "This block holds ${cup.size} bytes, and every card takes only 16384.", "Put the long rows in a texture.") }
+        if !cup.sips.is_empty() { out.push(cup) }
+    }
+    out
+}
+
+/// Where a field may start, and how much it takes.
+priv fn room(v: Vat, f: Field) -> (u32, u32) fails { Wound } {
+    let k = f.kind
+    if k.base is .Bool | .Record {
+        fail wound(v, f.at, "A uniform block cannot hold ${a_kind(v, k)}.", if k.base == .Bool { "Send a `u32` and ask `!= 0`." } else { "Put its fields here one by one." })
+    }
+    if k.count > 0 && (k.width < 3 || k.base == .Matrix && k.width == 3) {
+        fail wound(v, f.at, "In a uniform block every one of these would take up a whole vec4.", "Make it a row of `vec4`, and pack them yourself.")
+    }
+    let many = std.num.max(k.count, 1)
+    if k.base == .Matrix { return (16, k.width * 16 * many) }
+    if k.count > 0 { return (16, 16 * many) }
+    match k.width { 1 => (4, 4), 2 => (8, 8), 3 => (16, 12), _ => (16, 16) }
+}

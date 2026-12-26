@@ -1,0 +1,259 @@
+/// Records everything there is to draw, one piece at a call. While the first recording is made the page shows how far it is. One for another
+/// setting is made beside the one in the picture. Rahn comes later, so his part is made on a tray beside the one in use, and the picture
+/// goes on meanwhile.
+namespace heart
+
+struct Loom {
+    /// The tray that is being filled: the whole picture's, or the one beside it. Empty when there is none.
+    tray: Vec<flesh.Tray> = []
+    combing: flesh.coat.Combing
+    guest: flesh.coat.Combing
+    quilt: flesh.coat.Folds
+    planting: flesh.growth.Planting
+    points: bank.Tray
+    spring: flesh.water.Spring = flesh.water.Spring {}
+    fire: flesh.light.Fire = flesh.light.Fire {}
+    laying: flesh.ground.Laying = flesh.ground.Laying {}
+    masonry: flesh.stone.Masonry = flesh.stone.Masonry {}
+    /// How far the part in hand has come, for parts that keep no count of their own.
+    knot: u32 = 0
+}
+
+fn Loom.new() -> Loom {
+    Loom { combing: flesh.coat.Combing.new(), guest: flesh.coat.Combing.new(), quilt: flesh.coat.Folds.new(), planting: flesh.growth.Planting.new(), points: bank.Tray.new() }
+}
+
+/// The part in hand is not whole yet.
+fn Loom.go_on(mut l: Loom) -> bool {
+    l.knot += 1
+    false
+}
+
+/// What a recording is made from. `rahn` is empty until his basket has come.
+@derive(Copy)
+struct Baskets { bun: [u8], rahn: [u8], shapes: [u8] }
+
+/// All that the pieces are made with, apart from the scene they go into.
+@derive(Copy)
+struct Yarn { surface: arteries.Surface, tier: flesh.Tier, from: Baskets }
+
+/// One more piece of the whole picture. The world's water comes before anything else that is clear, because all of that floats in front of
+/// it. Then the dogs, and the world around them.
+fn Scene.weave(mut s: Scene, world: u32, mut l: Loom, gallery: Gallery, rahn: dogs.Rahn, yarn: Yarn, bones: marrow.Bones, stock: Stock) -> Heat needs { veins.Page } {
+    let wet = wet_of(world)
+    let parts = parts_of(world)
+    try {
+        if s.step == 0 {
+            l.combing = flesh.coat.Combing.new()
+            l.guest = flesh.coat.Combing.new()
+            l.quilt = flesh.coat.Folds.new()
+            l.planting = flesh.growth.Planting.new()
+            l.laying = flesh.ground.Laying {}
+            l.masonry = flesh.stone.Masonry {}
+            l.knot = 0
+            l.tray = [flesh.open(yarn.surface, mut s.film, yarn.tier.budget(), stock.glass)]
+        }
+        let done = if s.step == 0 { true }
+            else if s.step <= wet { s.record(world, s.step - 1, mut l, gallery, yarn, bones, stock)? }
+            else if s.step <= wet + DOGS { s.weave_dogs(s.step - wet, mut l, gallery, rahn, yarn, bones, stock)? }
+            else if s.step <= parts + DOGS { s.record(world, s.step - DOGS - 1, mut l, gallery, yarn, bones, stock)? }
+            else if s.step == parts + DOGS + 1 { l.tray[0].seal_some(mut s.film) }
+            else if s.step == parts + DOGS + 2 {
+                s.step += 1
+                if yarn.surface.steep() { return .Steeping }
+                false
+            } else { return steeped(mut l.tray[0]) }
+        if done {
+            s.step += 1
+            l.knot = 0
+        }
+        .Warm
+    } catch {
+        e => {
+            let _ = turn_away(e)
+            .Spoiled
+        }
+    }
+}
+
+/// Bun, Rahn once his basket is here, and the berries.
+priv const DOGS: u32 = 4
+
+priv fn Scene.weave_dogs(mut s: Scene, part: u32, mut l: Loom, gallery: Gallery, rahn: dogs.Rahn, yarn: Yarn, bones: marrow.Bones, stock: Stock) -> bool
+    needs { veins.Page } fails { bank.Spoiled } {
+    let fur = gallery.fur()
+    let from = yarn.from
+    let alone = from.rahn.is_empty()
+    match part {
+        1 => s.coat.step(mut l.tray[0], mut s.film.tape, bank.open(from.bun)?, fur, mut l.combing)?
+        2 => alone || s.home.step(mut l.tray[0], mut s.film.tape, bank.open(from.rahn)?, fur, mut l.guest)?
+        3 => {
+            // He lies there already, and nothing about him changes. Only his quilt is laid out again.
+            let again = rahn.clone()
+            alone || settle(mut s.home, mut l.tray[0], mut s.film, mut l.quilt, mut again, bones, bank.open(from.shapes)?, gallery.cloth())?
+        }
+        _ => {
+            s.berries.add(mut l.tray[0], mut s.film.tape, bank.open(from.shapes)?, mut l.points, gallery.photos[LEAVES], gallery.photos[RELIEF], stock.sprigs)?
+            true
+        }
+    }
+}
+
+fn Gallery.fur(g: Gallery) -> flesh.coat.Pictures { flesh.coat.Pictures { locks: g.photos[0], pile: g.photos[1] } }
+fn Gallery.cloth(g: Gallery) -> flesh.coat.Cloth { flesh.coat.Cloth { leaves: g.photos[LEAVES], relief: g.photos[RELIEF] } }
+
+/// One more piece of Rahn on his quilt, on the tray beside the one in use.
+fn Scene.welcome(mut s: Scene, mut l: Loom, gallery: Gallery, mut rahn: dogs.Rahn, yarn: Yarn, bones: marrow.Bones) -> Heat needs { veins.Page } {
+    let fur = gallery.fur()
+    try {
+        let done = match s.guest {
+            0 => {
+                l.guest = flesh.coat.Combing.new()
+                l.quilt = flesh.coat.Folds.new()
+                true
+            }
+            1 => s.home.step(mut l.tray[0], mut s.film.tape, bank.open(yarn.from.rahn)?, fur, mut l.guest)?
+            2 => settle(mut s.home, mut l.tray[0], mut s.film, mut l.quilt, mut rahn, bones, bank.open(yarn.from.shapes)?, gallery.cloth())?
+            3 => {
+                s.guest += 1
+                if yarn.surface.steep() { return .Steeping }
+                false
+            }
+            _ => return steeped(mut l.tray[0])
+        }
+        if done { s.guest += 1 }
+        .Warm
+    } catch {
+        e => {
+            let _ = turn_away(e)
+            .Spoiled
+        }
+    }
+}
+
+priv fn steeped(mut tray: flesh.Tray) -> Heat needs { veins.Page } { match tray.steep() { .Ready => .Done, .Waiting => .Steeping, .Spoiled => .Spoiled, .Cramped => .Cramped } }
+
+priv fn settle(mut home: flesh.coat.Home, mut tray: flesh.Tray, mut film: flesh.Film, mut folds: flesh.coat.Folds, mut rahn: dogs.Rahn, bones: marrow.Bones, bag: bank.Bag, cloth: flesh.coat.Cloth) -> bool
+    needs { veins.Page } fails { bank.Spoiled } {
+    let .Some(quilt) = quilt_of(bones, bag) else { fail .Label }
+    home.unfold(mut tray, mut film.tape, mut rahn, bag, cloth, quilt, bones.goal, [], mut folds) { x, z => ground_at(bones.ground, x.to_f64(), z.to_f64()).to_f32() }?
+}
+
+/// Rahn lies down on his quilt, warm and content, a little at a time. The picture has him in it once all of him is there.
+/// Without a basket that fits him, the ending goes on by itself.
+priv fn lay_down(mut h: Body) needs { veins.Page } {
+    if h.surface.is_lost() { return }
+    let until = now() + PATIENCE
+    if live(h).guest == 0 && !invite(mut h) { return h.larder.lose(RAHN) }
+    loop {
+        // The page may get another size at any time, and what is made here has to outlive that.
+        std.hot.with_box_mut<Vec<flesh.Tray>, ()>(live(h).tray) { kept => kept[0].expect_more() }
+        match welcome_one(mut h) {
+            .Spoiled | .Cramped => {
+                // Everybody has to come back on another card, he too.
+                if h.surface.is_lost() { return }
+                // The picture goes on without him, and so without his shaders.
+                h.surface.spill()
+                if h.flipped { h.other.guest = 0 } else { h.one.guest = 0 }
+                return h.larder.lose(RAHN)
+            }
+            .Steeping => {
+                h.steeping = true
+                return
+            }
+            .Done => break
+            .Warm => {}
+        }
+        if now() > until { return }
+    }
+    h.steeping = false
+    let his = take_tray(h.loom)
+    if h.flipped { h.other.take_in(move his) } else { h.one.take_in(move his) }
+    h.naps = true
+}
+
+/// His bones, his place under the oak, and a tray for him.
+priv fn invite(mut h: Body) -> bool needs { veins.Page } {
+    let fits = std.hot.with_box<Vec<u8>, bool>(h.larder.shelves[RAHN].key) { bytes => fit(mut h.rahn_joints, bytes) }
+    if !fits { return false }
+    let goal = h.life.bones.goal
+    let along = std.hot.with_box<Stock, f32>(h.stock) { s => s.floor.along(goal.at.x.to_f64(), goal.at.z.to_f64()).to_f32() }
+    h.rahn.start(h.rahn_joints, goal, along, h.life.score())
+    let side = std.hot.with_box<Vec<flesh.Tray>, flesh.Tray>(live(h).tray) { kept => kept[0].beside() }
+    let fresh: Vec<flesh.Tray> = [move side]
+    std.hot.with_box_mut<Loom, ()>(h.loom) { l => std.mem.swap(mut l.tray, mut fresh) }
+    true
+}
+
+/// The tray the loom has just filled, by itself in a list.
+priv fn take_tray(loom: u64) -> Vec<flesh.Tray> { std.hot.with_box_mut<Loom, Vec<flesh.Tray>>(loom) { l => std.mem.take(mut l.tray) } }
+
+priv fn welcome_one(mut h: Body) -> Heat needs { veins.Page } {
+    let keys = h.larder.shelves
+    let loom = h.loom
+    let bones: view marrow.Bones = h.life.bones
+    std.hot.with_box<Vec<u8>, Heat>(keys[RAHN].key) { rahn =>
+        std.hot.with_box<Vec<u8>, Heat>(keys[SHAPES].key) { shapes =>
+            let yarn = Yarn { surface: h.surface, tier: h.tier, from: Baskets { bun: [], rahn, shapes } }
+            std.hot.with_box_mut<Loom, Heat>(loom) { l =>
+                if h.flipped { h.other.welcome(mut l, h.gallery, mut h.rahn, yarn, bones) } else { h.one.welcome(mut l, h.gallery, mut h.rahn, yarn, bones) }
+            }
+        }
+    }
+}
+
+/// Records everything there is to draw, until the time is up. What is in the picture goes on beside it when the card can hold both. False
+/// when something in the bags is no good, and trying again would not make it better.
+priv fn paint(mut h: Body, stock: Stock) -> bool needs { veins.Page } {
+    // Word of the loss is on its way.
+    if h.surface.is_lost() { return true }
+    let until = now() + PATIENCE
+    if live(h).shown && h.alone { if h.flipped { h.other.begin_again() } else { h.one.begin_again() } }
+    let aside = live(h).shown
+    let other = h.flipped != aside
+    if (if other { h.other.step } else { h.one.step }) == 0 { begin_recording(mut h, other) }
+    h.steeping = false
+    loop {
+        match weave_one(mut h, other, stock) {
+            .Spoiled => return false
+            .Steeping => {
+                h.steeping = true
+                return true
+            }
+            .Cramped => {
+                // On a lost card nothing is whole, and word of the loss is on its way.
+                if h.surface.is_lost() { return true }
+                if aside { refuse_beside(mut h) } else { h.face.skin.fail(.Picture) }
+                return true
+            }
+            .Done => break
+            .Warm => {}
+        }
+        if now() > until { return true }
+    }
+    let tray = take_tray(h.loom)
+    if other { h.other.keep(move tray) } else { h.one.keep(move tray) }
+    if aside { finish_beside(mut h) } else { show_alone(mut h) }
+    true
+}
+
+priv fn weave_one(mut h: Body, other: bool, stock: Stock) -> Heat needs { veins.Page } {
+    let keys = h.larder.shelves
+    if !h.naps { return weave_from(mut h, other, stock, []) }
+    std.hot.with_box<Vec<u8>, Heat>(keys[RAHN].key) { rahn => weave_from(mut h, other, stock, rahn) }
+}
+
+priv fn weave_from(mut h: Body, other: bool, stock: Stock, rahn: [u8]) -> Heat needs { veins.Page } {
+    let keys = h.larder.shelves
+    let loom = h.loom
+    let world = h.larder.world
+    let bones: view marrow.Bones = h.life.bones
+    std.hot.with_box<Vec<u8>, Heat>(keys[BUN].key) { bun =>
+        std.hot.with_box<Vec<u8>, Heat>(keys[SHAPES].key) { shapes =>
+            let yarn = Yarn { surface: h.fresh, tier: if other { h.other.tier } else { h.one.tier }, from: Baskets { bun, rahn, shapes } }
+            std.hot.with_box_mut<Loom, Heat>(loom) { l =>
+                if other { h.other.weave(world, mut l, h.gallery, h.rahn, yarn, bones, stock) } else { h.one.weave(world, mut l, h.gallery, h.rahn, yarn, bones, stock) }
+            }
+        }
+    }
+}

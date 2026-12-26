@@ -1,0 +1,88 @@
+// The rest of the coast, past where the ground in detail ends. Its colors were worked out once, while the world loaded.
+use bay
+use side
+use limestone
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// `tone` is the color, and then how much rock shows. Below zero is inside the cave and 2 marks the turf over it.
+input { at: vec3, normal: vec3, tone: vec4 }
+material {
+    // Meters from the lens where it begins, and 1 with the lens deep inside the cave.
+    start: f32, indoors: f32, bounds: vec2
+    banded: texture, chipped: texture, noise: texture
+}
+varying { world: vec3, normal: vec3, tone: vec4, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    varying.world = input.at
+    varying.normal = input.normal
+    varying.tone = input.tone
+    if MOTION {
+        varying.now = frame.steady * vec4(input.at, 1)
+        varying.before = frame.clip_before * vec4(input.at, 1)
+    }
+    // A neighbor on the four-meter grid is at most one diagonal away in plan. Use the full height range too.
+    // Clip only triangles wholly hidden under the detailed ground. The cave roof has its own grid and cutoff.
+    let clip = frame.clip * vec4(input.at, 1)
+    let far = distance(input.at.xz, frame.eye.xz) + 6
+    let rise = max(abs(material.bounds.x - frame.eye.y), abs(material.bounds.y - frame.eye.y))
+    if input.tone.w < 1.5 && far * far + rise * rise < material.start * material.start { clip.z = abs(clip.w) + 1 }
+    clip
+}
+
+fn fragment() {
+    let world = varying.world
+    let n = normalize(varying.normal)
+    let tone = varying.tone
+    // The same beds of rock as up close, wide enough to read from across the bay. Turf caps every level top.
+    let facet = face_of(world)
+    let along = if abs(facet.x) > abs(facet.z) { world.z } else { world.x }
+    let at = bedding(world)
+    // Take the slopes while all neighbors are present. Skip hidden ground before reading stone or lighting it.
+    let dx = dpdx(at)
+    let dy = dpdy(at)
+    let across = dpdx(world.xz)
+    let down = dpdy(world.xz)
+    let bend = curl(n)
+    // The ground in detail follows the floor of the hall. Carry the ridge in to the roof stones, then leave the skylight open.
+    let start = if tone.w > 1.5 { 32.0 } else { material.start }
+    if distance(world, frame.eye) <= start { discard }
+    let steep = max(1 - smoothstep(0.5, 0.68, facet.y), max(tone.w, 0) * 0.3)
+    // At the cut through the island the floor and wall share the cave's mark. From the bay the upright side is exposed rock all the way up.
+    let slope = smoothstep(0.03, 0.24, abs(facet.y))
+    let open = tone.rgb
+    // The patches under the near grass continue up the hillside. Chalk shows through the dry tops in small, irregular places.
+    let grass = smoothstep(3.5, 8, world.y) * smoothstep(0.52, 0.78, facet.y)
+    if grass > 0 {
+        let patch = material.noise.sample_grad(world.xz / 19 + vec2(0.37, 0.11), across / 19, down / 19).rgb
+        let fine = material.noise.sample_grad(world.xz / 3.1 + vec2(0.13, 0.71), across / 3.1, down / 3.1).rgb
+        let warmth = smoothstep(0.39, 0.64, patch.r * 0.69 + fine.b * 0.31)
+        let lift = smoothstep(0.31, 0.66, fine.g + (patch.b - 0.5) * 0.32)
+        let chalk = smoothstep(0.64, 0.78, patch.g * 0.52 + fine.r * 0.48) * smoothstep(0.06, 0.23, 1 - n.y)
+        let slope_color = mix(vec3(0.33, 0.67, 0.5), vec3(1.05, 0.97, 0.7), warmth) * (lift * 0.62 + 0.66)
+        open = mix(open, mix(open * slope_color, vec3(0.48, 0.38, 0.23), chalk), grass)
+    }
+    let face = n
+    if steep > 0.004 {
+        let rock = sheet(material.banded, material.chipped, at, dx, dy, 1, steep)
+        let beds = limestone(world, rock.tint, rock.relief.y)
+        let crown = world.y + sin(along * 0.7) * 0.52 + (rock.tint.g - 0.29) * 3.8
+        let cap = smoothstep(13.24, 14.28, crown) * slope
+        let turf = vec3(0.19, 0.23, 0.05) * (rock.tint.g + 0.63)
+        open = mix(open, mix(beds.rgb, turf, cap), steep)
+        face = normalize(n + vec3(0, beds.w * steep * (1 - cap), 0))
+    }
+    let color = shade(Surface {
+        world: world, normal: face, tint: mix(vec3(0.006, 0.01, 0.012), open, max(1 - slope, smoothstep(-0.6, -0.1, tone.w))), rough: 0.95 + bend, metal: 0
+        shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    // From inside the cave it may show through a gap between far walls, and then it has to be as dark as they are.
+    output.color = vec4(mix(fog(color, world), vec3(0.016, 0.026, 0.03), material.indoors), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

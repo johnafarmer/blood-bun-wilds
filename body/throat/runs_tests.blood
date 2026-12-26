@@ -1,0 +1,421 @@
+/// Sing along. The first version of the game was played with an ear at its speakers, and every sound it made was written down in `fixtures/`. This throat
+/// gets the same frames and has to make the same sounds, in the same frame, from the same side and just as loud.
+namespace throat
+
+/// Numbers were kept as whole steps of these sizes.
+priv const TICK: f64 = 1048576.0
+priv const MILE: f64 = 4096.0
+priv const TWIST: f64 = 32768.0
+priv const LOUD: f64 = 1048576.0
+priv const HERTZ: f64 = 16.0
+
+/// How far two sounds may lie apart: decibels, sides and shares of a pitch. Under the last loudness nobody hears a thing, and only the plain
+/// difference counts.
+priv const DB_APART: f64 = 0.1
+priv const PAN_APART: f64 = 0.01
+priv const PITCH_APART: f64 = 0.002
+/// Seconds a note may come early or late.
+priv const LATE: f64 = 0.0001
+priv const UNHEARD: f64 = 0.0005
+
+/// Columns of whole numbers, each told as its step from the one before.
+priv fn unpack(path: str) -> Vec<Vec<i64>> needs { std.sys.Fs } fails { std.sys.IoError, std.compress.deflate.Error } {
+    let options = std.compress.deflate.Options { max_out: 67108864, ..std.compress.deflate.Options.default() }
+    let raw = std.compress.deflate.inflate_zlib(std.sys.Fs.read(path)?, options)?
+    let at: u64 = 0
+    let columns: Vec<Vec<i64>> = []
+    let count = drip(raw, mut at)
+    for _ in 0..count {
+        let column: Vec<i64> = []
+        let last: i64 = 0
+        let long = drip(raw, mut at)
+        for _ in 0..long {
+            last += drip(raw, mut at)
+            column.push(last)
+        }
+        columns.push(move column)
+    }
+    columns
+}
+
+priv fn drip(raw: [u8], mut at: u64) -> i64 {
+    let value: u64 = 0
+    let shift: u64 = 0
+    while raw[at] > 127 {
+        value |= (raw[at] & 127).to_u64() << shift
+        shift += 7
+        at += 1
+    }
+    value |= raw[at].to_u64() << shift
+    at += 1
+    if value % 2 == 1 { -((value + 1) / 2).to_i64() } else { (value / 2).to_i64() }
+}
+
+/// One sound as the game had it: how long it lasts, and whether it was there before play began.
+priv struct Kept { name: str, lasts: f64, early: bool }
+
+/// Every sound of a world in the order the game fetched them.
+priv fn read_sounds(world: str) -> Vec<Kept> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let sounds: Vec<Kept> = []
+    for line in std.sys.Fs.read_text("body/throat/fixtures/$world.sounds")?.lines() {
+        let words = line.split(" ")
+        sounds.push(Kept { name: words[1].clone(), lasts: std.num.parse_f64(words[2])?, early: words[3] == "early" })
+    }
+    sounds
+}
+
+priv fn read_line(words: Vec<str>, from: u64) -> Vec<f32> fails { std.Malformed } {
+    let found: Vec<f32> = []
+    for i in from..words.len() { found.push(std.num.parse_f64(words[i])?.to_f32()) }
+    found
+}
+
+/// Lays what the ear needs of a world in the bones, from the x-ray that `skeleton` is held against.
+priv fn read_bones(world: str, mut bones: marrow.Bones, mut pieces: Vec<str>)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.compress.gzip.Error } {
+    for line in std.sys.Fs.read_text("body/skeleton/fixtures/$world.xray")?.lines() {
+        let words = line.split(" ")
+        if words[0] == "grid" {
+            let n = read_line(words, 1)?
+            bones.ground.origin_x = n[0]
+            bones.ground.origin_z = n[1]
+            bones.ground.cell = n[2]
+            bones.ground.count_x = n[3].to_u32()
+            bones.ground.count_z = n[4].to_u32()
+        } else if words[0] == "seed" { bones.seed = read_line(words, 1)?[0].to_u32() }
+        else if words[0] == "goal" {
+            let n = read_line(words, 1)?
+            bones.goal = marrow.Haven { at: math.Vec3 { x: n[0], y: n[1], z: n[2] }, heading: n[3], radius: n[4] }
+        } else if words[0] == "path" {
+            let n = read_line(words, 1)?
+            bones.path[bones.path_count.to_u64()] = math.Vec3 { x: n[0], y: n[1], z: n[2] }
+            bones.path_count += 1
+        } else if words[0] == "zone" {
+            let n = read_line(words, 2)?
+            bones.zones[bones.zone_count.to_u64()] = marrow.Zone { name: bones.zone_count, from: n[0], to: n[1] }
+            bones.zone_count += 1
+        } else if words[0] == "placed" {
+            let n = read_line(words, 2)?
+            let piece = pieces.find_index({ name => name == words[1] }) ?? pieces.len()
+            if piece == pieces.len() { pieces.push(words[1].clone()) }
+            bones.placed[bones.placed_count.to_u64()] = marrow.Placed { at: math.Vec3 { x: n[0], y: n[1], z: n[2] }, piece: piece.to_u32() }
+            bones.placed_count += 1
+        } else if words[0] == "water" {
+            let n = read_line(words, 3)?
+            let w = bones.water_count.to_u64()
+            bones.waters[w].flow = if words[2] == "fall" { .Fall } else if words[2] == "pool" { .Pool } else { .Stream }
+            bones.waters[w].bends = ((n.len() - 2) / 4).to_u32()
+            for k in 0..bones.waters[w].bends.to_u64() {
+                bones.waters[w].line[k] = math.Vec4 { x: n[2 + k * 4], y: n[3 + k * 4], z: n[4 + k * 4], w: n[5 + k * 4] }
+            }
+            bones.water_count += 1
+        }
+    }
+    read_ground(world, mut bones.ground)?
+}
+
+/// Every height in tenths of a millimeter, as its difference from what the two before it in its row lead to.
+priv fn read_ground(world: str, mut ground: marrow.Ground) needs { std.sys.Fs } fails { std.sys.IoError, std.compress.gzip.Error } {
+    let bytes = std.compress.gzip.decompress(std.sys.Fs.read("body/skeleton/fixtures/$world.heights")?, 4_000_000)?
+    let wide = ground.count_x.to_u64()
+    let last: i64 = 0
+    let step: i64 = 0
+    let at: u64 = 0
+    for i in 0..wide * ground.count_z.to_u64() {
+        if i % wide == 0 { step = 0 }
+        step += drip(bytes, mut at)
+        last += step
+        ground.heights[i] = (last.to_f64() / 10000.0).to_f32()
+    }
+}
+
+/// One table of the recording: its first column, and the row being read.
+@derive(Copy)
+priv struct Table { from: u64, rows: u64, at: u64 = 0 }
+
+priv struct Tape { columns: Vec<Vec<i64>>, frames: Table, deeds: Table, arrivals: Table, voices: Table, loops: Table, notes: Table }
+
+priv fn Tape.open(path: str) -> Tape needs { std.sys.Fs } fails { std.sys.IoError, std.compress.deflate.Error } {
+    let columns = unpack(path)?
+    let rows = [columns[0][i].to_u64() for i in 0..6]
+    Tape {
+        frames: Table { from: 1, rows: rows[0] }
+        deeds: Table { from: 27, rows: rows[2] }
+        arrivals: Table { from: 35, rows: rows[3] }
+        voices: Table { from: 37, rows: rows[1] }
+        loops: Table { from: 44, rows: rows[4] }
+        notes: Table { from: columns.len() - 8, rows: rows[5] }
+        columns: move columns
+    }
+}
+
+priv fn Tape.read(t: Tape, table: Table, column: u64) -> i64 { t.columns[table.from + column][table.at] }
+
+priv fn Tape.real(t: Tape, table: Table, column: u64, grain: f64) -> f64 { t.read(table, column).to_f64() / grain }
+
+/// True while the table's next row belongs to this frame.
+priv fn Tape.due(t: Tape, table: Table, frame: u64) -> bool { table.at < table.rows && t.read(table, 0).to_u64() == frame }
+
+priv fn Tape.vec3(t: Tape, table: Table, column: u64) -> math.Vec3 {
+    math.Vec3 {
+        x: t.real(table, column, MILE).to_f32(), y: t.real(table, column + 1, MILE).to_f32(), z: t.real(table, column + 2, MILE).to_f32()
+    }
+}
+
+priv const FOOTING: [marrow.Footing; 13] = [
+    .Grass, .Soil, .Moss, .Rock, .Wood, .Leaf, .Mushroom, .Gravel, .Water, .Quilt, .Ice, .Snow, .Sand
+]
+priv const WHAT: [marrow.What; 27] = [
+    .Jump, .Hop, .Dash, .Land, .Bounce, .Ledge, .Berry, .Golden, .Haven, .Splash, .Scoop, .Dug, .SpoutWarns, .SpoutOpens, .SpoutCalms, .Ride
+    .Fell, .Returned, .Arrive, .Pour, .Eye, .Tail, .Eat, .Noses, .Sigh, .Curl, .End
+]
+
+/// Fills the beat from the tape's next frame. Gives the seconds the speakers played since the last one, and whether they run.
+priv fn Tape.beat(mut t: Tape, mut beat: marrow.Beat) -> (f64, bool) {
+    let f = t.frames
+    let flags = t.read(f, 0)
+    beat.paused = flags & 1 != 0
+    beat.bun.grounded = flags & 4 != 0
+    beat.bun.dashing = flags & 8 != 0
+    beat.bun.sliding = flags & 16 != 0
+    beat.run.phase = match t.read(f, 1) { 0 => .Title, 1 => .Playing, 2 => .Returning, 3 => .Delivery, _ => .Done }
+    beat.zone = t.read(f, 2).to_u32()
+    beat.bun.footing = FOOTING[t.read(f, 3).to_u64()]
+    beat.dt = t.real(f, 5, TICK).to_f32()
+    beat.bun.at = t.vec3(f, 6)
+    beat.bun.speed = t.real(f, 9, MILE).to_f32()
+    beat.bun.heading = t.real(f, 10, TWIST).to_f32()
+    beat.bun.turn_rate = t.real(f, 11, MILE).to_f32()
+    beat.bun.wade = t.real(f, 12, MILE).to_f32()
+    beat.bun.snow = t.real(f, 13, MILE).to_f32()
+    beat.bun.powder = t.real(f, 25, MILE).to_f32()
+    beat.bun.shake = t.real(f, 14, MILE).to_f32()
+    beat.along = t.real(f, 15, MILE).to_f32()
+    beat.wind.gust = t.real(f, 16, MILE).to_f32()
+    beat.lens.eye = t.vec3(f, 17)
+    beat.lens.look = math.Quat {
+        x: t.real(f, 20, TWIST).to_f32(), y: t.real(f, 21, TWIST).to_f32(), z: t.real(f, 22, TWIST).to_f32(), w: t.real(f, 23, TWIST).to_f32()
+    }
+    beat.time = t.real(f, 24, TICK)
+    beat.deed_count = 0
+    while t.due(t.deeds, f.at) {
+        beat.deeds[beat.deed_count.to_u64()] = marrow.Deed {
+            what: WHAT[t.read(t.deeds, 1).to_u64()], flag: t.read(t.deeds, 2) != 0, chain: t.read(t.deeds, 3).to_u32()
+            at: t.vec3(t.deeds, 4), speed: t.real(t.deeds, 7, MILE).to_f32()
+        }
+        beat.deed_count += 1
+        t.deeds.at += 1
+    }
+    t.frames.at += 1
+    (t.real(f, 4, TICK), flags & 2 != 0)
+}
+
+/// What the two throats disagree on, and by how much at worst.
+priv struct Hoarse { late: f64 = 0.0, db: f64 = 0.0, pan: f64 = 0.0, pitch: f64 = 0.0, coughs: Vec<str> = [] }
+
+priv fn Hoarse.cough(mut h: Hoarse, frame: u64, what: str) { if h.coughs.len() < 12 { h.coughs.push("frame $frame: $what") } }
+
+priv fn Hoarse.loudness(mut h: Hoarse, frame: u64, what: str, got: f32, want: f64) {
+    let near = std.f64.max(std.f64.abs(want), UNHEARD)
+    let db = std.f64.abs(20.0 * std.f64.log10(1.0 + std.f64.abs(got.to_f64() - want) / near))
+    h.db = std.f64.max(h.db, db)
+    if db > DB_APART { h.cough(frame, "$what is as loud as $got, and was $want") }
+}
+
+priv fn Hoarse.side(mut h: Hoarse, frame: u64, what: str, got: f32, want: f64) {
+    let apart = std.f64.abs(got.to_f64() - want)
+    h.pan = std.f64.max(h.pan, apart)
+    if apart > PAN_APART { h.cough(frame, "$what lies at $got, and was at $want") }
+}
+
+priv fn Hoarse.height(mut h: Hoarse, frame: u64, what: str, got: f32, want: f64) {
+    let apart = std.f64.abs(got.to_f64() / want - 1.0)
+    h.pitch = std.f64.max(h.pitch, apart)
+    if apart > PITCH_APART { h.cough(frame, "$what is as high as $got, and was $want") }
+}
+
+/// Every sound that begins in this frame, one after another.
+priv fn Hoarse.hold_voices(mut h: Hoarse, frame: u64, mix: Mix, mut tape: Tape, sounds: Vec<Kept>) {
+    let n: u64 = 0
+    let finale = false
+    while tape.due(tape.voices, frame) {
+        let row = tape.voices
+        tape.voices.at += 1
+        let name = sounds[tape.read(row, 1).to_u64()].name
+        if tape.read(row, 2) == 2 {
+            finale = true
+            continue
+        }
+        if n >= mix.fresh.to_u64() || mix.voices[n].sound.to_i64() != tape.read(row, 1) {
+            let got: view str = if n < mix.fresh.to_u64() { sounds[mix.voices[n].sound.to_u64()].name } else { "nothing" }
+            h.cough(frame, "$got, and it was $name")
+            return
+        }
+        let voice = mix.voices[n]
+        h.loudness(frame, name, voice.gain, tape.real(row, 3, LOUD))
+        h.height(frame, name, voice.rate, tape.real(row, 4, LOUD))
+        h.side(frame, name, voice.pan, tape.real(row, 5, TWIST))
+        h.height(frame, name, voice.cutoff, tape.real(row, 6, HERTZ))
+        if voice.ambient != (tape.read(row, 2) == 1) { h.cough(frame, "$name is on the wrong bus") }
+        n += 1
+    }
+    if n != mix.fresh.to_u64() { h.cough(frame, "${mix.fresh} sounds, and there were $n") }
+    if finale != mix.finale_begins { h.cough(frame, "the finale has its own mind") }
+}
+
+/// Every note handed over in this frame.
+priv fn Hoarse.hold_notes(mut h: Hoarse, frame: u64, mix: Mix, mut tape: Tape, sounds: Vec<Kept>, plan: Plan) {
+    let n: u64 = 0
+    while tape.due(tape.notes, frame) {
+        let row = tape.notes
+        tape.notes.at += 1
+        let name = sounds[tape.read(row, 1).to_u64()].name
+        let note = mix.notes[std.num.min(n, 31)]
+        n += 1
+        // The tape counts the finale right behind the layers there are.
+        let layer = if tape.read(row, 2) == plan.layer_count.to_i64() { LAYERS.to_i64() } else { tape.read(row, 2) }
+        if n > mix.struck.to_u64() || note.sound.to_i64() != tape.read(row, 1) || note.layer.to_i64() != layer {
+            h.cough(frame, "note $n was a $name in layer $layer, and is ${note.sound} in ${note.layer}")
+            return
+        }
+        let late = std.f64.abs(note.when - tape.real(row, 3, TICK))
+        h.late = std.f64.max(h.late, late)
+        if late > LATE { h.cough(frame, "$name comes at ${note.when}, and came at ${tape.real(row, 3, TICK)}") }
+        h.loudness(frame, name, note.gain, tape.real(row, 4, LOUD))
+        h.height(frame, name, note.rate, tape.real(row, 5, LOUD))
+        h.side(frame, name, note.pan, tape.real(row, 6, TWIST))
+        if std.f64.abs(note.held.to_f64() - tape.real(row, 7, TICK)) > LATE { h.cough(frame, "$name is held for ${note.held}") }
+    }
+    if n != mix.struck.to_u64() { h.cough(frame, "${mix.struck} notes, and there were $n") }
+}
+
+/// A drone, against four columns of the tape: how loud, how bright, from which side, and how high.
+priv fn Hoarse.hold_drone(mut h: Hoarse, frame: u64, what: str, got: Drone, tape: Tape, row: Table, column: u64) {
+    h.loudness(frame, what, got.gain, tape.real(row, column, LOUD))
+    if got.gain == 0.0 { return }
+    h.height(frame, what, got.cutoff, tape.real(row, column + 1, HERTZ))
+    h.side(frame, what, got.pan, tape.real(row, column + 2, TWIST))
+}
+
+/// Everything that goes round and round, a few times a second.
+priv fn Hoarse.hold_loops(mut h: Hoarse, frame: u64, mix: Mix, mut tape: Tape, plan: Plan) {
+    if !tape.due(tape.loops, frame) { return }
+    let row = tape.loops
+    tape.loops.at += 1
+    h.loudness(frame, "the master", mix.master, tape.real(row, 1, LOUD))
+    h.loudness(frame, "the room", mix.room, tape.real(row, 2, LOUD))
+    let layers = plan.layer_count.to_u64()
+    for i in 0..layers { h.loudness(frame, "layer $i", mix.layers[i], tape.real(row, 3 + i, LOUD)) }
+    h.loudness(frame, "the finale", mix.finale, tape.real(row, 3 + layers, LOUD))
+    h.hold_drone(frame, "Rahn's breath", mix.breath, tape, row, 4 + layers)
+    let at = 8 + layers
+    if plan.snowy {
+        h.hold_drone(frame, "the slide", mix.slide, tape, row, at)
+        if mix.slide.gain > 0.0 { h.height(frame, "the slide", mix.slide.rate, tape.real(row, at + 3, LOUD)) }
+        for i in 0..3 { h.hold_drone(frame, "spot $i", mix.spots[i], tape, row, at + 4 + i * 4) }
+        at += 16
+    }
+    for i in 0..plan.bed_count.to_u64() { h.hold_drone(frame, "bed $i", mix.beds[i], tape, row, at + i * 4) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hear_dry(mut t: Throat, beat: marrow.Beat, bones: marrow.Bones, now: f64, running: bool) { t.hear(beat, bones, now, running) }
+
+priv fn check_run(world: World, id: str, name: str)
+    needs { std.sys.Fs, std.sys.Stdio, std.test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.compress.deflate.Error, std.compress.gzip.Error } {
+    let bones: Vec<marrow.Bones> = [marrow.Bones {}]
+    let pieces: Vec<str> = []
+    read_bones(id, mut bones[0], mut pieces)?
+    let sounds = read_sounds(id)?
+    let tape = Tape.open("body/throat/fixtures/$id-$name.run")?
+    let throats: Vec<Throat> = [Throat {}]
+    throats[0].start(world, bones[0], pieces, 0.0)
+    for i in 0..sounds.len() { if sounds[i].early { throats[0].arrive(i.to_u32(), sounds[i].lasts) } }
+
+    let beat = marrow.Beat {}
+    let h = Hoarse {}
+    let now = 0.0
+    let total: u64 = 0
+    let notes: u64 = 0
+    let spent: u64 = 0
+    for frame in 0..tape.frames.rows {
+        while tape.due(tape.arrivals, frame) {
+            let sound = tape.read(tape.arrivals, 1).to_u64()
+            throats[0].arrive(sound.to_u32(), sounds[sound].lasts)
+            tape.arrivals.at += 1
+        }
+        let (passed, running) = tape.beat(mut beat)
+        if running { now += passed }
+        let before = std.perf.now_ns()
+        hear_dry(mut throats[0], beat, bones[0], now, running)
+        spent += std.perf.now_ns() - before
+        total += throats[0].mix.fresh.to_u64()
+        notes += throats[0].mix.struck.to_u64()
+        h.hold_notes(frame, throats[0].mix, mut tape, sounds, throats[0].plan)
+        h.hold_voices(frame, throats[0].mix, mut tape, sounds)
+        h.hold_loops(frame, throats[0].mix, mut tape, throats[0].plan)
+    }
+    let each = spent.to_f64() / tape.frames.rows.to_f64() / 1000.0
+    std.sys.Stdio.eprintln("$id-$name: ${tape.frames.rows} frames, $each us each, $total sounds, $notes notes at most ${h.late} s off. At worst ${h.db} dB, ${h.pan} to a side, ${h.pitch} of a pitch")
+    for line in h.coughs { std.test.fail_msg(line) }
+    assert h.coughs.len() == 0
+    assert total > 500 && tape.voices.at == tape.voices.rows && tape.notes.at == tape.notes.rows && tape.loops.at == tape.loops.rows
+}
+
+// They open files, so they run as a real program and never in Blood's own machine.
+@tag("native")
+test "the forest is sung note for note to the end, with every golden berry, and then a second time" {
+    provide { std.sys.Host } { check_run(.Forest, "forest", "whole")? }
+}
+
+@tag("native")
+test "the forest is sung note for note for a child who tumbles twice, with pauses and an uneven heartbeat" {
+    provide { std.sys.Host } { check_run(.Forest, "forest", "child")? }
+}
+
+@tag("native")
+test "more forest than one throat can hold: every deed at once, on every ground, in every place" {
+    provide { std.sys.Host } { check_run(.Forest, "forest", "crowd")? }
+}
+
+@tag("native")
+test "the coast is sung note for note to the end, with mounds dug and spouts ridden" {
+    provide { std.sys.Host } { check_run(.Coast, "coast", "whole")? }
+}
+
+@tag("native")
+test "more coast than one throat can hold" { provide { std.sys.Host } { check_run(.Coast, "coast", "crowd")? } }
+
+@tag("native")
+test "the peaks are sung note for note to the end, down every slide and in to the fire" {
+    provide { std.sys.Host } { check_run(.Peaks, "peaks", "whole")? }
+}
+
+@tag("native")
+test "a child on the peaks, with falls, pauses and snow in his coat" { provide { std.sys.Host } { check_run(.Peaks, "peaks", "child")? } }
+
+@tag("native")
+test "more peaks than one throat can hold" { provide { std.sys.Host } { check_run(.Peaks, "peaks", "crowd")? } }
+
+priv fn check_sounds(world: World, id: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let own = world.sounds()
+    let lines = std.sys.Fs.read_text("body/throat/fixtures/$id.sounds")?.lines()
+    assert lines.len() == own.len()
+    for i in 0..own.len() {
+        let words = lines[i].split(" ")
+        assert own[i].name == words[1]
+        assert std.f64.abs(own[i].from - std.num.parse_f64(words[4])?) < 0.000001
+        assert std.f64.abs(own[i].to - std.num.parse_f64(words[5])?) < 0.000001
+    }
+}
+
+@tag("native")
+test "every world knows the same sounds, and loops them at the same seams" {
+    provide { std.sys.Host } {
+        check_sounds(.Forest, "forest")?
+        check_sounds(.Coast, "coast")?
+        check_sounds(.Peaks, "peaks")?
+    }
+}

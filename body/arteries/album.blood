@@ -1,0 +1,64 @@
+/// Which pictures were asked for, under which number, and which have come. The browser opens them in its own time, so an answer can come
+/// long after the device it was meant for is gone. A number is given out again only once its answer is in.
+namespace arteries
+
+/// Every page keeps the numbers from here to 191 free for them.
+priv const FIRST_PHOTO: i32 = 100
+/// Enough numbers for three whole sets of thirty on their way at once.
+priv const NUMBERS: u64 = 92
+/// Under a number whose picture nobody wants any more.
+priv const LATE: u8 = 255
+
+/// What an answer means. `Open` says which picture it is.
+@derive(Copy, Eq, Show)
+pub enum News { Nothing, Spoiled, Open(u64) }
+
+@repr(C)
+pub struct Album {
+    /// The picture each number was given out for, counted from 1. 0 when the number is free.
+    priv waits: [u8; 92] = [0; 92]
+    /// How many there are to ask for.
+    pub all: u32 = 0
+    pub asked: u32 = 0
+    pub come: u32 = 0
+}
+
+priv fn unsigned(code: i32) -> i32 { if code < 0 { -code } else { code } }
+
+pub fn is_photo(code: i32) -> bool { unsigned(code) >= FIRST_PHOTO && unsigned(code) < FIRST_PHOTO + NUMBERS.to_i32() }
+
+/// The device is gone, and every picture with it. Answers still on their way are nobody's business now.
+pub fn Album.forget(mut a: Album) {
+    for i in 0..NUMBERS { if a.waits[i] != 0 { a.waits[i] = LATE } }
+    a.asked = 0
+    a.come = 0
+}
+
+pub fn Album.has_all(a: Album) -> bool { a.all > 0 && a.come == a.all }
+
+/// More pictures to ask for, and a number for the next one.
+pub fn Album.wants_more(a: Album) -> bool {
+    if a.asked == a.all { return false }
+    for i in 0..NUMBERS { if a.waits[i] == 0 { return true } }
+    false
+}
+
+/// The number for the next picture in line. Ask only while it `wants_more`.
+pub fn Album.ask(mut a: Album) -> u32 {
+    let i: u64 = 0
+    while a.waits[i] != 0 { i += 1 }
+    a.asked += 1
+    a.waits[i] = a.asked.to_u8()
+    FIRST_PHOTO.to_u32() + i.to_u32()
+}
+
+/// An answer came, good or bad. Its number is free again, and it counts once.
+pub fn Album.hear(mut a: Album, code: i32) -> News {
+    let i = (unsigned(code) - FIRST_PHOTO).to_u64()
+    let photo = a.waits[i]
+    a.waits[i] = 0
+    if photo == 0 || photo == LATE { return .Nothing }
+    if code < 0 { return .Spoiled }
+    a.come += 1
+    .Open(photo.to_u64() - 1)
+}

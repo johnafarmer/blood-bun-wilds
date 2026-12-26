@@ -1,0 +1,157 @@
+/// The northern lights, seen in the sky and felt on the snow. Each hem hangs one unit above the eye.
+namespace flesh
+
+priv const SAMPLES: u64 = 72
+priv const BRIGHT: [f32; 5] = [1.0, 0.74, 0.5, 0.62, 0.55]
+priv const HEIGHTS: [f32; 5] = [2.5, 2.1, 2.3, 2.3, 2.2]
+
+/// Degrees to the right of the far shore and degrees above the horizon. The first two hems make the S across the lake.
+priv const HEMS: [(f64, f64); 38] = [
+    (-64.0, 47.0), (-46.0, 33.0), (-31.0, 23.0), (-17.0, 16.5), (-4.0, 13.0), (8.0, 12.0)
+    (18.0, 10.8), (23.0, 9.0), (19.0, 7.4), (9.0, 6.6), (-3.0, 6.4)
+    (4.0, 7.0), (17.0, 7.4), (27.0, 9.0), (33.0, 12.0), (32.0, 15.5), (24.0, 18.5), (12.0, 20.0), (0.0, 20.5), (-10.0, 22.0)
+    (36.0, 9.5), (48.0, 7.6), (60.0, 7.8), (72.0, 9.4), (85.0, 12.0), (99.0, 17.0)
+    (112.0, 24.0), (128.0, 17.0), (146.0, 13.0), (164.0, 12.0), (180.0, 14.0), (192.0, 19.0)
+    (-78.0, 9.0), (-94.0, 10.0), (-112.0, 13.0), (-128.0, 12.0), (-146.0, 15.0), (-160.0, 21.0)
+]
+priv const HEM_START: [u64; 6] = [0, 11, 20, 26, 32, 38]
+
+@repr(C) @derive(Copy)
+pub struct Glow { pub share: f32 = 1.0, pub from: math.Vec3 = math.Vec3 { y: 1.0 } }
+
+/// Five curtains of 72 points each. The sky streams `live` as one block, four floats at each point.
+@repr(C)
+pub struct Curtains {
+    /// East, south, brightness and length of the rays.
+    pub live: [f32; 1440] = [0.0; 1440]
+    /// Radians of sky along the hem. The streaks stay equally fine, near or far.
+    pub along: [f32; 360] = [0.0; 360]
+    pub heights: [f32; 5] = HEIGHTS
+    pub glow: Glow = Glow {}
+    pub time: f32 = 0.0
+    priv rest: [math.Vec2; 360] = [math.Vec2 {}; 360]
+    priv out: [math.Vec2; 360] = [math.Vec2 {}; 360]
+    priv phases: [f32; 30] = [0.0; 30]
+    priv first: f32 = 0.0
+}
+
+priv fn across_lake(bones: marrow.Bones) -> f64 {
+    let path = bones.path[0..bones.path_count.to_u64()]
+    if path.len() < 2 { return 0.0 }
+    let lake = marrow.Zone { to: std.f32.MAX }
+    for z in bones.zones[0..bones.zone_count.to_u64()] { if z.name == 4 { lake = z } }
+    let first = path.len()
+    let last = 0u64
+    let walk = 0.0
+    for i in 0..path.len() {
+        if i > 0 {
+            let d = path[i].sub(path[i - 1])
+            walk += std.f64.hypot(d.x.to_f64(), d.z.to_f64())
+        }
+        if walk < lake.from.to_f64() { continue }
+        if walk > lake.to.to_f64() { break }
+        first = std.num.min(first, i)
+        last = i
+    }
+    if first >= last { return 0.0 }
+    let way = path[last].sub(path[first])
+    std.f64.atan2(way.x.to_f64(), way.z.to_f64())
+}
+
+priv fn spline(a: f64, b: f64, c: f64, d: f64, t: f64) -> f32 {
+    (b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))).to_f32()
+}
+
+/// Call once while loading. Rehanging the same lights on a new card keeps the time.
+pub fn Curtains.hang(mut c: Curtains, bones: marrow.Bones) {
+    c.heights = HEIGHTS
+    let facing = across_lake(bones)
+    let dice = marrow.Seed.new(bones.seed ^ 5519)
+    for phase in mut c.phases { phase = (dice.next() * std.f64.PI * 2.0).to_f32() }
+    let plane: [(f64, f64); 38] = [(0.0, 0.0); 38]
+    for i in 0..HEMS.len() {
+        let (right, up) = HEMS[i]
+        let heading = facing - right * std.f64.PI / 180.0
+        let away = 1.0 / std.f64.tan(up * std.f64.PI / 180.0)
+        plane[i] = (std.f64.sin(heading) * away, std.f64.cos(heading) * away)
+    }
+    for r in 0u64..5 {
+        let first = r * SAMPLES
+        let start = HEM_START[r]
+        let last = HEM_START[r + 1] - 1
+        for i in 0..SAMPLES {
+            let f = i.to_f64() / 71.0 * (last - start).to_f64()
+            let k = std.num.min(start + f.to_u64(), last - 1)
+            let t = f - (k - start).to_f64()
+            let (ax, az) = plane[if k > start { k - 1 } else { k }]
+            let (bx, bz) = plane[k]
+            let (cx, cz) = plane[k + 1]
+            let (dx, dz) = plane[std.num.min(last, k + 2)]
+            c.rest[first + i] = math.Vec2.new(spline(ax, bx, cx, dx, t), spline(az, bz, cz, dz, t))
+        }
+        for i in first..first + SAMPLES {
+            let a = c.rest[if i > first { i - 1 } else { i }]
+            let b = c.rest[std.num.min(first + SAMPLES - 1, i + 1)]
+            let d = b.sub(a)
+            c.out[i] = math.Vec2.new(d.y, -d.x).normalize_or_zero()
+            if i > first { c.along[i] = c.along[i - 1] + c.rest[i].sub(a).length() / std.f32.sqrt(c.rest[i].dot(c.rest[i]) + 1.0) }
+        }
+    }
+    c.first = 0.0
+    c.drift(0.0)
+    if c.time > 0.0 { c.drift(c.time) }
+}
+
+/// Seen along a fold, the sheet looks deeper and brighter. Look three points each way so a single tight turn cannot flash.
+priv fn Curtains.fold(mut c: Curtains, first: u64) {
+    for i in first..first + SAMPLES {
+        let a = (if i < first + 3 { first } else { i - 3 }) * 4
+        let b = std.num.min(first + SAMPLES - 1, i + 3) * 4
+        let dx = c.live[b] - c.live[a]
+        let dz = c.live[b + 1] - c.live[a + 1]
+        let x = c.live[i * 4]
+        let z = c.live[i * 4 + 1]
+        let both = (dx * dx + dz * dz) * (x * x + z * z)
+        let across = if both > 0.0 { std.f32.abs(dz * x - dx * z) / std.f32.sqrt(both) } else { 0.0 }
+        c.live[i * 4 + 2] *= std.num.min(1.0 / std.num.max(across, 0.1), 2.6) * 0.72 * (0.08 + 0.92 * marrow.smoothstep(0.0, 0.32, across))
+    }
+}
+
+priv fn Curtains.drift(mut c: Curtains, time: f32) {
+    let sum = 0.0f32
+    let way = math.Vec3 {}
+    for r in 0u64..5 {
+        let p = r * 6
+        let first = r * SAMPLES
+        let breath = 0.86 + 0.14 * std.f32.sin(time * 0.13 + c.phases[p])
+        for i in first..first + SAMPLES {
+            let u = c.along[i]
+            let t = (i - first).to_f32() / 71.0
+            let sway = c.rest[i].length() * (0.075 * std.f32.sin(u * 5.2 - time * 0.11 + c.phases[p + 1])
+                + 0.034 * std.f32.sin(u * 12.5 + time * 0.17 + c.phases[p + 2]))
+            let at = c.rest[i].add(c.out[i].scale(sway))
+            let patch = 0.7 + 0.3 * std.f32.sin(u * 4.1 - time * 0.21 + c.phases[p + 3]) * std.f32.sin(u * 1.7 + time * 0.09 + c.phases[p + 4])
+            let ends = marrow.smoothstep(0.0, 0.14, t) * marrow.smoothstep(0.0, 0.2, 1.0 - t)
+            let bright = BRIGHT[r] * breath * patch * ends
+            c.live[i * 4] = at.x
+            c.live[i * 4 + 1] = at.y
+            c.live[i * 4 + 2] = bright
+            c.live[i * 4 + 3] = 0.74 + 0.26 * std.f32.sin(u * 3.3 + time * 0.12 + c.phases[p + 5])
+            // The light on the ground is the sum before the folds brighten for the eye.
+            let near = 1.0 / std.f32.sqrt(at.dot(at) + 1.0)
+            sum += bright * near
+            way = way.add(math.Vec3.new(at.x, 1.0, at.y).scale(bright * near * near))
+        }
+        c.fold(first)
+    }
+    if c.first == 0.0 { c.first = sum }
+    way.y += sum * 0.55
+    c.glow = Glow { share: sum / c.first, from: way.normalize_or_zero() }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Curtains.update(mut c: Curtains, beat: marrow.Beat) {
+    if beat.paused { return }
+    c.time += beat.dt * (if beat.calm { 0.3 } else { 1.0 })
+    c.drift(c.time)
+}

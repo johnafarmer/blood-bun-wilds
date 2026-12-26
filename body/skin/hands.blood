@@ -1,0 +1,109 @@
+/// What a press, a push or a slide does. Keys, pad, mouse and thumbs all end up here, so they can never disagree.
+namespace skin
+
+/// Sliders, switches and pictures tell us when they change, so a press on one says nothing new.
+priv fn speaks_for_itself(point: u32) -> bool { is_slider(point) || is_switch(point) || is_picture(point) }
+
+/// One move through the menu that is up.
+fn Mind.go(mut m: Mind, way: Move, now: f64) {
+    let row = m.nav.row.to_i32()
+    match way {
+        .Stay => {}
+        .Accept => m.press(m.point(), now)
+        .Up => m.focus(row - 1, true)
+        .Down => m.focus(row + 1, true)
+        .Left => m.sideways(-1)
+        .Right => m.sideways(1)
+    }
+}
+
+/// Left and right belong to a slider, a switch or a choice. Anywhere else they move between the lines.
+fn Mind.sideways(mut m: Mind, way: i32) {
+    let point = m.point()
+    if point < WORLDS_MOST {
+        let next = m.open.to_i32() + way
+        if next >= 0 && next < m.card_count.to_i32() { m.look(next.to_u32()) }
+    } else if is_slider(point) {
+        let step = m.settings.step(point).to_i32()
+        let next = std.num.clamp(step + way, 0, most_steps(point).to_i32())
+        if next != step { m.slide(point, next.to_u32()) }
+    } else if is_switch(point) {
+        if m.settings.is_on(point) != (way > 0) { m.turn(point, way > 0) }
+    } else if is_picture(point) {
+        let next = m.settings.quality.place().to_i32() + way
+        if next >= 0 && next <= 4 {
+            m.pick_picture(next.to_u32())
+            m.stain(FOCUS)
+        }
+    } else { m.focus(m.nav.row.to_i32() + way, true) }
+}
+
+/// Opens the gap to another world and puts the focus on it.
+fn Mind.look(mut m: Mind, gap: u32) {
+    m.open = gap
+    m.stain(GAPS | FOCUS)
+}
+
+fn Mind.press(mut m: Mind, point: u32, now: f64) {
+    if point < WORLDS_MOST {
+        if point == m.open { m.set_off() } else { m.look(point) }
+    } else if point == PLAY { m.set_off() }
+    else if point == TITLE_SETTINGS || point == PAUSE_SETTINGS { m.show_settings(now) }
+    else if point == RESUME { m.leave(now) }
+    else if point == CHECKPOINT { m.put_away(.Checkpoint) }
+    else if point == RESTART { m.put_away(.Restart) }
+    else if point == PAUSE_TITLE { m.ask(.Title) }
+    else if point == BACK { m.leave_settings(now) }
+    else if point == AGAIN { m.put_away(.Play) }
+    else if point == ENDING_TITLE { m.ask(.Title) }
+    else if point == SKIP { m.ask(.Skip) }
+    else if point == PAUSE_MARK { m.ask(.Pause) }
+    else if is_switch(point) { m.turn(point, !m.settings.is_on(point)) }
+}
+
+fn Mind.put_away(mut m: Mind, errand: Errand) {
+    m.hide_all()
+    m.ask(errand)
+}
+
+/// Play: here, or in the world whose gap is open.
+fn Mind.set_off(mut m: Mind) {
+    if m.open == m.here { return m.ask(.Play) }
+    m.wanted = m.open + 1
+    m.ask(Errand.Travel(m.cards[m.open.to_u64()].world))
+}
+
+/// Escape, P, or the first line of the pause.
+fn Mind.leave(mut m: Mind, now: f64) {
+    match m.screen {
+        .None | .Loading | .Ending => {}
+        .Title => {
+            m.open = m.here
+            m.stain(GAPS)
+            m.focus(if m.has_choice() { 1 } else { 0 }, false)
+        }
+        .Pause => m.put_away(.Resume)
+        .Settings => m.leave_settings(now)
+    }
+}
+
+fn Mind.changed(mut m: Mind, point: u32) {
+    m.stain(DRESS)
+    m.stain_point(point)
+    m.ask(.Settings)
+}
+
+fn Mind.slide(mut m: Mind, slider: u32, step: u32) {
+    m.settings.slide(slider, std.num.min(step, most_steps(slider)))
+    m.changed(slider)
+}
+
+fn Mind.turn(mut m: Mind, switch: u32, on: bool) {
+    m.settings.turn(switch, on)
+    m.changed(switch)
+}
+
+fn Mind.pick_picture(mut m: Mind, place: u32) {
+    m.settings.quality = quality_at(place)
+    m.changed(PICTURE + place)
+}

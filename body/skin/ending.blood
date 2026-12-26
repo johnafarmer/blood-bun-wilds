@@ -1,0 +1,57 @@
+/// The card at the end of a trip. Bun has come home to Rahn, the berries are shared, and they nap in the warm sun side by side.
+/// It is the softest thing in the game, and everything in this file is warm.
+namespace skin
+
+/// One finished trip.
+@repr(C) @derive(Copy)
+pub struct Trip {
+    pub berries: u32 = 0
+    pub golden: u32 = 0
+    pub golden_total: u32 = 0
+    pub seconds: f64 = 0.0
+    /// How often the wave took him along.
+    pub tumbles: u32 = 0
+}
+
+/// The pressed sprig on the card.
+priv fn push_sprig(mut out: str) {
+    let seed = marrow.Seed.new(11)
+    let leaves = ""
+    let twig = ""
+    push_spray(mut leaves, mut twig, Spray { x: 12.0, y: 104.0, length: 118.0, angle: -0.9, bend: 0.75, leaves: 7 }, mut seed)
+    out.push("<svg class=\"warm-sprig\" viewBox=\"0 0 150 120\" aria-hidden=\"true\"><path class=\"warm-sprig-twig\" d=\"$twig\"/><path class=\"warm-sprig-leaf\" d=\"$leaves\"/></svg>")
+}
+
+priv fn push_ending(mut out: str) {
+    out.push("<section class=\"warm-card\" id=\"warm-card\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"warm-ending-words\" hidden><div class=\"warm-ending-words\" id=\"warm-ending-words\"></div><div class=\"warm-brought\"><ul class=\"warm-ending-list\" id=\"warm-ending-list\" aria-label=\"What Bun brought\"></ul>")
+    push_sprig(mut out)
+    out.push("</div><div class=\"bloody-items warm-items-across\">")
+    push_item(mut out, AGAIN, AGAIN_WORD, false)
+    push_item(mut out, ENDING_TITLE, TITLE_WORD, false)
+    out.push("</div></section>")
+}
+
+/// Two lines: how Bun came, and how they nap.
+priv fn ending_words(world: World, trip: Trip) -> str {
+    let came = if trip.berries + trip.golden > 0 { "Bun brought the berries to Rahn." } else { "Bun came to find Rahn." }
+    "<p>$came</p><p>${world.nap}</p>"
+}
+
+/// A small wave that curls, with foam at its foot.
+priv const FOAM: str = "<path fill=\"#c8372f\" d=\"M2 26C3 13 10 5 19 5c6 0 10 4 10 9 0 4-3 6-6 6-2 0-4-2-3-4 1-1 3-1 3 0-1-4-8-2-8 4 0 3 2 5 5 6z\"/><path fill=\"#fffaf0\" d=\"M3 29a4 4 0 0 1 6-4 4 4 0 0 1 7 0 4 4 0 0 1 7 0 4 4 0 0 1 6 4z\"/>"
+
+/// Out on the wave nobody looks at a clock.
+priv fn ending_list(trip: Trip, rides: bool) -> str {
+    let out = ""
+    let berries = "${trip.berries} ${blueberries(trip.berries)}"
+    push_tally(mut out, "blueberry", berries, berries)
+    if trip.golden > 0 {
+        let golden = golden_text(trip.golden, trip.golden_total)
+        push_tally(mut out, "golden", golden, golden)
+    }
+    if trip.tumbles > 0 {
+        out.push("<li><svg class=\"warm-picture\" viewBox=\"0 0 32 32\" aria-hidden=\"true\">$FOAM</svg><span>${tumbles(trip.tumbles)}</span></li>")
+    }
+    if !rides { push_tally(mut out, "sun", "${clock_text(trip.seconds)} on the trail", "${clock_spoken(trip.seconds)} on the trail") }
+    out
+}

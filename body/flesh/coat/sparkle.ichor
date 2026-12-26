@@ -1,0 +1,36 @@
+use brush
+
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn fragment() {
+    if !dissolve(pixel.at, 0, 1 - thinning()) { discard }
+    let n = normalize(varying.normal)
+    let v = normalize(frame.eye - varying.world)
+    let h = normalize(frame.sun + v)
+    // The reflection stays just under the brow as the lens turns.
+    let rows = transpose(frame.steady)
+    let eye = vec3(dot(n, normalize(rows[0].xyz)), dot(n, normalize(rows[1].xyz)), -dot(n, rows[3].xyz))
+    let window = distance(eye, vec3(-0.24, 0.19, 0.95))
+    let horizon = n.y + sin(n.x * 14) * 0.047 + n.z * 0.04
+    let brow = 1 - smoothstep(0.48, 0.76, varying.uv.y * 2 - 1)
+    let sky = smoothstep(0.18, 0.68, horizon) * 0.135 * brow
+    let key = 1 - smoothstep(0.048, if on_quilt() { 0.136 } else { 0.164 }, window)
+    let bounce = (1 - smoothstep(0.01, 0.1, distance(eye, vec3(0.29, -0.3, 0.91)))) * 0.2
+    let sparkle = pow(saturate(dot(n, h)), 600) * (if on_quilt() { 0.69 } else { 0.08 })
+    let rim = saturate(1 - abs(dot(n, v)))
+    let opacity = saturate(key + sky + bounce + sparkle + pow(rim, 4) * 0.13)
+    if on_quilt() {
+        let catchlight = distance(eye.xy, vec2(-0.14, -0.025))
+        opacity = max(opacity, (1 - smoothstep(0.02, 0.105, catchlight)) * 0.44)
+    }
+    let rough = if on_quilt() { 0.16 } else { 0.3 }
+    let glow = vec3(0.55, 0.65, 0.78) + key * 2 + sparkle * frame.sun_color * 3
+    output.color = vec4(finish(n, vec3(0), rough, 0, glow), opacity)
+    // Blending needs the same alpha for motion, even when only its first two channels are kept.
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, opacity) }
+}

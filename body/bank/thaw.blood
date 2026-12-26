@@ -1,0 +1,230 @@
+// Kernel: Bag.thaw lets a squeezed shape out with habits kept in 16-lane cells and guesses four columns at a time.
+// Reference: body/bank/donor/freeze.blood#freeze
+// Test: body/bank/thaw_tests.blood#every shape comes out as it went in
+namespace bank
+
+/// The last edges and points a triangle may lean on, newest first.
+pub const EDGES_KEPT: u64 = 15
+pub const POINTS_KEPT: u64 = 14
+pub const FRESH: u64 = 15
+pub const FAR_BACK: u64 = 15
+
+/// The first cell of a column of numbers.
+@inline @overflow(wrap)
+pub fn column_cells(column: u64) -> u64 { EDGE_CELLS + THIRD_CELLS + column * COLUMN_CELLS }
+
+/// The last edges and points, while the triangles are read.
+@derive(Copy)
+priv struct Trail {
+    edges: [[u32; 3]; 16] = [[0; 3]; 16]
+    recent: [u32; 16] = [0; 16]
+    edge_at: u64 = 0
+    recent_at: u64 = 0
+    next: u32 = 0
+    last_edge: u64 = 0
+    last_third: u64 = 0
+}
+
+/// How far a shape is that is let out a little at a time.
+@derive(Copy)
+struct Way {
+    open: bool = false
+    shape: u64 = 0
+    pause: Pause = Pause {}
+    /// The triangles come first, then one group of columns after the other.
+    stage: u64 = 0
+    /// The next triangle or point.
+    from: u64 = 0
+    trail: Trail = Trail {}
+    first: u64 = 1
+    before: u32 = 0
+}
+
+/// Lets one shape out into the tray: `scabs` or `fluff`, and its corners.
+pub fn Bag.thaw(b: Bag, i: u64, mut tray: Tray) fails { Spoiled } requires i < b.count(.Shapes) {
+    tray.way = Way {}
+    while !b.thaw_some(i, mut tray, 1 << 32)? {}
+}
+
+/// The same for whoever has little time: goes through at most `most` triangles, or one group of numbers of that many points. True once
+/// the whole shape is out. Until then the tray belongs to this shape. Another one starts from the beginning.
+pub fn Bag.thaw_some(b: Bag, i: u64, mut tray: Tray, most: u64) -> bool fails { Spoiled } requires i < b.count(.Shapes) {
+    let s = b.shape(i)
+    let points = s.points.to_u64()
+    let words = b.bytes[s.words.0..s.words.0 + s.words.1]
+    let spill = b.bytes[s.spill.0..s.spill.0 + s.spill.1]
+    let way = tray.way
+    // Whatever fails here starts over.
+    tray.way = Way {}
+    if !way.open || way.shape != i {
+        way = Way { open: true, shape: i }
+        make_room(mut tray, s)
+        way.pause = Drip.open(words, spill).pause()
+    }
+    let d = Drip.go_on(words, spill, way.pause)
+    if way.stage == 0 {
+        let count = s.corners.to_u64() / 3
+        let to = std.num.min(count, way.from + most)
+        d.triangles(mut tray, points, way.from, to, mut way.trail)?
+        way.from = to
+        if to == count {
+            if way.trail.next.to_u64() != points { fail .Leaked }
+            way.stage = 1
+            way.from = 0
+        }
+    } else {
+        let g = way.stage - 1
+        let group = group_of(s.make, g)
+        let guess = s.guesses >> (3 * g.to_u32()) & 7
+        // Numbers that are all the same cost next to nothing.
+        let to = if guess == STILL { points } else { std.num.min(points, way.from + most) }
+        way.before = d.group(mut tray, way.from, to, column_cells(way.first), group, guess, way.before)
+        way.from = to
+        if to == points {
+            match s.make {
+                .Fluff => lay_fluff(tray.columns, mut tray.fluff, points, g, s.steps)
+                _ => if g == 5 { lay_folds(tray.columns, mut tray.folds, points) } else { lay_scabs(tray.columns, mut tray.scabs, points, g, s.steps) }
+            }
+            way.first += group.columns
+            way.stage += 1
+            way.from = 0
+            way.before = 0
+            if way.stage > groups_of(s.make) {
+                if !d.dry() { fail .Leaked }
+                return true
+            }
+        }
+    }
+    way.pause = d.pause()
+    tray.way = way
+    false
+}
+
+priv fn make_room(mut tray: Tray, s: Shape) {
+    let points = s.points.to_u64()
+    let corners = s.corners.to_u64()
+    let wide = points > 65535
+    tray.habits.forget()
+    fit(mut tray.corners, if wide { 0 } else { corners }, 0u16)
+    fit(mut tray.wide_corners, if wide { corners } else { 0 }, 0u32)
+    fit(mut tray.kin, points, [0u32; 4])
+    fit(mut tray.columns, points + 1, [0i32; 4])
+    match s.make {
+        .Fluff => fit(mut tray.fluff, points, Fluff {})
+        .Scab => fit(mut tray.scabs, points, Scab {})
+        .Folding => {
+            fit(mut tray.scabs, points, Scab {})
+            fit(mut tray.folds, points, [0i16; 4])
+        }
+    }
+}
+
+/// Exactly `count` long, and never smaller underneath than it was.
+priv fn fit<T: std.Copy>(mut v: Vec<T>, count: u64, blank: T) {
+    v.truncate(count)
+    v.reserve(count - v.len())
+    while v.len() < count { v.push(blank.clone()) }
+}
+
+/// The triangles, in their own order. Most share an edge with one of the last few and either bring the next new
+/// point or reach for a recent one, so two small numbers say it all.
+@overflow(wrap)
+priv fn Drip.triangles(mut d: Drip, mut tray: Tray, points: u64, from: u64, to: u64, mut trail: Trail) fails { Spoiled } {
+    let wide = points > 65535
+    let (edges, recent) = (trail.edges, trail.recent)
+    let (edge_at, recent_at, next) = (trail.edge_at, trail.recent_at, trail.next)
+    let (last_edge, last_third) = (trail.last_edge, trail.last_third)
+    let limit = points.to_u32()
+    for t in from..to {
+        let edge = d.kind(mut tray.habits, last_edge * 16 + last_third)
+        let tri: [u32; 3] = [0; 3]
+        let fresh = edge == FRESH
+        if !fresh {
+            let e = edges[(edge_at - 1 - edge) & 15]
+            tri[0] = e[0]
+            tri[1] = e[1]
+        }
+        for k in (if fresh { 0u64 } else { 2u64 })..3 {
+            let cell = EDGE_CELLS + if fresh { 256 + k } else { edge * 16 + last_third }
+            let third = d.kind(mut tray.habits, cell)
+            let point = if third == 0 {
+                if next >= limit { fail .Leaked }
+                // Everything is counted from one, so that the point before the first can stand for nothing at all.
+                tray.kin[next.to_u64()] = if !fresh {
+                    [tri[0] + 1, tri[1] + 1, edges[(edge_at - 1 - edge) & 15][2] + 1, 0]
+                } else if k > 0 {
+                    [tri[k - 1] + 1, tri[k - 1] + 1, tri[k - 1] + 1, 1]
+                } else { [next, next, next, 2] }
+                next += 1
+                next - 1
+            } else if third == FAR_BACK {
+                let (back, _) = d.number(mut tray.habits, column_cells(0), 0)
+                if back < 0 || back.to_u32() >= next { fail .Leaked }
+                next - 1 - back.to_u32()
+            } else { recent[(recent_at - third) & 15] }
+            if third == 0 || third == FAR_BACK {
+                recent[recent_at & 15] = point
+                recent_at += 1
+            }
+            tri[k] = point
+            last_third = if fresh { 0 } else { third }
+        }
+        if fresh {
+            edges[edge_at & 15] = [tri[1], tri[0], tri[2]]
+            edges[(edge_at + 1) & 15] = [tri[2], tri[1], tri[0]]
+            edges[(edge_at + 2) & 15] = [tri[0], tri[2], tri[1]]
+            edge_at += 3
+        } else {
+            edges[edge_at & 15] = [tri[2], tri[1], tri[0]]
+            edges[(edge_at + 1) & 15] = [tri[0], tri[2], tri[1]]
+            edge_at += 2
+        }
+        last_edge = edge
+        let at = t * 3
+        if wide {
+            for k in 0u64..3 { tray.wide_corners[at + k] = tri[k] }
+        } else {
+            for k in 0u64..3 { tray.corners[at + k] = tri[k].to_u16() }
+        }
+    }
+    trail = Trail { edges, recent, edge_at, recent_at, next, last_edge, last_third }
+}
+
+/// One group of columns for the points from `from` to `to`: a guess from its kin, and how far off it was. Gives how far off the last one
+/// was, for the points after it.
+@overflow(wrap)
+priv fn Drip.group(mut d: Drip, mut tray: Tray, from: u64, to: u64, first: u64, group: Group, guess: u32, last: u32) -> u32 {
+    let wide = group.columns
+    if guess == STILL {
+        let all: [i32; 4] = [0; 4]
+        for q in 0..wide { all[q] = d.plain(17).to_i32() - 65536 }
+        for i in from..to { tray.columns[i + 1] = all }
+        return 0
+    }
+    tray.columns[0] = [0i32; 4]
+    let before = last
+    for i in from..to {
+        let kin = tray.kin[i]
+        let a = std.simd.i32x4.from_array(tray.columns[kin[0].to_u64()])
+        let c = std.simd.i32x4.from_array(tray.columns[kin[1].to_u64()])
+        let o = std.simd.i32x4.from_array(tray.columns[kin[2].to_u64()])
+        let now = match guess {
+            SLOPE => a + c - o
+            NEAR => a
+            MIDDLE => (a + c) >> std.simd.i32x4.splat(1)
+            _ => c
+        }.to_array()
+        let size = before
+        let opening: u32 = 0
+        for q in 0..wide {
+            let seen = std.num.min(size >> group.rough.to_u32(), 5).to_u64()
+            let (off, took) = d.number(mut tray.habits, first + q * COLUMN_CELLS, kin[3].to_u64() * 6 + seen)
+            now[q] += off
+            if q == 0 { opening = took }
+            size = std.num.max(took, opening)
+        }
+        before = opening
+        tray.columns[i + 1] = now
+    }
+    before
+}

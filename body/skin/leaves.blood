@@ -1,0 +1,141 @@
+/// The shade under a tree: a dark side with a leafy edge that every menu sits in, so words read over any world and the light side
+/// stays open. Drawn with a seed, so the same leaves hang there every time. No tree gave blood for this.
+namespace skin
+
+/// One decimal is finer than a page can show.
+priv fn push_tenth(mut out: str, value: f64) {
+    let tenths = std.f64.floor(std.f64.abs(value) * 10.0 + 0.5).to_u64()
+    if value < 0.0 && tenths > 0 { out.push("-") }
+    std.text.push_u64(mut out, tenths / 10)
+    if tenths % 10 > 0 {
+        out.push(".")
+        std.text.push_u64(mut out, tenths % 10)
+    }
+}
+
+priv fn push_point(mut out: str, x: f64, y: f64) {
+    push_tenth(mut out, x)
+    out.push(" ")
+    push_tenth(mut out, y)
+}
+
+/// Where a leaf leaves its twig, how long it is, which way it points and how wide it opens.
+@derive(Copy)
+priv struct Leaf { x: f64, y: f64, size: f64, angle: f64, wide: f64 = 0.27 }
+
+priv fn push_on_leaf(mut out: str, leaf: Leaf, along: f64, aside: f64) {
+    let c = std.f64.cos(leaf.angle)
+    let s = std.f64.sin(leaf.angle)
+    push_point(mut out, leaf.x + (c * along - s * aside) * leaf.size, leaf.y + (s * along + c * aside) * leaf.size)
+}
+
+priv fn push_leaf(mut out: str, leaf: Leaf) {
+    let wide = leaf.wide
+    out.push("M")
+    push_on_leaf(mut out, leaf, 0.0, 0.0)
+    out.push("C")
+    push_on_leaf(mut out, leaf, 0.16, wide)
+    out.push(" ")
+    push_on_leaf(mut out, leaf, 0.62, wide * 1.15)
+    out.push(" ")
+    push_on_leaf(mut out, leaf, 1.0, 0.0)
+    out.push("C")
+    push_on_leaf(mut out, leaf, 0.55, -wide * 1.05)
+    out.push(" ")
+    push_on_leaf(mut out, leaf, 0.14, -wide * 0.95)
+    out.push(" ")
+    push_on_leaf(mut out, leaf, 0.0, 0.0)
+    out.push("Z")
+}
+
+/// The rib of a leaf, from near its stalk to near its tip.
+priv fn push_rib(mut out: str, leaf: Leaf) {
+    out.push("M")
+    push_on_leaf(mut out, leaf, 0.14, 0.0)
+    out.push("L")
+    push_on_leaf(mut out, leaf, 0.78, 0.0)
+}
+
+/// A twig from where it is rooted, bending as it goes, with leaves on both sides.
+@derive(Copy)
+priv struct Spray { x: f64, y: f64, length: f64, angle: f64, bend: f64, leaves: u64 }
+
+/// Leaves grow smaller toward the tip, and the last twig ends in one.
+priv fn push_spray(mut leaves: str, mut twigs: str, spray: Spray, mut seed: marrow.Seed) {
+    let x = spray.x
+    let y = spray.y
+    let heading = spray.angle
+    let count = spray.leaves.to_f64()
+    twigs.push("M")
+    push_point(mut twigs, x, y)
+    for i in 1..=spray.leaves {
+        heading += spray.bend / count
+        x += std.f64.cos(heading) * (spray.length / count)
+        y += std.f64.sin(heading) * (spray.length / count)
+        twigs.push("L")
+        push_point(mut twigs, x, y)
+        let size = spray.length * (0.46 - 0.2 * (i.to_f64() / count)) * (0.85 + seed.next() * 0.3)
+        let side = if i % 2 == 0 { 1.0 } else { -1.0 }
+        push_leaf(mut leaves, Leaf { x, y, size, angle: heading + side * (0.75 + seed.next() * 0.35) })
+        if i == spray.leaves {
+            push_leaf(mut leaves, Leaf { x, y, size: size * 1.15, angle: heading + (seed.next() - 0.5) * 0.3 })
+        }
+    }
+}
+
+priv fn fullness(y: f64) -> f64 { 0.5 + 0.5 * std.f64.min(1.0, std.f64.pow(std.f64.abs(y - 540.0) / 440.0, 1.5)) }
+
+/// The edge, 1000 long and up to 200 deep, growing toward +x. Fuller at both ends, open in the middle.
+priv fn push_edge(mut out: str, at: u32, reach: f64) {
+    let seed = marrow.Seed.new(at)
+    // Rounded clumps under the sprays, so nothing shows where the twigs start.
+    out.push("<path fill=\"currentColor\" d=\"M-2-20")
+    let y: f64 = -20.0
+    while y < 1020.0 {
+        let step = 46.0 + seed.next() * 60.0
+        let deep = (26.0 + seed.next() * 40.0) * fullness(y)
+        out.push("C")
+        push_point(mut out, deep, y + step * 0.1)
+        out.push(" ")
+        push_point(mut out, deep * 1.15, y + step * 0.85)
+        out.push(" ")
+        push_point(mut out, 6.0 + seed.next() * 8.0, y + step)
+        y += step
+    }
+    out.push("L-2 1100Z\"/>")
+    let leaves = ""
+    let twigs = ""
+    y = -40.0
+    while y < 1050.0 {
+        let length = reach * fullness(y) * (0.5 + seed.next() * 0.5)
+        let angle = (seed.next() - 0.45) * 1.1
+        let bend = 0.15 + seed.next() * 0.75
+        let count = 5 + (seed.next() * 3.0).to_u64()
+        push_spray(mut leaves, mut twigs, Spray { x: -10.0, y, length, angle, bend, leaves: count }, mut seed)
+        y += 34.0 + seed.next() * 26.0
+    }
+    out.push("<path fill=\"currentColor\" d=\"$leaves\"/>")
+    out.push("<path fill=\"none\" stroke=\"currentColor\" stroke-width=\"3\" stroke-linejoin=\"round\" d=\"$twigs\"/>")
+}
+
+/// The side edge, and the same thing lying down for a tall page.
+priv fn push_fringe(mut out: str, base: bool, seed: u32, reach: f64) {
+    if base {
+        out.push("<svg class=\"bloody-fringe bloody-fringe-base\" viewBox=\"0 0 1000 200\" preserveAspectRatio=\"xMidYMax slice\" aria-hidden=\"true\"><g transform=\"matrix(0 -1 1 0 0 200)\">")
+    } else {
+        out.push("<svg class=\"bloody-fringe bloody-fringe-side\" viewBox=\"0 0 200 1000\" preserveAspectRatio=\"xMinYMid slice\" aria-hidden=\"true\"><g>")
+    }
+    push_edge(mut out, seed, reach)
+    out.push("</g></svg>")
+}
+
+/// Two layers: near leaves are sharp, far ones soft, the way real shade falls.
+priv fn push_shade(mut out: str, seed: u32) {
+    out.push("<div class=\"bloody-shade\" aria-hidden=\"true\"><div class=\"bloody-shade-far\">")
+    push_fringe(mut out, false, seed + 7, 290.0)
+    push_fringe(mut out, true, seed + 8, 290.0)
+    out.push("</div><div class=\"bloody-shade-near\">")
+    push_fringe(mut out, false, seed, 225.0)
+    push_fringe(mut out, true, seed + 1, 225.0)
+    out.push("</div></div>")
+}

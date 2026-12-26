@@ -1,0 +1,83 @@
+/// The settings as the menu holds them, and the steps its sliders move in.
+namespace skin
+
+@repr(u8) @derive(Copy, Eq)
+pub enum Quality { Auto, Low, Medium, High, Ultra }
+
+/// The saved settings that a player can change here. `heart` pours them in from the save, and back after a change.
+@repr(C) @derive(Copy)
+pub struct Settings {
+    /// Three loudnesses, 0 to 1.
+    pub master: f64 = 0.8
+    pub music: f64 = 0.6
+    pub sound: f64 = 0.8
+    /// Times the usual look speed, 0.25 to 4.
+    pub look_speed: f64 = 1.0
+    pub invert: bool = false
+    pub quality: Quality = .Auto
+    pub less_motion: bool = false
+    pub bigger_text: bool = false
+    pub left_handed: bool = false
+}
+
+priv const LEVEL_STEPS: u32 = 10
+priv const LOOK_STEPS: u32 = 8
+/// Even steps by ear and hand: the middle is normal, the ends a quarter and four times.
+priv const LOOKS: [f64; 9] = [0.25, 0.3535533905932738, 0.5, 0.7071067811865476, 1.0, 1.4142135623730951, 2.0, 2.8284271247461903, 4.0]
+/// What each of them is called for somebody who listens.
+priv const PACES: [str; 9] = ["slowest", "much slower", "slower", "a little slower", "normal", "a little faster", "faster", "much faster", "fastest"]
+
+priv fn nearest_step(x: f64, most: u32) -> u32 { std.f64.clamp(std.f64.floor(x + 0.5), 0.0, most.to_f64()).to_u32() }
+
+priv fn look_step(speed: f64) -> u32 { nearest_step(std.f64.log2(speed) * 2.0 + 4.0, LOOK_STEPS) }
+
+priv fn quality_at(place: u32) -> Quality {
+    match place { 1 => .Low, 2 => .Medium, 3 => .High, 4 => .Ultra, _ => .Auto }
+}
+
+fn Quality.place(quality: Quality) -> u32 {
+    match quality { .Auto => 0, .Low => 1, .Medium => 2, .High => 3, .Ultra => 4 }
+}
+
+priv fn most_steps(slider: u32) -> u32 { if slider == LOOK { LOOK_STEPS } else { LEVEL_STEPS } }
+
+/// Where a slider stands.
+fn Settings.step(s: Settings, slider: u32) -> u32 {
+    if slider == LOOK { return look_step(s.look_speed) }
+    let level = if slider == MASTER { s.master } else if slider == MUSIC { s.music } else { s.sound }
+    nearest_step(level * 10.0, LEVEL_STEPS)
+}
+
+fn Settings.slide(mut s: Settings, slider: u32, step: u32) {
+    let level = step.to_f64() / 10.0
+    if slider == LOOK { s.look_speed = LOOKS[step.to_u64()] }
+    else if slider == MASTER { s.master = level }
+    else if slider == MUSIC { s.music = level }
+    else { s.sound = level }
+}
+
+/// What a slider tells somebody who listens.
+priv fn step_words(slider: u32, step: u32) -> str {
+    if slider != LOOK { return if step == 0 { "off" } else { "${step * 10} percent" } }
+    PACES[step.to_u64()].clone()
+}
+
+priv fn is_slider(point: u32) -> bool { point >= MASTER && point <= LOOK }
+
+priv fn is_switch(point: u32) -> bool { point == INVERT || point >= LESS_MOTION && point <= LEFT_HANDED }
+
+priv fn is_picture(point: u32) -> bool { point >= PICTURE && point < LESS_MOTION }
+
+fn Settings.is_on(s: Settings, switch: u32) -> bool {
+    if switch == INVERT { s.invert }
+    else if switch == LESS_MOTION { s.less_motion }
+    else if switch == BIGGER_TEXT { s.bigger_text }
+    else { s.left_handed }
+}
+
+fn Settings.turn(mut s: Settings, switch: u32, on: bool) {
+    if switch == INVERT { s.invert = on }
+    else if switch == LESS_MOTION { s.less_motion = on }
+    else if switch == BIGGER_TEXT { s.bigger_text = on }
+    else { s.left_handed = on }
+}

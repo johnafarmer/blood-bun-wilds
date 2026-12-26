@@ -1,0 +1,190 @@
+namespace bank
+
+/// A sheet of cloth with a few loose patches: shared edges, new starts and far reaches, like a real shape has.
+priv fn cloth(make: Make, seed: u32, side: u64) -> Raw {
+    let s = marrow.Seed.new(seed)
+    let points = side * side
+    let corners: Vec<u32> = []
+    for y in 0..side - 1 {
+        for x in 0..side - 1 {
+            if s.next() < 0.1 { continue }
+            let a = (y * side + x).to_u32()
+            let b = a + side.to_u32()
+            for c in [a, b, a + 1, a + 1, b, b + 1] { corners.push(c) }
+        }
+    }
+    // One triangle that has nothing to do with its neighbors, and one that is no wider than a line.
+    for c in [0u32, points.to_u32() - 1, 5, 7, 7, 8] { corners.push(c) }
+    let groups: Vec<Vec<[i32; 4]>> = []
+    for g in 0..groups_of(make) {
+        let columns = group_of(make, g).columns
+        groups.push([{
+            let row: [i32; 4] = [0; 4]
+            for q in 0..columns { row[q] = likely(make, g, q, i, mut s) }
+            row
+        } for i in 0..points])
+    }
+    Raw { make, corners: move corners, groups: move groups }
+}
+
+/// A number that column could hold, smooth here and rough there.
+priv fn likely(make: Make, group: u64, column: u64, point: u64, mut s: marrow.Seed) -> i32 {
+    let drift = (point % 90).to_i32() * 3 + (s.next() * 20.0).to_i32()
+    let wild = (s.next() * 60000.0).to_i32() - 30000
+    match (make == .Fluff, group) {
+        (_, 0) | (_, 5) if make != .Fluff || group == 0 => if point % 11 == 0 { wild } else { drift * 7 - 900 }
+        (_, 1) => if column == 0 { drift % 60 } else { -(drift % 60) }
+        (true, 2) | (true, 4) | (true, 5) | (true, 6) => drift % 60
+        (_, 2) => drift * 100
+        _ => 0
+    }
+}
+
+/// Puts one shape in a bag by itself and gives back the bag with the new order of its points.
+priv fn bagged(raw: Raw) -> (Vec<u8>, Vec<u32>) needs { std.test.Asserts } {
+    let portion = Portion {
+        name: "cloth", raw: raw.clone(), from: [1.0, 2.0, 3.0], span: 4.0
+        uv_from: [0.0; 2], uv_span: [1.0; 2], steps: [255, 65535, 90], ball: [0.0, 0.0, 0.0, 9.0]
+    }
+    let frozen = freeze(portion.raw)
+    let f = Filling.new(raw.make == .Fluff)
+    f.add_shape(portion, frozen) catch { Refused { why } => std.test.fail_msg(why) }
+    (f.close(), move frozen.order)
+}
+
+@tag("native")
+test "every shape comes out as it went in" (seed: u64) {
+    for make in [Make.Scab, .Folding, .Fluff] {
+        let raw = cloth(make, seed.to_u32() + 9, 8 + seed * 5)
+        let (bytes, order) = bagged(raw)
+        let bag = open(bytes)?
+        let tray = Tray.new()
+        bag.thaw(0, mut tray)?
+        let s = bag.shape(0)
+        assert s.make == make && s.points.to_u64() == order.len() && s.from == [1.0, 2.0, 3.0] && s.ball[3] == 9.0
+        for t in 0..raw.corners.len() / 3 {
+            let now = [order[tray.corners[3 * t + k].to_u64()] for k in 0u64..3]
+            let was = [raw.corners[3 * t + k] for k in 0u64..3]
+            let turns: [u64; 3] = [0, 1, 2]
+            assert turns.any({ turn => now[0] == was[turn] && now[1] == was[(turn + 1) % 3] && now[2] == was[(turn + 2) % 3] })
+        }
+        for i in 0..order.len() {
+            let old = order[i].to_u64()
+            let at = raw.groups[0][old]
+            let place = if make == .Fluff { tray.fluff[i].at } else { tray.scabs[i].at }
+            for k in 0u64..3 { assert place[k].to_i32() == at[k] }
+            if make == .Folding { for k in 0u64..3 { assert tray.folds[i][k].to_i32() == raw.groups[5][old][k] } }
+            if make != .Fluff { continue }
+            let (c, j, w) = (raw.groups[4][old], raw.groups[5][old], raw.groups[6][old])
+            let f = tray.fluff[i]
+            assert f.color == [(c[0] + c[1]).to_u8(), c[0].to_u8(), (c[0] + c[2]).to_u8(), 255]
+            for k in 0u64..4 { assert f.joints[k].to_i32() == j[k] }
+            assert f.weights[0].to_u32() + f.weights[1].to_u32() + f.weights[2].to_u32() + f.weights[3].to_u32() == 255
+            assert f.weights[2].to_i32() == w[2]
+        }
+    }
+}
+
+@tag("native")
+test "a shape let out a little at a time is the same, even when another one was left halfway" {
+    for make in [Make.Scab, .Folding, .Fluff] {
+        let (bytes, _) = bagged(cloth(make, 4, 21))
+        let (others, _) = bagged(cloth(.Scab, 5, 12))
+        let whole = Tray.new()
+        open(bytes)?.thaw(0, mut whole)?
+        for most in [1u64, 7, 64, 100000] {
+            let tray = Tray.new()
+            for _ in 0..3 { let _ = open(others)?.thaw_some(0, mut tray, 20)? }
+            // Whoever changes over to another bag says so by starting anew.
+            tray.way = Way {}
+            let steps: u64 = 1
+            while !open(bytes)?.thaw_some(0, mut tray, most)? { steps += 1 }
+            if most < 100 { assert steps > 8 }
+            assert tray.corners == whole.corners
+            for i in 0..whole.scabs.len() { assert tray.scabs[i].at == whole.scabs[i].at && tray.scabs[i].uv == whole.scabs[i].uv }
+            for i in 0..whole.fluff.len() { assert tray.fluff[i].at == whole.fluff[i].at && tray.fluff[i].weights == whole.fluff[i].weights }
+            assert tray.folds == whole.folds
+        }
+    }
+}
+
+@tag("native")
+test "a shape with more points than a short number holds gets wide corners" {
+    let raw = cloth(.Scab, 3, 270)
+    let (bytes, order) = bagged(raw)
+    let bag = open(bytes)?
+    let tray = Tray.new()
+    bag.thaw(0, mut tray)?
+    assert order.len() > 65535
+    assert tray.corners.is_empty() && tray.wide_corners.len() == raw.corners.len()
+}
+
+@tag("native")
+test "one tray serves large and small shapes in any order" {
+    let tray = Tray.new()
+    for side in [30u64, 4, 17] {
+        let raw = cloth(.Folding, side.to_u32(), side)
+        let (bytes, order) = bagged(raw)
+        let bag = open(bytes)?
+        bag.thaw(0, mut tray)?
+        assert tray.scabs.len() == order.len() && tray.folds.len() == order.len() && tray.corners.len() == raw.corners.len()
+    }
+}
+
+@tag("native")
+test "a bag that was cut short, or is not one of ours, stays shut" {
+    let (bytes, _) = bagged(cloth(.Scab, 1, 9))
+    for keep in [0u64, 3, 16, LABEL_BYTES, bytes.len() - 1] {
+        assert (try open(bytes[0..keep])).err() == .Some(Spoiled.Torn)
+    }
+    let other = bytes.clone()
+    other[4] = other[4] + 1
+    assert (try open(other)).err() == .Some(Spoiled.Label)
+}
+
+@tag("native")
+test "a spoiled drop never bursts anything, and is nearly always noticed" (seed: u64) {
+    let (bytes, _) = bagged(cloth(.Folding, 2, 12))
+    let s = marrow.Seed.new(seed.to_u32() + 40)
+    let tray = Tray.new()
+    let (spoiled, noticed): (u64, u64) = (0, 0)
+    for _ in 0u64..60 {
+        let bad = bytes.clone()
+        let shape = open(bytes)?.shape(0)
+        // Anywhere in the squeezed part, where a label cannot tell.
+        let at = shape.words.0 + (s.next() * (shape.words.1 + shape.spill.1).to_f64()).to_u64()
+        bad[at] = bad[at] ^ (1 + (s.next() * 254.0).to_u64()).to_u8()
+        let bag = open(bad)?
+        let r = try bag.thaw(0, mut tray)
+        // Among the plain bits it only puts one point off. Among the words the coder rarely finds its rest again.
+        if at < shape.words.0 + shape.words.1 {
+            spoiled += 1
+            if r.is_err() { noticed += 1 }
+        }
+    }
+    assert noticed * 10 >= spoiled * 9
+}
+
+@tag("native")
+test "a label that lies about its rows is not believed" (seed: u64) {
+    let (bytes, _) = bagged(cloth(.Fluff, 4, 9))
+    let s = marrow.Seed.new(seed.to_u32() + 70)
+    let tray = Tray.new()
+    for _ in 0u64..200 {
+        let bad = bytes.clone()
+        let at = 16 + (s.next() * (TABLES * 8 + SHAPE_WORDS * 4 - 1).to_f64()).to_u64()
+        bad[at] = (s.next() * 256.0).to_u8()
+        let bag = try open(bad)
+        if bag is .Ok(b) { for i in 0..b.count(.Shapes) { let _ = try b.thaw(i, mut tray) } }
+    }
+}
+
+test "a direction folds and unfolds to less than a degree" (seed: u64) {
+    let s = marrow.Seed.new(seed.to_u32())
+    for _ in 0u64..2000 {
+        let way: [f64; 3] = [s.next() * 2.0 - 1.0, s.next() * 2.0 - 1.0, s.next() * 2.0 - 1.0]
+        let f = fold(way)
+        let back = unfold(f[0], f[1])
+        assert angle([back[0].to_f64(), back[1].to_f64(), back[2].to_f64()], way) < 1.0
+    }
+}

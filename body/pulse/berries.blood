@@ -1,0 +1,69 @@
+/// Which berries Bun reaches in a step, and how many he got in a row.
+namespace pulse
+
+/// His reach from the middle of his body, on the ground and a little more in the air.
+priv const REACH: f64 = 0.55
+priv const AIR_REACH: f64 = 0.7
+/// The middle of his body, this far over his feet.
+priv const MIDDLE: f64 = 0.24
+/// Berries this close together, in steps, make a chain. 1.2 s.
+priv const CHAIN: u32 = 144
+
+/// All the way he came this step counts, not only where it ended, so a dash misses nothing.
+priv fn gather(mut p: Pulse, bones: marrow.Bones, stride: Stride) {
+    let reach = if in_air(stride) { AIR_REACH } else { REACH }
+    for i in 0..bones.berry_count.to_u64() {
+        if p.run.taken[i] || p.run.hidden[i] { continue }
+        let berry = bones.berries[i]
+        if passes(p.last, stride.stance.at, berry.at, reach) { take(mut p, i, berry.golden, berry.at) }
+    }
+}
+
+priv fn passes(from: math.Vec3, to: math.Vec3, berry: math.Vec3, reach: f64) -> bool {
+    let ax = from.x.to_f64()
+    let ay = from.y.to_f64() + MIDDLE
+    let az = from.z.to_f64()
+    let dx = to.x.to_f64() - ax
+    let dy = to.y.to_f64() + MIDDLE - ay
+    let dz = to.z.to_f64() - az
+    let px = berry.x.to_f64()
+    let py = berry.y.to_f64()
+    let pz = berry.z.to_f64()
+    let long = dx * dx + dy * dy + dz * dz
+    let t = if long > 0.0 { std.f64.clamp(((px - ax) * dx + (py - ay) * dy + (pz - az) * dz) / long, 0.0, 1.0) } else { 0.0 }
+    let x = ax + dx * t - px
+    let y = ay + dy * t - py
+    let z = az + dz * t - pz
+    x * x + y * y + z * z <= reach * reach
+}
+
+/// A berry is Bun's, wherever it was when he got it.
+priv fn take(mut p: Pulse, id: u64, golden: bool, at: math.Vec3) {
+    p.run.taken[id] = true
+    let deed = marrow.Deed { what: .Berry, id: id.to_u32(), at }
+    if golden {
+        p.run.golden += 1
+        deed.what = .Golden
+        deed.chain = p.golden_row.add(p.clock_steps)
+        p.best.golden[id] = true
+    } else {
+        p.run.berries += 1
+        deed.chain = p.berry_row.add(p.clock_steps)
+        if p.run.berries > p.best.berries { p.best.berries = p.run.berries }
+    }
+    spill(mut p, deed)
+}
+
+/// Berries in a row. Blue and golden ones are counted apart.
+@repr(C) @derive(Copy)
+pub struct Row {
+    /// One step past the last one, on the clock of the run. 0 before the first.
+    priv after: u32 = 0
+    priv count: u32 = 0
+}
+
+priv fn Row.add(mut r: Row, now: u32) -> u32 {
+    r.count = if r.after > 0 && now + 1 - r.after <= CHAIN { r.count + 1 } else { 1 }
+    r.after = now + 1
+    r.count
+}

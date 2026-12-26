@@ -1,0 +1,29 @@
+// The same skinning, clipping and jitter belong in every depth pass.
+object { joints: vec4, flow: vec4 }
+input { point: vec3, normal: vec3, color: vec3, mask: vec3, weight: f32, pose: vec4 }
+varying { pos: vec3, ink: vec3, mask: vec3 }
+
+fn sun(p: vec3, cascade: f32) -> vec3 {
+    let q = p.xz + p.y * vec2(0.47, 0.68)
+    let xy = mix((q + vec2(0, 7)) / vec2(13, 11), q / vec2(24, 22), cascade)
+    vec3(xy, 0.95 - p.y * 0.16)
+}
+
+fn vertex() -> vec4 {
+    let j = if input.weight > 0 { object.joints.zw } else { object.joints.xy }
+    let v = input.point
+    let rotated = vec3(v.x*j.x - v.y*j.y, v.x*j.y + v.y*j.x, v.z)
+    let p = input.pose.xyz + mix(v, rotated, abs(input.weight)) * input.pose.w
+    let eye = vec3(p.x/22.0, (p.z*0.72 + p.y*0.694)/12.375, 0.5 + 0.013*(p.z*0.694 - p.y*0.72))
+    let ndc = if object.flow.x > 0 { sun(p, object.flow.x - 1) } else { eye + vec3(object.flow.yz, 0) }
+    varying.pos = p
+    varying.mask = input.mask
+    varying.ink = input.color * (0.39 + 0.81 * max(0.0, dot(input.normal, normalize(vec3(-0.47, 1, -0.68)))))
+    vec4(ndc, 1)
+}
+
+fn outside(m: vec3) -> bool {
+    let a = m.x*m.x - m.y*m.y
+    let edge = if m.z > 1 { 0.88 } else { 0.52 + 0.44*a*a }
+    m.z > 0 && dot(m.xy, m.xy) > edge
+}

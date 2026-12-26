@@ -1,0 +1,64 @@
+/// Berries out of the bag, ready for the card: ten numbers a point, which are its place, its way out, its spot on the picture, how lit it is
+/// and whether it is golden.
+namespace flesh.life
+
+/// Shapes of the fruit in one pair of buffers, in the order they were picked.
+priv struct Punnet { corners: Vec<f32> = [], order: Vec<u32> = [], draws: Vec<arteries.Draw> = [], until: f32 = 7.0 }
+
+priv fn pick(mut p: Punnet, bag: bank.Bag, mut tray: bank.Tray, look: u64, golden: bool) fails { bank.Spoiled } {
+    let .Some(number) = bag.piece_named(if golden { "blueberry-golden" } else { "blueberry" }) else { fail .Torn }
+    let piece = bag.piece(number)
+    if piece.looks < 2 { fail .Torn }
+    let chosen = bag.look(piece.first_look.to_u64() + look)
+    if look == 0 { p.until = chosen.until }
+    let shape = bag.shape(chosen.shape.to_u64())
+    bag.thaw(chosen.shape.to_u64(), mut tray)?
+    let base = (p.corners.len() / 10).to_u32()
+    let first = p.order.len().to_u32()
+    for c in tray.corners { p.order.push(base + c.to_u32()) }
+    for s in tray.scabs {
+        for k in 0u64..3 { p.corners.push(shape.from[k] + s.at[k].to_f32() / 32767.0 * shape.span) }
+        for k in 0u64..3 { p.corners.push(s.normal[k].to_f32() / 127.0) }
+        for k in 0u64..2 { p.corners.push(shape.uv_from[k] + s.uv[k].to_f32() / 65535.0 * shape.uv_span[k]) }
+        p.corners.push(s.tone[0].to_f32() / 65535.0)
+        p.corners.push(if golden { 1.0 } else { 0.0 })
+    }
+    p.draws.push(arteries.Draw { first, count: p.order.len().to_u32() - first })
+}
+
+/// The one leaf that lies flat on the picture of the coast's plants: its middle line, its tip, its stalk, and half its width.
+priv const LEAF: [f32; 4] = [0.5312, 0.939, 0.997, 0.0205]
+
+/// Two leaves that grow from the crown of the fruit picked last and bend out to either side, so that it is found at once on red water.
+priv fn leaf_out(mut p: Punnet, steps: u32, size: f32) {
+    let first = p.order.len()
+    for (turn, long, rise) in [(0.5f32, 0.105f32, 0.62f32), (3.35, 0.09, 0.48)] {
+        let (sin, cos) = std.f32.sin_cos(turn)
+        let base = (p.corners.len() / 10).to_u32()
+        for i in 0..=steps {
+            let t = i.to_f32() / steps.to_f32()
+            // It climbs from the crown and bows over toward its tip.
+            let (out, up) = (long * (t - 0.12 * t * t), 0.05 + long * (rise * t - 0.62 * t * t))
+            let slope = rise - 1.24 * t
+            let half = 0.031 * std.f32.sin(std.f32.PI * std.f32.pow(t * 0.94 + 0.03, 0.8))
+            for side in [-1.0f32, 0.0, 1.0] {
+                // Folded a little along its rib.
+                let at = math.Vec3.new(sin * out + cos * side * half, up + std.f32.abs(side) * half * 0.42, cos * out - sin * side * half)
+                let look = math.Vec3.new(-sin * slope - cos * side * 0.35, 1.0, -cos * slope + sin * side * 0.35).normalize_or_zero()
+                let v = LEAF[2] + (LEAF[1] - LEAF[2]) * t
+                for n in [at.x * size, at.y * size, at.z * size, look.x, look.y, look.z, LEAF[0] + side * half / 0.031 * LEAF[3], v, 1.7, 0.0] { p.corners.push(n) }
+            }
+            if i == steps { continue }
+            let a = base + i * 3
+            for c in [a, a + 3, a + 1, a + 1, a + 3, a + 4, a + 1, a + 4, a + 2, a + 2, a + 4, a + 5] { p.order.push(c) }
+        }
+    }
+    let draw = p.draws.len() - 1
+    p.draws[draw].count += (p.order.len() - first).to_u32()
+}
+
+priv fn skin_layout() -> arteries.Layout {
+    arteries.Layout { stride: 40, lanes: [
+        arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 12 }, arteries.Attribute { location: 2, offset: 24 }
+    ] }
+}

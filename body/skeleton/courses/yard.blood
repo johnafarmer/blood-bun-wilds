@@ -1,0 +1,220 @@
+/// The grey course, stretch by stretch: a run and a turn, then a lane along -z with steps, gaps, slopes, a slalom, logs, drifters, springs
+/// and ledges, a room with a tight corner, and a last line of jumps along -x.
+namespace skeleton
+
+/// The lane lies at this x, and begins at this z. Everything on it is measured in meters down the lane from there.
+const LANE: f64 = 2.0
+const LANE_FROM: f64 = 2.0
+/// How hard the springs throw Bun up, and how high they stand.
+const SPRING: f64 = 9.5
+const SPRING_TOP: f64 = 0.3
+const DOWN_LANE: f64 = std.f64.PI
+const WEST: f64 = -std.f64.PI / 2.0
+/// A berry hangs this far over what he stands on.
+const HANG: f64 = 0.32
+
+/// A stretch of the lane that runs over something, from one height to another.
+@derive(Copy)
+struct Deck { from: f64, y1: f64, to: f64, y2: f64 }
+
+/// A ditch that somebody has to get over: `width` meters wide at the bottom, with a soft bank on each side.
+@derive(Copy)
+struct Ditch { line: [Spot; 2], width: f64, bank: f64, depth: f64 }
+
+/// All that stands on the course before there is any ground under it.
+pub struct Yard {
+    laid: Vec<Laid> = []
+    drifters: Vec<Drift> = []
+    berries: Vec<Fruit> = []
+    havens: Vec<Rest> = []
+    decks: Vec<Deck> = []
+    ditches: Vec<Ditch> = []
+}
+
+/// Where the stretches lie that the path has to bend for, down the lane, and where the last line ends, along x.
+@derive(Copy)
+pub struct YardMarks { slalom: f64, room: f64, goal: f64 }
+
+/// A place on the lane.
+priv fn lane(u: f64, y: f64 = 0.0) -> Point { Point { x: LANE, y, z: LANE_FROM - u } }
+
+pub fn Yard.put(mut yard: Yard, piece: str, at: Point, scale: f64, yaw: f64 = 0.0, pitch: f64 = 0.0) {
+    yard.laid.push(Laid { piece: piece.clone(), at, pose: Pose { yaw, scale, pitch } })
+}
+
+pub fn Yard.berry(mut yard: Yard, at: Point) { yard.berries.push(Fruit { at, golden: false }) }
+
+pub fn Yard.deck(mut yard: Yard, from: f64, y1: f64, to: f64, y2: f64) { yard.decks.push(Deck { from, y1, to, y2 }) }
+
+pub fn Yard.rest(mut yard: Yard, at: Point, heading: f64 = DOWN_LANE) { yard.havens.push(Rest { at, heading, radius: 0.8 }) }
+
+/// Berries along a jump.
+pub fn Yard.arc(mut yard: Yard, from: Point, heading: f64, end: f64, air: Air = .Jump) {
+    for p in leap(from, heading, end, 0.6, JUMP_SPEED, air) { yard.berry(p) }
+}
+
+pub fn Yard.build(mut yard: Yard) -> YardMarks {
+    yard.rest(lane(0.0))
+    yard.steps()
+    let slopes = yard.gaps()
+    let slalom = yard.slopes(slopes) + 2.0
+    for u in [1.25f64, 3.75, 6.25] { yard.put("pillar", lane(slalom + u), 1.2) }
+    let springs = yard.logs_and_drifters(slalom + 8.3)
+    let room = yard.springs_and_ledges(springs) + 1.7
+    yard.room(room)
+    YardMarks { slalom, room, goal: yard.last_line(LANE_FROM - room - 2.0) }
+}
+
+/// Five steps of 30 cm.
+pub fn Yard.steps(mut yard: Yard) {
+    for i in 0..5 {
+        let top = 0.3 * (i + 1).to_f64()
+        let u = 2.2 + 1.3 * i.to_f64()
+        yard.put("block", lane(u, top - 1.3), 1.3)
+        yard.deck(u - 0.62, top, u + 0.62, top)
+        yard.berry(lane(u, top + HANG))
+    }
+    yard.rest(lane(9.2))
+}
+
+/// Up a block and over gaps of 2, 3, 4 and 5 m, each a jump. Then one that takes a hop, and one that takes a hop and a dash.
+pub fn Yard.gaps(mut yard: Yard) -> f64 {
+    let step = 1.85
+    let far = 10.3 + step
+    let top = step
+    yard.put("block", lane(10.3 + step / 2.0), step)
+    yard.deck(10.3, step, far, step)
+    let slabs: [(f64, f64); 5] = [(0.2, 3.7), (2.0, 3.7), (3.0, 3.5), (4.0, 2.8), (5.0, 0.0)]
+    for (gap, next) in slabs {
+        let near = far + gap
+        yard.put("slab", lane(near + 1.2, next - 0.3), 1.2)
+        // Over the gap the path keeps the height he leaves from.
+        yard.deck(far, top, near, top)
+        let first = gap < 1.0
+        if !first { yard.arc(lane(far, top), DOWN_LANE, next) }
+        far = near + 2.4
+        top = next
+        yard.deck(near, top, far, top)
+        yard.berry(lane(near + if first { 1.2 } else { 1.7 }, top + HANG))
+    }
+    yard.rest(lane(far + 1.1))
+
+    let rim = far + 1.4
+    let island = rim + 5.4
+    let past = island + 1.8
+    let other = past + 6.6
+    yard.put("floating-slab", lane(island + 0.9, -0.225), 1.125)
+    yard.arc(lane(rim), DOWN_LANE, 0.0, .Hop)
+    yard.arc(lane(past), DOWN_LANE, 0.0, .DashAndHop)
+    yard.berry(lane(island + 0.9, HANG))
+    yard.dig_across((rim + other) / 2.0, other - rim - 1.0, 0.5, 4.0)
+    yard.rest(lane(other + 1.1))
+    other + 1.7
+}
+
+/// A ditch right across the lane.
+pub fn Yard.dig_across(mut yard: Yard, u: f64, width: f64, bank: f64, depth: f64) {
+    let z = LANE_FROM - u
+    yard.ditches.push(Ditch { line: [Spot { x: -40.0, z }, Spot { x: 15.0, z }], width, bank, depth })
+}
+
+/// Up and down again at 15, 30, 40 and 50 degrees, the steepest he can walk. It says where the last one ends.
+pub fn Yard.slopes(mut yard: Yard, from: f64) -> f64 {
+    let u = from
+    for degrees in [15.0f64, 30.0, 40.0, 50.0] {
+        let tilt = degrees * std.f64.PI / 180.0
+        let run = 1.8 * cos(tilt)
+        let rise = 1.8 * sin(tilt)
+        let top = u + run
+        let down = top + 0.88
+        let end = down + run
+        yard.put("ramp", lane(u), 0.45, DOWN_LANE, -tilt)
+        yard.put("floating-slab", lane((top + down) / 2.0, rise - 0.11), 0.55, DOWN_LANE)
+        yard.put("ramp", lane(end), 0.45, 0.0, -tilt)
+        yard.deck(u, 0.0, top, rise)
+        yard.deck(top, rise, down, rise)
+        yard.deck(down, rise, end, 0.0)
+        for share in [0.3f64, 0.7] { yard.berry(lane(u + run * share, rise * share + 0.3)) }
+        yard.berry(lane((top + down) / 2.0, rise + 0.3))
+        yard.berry(lane(down + run * 0.5, rise * 0.5 + 0.3))
+        u = end + 0.3
+    }
+    yard.rest(lane(u + 0.9))
+    u
+}
+
+/// Two logs to run along, and two slabs that drift over a drop.
+pub fn Yard.logs_and_drifters(mut yard: Yard, from: f64) -> f64 {
+    yard.rest(lane(from + 0.4))
+    for u in [from + 2.8, from + 6.4] {
+        yard.put("log", lane(u, -0.25), 1.0, DOWN_LANE)
+        yard.deck(u - 1.8, 0.25, u + 1.8, 0.25)
+        for along in [-1.0f64, 0.2, 1.2] { yard.berry(lane(u + along, 0.49)) }
+    }
+    yard.rest(lane(from + 9.6))
+    let rim = from + 10.8
+    yard.dig_across(rim + 2.5, 4.2, 0.4, 3.5)
+    // Each is 2 m wide, with the same gap before, between and after them.
+    let gap = 1.0 / 3.0
+    let slabs: [(f64, f64, f64, f64); 2] = [(gap + 1.0, 0.55, 5.0, 0.0), (gap * 2.0 + 3.0, -0.55, 6.0, 0.3)]
+    for (along, aside, period, phase) in slabs {
+        let at = lane(rim + along, -0.25)
+        let laid = Laid { piece: "floating-slab", at, pose: Pose { scale: 1.25 } }
+        yard.drifters.push(Drift { laid, to: Point { x: at.x + aside, y: at.y, z: at.z }, period, phase })
+        yard.berry(lane(rim + along, 0.5))
+    }
+    yard.rest(lane(rim + 6.2))
+    rim + 7.4
+}
+
+/// Four springs in a row, and two ledges he only just gets up on.
+pub fn Yard.springs_and_ledges(mut yard: Yard, from: f64) -> f64 {
+    let springs: [f64; 4] = [from, from + 1.8, from + 3.6, from + 5.4]
+    for u in springs {
+        yard.put("spring", lane(u), 1.0)
+        yard.deck(u - 0.45, SPRING_TOP, u + 0.45, SPRING_TOP)
+    }
+    for u in springs[0..3] { for p in leap(lane(u, SPRING_TOP), DOWN_LANE, 0.0, 0.55, SPRING) { yard.berry(p) } }
+    yard.berry(lane(from, SPRING_TOP + HANG))
+    yard.rest(lane(from + 6.8))
+
+    let u = from + 10.6
+    let ledges: [(f64, f64, f64); 2] = [(1.6, 0.35, 0.3), (1.7, -0.35, 0.9)]
+    for (top, aside, after) in ledges {
+        let middle = lane(u + top / 2.0, top + HANG)
+        yard.put("block", lane(u + top / 2.0), top)
+        yard.deck(u, top, u + top, top)
+        yard.berry(middle)
+        yard.berries.push(Fruit { at: Point { x: middle.x + aside, y: middle.y, z: middle.z - aside }, golden: true })
+        u += top + after
+    }
+    yard.rest(lane(u))
+    u
+}
+
+/// Walls round a tight corner under a roof, where the camera has to behave.
+pub fn Yard.room(mut yard: Yard, from: f64) {
+    let z = LANE_FROM - from
+    let square = std.f64.PI / 2.0
+    let walls: [(f64, f64, f64); 9] = [
+        (LANE - 2.0, z + 0.6, 0.0), (LANE + 2.0, z + 0.6, 0.0), (LANE - 2.5, z - 0.2, square), (LANE - 2.5, z - 3.8, square)
+        (LANE + 2.5, z - 0.1, square), (LANE + 2.5, z - 2.5, square), (0.5, z - 3.4, 0.0), (2.5, z - 3.4, 0.0), (4.5, z - 3.4, 0.0)
+    ]
+    for (x, z, yaw) in walls { yard.put("wall", Point { x, z }, 1.2, yaw) }
+    for aside in [-1.1f64, 1.9] { yard.put("slab", Point { x: LANE + aside, y: 2.4, z: z - 1.3 }, 2.4) }
+}
+
+/// A jump, a hop, a hop with a dash and a last jump, from one slab to the next along one long ditch. It says where the goal is.
+pub fn Yard.last_line(mut yard: Yard, z: f64) -> f64 {
+    yard.rest(Point { x: CORNER_OUT, z }, WEST)
+    let rim = CORNER_OUT - 1.6
+    let leaves: Vec<f64> = [rim]
+    for gap in [2.6f64, 4.8, 7.4] { leaves.push(leaves[leaves.len() - 1] - gap - 2.0) }
+    for x in leaves[1..4] { yard.put("floating-slab", Point { x: x + 1.0, y: -0.25, z }, 1.25) }
+    let ways: [Air; 4] = [.Jump, .Hop, .DashAndHop, .Jump]
+    for i in 0..4 { yard.arc(Point { x: leaves[i], z }, WEST, 0.0, ways[i]) }
+    for x in leaves[1..4] { yard.berry(Point { x: x + 1.0, y: 0.34, z }) }
+    let other = leaves[3] - 1.8
+    yard.ditches.push(Ditch { line: [Spot { x: rim - 1.7, z }, Spot { x: other + 1.7, z }], width: 2.4, bank: 0.5, depth: 4.0 })
+    other - 1.8
+}

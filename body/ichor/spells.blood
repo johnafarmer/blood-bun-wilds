@@ -1,0 +1,69 @@
+/// The small incantations every shader knows by heart. One line in the table is all it takes to teach it another.
+namespace ichor
+
+/// What a spell takes and what it gives.
+@derive(Copy, Eq)
+pub enum Rite {
+    /// Floats, lane by lane.
+    Lanes
+    /// The same, and whole numbers with a sign too.
+    Signed
+    /// Several floats, lane by lane. A single number joins in every lane.
+    Floats
+    /// The same for any numbers.
+    Numbers
+    /// Two alike and a share between them.
+    Mix
+    /// A vector gives one number.
+    Length
+    /// Two vectors give one number.
+    Span
+    /// Vectors give a vector.
+    Vectors
+    Cross
+    Matrix
+    /// How a value changes to the next pixel.
+    Slope
+}
+
+pub struct Spell { pub name: str, pub takes: u32, pub rite: Rite, pub wgsl: str, pub glsl: str }
+
+priv const SPELLS: [Spell; 32] = [
+    Spell { name: "sin", takes: 1, rite: .Lanes, wgsl: "sin", glsl: "sin" },
+    Spell { name: "cos", takes: 1, rite: .Lanes, wgsl: "cos", glsl: "cos" },
+    Spell { name: "asin", takes: 1, rite: .Lanes, wgsl: "asin", glsl: "asin" },
+    Spell { name: "exp", takes: 1, rite: .Lanes, wgsl: "exp", glsl: "exp" },
+    Spell { name: "exp2", takes: 1, rite: .Lanes, wgsl: "exp2", glsl: "exp2" },
+    Spell { name: "log2", takes: 1, rite: .Lanes, wgsl: "log2", glsl: "log2" },
+    Spell { name: "sqrt", takes: 1, rite: .Lanes, wgsl: "sqrt", glsl: "sqrt" },
+    Spell { name: "floor", takes: 1, rite: .Lanes, wgsl: "floor", glsl: "floor" },
+    Spell { name: "ceil", takes: 1, rite: .Lanes, wgsl: "ceil", glsl: "ceil" },
+    Spell { name: "round", takes: 1, rite: .Lanes, wgsl: "round", glsl: "roundEven" },
+    Spell { name: "fract", takes: 1, rite: .Lanes, wgsl: "fract", glsl: "fract" },
+    Spell { name: "saturate", takes: 1, rite: .Lanes, wgsl: "saturate", glsl: "" },
+    Spell { name: "abs", takes: 1, rite: .Signed, wgsl: "abs", glsl: "abs" },
+    Spell { name: "sign", takes: 1, rite: .Signed, wgsl: "sign", glsl: "sign" },
+    Spell { name: "pow", takes: 2, rite: .Floats, wgsl: "pow", glsl: "pow" },
+    Spell { name: "atan2", takes: 2, rite: .Floats, wgsl: "atan2", glsl: "atan" },
+    Spell { name: "step", takes: 2, rite: .Floats, wgsl: "step", glsl: "step" },
+    Spell { name: "smoothstep", takes: 3, rite: .Floats, wgsl: "smoothstep", glsl: "smoothstep" },
+    Spell { name: "min", takes: 2, rite: .Numbers, wgsl: "min", glsl: "min" },
+    Spell { name: "max", takes: 2, rite: .Numbers, wgsl: "max", glsl: "max" },
+    Spell { name: "clamp", takes: 3, rite: .Numbers, wgsl: "clamp", glsl: "clamp" },
+    Spell { name: "mix", takes: 3, rite: .Mix, wgsl: "mix", glsl: "mix" },
+    Spell { name: "length", takes: 1, rite: .Length, wgsl: "length", glsl: "length" },
+    Spell { name: "distance", takes: 2, rite: .Span, wgsl: "distance", glsl: "distance" },
+    Spell { name: "dot", takes: 2, rite: .Span, wgsl: "dot", glsl: "dot" },
+    Spell { name: "normalize", takes: 1, rite: .Vectors, wgsl: "normalize", glsl: "normalize" },
+    Spell { name: "reflect", takes: 2, rite: .Vectors, wgsl: "reflect", glsl: "reflect" },
+    Spell { name: "cross", takes: 2, rite: .Cross, wgsl: "cross", glsl: "cross" },
+    Spell { name: "transpose", takes: 1, rite: .Matrix, wgsl: "transpose", glsl: "transpose" },
+    Spell { name: "dpdx", takes: 1, rite: .Slope, wgsl: "dpdx", glsl: "dFdx" },
+    Spell { name: "dpdy", takes: 1, rite: .Slope, wgsl: "dpdy", glsl: "dFdy" },
+    Spell { name: "fwidth", takes: 1, rite: .Slope, wgsl: "fwidth", glsl: "fwidth" },
+]
+
+priv fn spell_named(word: str) -> Option<u32> {
+    for i in 0..SPELLS.len() { if SPELLS[i].name == word { return .Some(i.to_u32()) } }
+    .None
+}

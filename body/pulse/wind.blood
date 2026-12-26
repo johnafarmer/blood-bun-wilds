@@ -1,0 +1,47 @@
+/// A slow wind that always comes from about the same side. Gusts arrive 6 to 14 s apart, rise in a second and die away in two or
+/// three. It is worked out from the time alone, so it blows the same for everybody.
+namespace pulse
+
+/// Radians from +z toward +x. It sways less than 20 degrees either side.
+priv const FROM: f64 = 0.55
+priv const GUSTS: u64 = 96
+
+/// What there is of a gust at `time`, 0 to 1. The row of them begins again after about a quarter of an hour.
+priv fn gust_at(time: f64) -> f64 {
+    let (_, long) = gust_in_row(std.f64.INFINITY)
+    let (gust, _) = gust_in_row(time % long)
+    gust
+}
+
+/// Walks the row up to `time`. Gives the gust there, and where the row ends.
+priv fn gust_in_row(time: f64) -> (f64, f64) {
+    let seed = marrow.Seed.new(19)
+    let begins = 0.0
+    let value = 0.0
+    for _ in 0..GUSTS {
+        let gap = 6.0 + seed.next() * 8.0
+        let rise = 0.9 + seed.next() * 0.2
+        let falls = 2.0 + seed.next()
+        let peak = 0.55 + seed.next() * 0.45
+        let since = time - begins
+        if since >= 0.0 && since < gap { value = one_gust(since, rise, falls, peak) }
+        begins += gap
+    }
+    (value, begins)
+}
+
+priv fn one_gust(since: f64, rise: f64, falls: f64, peak: f64) -> f64 {
+    if since < rise { return peak * smooth(since / rise) }
+    if since < rise + falls { return peak * (1.0 - smooth((since - rise) / falls)) }
+    0.0
+}
+
+priv fn smooth(u: f64) -> f64 { u * u * (3.0 - 2.0 * u) }
+
+/// The wind so many seconds after the world began to be drawn.
+pub fn wind_at(time: f64) -> marrow.Wind {
+    let gust = gust_at(time)
+    let sway = 0.16 * std.f64.sin(time * 0.11) + 0.12 * std.f64.sin(time * 0.047 + 1.7) + 0.05 * std.f64.sin(time * 0.23 + 0.4)
+    let toward = math.Vec3 { x: std.f64.sin(FROM + sway).to_f32(), z: std.f64.cos(FROM + sway).to_f32() }
+    marrow.Wind { toward, speed: (0.9 + 0.55 * gust + 0.12 * std.f64.sin(time * 0.08)).to_f32(), gust: gust.to_f32() }
+}

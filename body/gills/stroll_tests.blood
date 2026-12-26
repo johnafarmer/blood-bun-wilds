@@ -1,0 +1,115 @@
+/// The way from the board to the quilt, on the bench: nobody can miss it, and nothing on it jumps.
+namespace gills
+
+/// What one homecoming was like at its roughest.
+@derive(Copy)
+priv struct Eve {
+    /// Seconds from the hop to his arrival at the quilt, and until both slept.
+    came: f64 = -1.0
+    slept: f64 = -1.0
+    /// Farthest to the side, and the most he and the eye moved in one picture, in meters, and the look, in radians.
+    aside: f32 = 0.0
+    leaps: f32 = 0.0
+    eye: f32 = 0.0
+    look: f32 = 0.0
+    berries: u32 = 0
+    /// The least the eye had to him.
+    near: f32 = 100.0
+    told: u32 = 0
+}
+
+/// `hands` is what somebody does on the sand: 0 nothing, 1 runs there, 2 runs back to the sea, 3 off to the side, 4 plays about.
+priv fn evening(hands: u32, had: u32, rate: u64) -> Eve {
+    let worlds: Vec<marrow.Bones> = [marrow.Bones {}]
+    lay_way(mut worlds[0])
+    let sand = warm_sand()
+    let strolls: Vec<Stroll> = [Stroll { outing: pulse.Outing.new(), yard: paws.Yard.new(), visit: visit.Visit.new(), gaze: gaze.Gaze.new(), off: false, rest: 0.0, since: 0.0, idle: 0.0, budget: 0.0, deck: math.Mat4.IDENTITY, from: math.Vec3 {}, turned: 0.0 }]
+    strolls[0].forget()
+    let (trip, beat, lens, e) = (rush.Trip.new(), marrow.Beat {}, marrow.Lens { far: 3200.0 }, Eve {})
+    trip.start(0.0)
+    trip.ride.start_at(0.0, 2060.0)
+    trip.course.had = had
+    let dice = marrow.Seed.new(77)
+    let dt = 1.0 / rate.to_f64()
+    let was = lens
+    let (at, wish) = (math.Vec3 {}, marrow.Wish {})
+    for i in 0..rate * 60 {
+        trip.live(marrow.Wish {}, dt, false, mut beat, mut lens)
+        if !trip.ride.home {
+            was = lens
+            continue
+        }
+        if i % (rate / 6) == 0 {
+            wish = match hands {
+                1 => marrow.Wish { stick: math.Vec2 { y: 1.0 } }
+                2 => marrow.Wish { stick: math.Vec2 { y: -1.0 } }
+                3 => marrow.Wish { stick: math.Vec2 { x: 1.0 } }
+                4 => marrow.Wish { stick: math.Vec2 { x: dice.next().to_f32() * 2.0 - 1.0, y: dice.next().to_f32() * 2.0 - 1.0 }, jump: dice.next() < 0.3, dash: dice.next() < 0.2, spin: dice.next() < 0.2 }
+                _ => marrow.Wish {}
+            }
+        }
+        let before = strolls[0].off
+        strolls[0].live(mut worlds[0], sand, trip, wish, dt, false, mut beat, mut lens)
+        e.eye = std.f32.max(e.eye, lens.eye.sub(was.eye).length())
+        e.look = std.f32.max(e.look, lens.look.mul_vec3(math.Vec3.Z).sub(was.look.mul_vec3(math.Vec3.Z)).length())
+        was = lens
+        if !strolls[0].off { continue }
+        if before { e.leaps = std.f32.max(e.leaps, beat.bun.at.sub(at).length()) } else { e.leaps = beat.bun.at.sub(trip.seat.at).length() }
+        at = beat.bun.at
+        // Round Rahn he walks in a bow of his own.
+        if e.came < 0.0 { e.aside = std.f32.max(e.aside, std.f32.abs(at.x - rush.REST.x)) }
+        e.near = std.f32.min(e.near, lens.eye.sub(at.add(math.Vec3 { y: 0.25 })).length())
+        for k in 0..beat.deed_count.to_u64() { if beat.deeds[k].what is .Arrive | .Pour | .Eye | .Tail | .Eat | .Noses | .Sigh | .Curl | .End { e.told += 1 } }
+        e.berries = beat.run.berries
+        if e.came < 0.0 && beat.run.phase == .Delivery { e.came = strolls[0].since }
+        if strolls[0].is_over() {
+            e.slept = strolls[0].since
+            break
+        }
+    }
+    e
+}
+
+@tag("native")
+test "whatever the hands do, Bun comes home to Rahn, and all of it is told" {
+    for hands in 0u32..5 {
+        let e = evening(hands, 60, 60)
+        assert e.came > 1.0 && e.came < 20.0
+        assert e.told == 9 && e.berries == 60
+        // A jump takes whoever has seen it before to the end, as in every world.
+        if hands == 4 { assert e.slept - e.came > 2.0 } else { assert std.f64.abs(e.slept - e.came - 16.0) < 0.1 }
+        assert e.aside < 9.0
+    }
+}
+
+@tag("native")
+test "whoever does nothing sees him run straight there, even with an empty bowl" {
+    let e = evening(0, 0, 60)
+    assert e.came > 1.5 && e.came < 5.0 && e.berries == 0 && e.told == 9 && e.aside < 2.5
+}
+
+@tag("native")
+test "from the wave to the nap neither he nor the eye ever jumps" {
+    for rate in [30u64, 60, 144] {
+        let e = evening(0, 60, rate)
+        let share = 60.0 / rate.to_f32()
+        assert e.leaps < 0.16 * share && e.near > 0.6
+        assert e.eye < 0.16 * share && e.look < 0.05 * share
+    }
+}
+
+@tag("native")
+test "the berries leave him once, after he has arrived" {
+    let w = Stroll { outing: pulse.Outing.new(), yard: paws.Yard.new(), visit: visit.Visit.new(), gaze: gaze.Gaze.new(), off: false, rest: 0.0, since: 0.0, idle: 0.0, budget: 0.0, deck: math.Mat4.IDENTITY, from: math.Vec3 {}, turned: 0.0 }
+    w.visit.learn()
+    assert w.poured() < 0.0
+    w.off = true
+    assert w.poured() < 0.0
+    w.outing.rules.run.phase = .Delivery
+    assert w.poured() < 0.0
+    w.outing.rules.run.phase_time = 4.0
+    assert w.poured() > 0.0
+    w.outing.rules.run.phase = .Done
+    w.outing.rules.run.phase_time = 0.0
+    assert w.poured() > 10.0
+}

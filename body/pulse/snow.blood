@@ -1,0 +1,106 @@
+/// Loose snow: how it slows Bun, and when he shakes it off. The shake is only something he does. It never touches his controls or
+/// his pace.
+namespace pulse
+
+/// His run on firm ground in m/s, the speed a pace of 1 stands for.
+priv const RUN: f64 = 6.5
+/// Snow takes speed no faster than this, m/s². It gives under him, so coming down in it is no thud.
+priv const DRAG: f64 = 12.0
+priv const PACE_LOWEST: f64 = 0.05
+
+/// Seconds a whole shake takes, from his head to his nub.
+priv const SHAKE: f64 = 1.25
+/// Seconds of running through loose snow that leave some on him.
+priv const COATED: f64 = 0.4
+priv const COATING_DEPTH: f64 = 0.05
+/// Seconds he stands before he shakes, out in the snow and at the door.
+priv const STANDS: f64 = 1.2
+priv const STANDS_AT_DOOR: f64 = 0.12
+/// Slower than the first he is standing, faster than the second he has gone on. m/s.
+priv const STANDING: f64 = 0.4
+priv const GONE_ON: f64 = 0.7
+priv const RUNNING: f64 = 3.0
+/// Meters from the door that count as in the doorway.
+priv const DOORWAY: f64 = 1.6
+/// Meters past the edge of the resting place that snow could still reach. Rahn stays dry.
+priv const THROWN: f64 = 1.05
+
+/// Meters of loose snow round his legs, where it lies this deep. None in the air, up on a log or a rock, or while he slides.
+pub fn snow_round(stance: marrow.Stance, powder: f32) -> f32 {
+    if !stance.grounded || stance.support >= 0 || stance.sliding { 0.0 } else { powder }
+}
+
+/// The share of his run he has here, for `marrow.Intent.pace`. Loose snow slows him as water that deep does. In both he goes at
+/// the slower of the two, never at both together.
+pub fn pace_at(stance: marrow.Stance, water: f64, powder: f32) -> f32 {
+    let snow = snow_round(stance, powder).to_f64()
+    let pace = if snow <= 0.0 { water } else {
+        let kept = (std.f64.hypot(stance.velocity.x.to_f64(), stance.velocity.z.to_f64()) - DRAG * STEP) / RUN
+        std.f64.min(water, std.f64.max(wade_pace(snow), kept))
+    }
+    std.f64.clamp(pace, PACE_LOWEST, 1.0).to_f32()
+}
+
+/// All zero is a dog with no snow on him.
+@repr(C) @derive(Copy)
+pub struct Shake {
+    priv time: f64 = 0.0
+    priv coated: f64 = 0.0
+    priv stood: f64 = 0.0
+    /// He began it at a run, so running does not end it.
+    priv striding: bool = false
+    /// Each comes once in a run: the one on his way up to the door, and the one in the doorway.
+    priv strode: bool = false
+    priv greeted: bool = false
+}
+
+/// How far through a shake he is, 0 to 1. 0 when he is not shaking.
+pub fn Shake.through(s: Shake) -> f32 { (s.time / SHAKE).to_f32() }
+
+/// After his movement. `powder` is the loose snow on the ground where he is, and `door` the way in, in a world that ends indoors.
+pub fn Shake.step(mut s: Shake, stride: Stride, playing: bool, powder: f32, goal: marrow.Haven, door: Option<math.Vec3>) {
+    let at = stride.stance.at
+    let vx = stride.stance.velocity.x.to_f64()
+    let vz = stride.stance.velocity.z.to_f64()
+    let speed = std.f64.hypot(vx, vz)
+    let fit = playing && may_shake(stride, goal)
+    if s.time > 0.0 {
+        s.time += STEP
+        if s.time >= SHAKE || !fit || (!s.striding && speed > GONE_ON) { s.time = 0.0 }
+        return
+    }
+    if speed > 1.0 && snow_round(stride.stance, powder).to_f64() > COATING_DEPTH { s.coated += STEP }
+    s.stood = if speed < STANDING { s.stood + STEP } else { 0.0 }
+    if !fit { return }
+
+    let start = s.coated >= COATED && s.stood >= STANDS
+    s.striding = false
+    if door is .Some(way_in) {
+        let dx = way_in.x.to_f64() - at.x.to_f64()
+        let dz = way_in.z.to_f64() - at.z.to_f64()
+        let away = std.f64.hypot(dx, dz)
+        // Whoever runs shakes on his way up to the door, so he is done before he is in, and nobody waits.
+        // Whoever stops in the doorway gets the whole shake there, feet planted.
+        let nearing = dx * vx + dz * vz > 0.9 * away * speed
+        s.striding = !s.strode && speed > RUNNING && nearing && away > DOORWAY && away < std.f64.min(speed, 7.0) * SHAKE
+        if s.striding {
+            s.strode = true
+            start = true
+        } else if !s.greeted && away < DOORWAY && s.stood >= STANDS_AT_DOOR {
+            s.greeted = true
+            start = true
+        }
+    }
+    if !start { return }
+    s.time = STEP
+    s.coated = 0.0
+}
+
+/// Somewhere a dog would shake: on his feet, not on ice or in water, and never where it would land on Rahn.
+priv fn may_shake(stride: Stride, goal: marrow.Haven) -> bool {
+    if !stride.stance.grounded || stride.stance.sliding { return false }
+    let dx = stride.stance.at.x.to_f64() - goal.at.x.to_f64()
+    let dz = stride.stance.at.z.to_f64() - goal.at.z.to_f64()
+    if std.f64.hypot(dx, dz) < goal.radius.to_f64() + THROWN { return false }
+    stride.footing != .Ice && stride.footing != .Water
+}

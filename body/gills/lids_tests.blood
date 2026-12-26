@@ -1,0 +1,52 @@
+namespace gills
+
+test "the ride has one name in the menus and in the save" { assert skin.worlds()[skin.RIDE.to_u64()].id == RIDE_ID }
+
+/// He rides up from the quiet line, and whoever plays presses jump near the top.
+priv fn leaves_the_top(from: f64) -> bool {
+    let r = rush.Ride.new()
+    r.start_at(0.0, from)
+    for _ in 0..240 { r.step() }
+    for i in 0..400u32 {
+        r.wish(marrow.Wish { stick: math.Vec2 { x: -1.0 }, jump: r.heading() > 0.1 && i > 80 && i % 60 < 10 })
+        r.step()
+        if r.on == .Air { return true }
+    }
+    false
+}
+
+@tag("native")
+test "whoever is told to jump off the top can, wherever he is told" {
+    let from = rush.FLY + OPENS
+    assert school(from - 1.0) == 0 && school(from) == 1 && school(rush.ARCH) == 2
+    let at = from.to_f64()
+    while at < rush.ARCH.to_f64() - 60.0 {
+        assert leaves_the_top(at)
+        at += 20.0
+    }
+}
+
+test "the curl is over him until it has let him go, and between two sets the water is calm" {
+    assert water_at(false, 0.2, 300.0) == .Calm && water_at(false, 0.4, 300.0) == .Lively && water_at(false, 0.45, 300.0) == .Curling
+    assert water_at(true, 0.4, 300.0) == .Curling && water_at(true, 0.33, 300.0) == .Lively
+    // In the long barrel it is always over him. Only the foam is a reason to dash.
+    assert water_at(false, 0.45, 1500.0) == .Lively && water_at(false, 0.8, 1500.0) == .Curling
+}
+
+/// Somebody who only holds his line, and never dashes.
+@tag("native")
+test "on a ride without a dash both lessons get their moment before the arch" {
+    let r = rush.Ride.new()
+    r.start(0.0)
+    let (calm, curling, curled) = (0u32, 0u32, false)
+    while r.along < rush.ARCH.to_f64() && r.steps < 40000 {
+        r.wish(marrow.Wish {})
+        r.step()
+        let water = water_at(curled, r.danger(), r.along.to_f32())
+        curled = water == .Curling
+        if water == .Calm { calm += 1 }
+        if curled { curling += 1 }
+    }
+    // Seconds, at 120 steps each.
+    assert calm > 10 * 120 && curling > 3 * 120
+}

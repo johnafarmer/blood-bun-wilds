@@ -1,0 +1,164 @@
+/// Foam as one picture that repeats. Red says in which order the water turns white: painting every point above 1 - a covers exactly the
+/// share a of the water, first as thin lace between dark holes, at last as a closed sheet. Green is fine froth.
+namespace flesh.water
+
+pub const FOAM_SIDE: u32 = 512
+priv const FOAM: u64 = 512
+
+/// The picture on its way, a row of it at a time.
+pub struct Foaming {
+    /// Four bytes to a pixel, once `step` says so.
+    pub pixels: Vec<u8> = []
+    dice: marrow.Seed
+    /// Which part is in hand: the two soft noises, the bubbles of three sizes, how white each point is, the ranking, the bytes.
+    part: u32 = 0
+    row: u64 = 0
+    /// Points along one side of this octave's grid, and the grid, or where the bubbles sit.
+    n: u64 = 4
+    grid: Vec<f32> = []
+    warp: Vec<f32> = []
+    patches: Vec<f32> = []
+    wide: Vec<f32> = []
+    mid: Vec<f32> = []
+    fine: Vec<f32> = []
+    rungs: Vec<u32> = []
+    sorted: Vec<u32> = []
+}
+
+pub fn Foaming.new(seed: u32) -> Foaming { Foaming { dice: marrow.Seed.new(seed) } }
+
+pub fn foam(seed: u32) -> Vec<u8> {
+    let f = Foaming.new(seed)
+    while !f.step() {}
+    std.mem.take(mut f.pixels)
+}
+
+/// A little more of it. True once it is dry.
+pub fn Foaming.step(mut f: Foaming) -> bool {
+    let done = match f.part {
+        0 => soft_row(mut f.warp, mut f.grid, mut f.n, f.row, mut f.dice)
+        1 => soft_row(mut f.patches, mut f.grid, mut f.n, f.row, mut f.dice)
+        2 => bubble_row(mut f.wide, mut f.grid, f.row, mut f.dice, f.warp, 7, 0.8)
+        3 => bubble_row(mut f.mid, mut f.grid, f.row, mut f.dice, f.warp, 17, 1.0)
+        4 => bubble_row(mut f.fine, mut f.grid, f.row, mut f.dice, f.warp, 43, 1.2)
+        5 => f.whiten()
+        6 => rank(mut f.sorted, f.rungs, f.row)
+        7 => f.dry()
+        _ => return true
+    }
+    f.row = (f.row + 1) % FOAM
+    if !done { return false }
+    f.part += 1
+    f.row = 0
+    f.n = 4
+    f.part == 8
+}
+
+/// One row of soft noise that repeats, around 0. True after the last row of the last octave.
+priv fn soft_row(mut out: Vec<f32>, mut grid: Vec<f32>, mut n: u64, j: u64, mut dice: marrow.Seed) -> bool {
+    if out.is_empty() { out = [0.0 for _ in 0..FOAM * FOAM] }
+    if j == 0 { grid = [dice.next().to_f32() for _ in 0..n * n] }
+    let v = j.to_f64() / FOAM.to_f64() * n.to_f64()
+    let b = std.f64.floor(v).to_u64()
+    let t = eased(v - b.to_f64())
+    for i in 0..FOAM {
+        let u = i.to_f64() / FOAM.to_f64() * n.to_f64()
+        let a = std.f64.floor(u).to_u64()
+        let s = eased(u - a.to_f64())
+        let near = b % n * n
+        let far = (b + 1) % n * n
+        let top = between(grid[near + a % n].to_f64(), grid[near + (a + 1) % n].to_f64(), s)
+        let low = between(grid[far + a % n].to_f64(), grid[far + (a + 1) % n].to_f64(), s)
+        out[j * FOAM + i] = (out[j * FOAM + i].to_f64() + (between(top, low, t) - 0.5) * 2.4 / std.f64.sqrt(n.to_f64())).to_f32()
+    }
+    if j + 1 < FOAM { return false }
+    n *= 2
+    n > 32
+}
+
+/// How far each point of a row is from the wall between its two nearest cells, 0 on the wall. `across` cells fit side by side.
+priv fn bubble_row(mut out: Vec<f32>, mut sites: Vec<f32>, j: u64, mut dice: marrow.Seed, warp: [f32], across: i64, bend: f64) -> bool {
+    if j == 0 {
+        sites = [dice.next().to_f32() for _ in 0..(across * across * 2).to_u64()]
+        out.reserve(FOAM * FOAM)
+    }
+    for i in 0..FOAM {
+        let at = j * FOAM + i
+        let u = i.to_f64() / FOAM.to_f64() * across.to_f64() + warp[at].to_f64() * bend
+        let v = j.to_f64() / FOAM.to_f64() * across.to_f64() + warp[(at + FOAM * 91 + 37) % warp.len()].to_f64() * bend
+        let cu = std.f64.floor(u).to_i64()
+        let cv = std.f64.floor(v).to_i64()
+        let first = 9.0
+        let second = 9.0
+        for y in cv - 1..=cv + 1 {
+            for x in cu - 1..=cu + 1 {
+                let k = ((((y % across) + across) % across * across + ((x % across) + across) % across) * 2).to_u64()
+                let d = long(u - x.to_f64() - sites[k].to_f64(), v - y.to_f64() - sites[k + 1].to_f64())
+                if d < first {
+                    second = first
+                    first = d
+                } else if d < second { second = d }
+            }
+        }
+        out.push((second - first).to_f32())
+    }
+    j + 1 == FOAM
+}
+
+/// A whole number that counts up as the fraction does, so it can be sorted by its digits.
+priv fn rung(v: f32) -> u32 {
+    let bits = std.f32.to_bits(v)
+    if bits >> 31 == 1 { 0xffffffff - bits } else { bits + 0x80000000 }
+}
+
+/// Walls first, thick ones round the wide holes, and more of them where the patch is dense.
+priv fn Foaming.whiten(mut f: Foaming) -> bool {
+    for i in f.row * FOAM..(f.row + 1) * FOAM {
+        let walls = std.f64.max(std.f64.exp(-f.wide[i].to_f64() * 7.0), 0.8 * std.f64.exp(-f.mid[i].to_f64() * 5.0))
+        f.rungs.push(rung((walls + 0.22 * std.f64.exp(-f.fine[i].to_f64() * 4.0) + f.patches[i].to_f64() * 0.5).to_f32()))
+    }
+    f.row + 1 == FOAM
+}
+
+/// Ranking the points is what makes an amount of foam mean a share of the surface. They are sorted by one byte after the other, from the
+/// lowest up.
+priv fn rank(mut sorted: Vec<u32>, rungs: [u32], pass: u64) -> bool {
+    if pass == 0 { sorted = rungs.to_vec() }
+    let shift = (8 * pass).to_u32()
+    let starts: [u64; 257] = [0; 257]
+    for r in sorted { starts[(r >> shift & 255).to_u64() + 1] += 1 }
+    for i in 1u64..257 { starts[i] += starts[i - 1] }
+    let next: Vec<u32> = [0 for _ in 0..sorted.len()]
+    for i in 0..sorted.len() {
+        let digit = (sorted[i] >> shift & 255).to_u64()
+        next[starts[digit]] = sorted[i]
+        starts[digit] += 1
+    }
+    sorted = next
+    pass == 3
+}
+
+priv fn Foaming.dry(mut f: Foaming) -> bool {
+    if f.row == 0 { f.pixels.reserve(FOAM * FOAM * 4) }
+    for i in f.row * FOAM..(f.row + 1) * FOAM {
+        let low: u64 = 0
+        let high = f.sorted.len()
+        while low < high {
+            let middle = (low + high) / 2
+            if f.sorted[middle] < f.rungs[i] { low = middle + 1 } else { high = middle }
+        }
+        f.pixels.push(std.f64.floor(255.0 * (low.to_f64() / f.sorted.len().to_f64()) + 0.5).to_u8())
+        f.pixels.push(std.f64.floor(255.0 * std.f64.min(1.0, std.f64.exp(-f.fine[i].to_f64() * 3.0)) + 0.5).to_u8())
+        f.pixels.push(0)
+        f.pixels.push(255)
+    }
+    if f.row + 1 < FOAM { return false }
+    f.warp = []
+    f.patches = []
+    f.wide = []
+    f.mid = []
+    f.fine = []
+    f.rungs = []
+    f.sorted = []
+    true
+}

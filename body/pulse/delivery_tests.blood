@@ -1,0 +1,63 @@
+/// Bun and Rahn, moment by moment.
+namespace pulse
+
+priv const TOLD: [marrow.What; 9] = [.Arrive, .Pour, .Eye, .Tail, .Eat, .Noses, .Sigh, .Curl, .End]
+
+priv fn home() -> Table {
+    let t = Table.new()
+    t.start()
+    t
+}
+
+priv fn whats(deeds: Vec<marrow.Deed>) -> Vec<marrow.What> { [deed.what for deed in deeds] }
+
+test "every moment comes once, in its own time, whether he brought berries or not" {
+    for berries in 0..3 {
+        let t = home()
+        for i in 0..berries { t.berry(10.0 + i.to_f32(), 0.0, 0.0, i == 1) }
+        let arrival = t.go(50.0, 0.0, 0.0)
+        assert arrival.len() == berries + 1 && has(arrival, .Arrive)
+        assert t.run().phase == .Delivery && t.run().phase_time == 0.0
+        for moment in 1..9 {
+            assert t.stay((DELIVERY[moment].step - DELIVERY[moment - 1].step - 1).to_u64()).is_empty()
+            assert whats(t.step()) == [TOLD[moment]]
+        }
+        assert t.run().phase == .Done && t.run().phase_time == 0.0
+        assert t.stay(50).is_empty()
+        assert (t.run().berries + t.run().golden).to_u64() == berries
+    }
+}
+
+test "nobody is woken from the title" {
+    let t = Table.new()
+    assert t.go(50.0, 0.0, 0.0).is_empty() && t.run().phase == .Title
+}
+
+test "after two seconds it can be skipped, and every moment is still told in order" {
+    let t = home()
+    let all = whats(t.go(50.0, 0.0, 0.0))
+    assert !t.pulse[0].skip()
+    for what in whats(t.stay(239)) { all.push(what) }
+    assert !t.pulse[0].skip()
+    for what in whats(t.step()) { all.push(what) }
+    assert t.pulse[0].skip()
+    assert t.run().phase == .Done && t.run().phase_time == 0.0
+    for what in whats(t.step()) { all.push(what) }
+    assert !t.pulse[0].skip()
+    // The step after the skip hands them over, though the rules are done by then.
+    assert all == TOLD.to_vec()
+    assert t.stay(100).is_empty()
+}
+
+test "a jump skips it too, but not in the first two seconds" {
+    let t = home()
+    let _ = t.go(50.0, 0.0, 0.0)
+    let _ = t.stay(100)
+    t.did(.Jump)
+    assert whats(t.step()) == [.Jump]
+    assert t.run().phase == .Delivery
+    let _ = t.stay(141)
+    t.did(.Hop)
+    assert whats(t.step()) == [.Hop, .Eye, .Tail, .Eat, .Noses, .Sigh, .Curl, .End]
+    assert t.run().phase == .Done
+}

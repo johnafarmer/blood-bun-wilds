@@ -1,0 +1,27 @@
+/// The ring of a stone or timber room: noise that dies away and darkens. It is made here, so it downloads nothing.
+namespace throat
+
+/// Seconds before the first wall answers.
+priv const FIRST_WALL: f64 = 0.012
+
+/// How the room answers a clap on one side, left or right. Its energy is 1, so the same send is as loud in a small room as in a large one.
+priv fn ring_of(room: Room, rate: f64, seed: u32, right: bool) -> Vec<f32> {
+    let length = std.f64.max(1.0, std.f64.floor(room.seconds * rate + 0.5))
+    let first = std.f64.floor(FIRST_WALL * rate + 0.5).to_u64()
+    let noise = marrow.Seed.new(seed ^ (if right { 0x7169 } else { 0x1ef7 }))
+    let out = Vec.filled(length.to_u64(), 0.0f32)
+    let low = 0.0
+    let energy = 0.0
+    for i in first..out.len() {
+        let through = i.to_f64() / length
+        let cut = 9000.0 * std.f64.pow(room.tone / 9000.0, std.f64.sqrt(through))
+        low += (noise.next() * 2.0 - 1.0 - low) * (1.0 - std.f64.exp(-2.0 * std.f64.PI * cut / rate))
+        // Down by 60 dB at the end, and thin at the start, where only a few walls have answered.
+        let dense = std.f64.min(1.0, 0.25 + (i - first).to_f64() / (0.05 * rate))
+        out[i] = (low * dense * std.f64.pow(10.0, -3.0 * through)).to_f32()
+        energy += out[i].to_f64() * out[i].to_f64()
+    }
+    let scale = if energy > 0.0 { 1.0 / std.f64.sqrt(energy) } else { 0.0 }
+    for drop in mut out { drop = (drop.to_f64() * scale).to_f32() }
+    out
+}

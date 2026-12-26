@@ -1,0 +1,152 @@
+/// What goes where. Each thing is in exactly one bag, so nothing two worlds share is sent twice. Only the long wave has two bags
+/// that repeat what it needs of the others.
+namespace bank
+
+/// A bag before it is filled.
+pub struct Order {
+    pub name: str
+    /// For what belongs to the dogs.
+    pub basket: bool = false
+    pub when: When = .Title
+    /// A world to raise: its bones, ground, light and seeds.
+    pub raises: Option<skeleton.World> = .None
+    pub worlds: Vec<str>
+    /// Families with a `kit.json`, or for a basket the models themselves.
+    pub kits: Vec<str> = []
+    /// Of those kits only these pieces. Nothing here means all of them.
+    pub only: Vec<str> = []
+    pub pictures: Vec<str> = []
+    pub sounds: Vec<str> = []
+}
+
+/// Some names with a number at their end, and some without.
+priv fn sounds(numbered: [(str, u64)], single: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for (name, count) in numbered { for i in 1..=count { out.push("$name-$i") } }
+    for name in single { out.push(name.clone()) }
+    out
+}
+
+priv fn everywhere() -> Vec<str> { ["forest", "coast", "peaks"] }
+
+/// Every bag there is. Bun's basket holds what both dogs are drawn with, because he is always there first. Rahn's is
+/// by itself: he is asleep at the far end and can come later. Pictures have bags of their own, so the browser can
+/// begin on them while the shapes are still on their way. The land comes by itself too, so sowing can start with it.
+pub fn orders() -> Vec<Order> {
+    let out: Vec<Order> = [
+        Order { name: "bun", basket: true, worlds: everywhere(), kits: ["dogs/bun.glb"], pictures: ["dogs/locks", "dogs/pile"] }
+        Order { name: "rahn", basket: true, when: .Later, worlds: everywhere(), kits: ["dogs/rahn.glb"] }
+        Order { name: "paws", basket: true, when: .Early, worlds: everywhere(), sounds: sounds(
+            [("step-rock", 4), ("step-wood", 4), ("step-water", 4), ("step-quilt", 4)]
+            ["jump", "air-hop", "dash", "land-soft", "land-medium", "land-heavy", "brush-leaves", "berry-pluck", "golden", "checkpoint"
+             "splash", "fall", "returned", "bun-huff", "rahn-breath", "rahn-snore", "rahn-sigh", "rahn-tail", "rahn-eat"]
+        ) }
+        // What two of the three worlds share.
+        Order { name: "meadow-sounds", when: .Early, worlds: ["forest", "coast"], sounds: sounds([("step-grass", 4), ("step-gravel", 4)], []) }
+        Order { name: "notes", when: .Early, worlds: ["coast", "peaks"], sounds: sounds([], [
+            "note-harp-a2", "note-harp-e3", "note-harp-b3", "note-harp-f4", "note-harp-c5", "note-harp-g5", "note-piano-g3", "note-piano-c4"
+            "note-piano-g4", "note-piano-c5", "note-piano-g5", "note-cello-e2", "note-cello-b2", "note-cello-f3", "note-cello-c4"
+        ]) }
+    ]
+    out.append_move(forest())
+    out.append_move(coast())
+    out.append_move(peaks())
+    out
+}
+
+/// Two bags for the page of the long wave alone, its sounds and its shore. Everything in them is in some other bag as well, so that page need not ask for all of those.
+/// No world asks for them.
+pub fn aboard() -> Vec<Order> { [swell(), shore()] }
+
+priv fn swell() -> Order {
+    let bag = Order { name: "swell", basket: true, when: .Later, worlds: ["swell"], sounds: sounds(
+        [("step-wood", 4), ("step-quilt", 4), ("wave", 3), ("shake-ear", 2), ("shake-coat", 2), ("bird-gull", 2)]
+        ["jump", "air-hop", "dash", "land-soft", "land-medium", "land-heavy", "berry-pluck", "golden", "splash", "bun-huff"
+         "rahn-breath", "rahn-snore", "rahn-sigh", "slide-spray", "bed-surf", "bed-cave", "bed-waterfall-near", "bed-high-wind"
+         "note-harp-a2", "note-harp-e3", "note-harp-b3", "note-harp-f4", "note-harp-c5", "note-harp-g5", "note-piano-g3", "note-piano-c4"
+         "note-piano-g4", "note-piano-c5", "note-piano-g5", "note-cello-e2", "note-cello-b2", "note-cello-f3", "note-cello-c4"
+         "note-marimba-f4", "note-marimba-c5", "note-marimba-g5"]
+    ) }
+    bag
+}
+
+/// Its shore: a part of the coast's two bags.
+pub fn shore() -> Order {
+    Order {
+        name: "shore", worlds: ["swell"], kits: ["coast-rocks", "coast-wood", "coast-plants"]
+        only: [
+            "sea-cliff-a", "sea-cliff-b", "stack-a", "stack-b", "channel-stone-a", "channel-stone-b"
+            "drift-trunk-great", "drift-snag", "drift-log-a", "drift-log-b", "drift-log-c"
+            "quilt", "blueberry", "blueberry-golden", "marram-tall", "marram-short", "sea-pink", "sea-lavender", "sea-holly", "sandwort", "scallop", "cockle", "whelk"
+        ]
+        pictures: [
+            "coast-plants/leaves", "coast-plants/relief", "coast-ground/dry-sand", "coast-ground/dry-sand-n", "coast-ground/wet-sand"
+            "coast-ground/wet-sand-n", "coast-ground/turf", "coast-ground/turf-n", "coast-ground/banded-rock", "coast-ground/banded-rock-n"
+            "coast-wood/silver", "coast-wood/silver-n"
+        ]
+    }
+}
+
+priv fn forest() -> Vec<Order> {
+    [
+        Order { name: "forest-land", worlds: ["forest"], raises: .Some(.Forest) }
+        Order { name: "forest", worlds: ["forest"], kits: ["rocks", "wood", "trees", "plants"] }
+        Order { name: "forest-pictures", worlds: ["forest"], pictures: [
+            "plants/leaves", "plants/relief", "ground/earth", "ground/earth-n", "ground/moss", "ground/moss-n"
+            "ground/bank", "ground/bank-n", "ground/duff", "ground/grit", "ground/patches", "rocks/slate", "rocks/slate-n"
+            "rocks/beds", "rocks/beds-n", "wood/bark", "wood/bark-n", "wood/ends", "wood/ends-n", "wood/heart", "trees/woodland"
+        ] }
+        Order { name: "forest-sounds", when: .Early, worlds: ["forest"], sounds: sounds(
+            [("step-soil", 4), ("step-moss", 4), ("step-leaf", 4), ("step-mushroom", 4), ("bird-robin", 2), ("bird-blackbird", 2)
+             ("bird-nightingale", 2), ("bird-blackcap", 2), ("bird-owl", 2), ("bird-jay", 2)]
+            ["mushroom-bounce", "bed-meadow", "music-base", "music-meadow"]
+        ) }
+        Order { name: "forest-later", when: .Later, worlds: ["forest"], sounds: sounds([], [
+            "bed-creek-far", "bed-creek-near", "bed-canopy", "music-creek", "music-boulders", "music-canopy"
+        ]) }
+        Order { name: "forest-last", when: .Later, worlds: ["forest"], sounds: sounds([], [
+            "bed-waterfall-far", "bed-waterfall-near", "bed-clearing", "music-clearing", "music-delivery"
+        ]) }
+    ]
+}
+
+priv fn coast() -> Vec<Order> {
+    [
+        Order { name: "coast-land", worlds: ["coast"], raises: .Some(.Coast) }
+        Order { name: "coast", worlds: ["coast"], kits: ["coast-rocks", "coast-wood", "coast-plants"] }
+        Order { name: "coast-pictures", worlds: ["coast"], pictures: [
+            "coast-plants/leaves", "coast-plants/relief", "coast-ground/dry-sand", "coast-ground/dry-sand-n", "coast-ground/wet-sand"
+            "coast-ground/wet-sand-n", "coast-ground/shingle", "coast-ground/shingle-n", "coast-ground/turf", "coast-ground/turf-n"
+            "coast-ground/cave-rock", "coast-ground/cave-rock-n", "coast-ground/banded-rock", "coast-ground/banded-rock-n"
+            "coast-wood/silver", "coast-wood/silver-n", "coast-wood/marine", "coast-wood/marine-n"
+        ] }
+        Order { name: "coast-sounds", when: .Early, worlds: ["coast"], sounds: sounds(
+            [("step-sand", 4), ("step-sand-wet", 4), ("wave", 3), ("bird-lark", 2), ("bird-gull", 2)]
+            ["note-marimba-f4", "note-marimba-c5", "note-marimba-g5", "bed-dune-wind", "bed-surf", "scoop-left", "scoop-right", "dug"]
+        ) }
+        Order { name: "coast-later", when: .Later, worlds: ["coast"], sounds: sounds(
+            [("bird-sandpiper", 2), ("bird-oystercatcher", 2)]
+            ["bed-pools", "bed-under-wood", "bed-high-wind", "bed-cave", "spout-warning", "spout-open", "spout-calm", "ride", "ride-boosted"]
+        ) }
+    ]
+}
+
+priv fn peaks() -> Vec<Order> {
+    [
+        Order { name: "peaks-land", worlds: ["peaks"], raises: .Some(.Peaks) }
+        Order { name: "peaks", worlds: ["peaks"], kits: ["peaks-rocks", "peaks-wood", "peaks-trees", "peaks-plants"] }
+        Order { name: "peaks-pictures", worlds: ["peaks"], pictures: [
+            "peaks-plants/leaves", "peaks-plants/relief", "peaks-ground/powder", "peaks-ground/powder-n", "peaks-ground/packed"
+            "peaks-ground/slate", "peaks-ground/slate-n", "peaks-ground/ice-marks", "peaks-ground/ice-n"
+            "peaks-wood/timber", "peaks-wood/relief", "peaks-trees/woodland"
+        ] }
+        Order { name: "peaks-sounds", when: .Early, worlds: ["peaks"], sounds: sounds(
+            [("step-snow", 4), ("step-snow-deep", 4), ("step-ice", 4), ("bird-coaltit", 2), ("bird-willowtit", 2), ("shake-ear", 2), ("shake-coat", 2)]
+            ["note-glock-g5", "note-glock-c6", "note-glock-g6", "bed-snow-wind", "shake-snow", "slide-ice", "slide-spray"]
+        ) }
+        Order { name: "peaks-later", when: .Later, worlds: ["peaks"], sounds: sounds(
+            [("icicle", 2), ("snow-slip", 2), ("bird-ptarmigan", 2), ("bird-snowowl", 2), ("bird-ice", 2)]
+            ["bed-under-ice", "stream", "bed-wood-hush", "bed-ledge-wind", "bed-lake-night", "fire", "icicle-run", "lantern-creak"]
+        ) }
+    ]
+}

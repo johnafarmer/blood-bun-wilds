@@ -1,0 +1,36 @@
+// What every surface in the picture shares: the lens, the sun and its shadows, and the air between.
+const CASCADES = 3
+
+frame {
+    clip: mat4
+    clip_before: mat4
+    shadows: [mat4; CASCADES]
+    // Where each cascade ends, in meters.
+    ends: vec4
+    eye: vec3
+    phase: f32
+    sun: vec3
+    sun_strength: f32
+    sun_color: vec3
+    haze_density: f32
+    haze: vec3
+    shadow: texture<layers, compare>
+}
+
+fn sunlit(world: vec3, away: f32) -> f32 {
+    let c = CASCADES
+    for i in 0..CASCADES {
+        if c == CASCADES && away < frame.ends[i] { c = i }
+    }
+    if c == CASCADES { return 1.0 }
+    let p = (frame.shadows[c] * vec4(world, 1)).xyz
+    let angle = frame.phase * PI * 3.0 / 8.0
+    let off = vec2(cos(angle), sin(angle)) * 0.0009
+    (frame.shadow.nearer(p.xy + off, c, p.z) + frame.shadow.nearer(p.xy - off, c, p.z)) * 0.5
+}
+
+// What the air leaves of a color `away` meters off.
+fn hazed(color: vec3, away: f32) -> vec3 {
+    let thick = 1 - exp(-pow(max(away - 32, 0), 2.0) * frame.haze_density)
+    mix(color, frame.haze, thick)
+}

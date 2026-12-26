@@ -1,0 +1,121 @@
+/// The game's name, drawn for this game: a broad brush along each stroke, leaning as Bun bounds, with leaves where the wild gets into
+/// the letters. Bun's name is written in sunlight and nothing else.
+namespace skin
+
+/// A flat brush, long and short half width, held at a slant: broad going down, slim going up and across.
+priv const BROAD: f64 = 17.0
+priv const SLIM: f64 = 7.5
+priv const HOLD: f64 = -0.55
+priv const BRUSH_STEPS: u64 = 20
+
+/// Along a cubic curve from `a` to `d`, and how fast.
+priv fn on_curve(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 {
+    let s = 1.0 - t
+    s * s * s * a + 3.0 * s * s * t * b + 3.0 * s * t * t * c + t * t * t * d
+}
+
+priv fn along_curve(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 {
+    let s = 1.0 - t
+    s * s * (b - a) + 2.0 * s * t * (c - b) + t * t * (d - c)
+}
+
+/// The outline of one brush stroke, always wound the same way, so crossings stay filled. A stroke is cubic curves end to end:
+/// a start, then two handles and an end for each. The baseline is at 0 and up is negative.
+priv fn push_stroke(mut out: str, stroke: Vec<f64>) {
+    let curves = (stroke.len() - 2) / 6
+    let hold_x = std.f64.cos(HOLD)
+    let hold_y = std.f64.sin(HOLD)
+    // Down one side of the brush, round the end, and back up the other.
+    let back: Vec<(f64, f64)> = []
+    let start: (f64, f64) = (0.0, 0.0)
+    out.push("M")
+    for i in 0..=curves * BRUSH_STEPS {
+        let curve = std.num.min(curves - 1, i / BRUSH_STEPS)
+        let t = i.to_f64() / BRUSH_STEPS.to_f64() - curve.to_f64()
+        let k = curve * 6
+        let x = on_curve(stroke[k], stroke[k + 2], stroke[k + 4], stroke[k + 6], t)
+        let y = on_curve(stroke[k + 1], stroke[k + 3], stroke[k + 5], stroke[k + 7], t)
+        let way = std.f64.atan2(
+            along_curve(stroke[k + 1], stroke[k + 3], stroke[k + 5], stroke[k + 7], t),
+            along_curve(stroke[k], stroke[k + 2], stroke[k + 4], stroke[k + 6], t)
+        )
+        // The point of the slanted oval brush that draws the edge on this side.
+        let broad = -std.f64.sin(way) * hold_x + std.f64.cos(way) * hold_y
+        let slim = std.f64.sin(way) * hold_y + std.f64.cos(way) * hold_x
+        let half = std.f64.hypot(BROAD * broad, SLIM * slim)
+        let out_x = (BROAD * BROAD * broad * hold_x - SLIM * SLIM * slim * hold_y) / half
+        let out_y = (BROAD * BROAD * broad * hold_y + SLIM * SLIM * slim * hold_x) / half
+        if i == 0 { start = (x + out_x, y + out_y) } else { out.push("L") }
+        push_point(mut out, x + out_x, y + out_y)
+        back.push((x - out_x, y - out_y))
+    }
+    let cap = "A17 7.5 -31.5 0 0 "
+    out.push(cap)
+    for i in 0..back.len() {
+        if i > 0 { out.push("L") }
+        let (x, y) = back[back.len() - 1 - i]
+        push_point(mut out, x, y)
+    }
+    out.push(cap)
+    push_point(mut out, start.0, start.1)
+    out.push("Z")
+}
+
+/// A letter: where it stands, how far it lifts off the line, and its lean in degrees.
+@derive(Copy)
+priv struct Stand { x: i64, y: i64, lean: i64 }
+
+priv fn push_letter(mut out: str, at: Stand, strokes: Vec<Vec<f64>>, leaves: Vec<Leaf>) {
+    out.push("<g transform=\"translate(${at.x} ${at.y}) rotate(${at.lean} 45 -50)\"><path d=\"")
+    for stroke in strokes { push_stroke(mut out, stroke) }
+    out.push("\"/>")
+    if !leaves.is_empty() {
+        out.push("<path class=\"warm-name-leaf\" d=\"")
+        for leaf in leaves { push_leaf(mut out, leaf) }
+        out.push("\"/><path class=\"warm-name-rib\" d=\"")
+        for leaf in leaves { push_rib(mut out, leaf) }
+        out.push("\"/>")
+    }
+    out.push("</g>")
+}
+
+/// The name on two lines, the second set in like a second stride.
+priv fn push_name(mut out: str) {
+    out.push("<svg class=\"warm-name-drawn\" viewBox=\"-16 -178 568 386\" role=\"img\" aria-label=\"$NAME\">")
+    push_letter(mut out, Stand { x: 0, y: 4, lean: -6 }, [
+        [18.0, -150.0, 14.0, -104.0, 20.0, -54.0, 14.0, -4.0]
+        [4.0, -140.0, 40.0, -166.0, 98.0, -160.0, 92.0, -122.0, 88.0, -96.0, 56.0, -86.0, 26.0, -82.0]
+        [30.0, -84.0, 82.0, -94.0, 120.0, -74.0, 112.0, -40.0, 104.0, -4.0, 50.0, 4.0, 6.0, -4.0]
+    ], [])
+    push_letter(mut out, Stand { x: 136, y: -6, lean: 3 }, [
+        [14.0, -96.0, 8.0, -58.0, 6.0, -6.0, 42.0, -5.0, 68.0, -5.0, 82.0, -42.0, 84.0, -94.0]
+        [85.0, -96.0, 80.0, -56.0, 80.0, -22.0, 98.0, -5.0]
+    ], [])
+    push_letter(mut out, Stand { x: 256, y: 2, lean: 7 }, [
+        [10.0, -97.0, 17.0, -62.0, 12.0, -32.0, 14.0, -2.0]
+        [15.0, -52.0, 26.0, -96.0, 74.0, -112.0, 78.0, -64.0, 80.0, -38.0, 74.0, -18.0, 92.0, -5.0]
+    ], [])
+    push_letter(mut out, Stand { x: 58, y: 193, lean: -7 }, [
+        [4.0, -146.0, 14.0, -98.0, 26.0, -44.0, 44.0, -6.0]
+        [44.0, -6.0, 58.0, -38.0, 72.0, -74.0, 82.0, -112.0]
+        [82.0, -112.0, 90.0, -72.0, 104.0, -34.0, 118.0, -6.0]
+        [118.0, -6.0, 138.0, -46.0, 154.0, -96.0, 158.0, -152.0]
+    ], [])
+    push_letter(mut out, Stand { x: 244, y: 183, lean: -2 }, [
+        [14.0, -94.0, 10.0, -62.0, 8.0, -24.0, 20.0, -3.0]
+    ], [Leaf { x: 13.0, y: -116.0, size: 50.0, angle: -1.05, wide: 0.33 }])
+    push_letter(mut out, Stand { x: 289, y: 184, lean: 1 }, [
+        [19.0, -150.0, 12.0, -104.0, 6.0, -34.0, 26.0, -4.0]
+    ], [])
+    push_letter(mut out, Stand { x: 339, y: 182, lean: 5 }, [
+        [76.0, -76.0, 54.0, -106.0, 10.0, -92.0, 9.0, -46.0, 8.0, 4.0, 62.0, 6.0, 78.0, -48.0]
+        [86.0, -164.0, 78.0, -108.0, 74.0, -40.0, 92.0, -4.0]
+    ], [
+        Leaf { x: 90.0, y: -166.0, size: 56.0, angle: -0.75, wide: 0.33 }
+        Leaf { x: 92.0, y: -156.0, size: 38.0, angle: 0.25, wide: 0.33 }
+    ])
+    push_letter(mut out, Stand { x: 456, y: 192, lean: 9 }, [
+        [68.0, -82.0, 54.0, -104.0, 14.0, -102.0, 16.0, -74.0, 18.0, -48.0, 72.0, -58.0, 70.0, -28.0, 68.0, 2.0, 24.0, 4.0, 4.0, -14.0]
+    ], [])
+    out.push("</svg>")
+}

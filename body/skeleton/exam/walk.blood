@@ -1,0 +1,79 @@
+/// Can the main path be run from its first point to its last? It may ask for a jump and a hop. A dash only where the level says so.
+namespace skeleton
+
+/// What was last under his feet along the path.
+@derive(Copy)
+struct Trodden { at: Spot, rest: Footrest }
+
+/// How the walk goes: what it has found, and what it is in the middle of.
+struct Walk { troubles: Vec<str> = [], last: Option<Trodden> = .None, gap: bool = false, blocked: bool = false, said_at: f64 = -10.0 }
+
+/// Meters a spout gives here, on its ring or up to `slack` beyond it, and 0 away from them all.
+priv fn Exam.spout_lift(exam: Exam, x: f64, y: f64, z: f64, slack: f64) -> f64 {
+    let bones = exam.bones.view()
+    for spout in bones.spouts[0..bones.spout_count.to_u64()] {
+        let ring = Point.of(spout.at)
+        if std.f64.abs(y - ring.y) < 0.4 && ring.spot().to(Spot { x, z }) <= spout.radius.to_f64() + slack { return spout.height.to_f64() }
+    }
+    0.0
+}
+
+/// Everything that stops somebody who runs along the path, in plain words.
+pub fn Exam.path_troubles(exam: Exam, may_dash: bool) -> Vec<str> {
+    let bones = exam.bones.view()
+    let count = bones.path_count.to_u64()
+    if count < 2 { return ["the main path has fewer than two points"] }
+    let walk = Walk {}
+    let base = 0.0
+    for i in 1..count {
+        let a = Point.of(bones.path[i - 1])
+        let b = Point.of(bones.path[i])
+        let long = a.spot().to(b.spot())
+        let steps = std.f64.max(1.0, std.f64.ceil(long / 0.05))
+        for k in 0..steps.to_u64() {
+            let t = k.to_f64() / steps
+            exam.tread(mut walk, a.mix(b, t), base + long * t, may_dash)
+        }
+        base += long
+    }
+    exam.tread(mut walk, Point.of(bones.path[count - 1]), base, may_dash)
+    walk.troubles
+}
+
+/// One look down, `s` meters along the path.
+priv fn Exam.tread(exam: Exam, mut walk: Walk, p: Point, s: f64, may_dash: bool) {
+    let blocked = exam.chest.walls_off(p, 0.06)
+    if blocked && !walk.blocked { walk.troubles.push("the main path is blocked by a solid near s=${tenths(s)} m") }
+    walk.blocked = blocked
+    let .Some(rest) = exam.chest.footrest(exam.soil, p) else {
+        if walk.last.is_some() { walk.gap = true }
+        return
+    }
+    if walk.last is .Some(last) {
+        let far = last.at.to(p.spot())
+        let rise = rest.y - last.rest.y
+        let steep = std.f64.abs(rise) > far * std.f64.tan(WALK_LIMIT * 1.2) + 0.08
+        if (walk.gap || steep) && s - walk.said_at > 1.5 {
+            let range = jump_range(std.f64.max(JUMP_SPEED, last.rest.bounce), rise, exam.hops)
+            let said = walk.troubles.len()
+            if range < 0.0 { walk.troubles.push("the main path climbs too high near s=${tenths(s)} m") }
+            else if far > range + DASH_GIVES + 0.02 {
+                walk.troubles.push("the main path gap near s=${tenths(s)} m is too wide for a jump, a hop and a dash")
+            } else if far > range + 0.02 && !may_dash {
+                walk.troubles.push("the main path needs a dash near s=${tenths(s)} m, which the level does not allow")
+            }
+            if walk.troubles.len() > said { walk.said_at = s }
+        }
+    }
+    // The path crosses the ring and then the foot of the wall, so the ring counts a little past its edge.
+    let lift = exam.spout_lift(p.x, rest.y, p.z, 1.2)
+    let bounce = if lift > 0.0 { std.f64.sqrt(2.0 * GRAVITY_UP * lift) } else { rest.bounce }
+    walk.last = .Some(Trodden { at: p.spot(), rest: Footrest { y: rest.y, bounce } })
+    walk.gap = false
+}
+
+/// A number with one digit after its point.
+priv fn tenths(x: f64) -> str {
+    let n = round_up(std.f64.abs(x) * 10.0)
+    "${if x < 0.0 && n > 0 { "-" } else { "" }}${n / 10}.${n % 10}"
+}

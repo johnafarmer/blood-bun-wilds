@@ -1,0 +1,42 @@
+/// Small sums. They keep the digits of the first version of the game, so a friend who played there plays the same here.
+namespace friends
+
+/// One fixed step, in seconds.
+priv const STEP: f64 = 0.008333333333333333
+priv const PI: f64 = 3.141592653589793
+
+/// A place, in more digits than the bones have.
+@derive(Copy)
+pub struct Spot { pub x: f64 = 0.0, pub y: f64 = 0.0, pub z: f64 = 0.0 }
+
+pub fn Spot.of(v: math.Vec3) -> Spot { Spot { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() } }
+
+/// The length of three sides, as a browser adds it up: scaled by the longest, and what rounding drops is carried along.
+priv fn length(x: f64, y: f64, z: f64) -> f64 {
+    let most = std.f64.max(std.f64.max(std.f64.abs(x), std.f64.abs(y)), std.f64.abs(z))
+    if most == 0.0 { return 0.0 }
+    let sum: f64 = 0.0
+    let lost: f64 = 0.0
+    for side in [x, y, z] {
+        let part = std.f64.abs(side) / most
+        let add = part * part - lost
+        let next = sum + add
+        lost = (next - sum) - add
+        sum = next
+    }
+    std.f64.sqrt(sum) * most
+}
+
+priv fn flat(x: f64, z: f64) -> f64 { length(x, z, 0.0) }
+
+/// How far apart two places are on the map, and in all.
+priv fn apart(a: Spot, b: Spot) -> f64 { flat(a.x - b.x, a.z - b.z) }
+priv fn far(a: Spot, b: Spot) -> f64 { length(a.x - b.x, a.y - b.y, a.z - b.z) }
+
+/// The nearest whole number, halves up.
+priv fn round(x: f64) -> i64 { std.f64.floor(x + 0.5).to_i64() }
+
+priv fn clamp(x: f64, low: f64, high: f64) -> f64 { if x < low { low } else if x > high { high } else { x } }
+
+/// How fast he goes over the ground.
+priv fn speed_of(stance: marrow.Stance) -> f64 { flat(stance.velocity.x.to_f64(), stance.velocity.z.to_f64()) }

@@ -1,0 +1,154 @@
+/// One recording of all there is to see: the wave and its evening, Bun and his board, the berries, the shore and Rahn in his corner. It is
+/// made for one setting. Whatever moves in it can be handed on to the next one.
+namespace gills
+
+/// How much of the spray stays away under the roof of the barrel, where the glow and the light at the end are what there is to see.
+priv const TUCKED: f32 = 0.84
+/// The pieces of a recording: the sea before all that floats in front of it, the dogs, the shore with what grows on it, and the sky last.
+const SEALED: u32 = 10
+
+@repr(C)
+struct Scene {
+    film: flesh.Film
+    sea: flesh.swell.Sea
+    sky: flesh.swell.Sunset
+    shore: flesh.instep.Instep
+    /// What grows round the quilt, and the bowl in front of Rahn.
+    nook: flesh.instep.Nook
+    berries: flesh.life.Berries
+    coat: flesh.coat.Coat
+    /// Rahn on his quilt.
+    home: flesh.coat.Home
+    /// The box with the tray it was recorded with.
+    tray: u64
+    /// All that it made on the card, and where its stretch of the page's tray ends while the other one is at work.
+    kin: [u32; 2]
+    top: u32
+    /// The setting it was made for, and how many of its pixels go into one of the page's.
+    tier: flesh.Tier
+    ratio: f64
+    /// The next piece of the recording.
+    piece: u32
+    /// It is whole, and has been in the picture.
+    shown: bool
+}
+
+/// What a scene is painted with, and the baskets its shapes come from.
+@derive(Copy)
+struct Paint { photos: [arteries.Picture], stacks: [arteries.Picture; 2], surface: arteries.Surface }
+@derive(Copy)
+struct Baskets { bun: [u8], rahn: [u8], shapes: [u8] }
+
+/// Nothing is left of another ride.
+fn Scene.cut(mut s: Scene) {
+    s.sea.cut()
+    s.coat.cut()
+    s.home.cut()
+    s.film.cut()
+}
+
+fn Scene.begin_again(mut s: Scene) {
+    s.piece = 0
+    s.shown = false
+}
+
+/// The recording is whole, and its tray stays for as long as it is in use.
+fn Scene.keep(mut s: Scene, move fresh: Vec<flesh.Tray>) {
+    if s.tray == 0 { s.tray = std.hot.box_new(Vec.new<flesh.Tray>()) }
+    std.hot.with_box_mut<Vec<flesh.Tray>, ()>(s.tray) { kept => std.mem.swap(mut kept, mut fresh) }
+}
+
+/// Everybody goes on from where they are in the other one.
+fn Scene.carry(mut s: Scene, old: Scene) {
+    s.film.carry(old.film)
+    s.sea.carry(old.sea)
+    s.sky.carry(old.sky)
+    s.shore.carry(old.shore)
+    s.nook.carry(old.nook)
+    s.berries.carry(old.berries)
+}
+
+/// One more piece of the picture.
+fn Scene.weave(mut s: Scene, mut h: Hold, mut rahn: dogs.Rahn, paint: Paint, bones: marrow.Bones, from: Baskets) -> Heat needs { veins.Page } fails { bank.Spoiled } {
+    let fur = flesh.coat.Pictures { locks: paint.photos[0], pile: paint.photos[1] }
+    let (leaves, relief) = (paint.photos[LEAVES], paint.photos[RELIEF])
+    let done = match s.piece {
+        0 => {
+            h.combing = flesh.coat.Combing.new()
+            h.guest = flesh.coat.Combing.new()
+            h.masonry = flesh.stone.Masonry {}
+            h.gardening = flesh.instep.Gardening.new()
+            h.tray = [flesh.open(paint.surface, mut s.film, s.tier.budget(), h.glass)]
+            true
+        }
+        1 => {
+            s.sea.add(mut h.tray[0], mut s.film.tape, h.sketch)
+            true
+        }
+        2 => s.coat.step(mut h.tray[0], mut s.film.tape, bank.open(from.bun)?, fur, mut h.combing)?
+        3 => s.home.step(mut h.tray[0], mut s.film.tape, bank.open(from.rahn)?, fur, mut h.guest)?
+        4 => {
+            let quilt = marrow.Placed { at: rush.QUILT }
+            let cloth = flesh.coat.Cloth { leaves, relief }
+            s.home.settle(mut h.tray[0], mut s.film.tape, mut rahn, bank.open(from.shapes)?, cloth, quilt, bones.goal, []) { x, z => rush.beach(x, z) }?
+            true
+        }
+        5 => {
+            // Each hangs turned a little further than the one before.
+            let sprigs = [marrow.Sprig { berry: i.to_i32(), yaw: i.to_f32() * 2.4 } for i in 0..bones.berry_count]
+            let points = bank.Tray.new()
+            s.berries.add_leafed(mut h.tray[0], mut s.film.tape, bank.open(from.shapes)?, mut points, leaves, relief, sprigs)?
+            true
+        }
+        6 => {
+            let .Some(shore) = h.shore else { return .Spoiled }
+            let covers = flesh.ground.Covers { colors: paint.stacks[0], reliefs: paint.stacks[1] }
+            shore.step(mut s.shore, mut h.masonry, mut h.tray[0], mut s.film, flesh.stone.coast_thrift(s.tier), leaves, covers, paint.photos[ROCK..PHOTOS])
+        }
+        7 => {
+            let bag = bank.open(from.shapes)?
+            if s.nook.is_bare() { s.nook.settle(places(), bag, { x, along => rush.beach(x, along) }) }
+            let plants = flesh.growth.Leaves { color: leaves, relief }
+            s.nook.step(mut h.gardening, mut h.tray[0], mut s.film, bag, plants, paint.photos[ROCK + 2..ROCK + 4], s.shore.stone.noise, rahn.pose.place)?
+        }
+        8 => {
+            s.sky.add(mut h.tray[0], mut s.film.tape, h.sketch, s.shore.stone.noise)
+            true
+        }
+        9 => h.tray[0].seal_some(mut s.film)
+        SEALED => {
+            s.piece += 1
+            if paint.surface.steep() { return .Steeping }
+            false
+        }
+        _ => return match h.tray[0].steep() { .Ready => .Done, .Waiting => .Steeping, .Spoiled => .Spoiled, .Cramped => .Cramped }
+    }
+    if done { s.piece += 1 }
+    .Warm
+}
+
+/// One picture, once both dogs know how they lie or stand. `poured` is how long ago the berries fell into the bowl. False when the device
+/// would not have it.
+fn Scene.draw(mut s: Scene, trip: rush.Trip, poured: f32, beat: marrow.Beat, bones: marrow.Bones, pose: dogs.Pose, rahn: dogs.Rahn, calm: bool) -> bool needs { veins.Page } {
+    let t = trip.ride.tide()
+    let b = trip.seat
+    s.sea.update(math.Vec4 { x: t.time, y: t.front, z: t.foam, w: t.seed }, b.deck(), calm)
+    s.sea.part(t.opens, t.parts, t.surge)
+    let impact = if trip.did == .Landed || trip.did == .Splashed { trip.thump.to_f32() } else { 0.0 }
+    s.sea.wake(b.along, b.up, trip.ride.on == .Water && b.over <= 0.03, impact, 1.0 - TUCKED * marrow.smoothstep(1.9, 3.6, rush.wave.slice(b.along, t).roll))
+    s.sea.breakers(trip.ride.danger(), trip.ride.since_washed(), trip.ride.since_popped(), trip.ride.since_spun())
+    s.home.update(mut s.film, rahn)
+    s.berries.update(mut s.film, beat, bones)
+    s.shore.look_alive(mut s.film, beat, rush.wave.slice(rush.REST.z - 6.0, t).lift)
+    // The last seconds of the evening are golden, from where the board lies to where Rahn does.
+    let home = marrow.smoothstep(rush.REST.z - 5.0, rush.QUILT.z - 2.5, beat.along)
+    let light = flesh.swell.evening(home)
+    let sun = flesh.light.daylight(light, bones.zones[0..0], beat, 0.0).sun
+    s.nook.update(mut s.film, beat, sun, trip.course.had, poured)
+    s.sea.shake(mut s.film, beat.bun.shake, pose)
+    s.coat.update(pose)
+    s.sky.update(beat, home)
+    s.film.update(beat, bones, light)
+    s.shore.update(mut s.film, beat)
+    s.film.run()
+}

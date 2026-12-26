@@ -1,0 +1,43 @@
+namespace bank
+
+priv const SEAL: str = "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
+
+priv const PAGE: str = "bun-wilds-bank 2\nbun bun-12ab.basket 40 sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU= title forest,coast\nforest forest-9f.bag 1234567 sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU= later forest\n"
+
+test "the ledger says what a world needs and when" {
+    let l = open_ledger(PAGE)?
+    let at: u64 = 0
+    let .Some(bun) = l.next(mut at) else { return std.test.fail_msg("Bun is not in it") }
+    assert std.slice.eq(bun.name, "bun") && std.slice.eq(bun.file, "bun-12ab.basket") && bun.bytes == 40 && bun.when == .Title
+    assert bun.feeds("forest") && bun.feeds("coast") && !bun.feeds("peaks") && !bun.feeds("fores") && !bun.feeds("")
+    let .Some(forest) = l.next(mut at) else { return std.test.fail_msg("no forest") }
+    assert forest.bytes == 1234567 && forest.when == .Later && std.slice.eq(forest.seal, SEAL)
+    assert l.next(mut at).is_none()
+}
+
+test "a ledger with a page torn out is not trusted" {
+    for text in ["", "something else\n", "bun-wilds-bank 2\nbun file 12\n", "bun-wilds-bank 2\nbun file twelve sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU= early forest\n", "bun-wilds-bank 2\nbun file 12 sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU= someday forest\n"] {
+        assert (try open_ledger(text)).is_err()
+    }
+}
+
+test "a bag without its seal is not fetched" {
+    assert (try open_ledger("bun-wilds-bank 2\nbun bun-1.basket 12 $SEAL early forest\n")).is_ok()
+    let cut: str = SEAL[0..50]
+    let bare: str = SEAL[7..51]
+    let seals: [str] = [
+        "", "-", "sha256-", "sha256-abc=", cut, "$SEAL=", bare, SEAL.replace("sha256", "sha512"), SEAL.replace("=", "A")
+        SEAL.replace("+", "*"), SEAL.replace("/", "_")
+    ]
+    for seal in seals { assert (try open_ledger("bun-wilds-bank 2\nbun bun-1.basket 12 $seal early forest\n")).err() == .Some(Spoiled.Torn) }
+}
+
+test "a bag comes out of what the browser kept, and from the server when that did not do" {
+    assert cache_for(1) == "force-cache"
+    for nth in 2u32..4 { assert cache_for(nth) == "reload" }
+}
+
+test "a bag lies beside the ledger and nowhere else" {
+    let files: [str] = ["", ".", "..", ".hidden", "../bun.bag", "/bun.bag", "a/b.bag", "//example.org", "a\\b.bag", "data:,x", "%2e%2e%2fbun.bag", "bun.bag?x", "bun.bag#x"]
+    for file in files { assert (try open_ledger("bun-wilds-bank 2\nbun $file 12 $SEAL early forest\n")).err() == .Some(Spoiled.Torn) }
+}

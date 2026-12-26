@@ -1,0 +1,156 @@
+// The wave, written once. The card draws it and the board rides it, so there is no place where one of them could be wrong.
+//
+// It is one sheet of water that rolls up more or less: flat, a wall, a hook, a barrel. A place on it is `along` the shore, in meters, and
+// `up` the sheet, in meters from the foot of the wall. Below zero lies the calm water toward the beach. As far as `wall` it is there to be
+// ridden. Beyond that hangs the lip, and past its edge, at `long`, the sheet goes on over the top and down the back. The wall stands on
+// +x, the beach lies on -x, and the ride goes along +z.
+
+// Meters from the foot of an open wall to its lip, and how much more a barrel takes to reach over and down to the water.
+const SHEET = 7.4
+const THROW = 4.4
+// How far an open wall stands up at the lip, and how far a shut barrel comes round, in radians.
+const OPEN = 1.22
+const SHUT = 4.75
+// How much sooner a barrel turns over than a wall does. Its roof is flatter for it, and lands further out.
+const ROOF = 0.23
+// The lip of an open wall: meters of water that hang over its edge, and how much further they curl, in radians.
+const HANGS = 1.8
+const CURLS = 1.95
+// Meters of it to each side that lie back where somebody goes through.
+const PARTS = 6.5
+// Meters over which a wall rolls up into a barrel.
+const CURL = 17.0
+// Meters over which the tunnel falls in at its far end. First its roof comes down to this much sheet, then it spreads into a hill of froth
+// that stands up only so far, in radians, and is this much shorter than a wall.
+const FALLS_IN = 14.0
+const LOW = 6.5
+const HILL = 1.0
+const SPENT = 1.1
+// Where the wall grows out of the sea and where it lies down again before the beach.
+const WAKES = 45.0
+const RESTS = 1985.0
+const ASLEEP = 2065.0
+
+// What the ride knows about the sea. The barrel begins at `front` and lies behind it, as far as `foam`, where it falls in to white water.
+// `surge` is how hard the lip throws right now, 0 to 1. Around `parts` the lip lies back, as far as `opens` says, 0 to 1.
+struct Tide { time: f32, front: f32, foam: f32, seed: f32, surge: f32, parts: f32, opens: f32 }
+
+// One slice through the wave: how long the sheet is, how far its wall is rolled, how much of that comes early, and where its foot lies.
+// `wall` is the part of it below the lip, and `curl` is how much further the lip curls.
+struct Slice { long: f32, roll: f32, early: f32, lift: f32, aside: f32, wall: f32, curl: f32 }
+
+@both fn slice(along: f32, tide: Tide) -> Slice {
+    let s = along + tide.seed * 37.0
+    let high = SHEET + 0.45 * sin(s * 0.029) + 0.25 * sin(s * 0.071 + 1.7)
+    let open = OPEN + 0.09 * sin(s * 0.043 + 0.6) + 0.05 * sin(s * 0.097)
+    let over = smoothstep(0, 1, (tide.front - along) / CURL)
+    let broken = smoothstep(0, 1, (tide.foam - along) / FALLS_IN)
+    let sinks = smoothstep(0, 0.6, broken)
+    let spreads = smoothstep(0.35, 1, broken)
+    let awake = smoothstep(-20, WAKES, along) * (1 - smoothstep(RESTS, ASLEEP, along))
+    let lift = 0.13 * sin(s * 0.16 - tide.time * 0.7) + 0.07 * sin(s * 0.37 + tide.time * 0.5)
+    let aside = 2.6 * sin(s * 0.0125 + 0.4) + 0.9 * sin(s * 0.034)
+    // The lip is alive. It throws further in some places than in others, they wander along the wave, and now and then one falls.
+    let throws = 0.5 + 0.3 * sin(s * 0.105 - tide.time * 0.42) + 0.2 * sin(s * 0.23 + tide.time * 0.31 + 2.0)
+    let falls = smoothstep(0.72, 1, 0.5 + 0.5 * sin(s * 0.047 - tide.time * 0.23 + 1.0)) * throws
+    let off = (along - tide.parts) / PARTS
+    let lip = awake * (1 - over) * (1 - broken) * (1 - tide.opens * exp(-off * off * off * off))
+    // A surge throws the lip far out, most of all right before the barrel.
+    let far = 1 + 0.5 * tide.surge * (1 - smoothstep(4, 46, along - tide.front))
+    // The froth tumbles over itself.
+    let heaps = 0.5 * sin(s * 0.83 - tide.time * 2.3) + 0.3 * sin(s * 1.7 + tide.time * 1.9)
+    let wall = mix(mix(high + THROW * over, LOW, sinks), high - SPENT + heaps, spreads)
+    let hang = HANGS * (0.45 + 0.75 * throws + 0.5 * falls) * far * lip
+    Slice {
+        long: wall + hang, roll: mix(mix(open, SHUT, over), HILL, spreads) * awake, early: ROOF * over * (1 - spreads), lift: lift * (0.35 + 0.65 * awake), aside: aside,
+        wall: wall, curl: CURLS * (0.55 + 0.55 * throws + 0.5 * falls) * (0.6 + 0.4 * far) * lip
+    }
+}
+
+// How steep the sheet stands, in radians: 0 is flat, a half turn is upside down. It bends softly out of the calm water, then evenly.
+@both fn steepness(up: f32, slice: Slice) -> f32 {
+    if up > slice.wall {
+        // The lip goes on as the wall was bending, and then faster.
+        let hang = slice.long - slice.wall
+        let t = min((up - slice.wall) / max(hang, 0.0001), 1)
+        return slice.roll + (1.25 * slice.roll / slice.wall * hang + slice.curl * t) * t
+    }
+    let q = clamp(up / slice.wall, 0, 1)
+    let left = 1 - q
+    let two = left * left
+    slice.roll * ((q - (1 - two * two * left) * 0.2) * 1.25 + slice.early * 16 * q * q * two)
+}
+
+// Six well-chosen looks along the sheet add up to where it has got to, closer than a hair.
+const LOOKS: [vec2; 6] = [
+    vec2(0.0337652429, 0.0856622462), vec2(0.169395307, 0.180380787), vec2(0.380690407, 0.233956967),
+    vec2(0.619309593, 0.233956967), vec2(0.830604693, 0.180380787), vec2(0.966234757, 0.0856622462)
+]
+
+// How far the sheet goes between two places on it.
+fn between(from: f32, to: f32, slice: Slice) -> vec2 {
+    let at = vec2(0)
+    for i in 0..6 {
+        let look = LOOKS[i]
+        let steep = steepness(mix(from, to, look.x), slice)
+        at += vec2(cos(steep), sin(steep)) * look.y
+    }
+    at * (to - from)
+}
+
+// Across the wave from its foot, x into the wall and y up, as far as the edge of the lip.
+@both fn face(up: f32, slice: Slice) -> vec2 {
+    if up <= 0 { return vec2(up, 0) }
+    if up <= slice.wall { return between(0, up, slice) }
+    between(0, slice.wall, slice) + between(slice.wall, min(up, slice.long), slice)
+}
+
+// Meters from the edge of the lip back to the highest place on the sheet, where it lies upside down.
+fn highest(slice: Slice) -> f32 {
+    let hang = slice.long - slice.wall
+    if slice.roll >= PI { return hang + slice.wall * (0.8 + 2.36 * slice.early) * (1 - PI / slice.roll) }
+    let bends = 1.25 * slice.roll / slice.wall * hang
+    let left = PI - slice.roll
+    if bends + slice.curl <= left { return 0 }
+    // There the lip has bent by all that was left to a half turn.
+    hang * (1 - 2 * left / (bends + sqrt(bends * bends + 4 * slice.curl * left)))
+}
+
+// Over the edge of the lip and down the back, `past` meters from it. Nobody rides there, it is only seen.
+@both fn back(past: f32, slice: Slice) -> vec2 {
+    // Close to the edge it is the same sheet from outside, and thin as glass.
+    let under = max(slice.long - past, 0)
+    let steep = steepness(under, slice)
+    // A sea that has lain down has no lip.
+    let body = smoothstep(0, 0.9, slice.roll)
+    let thick = (0.3 * (1 - exp(-past * 2.5)) + 0.1 * past) * body
+    let skin = face(under, slice) + vec2(sin(steep), -cos(steep)) * thick
+    // From the highest point on it lets go of the barrel and runs out into the open sea.
+    let over = highest(slice)
+    let top = face(slice.long - over, slice)
+    let out = max(past - over, 0)
+    let fall = out / 8.0
+    let sea = vec2(top.x + out, (top.y + 0.3 * body * (1 - exp(-out * 2.5))) * exp(-fall * fall))
+    let go = smoothstep(0, 3, out)
+    mix(skin, sea, max(go, 1 - body))
+}
+
+// The place in the world.
+@both fn water(along: f32, up: f32, tide: Tide) -> vec3 {
+    let cut = slice(along, tide)
+    let at = if up <= cut.long { face(up, cut) } else { back(up - cut.long, cut) }
+    vec3(cut.aside + at.x, cut.lift + at.y, along)
+}
+
+// Where the beach crosses the way, in meters along, and how far off it runs beside him until then.
+const SHORE = 2092.0
+const BESIDE = 62.0
+
+// How high the sand lies over a still sea. It runs along the wave far out on the calm side, bends round and lies across the way at the end.
+@both fn sand(x: f32, along: f32) -> f32 {
+    let ahead = along - SHORE
+    let beside = -x - BESIDE + 9.0 * sin(along * 0.011)
+    let bend = clamp(0.5 + (ahead - beside) / 60.0, 0, 1)
+    let inland = mix(beside, ahead, bend) + 30.0 * bend * (1 - bend)
+    if inland < 0 { inland * 0.07 } else { 1.6 * (1 - exp(-inland * 0.045)) }
+}

@@ -1,0 +1,93 @@
+/// Two small pictures go into one stack. Then every level of both comes back from the card, and has to be what was painted.
+namespace garden
+
+/// The events their bitmaps arrive with. After them comes the drawn picture.
+priv const PAINTED: i32 = 40
+
+/// The four quarters of a picture, as red, green and blue.
+priv fn quarters(layer: u32) -> [[u8; 3]; 4] {
+    if layer == 0 { [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]] } else { [[0, 0, 0], [200, 100, 50], [50, 200, 100], [255, 255, 0]] }
+}
+
+priv fn paint_pictures() needs { veins.Page } {
+    for layer in 0u32..2 {
+        let q = quarters(layer)
+        let bytes: Vec<u8> = []
+        for y in 0u64..4 {
+            for x in 0u64..4 {
+                for lane in q[y / 2 * 2 + x / 2] { bytes.push(lane) }
+                bytes.push(255)
+            }
+        }
+        let offset = veins.Page.bytes(bytes).to_f64()
+        let view = veins.call(veins.MEMORY, "slice", [offset, offset + 64.0])
+        let lanes = veins.new("Uint8ClampedArray", [veins.at(view)])
+        let image = veins.new("ImageData", [veins.at(lanes), 4.0, 4.0])
+        veins.wait(veins.call(veins.WINDOW, "createImageBitmap", [veins.at(image)]), (PAINTED + layer.to_i32()).to_u32())
+    }
+}
+
+/// Takes one in. True once both are there.
+priv fn stack_up(mut h: Body, layer: u32) -> bool needs { veins.Page } {
+    if h.stacked == 0 { h.stack = h.surface.stack(4, 4, 2, arteries.Photo { color: true }) }
+    h.surface.bitmap_into(h.stack, layer)
+    h.stacked += 1
+    h.stacked == 2
+}
+
+priv fn linear(x: f32) -> f32 { if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) } }
+
+/// What a level should show in one of its four corners, in linear light. The last is the average of all.
+priv fn wanted(layer: u32, level: u32, corner: u64, lane: u64) -> f32 {
+    let q = quarters(layer)
+    if level < 2 { return linear(q[corner][lane].to_f32() / 255.0) }
+    let sum: f32 = 0.0
+    for c in 0u64..4 { sum += linear(q[c][lane].to_f32() / 255.0) * 0.25 }
+    sum
+}
+
+/// Draws the squares and has the page look at them.
+priv fn lay_out(mut h: Body) needs { veins.Page } {
+    let s = h.surface
+    let p = s.pipeline(garden.stains.layers.pour(), move arteries.Style {}, move [])
+    let grid = s.floats(.Uniform, [s.width.to_f32() / 16.0, s.height.to_f32() / 16.0, 0.0, 0.0])
+    let near = arteries.Picture { sampler: s.sampler(arteries.Filter { smooth: false, mipmaps: true }), ..h.stack }
+    let batch = arteries.Batch { mesh: p.mesh(move [], .None), groups: [p.group(0, move arteries.Paint {}), p.group(1, move arteries.Paint { blocks: [grid], images: [near] })] }
+    let frame = s.record(mut h.frame)
+    frame.begin(mut h.frame, arteries.Pass { screen: true })
+    let _ = frame.draw(mut h.frame, p, batch, arteries.Draw { count: 3 })
+    frame.end(mut h.frame)
+    frame.finish(mut h.frame)
+    let _ = h.frame.run()
+    // Not every browser shows a flat canvas what the card drew. A picture of it works everywhere.
+    h.print = veins.new("Image", [])
+    let url = veins.call(veins.call(h.doc, "querySelector", [veins.text("canvas")]), "toDataURL", [])
+    veins.put(h.print, "src", url)
+    veins.wait(veins.call(h.print, "decode", []), (PAINTED + 2).to_u32())
+}
+
+/// Reads the squares, texel by texel.
+priv fn read_back(h: Body) needs { veins.Page } {
+    let flat = veins.call(h.doc, "createElement", [veins.text("canvas")])
+    let page = veins.call(flat, "getContext", [veins.text("2d")])
+    veins.send(page, "drawImage", [veins.at(h.print), 0.0, 0.0])
+    let data = veins.get(veins.call(page, "getImageData", [0.0, 0.0, 48.0, 32.0]), "data")
+    let wrong: u32 = 0
+    let console = veins.get(1, "console")
+    for layer in 0u32..2 {
+        for level in 0u32..3 {
+            for corner in 0u64..4 {
+                let x = level.to_u64() * 16 + 4 + corner % 2 * 8
+                let y = layer.to_u64() * 16 + 4 + corner / 2 * 8
+                for lane in 0u64..3 {
+                    let got = veins.Page.number(veins.get(data, "${(y * 48 + x) * 4 + lane}")).to_f32()
+                    let want = wanted(layer, level, corner, lane) * 255.0
+                    if std.f32.abs(got - want) <= 1.5 { continue }
+                    wrong += 1
+                    veins.send(console, "error", [veins.text("Layer $layer bleeds on level $level, corner $corner, lane $lane: $got and not $want.")])
+                }
+            }
+        }
+    }
+    if wrong == 0 { veins.send(console, "log", [veins.text("Both layers of the stack hold, on every level.")]) }
+}

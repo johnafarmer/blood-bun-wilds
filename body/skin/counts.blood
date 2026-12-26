@@ -1,0 +1,52 @@
+/// When the counts show. They come up when they matter and are gone otherwise.
+namespace skin
+
+priv const BERRY_SECONDS: f64 = 3.2
+priv const GOLDEN_SECONDS: f64 = 5.0
+priv const NOTE_SECONDS: f64 = 3.4
+/// Standing still this long is asking how it is going.
+priv const STILL_SECONDS: f64 = 4.0
+priv const STILL_SPEED: f32 = 0.2
+
+/// A few happy words beside the counts.
+@repr(u8) @derive(Copy, Eq)
+priv enum Note { None, Golden, Haven }
+
+@repr(C) @derive(Copy)
+pub struct Counts {
+    priv berries: bool = false
+    priv golden: bool = false
+    priv note: Note = .None
+    priv berries_until: f64 = -1.0
+    priv golden_until: f64 = -1.0
+    priv note_until: f64 = -1.0
+    priv still_since: f64 = 1.0e18
+}
+
+fn Counts.update(mut c: Counts, beat: marrow.Beat, now: f64) {
+    if beat.run.phase != .Playing && beat.run.phase != .Returning {
+        c = Counts {}
+        return
+    }
+    for i in 0..beat.deed_count.to_u64() {
+        match beat.deeds[i].what {
+            .Berry => c.berries_until = now + BERRY_SECONDS
+            .Golden => {
+                c.golden_until = now + GOLDEN_SECONDS
+                c.note = .Golden
+                c.note_until = now + NOTE_SECONDS
+            }
+            .Haven => {
+                c.note = .Haven
+                c.note_until = now + NOTE_SECONDS
+            }
+            _ => {}
+        }
+    }
+    if now >= c.note_until { c.note = .None }
+    if beat.bun.speed > STILL_SPEED || !beat.bun.grounded || beat.paused { c.still_since = NEVER }
+    else if c.still_since == NEVER { c.still_since = now }
+    let still = now - c.still_since >= STILL_SECONDS
+    c.berries = beat.paused || still || now < c.berries_until
+    c.golden = beat.paused || still || now < c.golden_until
+}

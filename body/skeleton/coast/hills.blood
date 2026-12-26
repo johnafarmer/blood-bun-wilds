@@ -1,0 +1,68 @@
+/// The hills behind the bay: thickets of wind-pruned scrub in their folds, where rain gathers and the wind passes over, and a few bent
+/// pines on their shoulders. They are seen from the way and hardly ever from near.
+namespace skeleton
+
+/// Meters along the way whose hills these are, eased in and out.
+const HILLS_FROM: f64 = 84.0
+const HILLS_TO: f64 = 292.0
+const SCRUB_STEP: f64 = 2.6
+
+priv fn grow_hills(b: Scaffold) -> Vec<marrow.Shrub> {
+    let dice = marrow.Seed.new(COAST_SEED ^ 0x5c12b)
+    let soil = b.soil
+    let scrub: Vec<marrow.Shrub> = []
+    let pines: Vec<marrow.Shrub> = []
+    let stands: Vec<Spot> = []
+    let thicket = Grain { seed: COAST_SEED + 211, scale: 17.0, layers: 2 }
+    let far_x = soil.origin.x + (soil.count_x - 1).to_f64() * soil.cell - 4.0
+    let far_z = soil.origin.z + (soil.count_z - 1).to_f64() * soil.cell - 4.0
+    let z0 = soil.origin.z + 2.0
+    while z0 < far_z {
+        let x0 = soil.origin.x + 2.0
+        while x0 < far_x {
+            let x = x0 + dice.next() * SCRUB_STEP
+            let z = z0 + dice.next() * SCRUB_STEP
+            x0 += SCRUB_STEP
+            let turn = dice.next() * std.f64.PI * 2.0
+            let size = dice.next()
+            let shade = dice.next().to_f32()
+            let luck = dice.next()
+            let y = soil.height(x, z)
+            if y < 2.6 { continue }
+            let near = b.spine.along(x, z)
+            if near.away < 17.0 || near.s < HILLS_FROM || near.s > HILLS_TO { continue }
+            let around = 0.0
+            for i in 0..6 {
+                let (sin, cos) = sin_cos(i.to_f64() * std.f64.PI / 3.0)
+                around += soil.height(x + 9.0 * cos, z + 9.0 * sin) / 6.0
+            }
+            let ends = smoothstep(HILLS_FROM, HILLS_FROM + 22.0, near.s) * (1.0 - smoothstep(HILLS_TO - 22.0, HILLS_TO, near.s))
+            let deep = thicket.at(x, z) + clamp((around - y) * 0.12, -0.25, 0.25) - 0.5 * (1.0 - ends)
+            let shrub = marrow.Shrub { shade, along: near.s.to_f32() }
+            if near.away > 31.0 && deep > -0.12 && luck < 0.1 && stands_alone(stands, Spot { x, z }) {
+                stands.push(Spot { x, z })
+                let yaw = MARRAM_LEAN + (turn / std.f64.PI - 1.0) * 0.35
+                pines.push(marrow.Shrub { at: Point { x, y: y - 0.1, z }.to_vec3(), yaw: yaw.to_f32(), size: (0.75 + size * 0.6).to_f32(), tree: true, ..shrub })
+            } else if deep > 0.06 && luck > 0.35 * (1.0 - smoothstep(0.06, 0.26, deep)) + 0.1 {
+                let wide = 1.7 + size * 1.6 + smoothstep(0.1, 0.45, deep) * 1.2
+                // Rooted at the lowest ground under it, so no cut foot shows where the hill falls away.
+                let foot = y
+                for i in 0..4 {
+                    let (sin, cos) = sin_cos(i.to_f64() * std.f64.PI / 2.0)
+                    foot = std.f64.min(foot, soil.height(x + 0.4 * wide * cos, z + 0.4 * wide * sin))
+                }
+                let at = Point { x, y: std.f64.max(foot - 0.12 * wide, y - 0.42 * wide), z }
+                scrub.push(marrow.Shrub { at: at.to_vec3(), yaw: turn.to_f32(), size: wide.to_f32(), ..shrub })
+            }
+        }
+        z0 += SCRUB_STEP
+    }
+    for pine in pines { scrub.push(pine) }
+    scrub
+}
+
+/// Is it at least 15 m from every pine there is?
+priv fn stands_alone(pines: [Spot], p: Spot) -> bool {
+    for other in pines { if other.to(p) <= 15.0 { return false } }
+    true
+}

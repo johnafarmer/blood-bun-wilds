@@ -1,0 +1,55 @@
+/// The lens itself: how wide it opens, which way it is turned, and how close it is to Bun's coat. Wiped clean after every use.
+namespace gaze
+
+/// Degrees up and down on a wide screen, the shape from which it opens wider so Bun never gets lost on a tall one, and the most.
+priv const FOV_BASE: f64 = 55.0
+priv const FOV_WIDEN_ASPECT: f64 = 1.5
+priv const FOV_MAX: f64 = 85.0
+/// Meters from the middle of his body at which the lens counts as close.
+priv const NEAR_FAR: f64 = 0.7
+
+priv fn fov_for(shape: f64) -> f64 {
+    if shape >= FOV_WIDEN_ASPECT { return FOV_BASE }
+    let half = std.f64.tan((FOV_BASE * DEG) / 2.0) * (FOV_WIDEN_ASPECT / shape)
+    std.f64.min((2.0 * std.f64.atan(half)) / DEG, FOV_MAX)
+}
+
+/// 0 when the eye is well away from Bun, rising to 1 at the middle of his body.
+priv fn closeness(him: Spot, eye: Spot) -> f64 {
+    let d = size(minus(eye, above(him, PIVOT_Y)))
+    if NEAR_FAR <= d { 0.0 } else { 1.0 - d / NEAR_FAR }
+}
+
+priv fn cross(a: Spot, b: Spot) -> Spot { Spot { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+
+/// The turn of a camera that looks along its own -z from one place at another, with up as near to straight up as it can be.
+priv fn look_from(eye: Spot, at: Spot) -> math.Quat {
+    let z = minus(eye, at)
+    if size(z) == 0.0 { z.z = 1.0 }
+    z = times(z, 1.0 / size(z))
+    // Looking straight up or down leaves no side to call right, so lean a hair.
+    if z.x == 0.0 && z.z == 0.0 {
+        z.z += 0.0001
+        z = times(z, 1.0 / size(z))
+    }
+    let x = cross(Spot { y: 1.0 }, z)
+    x = times(x, 1.0 / size(x))
+    let y = cross(z, x)
+    let trace_of = x.x + y.y + z.z
+    if trace_of > 0.0 {
+        let k = 0.5 / std.f64.sqrt(trace_of + 1.0)
+        return quat_of((y.z - z.y) * k, (z.x - x.z) * k, (x.y - y.x) * k, 0.25 / k)
+    }
+    if x.x > y.y && x.x > z.z {
+        let k = 2.0 * std.f64.sqrt(1.0 + x.x - y.y - z.z)
+        return quat_of(0.25 * k, (y.x + x.y) / k, (z.x + x.z) / k, (y.z - z.y) / k)
+    }
+    if y.y > z.z {
+        let k = 2.0 * std.f64.sqrt(1.0 + y.y - x.x - z.z)
+        return quat_of((y.x + x.y) / k, 0.25 * k, (z.y + y.z) / k, (z.x - x.z) / k)
+    }
+    let k = 2.0 * std.f64.sqrt(1.0 + z.z - x.x - y.y)
+    quat_of((z.x + x.z) / k, (z.y + y.z) / k, 0.25 * k, (x.y - y.x) / k)
+}
+
+priv fn quat_of(x: f64, y: f64, z: f64, w: f64) -> math.Quat { math.Quat { x: x.to_f32(), y: y.to_f32(), z: z.to_f32(), w: w.to_f32() } }

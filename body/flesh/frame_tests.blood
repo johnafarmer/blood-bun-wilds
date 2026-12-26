@@ -1,0 +1,159 @@
+namespace flesh
+
+test "a clean cut starts with matching views and no old gust" {
+    let world: Vec<marrow.Bones> = [marrow.Bones {}]
+    let f = Film {}
+    let b = marrow.Beat { wind: marrow.Wind { speed: 2.0, gust: 0.7 } }
+    let plan = marrow.LightPlan { place_count: 1 }
+    f.update(b, world[0], plan)
+    assert f.block[20] == 2.0 && f.block[180] == 2.0
+    assert f.block.len() * 4 == std.mem.size_of<frame.Frame>()
+    assert f.cast[0].len() * 4 == std.mem.size_of<caster.Frame>()
+    let old = f.block[44]
+    b.lens.eye.x += 4.0
+    b.calm = true
+    f.update(b, world[0], plan)
+    assert f.block[44] != old && f.block[60] == old
+    assert f.block[20] == 0.0 && f.block[180] == 2.0
+    f.cut()
+    f.update(b, world[0], plan)
+    assert f.block[44] == f.block[60] && f.block[180] == 0.0
+}
+
+test "motion has a second output only in the moving stain" {
+    for ink in [light.grey.pour(.Moving), light.dome.pour(.Moving)] {
+        assert ink.outputs.len() == 2 && ink.outputs[1].width == 2
+        assert ink.blocks[0].size.to_u64() == std.mem.size_of<frame.Frame>()
+    }
+    for ink in [light.grey.pour(.Still), light.dome.pour(.Still)] {
+        assert ink.outputs.len() == 1
+    }
+}
+
+test "the view jitters and repeats, but the motion lens stays still and the sun keeps its turn" {
+    let world: Vec<marrow.Bones> = [marrow.Bones {}]
+    let f = Film { budget: Tier.Ultra.budget(), width: 1920, height: 1080 }
+    let plan = marrow.LightPlan { place_count: 1, open_air: true }
+    let b = marrow.Beat {}
+    f.update(b, world[0], plan)
+    assert f.all && f.block[189] == 0.0 && f.air[0] == 1.0
+    let y = f.block[9]
+    assert y != f.block[41]
+    for _ in 0..8 {
+        f.update(b, world[0], plan)
+        for j in 0..16 { assert f.block[32 + j] == f.block[48 + j] }
+        assert !f.all && f.block[189] == 1.0
+    }
+    assert f.block[9] == y && f.block[151] == 0.0
+    b.lens.crop.y = 0.21
+    f.update(b, world[0], plan)
+    assert f.all
+    f.update(b, world[0], plan)
+    assert !f.all
+    b.lens.eye.z += 2.0
+    f.update(b, world[0], plan)
+    assert f.all
+    f.cut()
+    f.update(b, world[0], plan)
+    assert f.all && f.block[189] == 0.0 && f.block[151] == 0.0
+}
+
+test "a small change of view keeps the far map and its lens together until their turn" {
+    let world: Vec<marrow.Bones> = [marrow.Bones {}]
+    let f = Film { budget: Tier.High.budget(), width: 1920, height: 1080 }
+    let plan = marrow.LightPlan { place_count: 1 }
+    let b = marrow.Beat {}
+    f.update(b, world[0], plan)
+    let far = f.cast[2]
+    b.lens.fov += 0.0001
+    f.update(b, world[0], plan)
+    assert !f.all && f.turn == 0
+    for i in 0..16 { assert f.block[112 + i] == far[i] && f.cast[2][i] == far[i] }
+    f.update(b, world[0], plan)
+    assert !f.all && f.turn == 1 && f.cast[2][0] != far[0]
+    b.lens.fov -= 0.05
+    f.update(b, world[0], plan)
+    assert f.all
+}
+
+test "a shifted crop moves the lens and keeps its edge within the near shadow" {
+    let lens = marrow.Lens { crop: math.Vec4.new(0.25, -0.1, 0.5, 1.0) }
+    let clip = light.camera(lens)
+    let center = clip.mul_vec4(math.Vec4.new(0.0, 0.0, -1.0, 1.0))
+    assert std.f32.abs(center.y / center.w + 0.2) < 0.00001
+    let shadow = window(light.cascade(lens, math.Vec3.Y, lens.near, 6.0, 2048.0))
+    let p = clip.try_inverse() ?? math.Mat4.IDENTITY
+    for x in [-1.0f32, 1.0] {
+        for y in [-1.0f32, 1.0] {
+            let ray = p.mul_vec4(math.Vec4.new(x, y, 1.0, 1.0))
+            let edge = ray.truncate().scale(-6.0 / ray.z)
+            assert admits(shadow, Chunk { center: edge, radius: 0.0 }, lens.eye)
+        }
+    }
+}
+
+test "a distant fir shades the same snow on either side of a shadow handoff" {
+    let lens = marrow.Lens {}
+    for tier in [Tier.Low, .Medium, .High, .Ultra] {
+        let b = tier.budget()
+        for sun in [math.Vec3.new(-0.76, 0.26, -0.59), math.Vec3.new(-0.2, 0.17, -0.96), math.Vec3.new(0.0, 0.04, 1.0)] {
+            let light = sun.normalize_or_zero()
+            for i in 0..b.cascades.to_u64() {
+                let clip = b.fit_sun(lens, light, i)
+                let start = if i == 0 { lens.near } else { b.ends[i - 1] }
+                for depth in [start, b.ends[i]] {
+                    let snow = math.Vec3.new(0.0, 0.0, -depth)
+                    let fir = snow.add(light.scale(90.0))
+                    let ground = clip.transform_point3(snow)
+                    let crown = clip.transform_point3(fir)
+                    assert admits(window(clip), Chunk { center: fir, radius: 0.0 }, lens.eye)
+                    assert crown.z < ground.z && ground.z <= 1.0
+                    assert std.f32.abs(crown.x - ground.x) < 0.0001 && std.f32.abs(crown.y - ground.y) < 0.0001
+                }
+            }
+        }
+    }
+}
+
+test "the forest and open land keep the jittered corners of the trimmed near map through the handoff" {
+    let world: Vec<marrow.Bones> = [marrow.Bones {}]
+    let plan = marrow.LightPlan { place_count: 1 }
+    let f = Film { budget: Tier.Ultra.budget(), width: 960, height: 540, scissor: 1 }
+    let side = f.budget.resolution.to_f32()
+    let b = marrow.Beat {}
+    for turn in [0.0f32, 1.5, -2.1] {
+        b.lens.look = math.Quat.from_rotation_y(turn)
+        if turn != 0.0 { b.lens.crop = math.Vec4.new(0.25, -0.1, 0.5, 1.0) }
+        let lens = b.lens
+        let forward = lens.look.mul_vec3(math.Vec3.Z.neg())
+        let far = f.budget.ends[3] - lens.near
+        let end = f.budget.ends[0] * far / (far + lens.near)
+        let stop = lens.near + end + end * end * 0.125 / far
+        for step in 0..16 {
+            plan.open_air = step >= 8
+            let phase = step % 8
+            f.update(b, world[0], plan)
+            let left = f.tape.words[1].to_f32()
+            let top = f.tape.words[2].to_f32()
+            let right = left + f.tape.words[3].to_f32()
+            let bottom = top + f.tape.words[4].to_f32()
+            assert right <= side && bottom <= side && (right - left) * (bottom - top) < side * side
+            let sun = math.Vec3.new(f.block[148], f.block[149], f.block[150])
+            let map = f.budget.fit_sun(lens, sun, 0)
+            let view = light.jitter(light.camera(lens), phase, f.width, f.height)
+            let inverse = view.try_inverse() ?? math.Mat4.IDENTITY
+            for x in [-1.0f32, 1.0] {
+                for y in [-1.0f32, 1.0] {
+                    let ray = inverse.mul_vec4(math.Vec4.new(x, y, 1.0, 1.0)).truncate()
+                    for d in [lens.near, stop] {
+                        let p = map.transform_point3(ray.scale(d / forward.dot(ray)))
+                        let u = (1.0 + p.x) * side * 0.5
+                        let v = (1.0 - p.y) * side * 0.5
+                        assert left <= std.num.max(0.0, u - 2.0) && right >= std.num.min(side, u + 2.0)
+                        assert top <= std.num.max(0.0, v - 2.0) && bottom >= std.num.min(side, v + 2.0)
+                    }
+                }
+            }
+        }
+    }
+}

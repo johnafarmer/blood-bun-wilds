@@ -1,0 +1,17 @@
+/// What the menus leave in the save.
+namespace skin
+
+test "what the menus change goes into the save, and nothing else in it moves" {
+    let text = r#"{"version":1,"bestTime":312.5,"mostBerries":61,"goldenFound":[7,20],"promptsLearned":["run"],"settings":{"master":0.5,"music":0.6,"sound":0.8,"lookSpeed":1.25,"invert":true,"quality":"high","reducedMotion":false,"biggerText":false,"leftHanded":false,"glow":3},"tide":1}"#
+    let save = pulse.Save.read(text)
+    let shown = shown_settings(save.settings)
+    settle_in(mut save.settings, shown)
+    // A look speed between two steps of the slider stays what it was.
+    let same = save.write()
+    assert same == pulse.Save.read(text).write()
+    shown.quality = .Low
+    shown.left_handed = true
+    settle_in(mut save.settings, shown)
+    let after = save.write()
+    assert after == same.replace("\"quality\":\"high\"", "\"quality\":\"low\"").replace("\"leftHanded\":false", "\"leftHanded\":true")
+}

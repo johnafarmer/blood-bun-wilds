@@ -1,0 +1,101 @@
+/// Raises a world and squeezes it: its bones, its ground, its light and the seeds of all that grows on it.
+namespace bank
+
+priv fn kit_of(world: skeleton.World, assets: str) -> skeleton.Kit needs { std.sys.Fs } fails { Refused } {
+    let kit = skeleton.Kit {}
+    for family in world.kits() {
+        let text = std.text.from_utf8_slice(read("$assets/$family/kit.json")?) catch { _ => fail Refused { why: "$family/kit.json is not text" } }
+        kit.add(text) catch { _ => fail Refused { why: "$family/kit.json does not say what is solid" } }
+    }
+    kit
+}
+
+/// Puts a world in a bag. Raising it takes the numbers of the pieces from the same kits, in the same order, as the
+/// shapes are packed in. Gives back how many bytes it was.
+pub fn Filling.add_world(mut f: Filling, world: skeleton.World, assets: str) -> u64 needs { std.sys.Fs } fails { Refused } {
+    let kit = kit_of(world, assets)?
+    // Two thousand kilobytes each, so they live on the heap.
+    let raised: Vec<marrow.Bones> = [marrow.Bones {}]
+    world.raise(kit, mut raised[0]) catch { _ => fail Refused { why: "the ${world.id()} does not stand by itself" } }
+    let plan = marrow.LightPlan {}
+    world.light(mut plan)
+    let seeds = (world.seeds(kit) catch { _ => fail Refused { why: "nothing grows in the ${world.id()}" } }).to_bytes()
+    let bones = Walk.writing()
+    bones.bones(mut raised[0])
+    let light = Walk.writing()
+    light.light(mut plan)
+    let (wide, long) = (raised[0].ground.count_x.to_u64(), raised[0].ground.count_z.to_u64())
+    let (ground, guess) = press_ground(raised[0].ground.heights[0..wide * long], wide)
+    f.add_flat("bones", press_walk(bones), bones.words.len() * 4, 0)
+    f.add_flat("ground", ground, wide * long * 4, guess)
+    f.add_flat("light", press_walk(light), light.words.len() * 4, 0)
+    f.add_flat("seeds", press_seeds(seeds), seeds.len(), 0)
+    check_raised(f, bones.words, light.words, raised[0], seeds)?
+    (bones.words.len() + light.words.len() + wide * long) * 4 + seeds.len()
+}
+
+@overflow(wrap)
+priv fn press_walk(w: Walk) -> Pressed {
+    let p = Press.new(FIELDS * LONG_CELLS)
+    let last: Vec<i32> = Vec.filled(FIELDS, 0i32)
+    let sizes: Vec<u32> = Vec.filled(FIELDS, 0u32)
+    for i in 0..w.words.len() {
+        let f = w.fields[i].to_u64()
+        let place = place_of(w.words[i])
+        sizes[f] = p.long(f * LONG_CELLS, sizes[f].to_u64(), place - last[f])
+        last[f] = place
+    }
+    p.close()
+}
+
+/// Tries both ways of guessing.
+priv fn press_ground(heights: [f32], wide: u64) -> (Pressed, u32) {
+    let plane = press_heights(heights, wide, PLANE)
+    let lines = press_heights(heights, wide, LINES)
+    if plane.words.len() + plane.spill.len() <= lines.words.len() + lines.spill.len() { (move plane, PLANE) } else { (move lines, LINES) }
+}
+
+@overflow(wrap)
+priv fn press_heights(heights: [f32], wide: u64, guess: u32) -> Pressed {
+    let p = Press.new(LONG_CELLS)
+    let sizes: Vec<u32> = Vec.filled(wide, 0u32)
+    for i in 0..heights.len() {
+        let x = i % wide
+        let beside = if x > 0 { sizes[x - 1] } else { 0 }
+        let miss = place_of(heights[i].to_bits()) - place_of(guess_height(heights, wide, i, guess).to_bits())
+        sizes[x] = p.long(0, std.num.max(beside, sizes[x]).to_u64(), miss)
+    }
+    p.close()
+}
+
+priv fn press_seeds(seeds: [u8]) -> Pressed {
+    let p = Press.new(SEED_CELLS)
+    let bed: u64 = 0
+    for b in seeds {
+        let high = (b >> 4).to_u64()
+        p.kind(bed * 17, high)
+        p.kind(bed * 17 + 1 + high, (b & 15).to_u64())
+        bed = high
+    }
+    p.close()
+}
+
+/// Raises it again out of the bag and holds it against what the skeleton made, bit for bit.
+priv fn check_raised(f: Filling, bones: [u32], light: [u32], was: marrow.Bones, seeds: [u8]) fails { Refused } {
+    let bytes = f.clone().close()
+    let bag = open(bytes) catch { _ => fail Refused { why: "the world does not fit in a bag" } }
+    let now: Vec<marrow.Bones> = [marrow.Bones {}]
+    let plan = marrow.LightPlan {}
+    bag.raise(mut now[0]) catch { _ => fail Refused { why: "the world did not stand up again" } }
+    bag.light(mut plan) catch { _ => fail Refused { why: "the world came back in the dark" } }
+    let again = Walk.writing()
+    again.bones(mut now[0])
+    let lit = Walk.writing()
+    lit.light(mut plan)
+    if !std.slice.eq(again.words, bones) || !std.slice.eq(lit.words, light) { fail Refused { why: "the world came back with other bones" } }
+    for i in 0..marrow.HEIGHTS {
+        if now[0].ground.heights[i].to_bits() != was.ground.heights[i].to_bits() { fail Refused { why: "the ground came back uneven" } }
+    }
+    let sown = bag.seeds() catch { _ => fail Refused { why: "the seeds are lost" } }
+    if !std.slice.eq(sown, seeds) { fail Refused { why: "the seeds came back as others" } }
+}

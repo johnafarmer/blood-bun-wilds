@@ -1,0 +1,204 @@
+/// Gamepads, laid out the standard way. The one used last is the one that counts.
+namespace nerves
+
+priv const PADS: u64 = 8
+
+priv const JUMP: u32 = 0
+priv const SPIN: u32 = 1
+priv const DASH_FACE: u32 = 2
+priv const DASH_TRIGGER: u32 = 7
+priv const START: u32 = 9
+priv const RIGHT_STICK: u32 = 11
+priv const CROSS_UP: u32 = 12
+priv const CROSS_DOWN: u32 = 13
+priv const CROSS_LEFT: u32 = 14
+priv const CROSS_RIGHT: u32 = 15
+
+/// One gamepad as the browser shows it now. Its place in the list is its number.
+@repr(C) @derive(Copy)
+pub struct Pad {
+    pub here: bool = false
+    pub maker: marrow.Maker = .Other
+    /// Left stick, then right stick. Right and down are positive.
+    pub axes: [f64; 4] = [0.0; 4]
+    priv down: u32 = 0
+}
+
+/// One that is not there, or not yet looked at.
+pub fn Pad.new() -> Pad { Pad {} }
+
+/// A trigger counts as pressed from halfway.
+pub fn Pad.press(mut p: Pad, button: u32, pressed: bool, value: f64) {
+    if button < 32 && (pressed || value > 0.5) { p.down = p.down | (1u32 << button) }
+}
+
+/// The browser names a gamepad by its maker's words, or by the maker's number.
+pub fn maker_of_name(name: str) -> marrow.Maker {
+    let low = small_letters(name)
+    for word in ["nintendo", "switch", "joy-con", "joycon", "057e"] { if low.contains(word) { return .Nintendo } }
+    for word in ["playstation", "dualsense", "dualshock", "sony", "054c", "ps4", "ps5"] { if low.contains(word) { return .PlayStation } }
+    for word in ["xbox", "xinput", "microsoft", "045e"] { if low.contains(word) { return .Xbox } }
+    .Other
+}
+
+priv fn small_letters(name: str) -> str {
+    let out = std.bytes.of_str(name)
+    for i in 0..out.len() { if out[i] >= 'A' && out[i] <= 'Z' { out[i] += 32 } }
+    std.text.from_utf8_lossy(out)
+}
+
+/// What is held on a gamepad, one bit each.
+priv const HELD_JUMP: u32 = 1
+priv const HELD_DASH: u32 = 2
+priv const HELD_START: u32 = 4
+priv const HELD_RECENTER: u32 = 8
+priv const HELD_CROSS: u32 = 16
+priv const HELD_LEFT: u32 = 32
+priv const HELD_RIGHT: u32 = 64
+priv const HELD_SPIN: u32 = 128
+
+@repr(C) @derive(Copy)
+priv struct Slot {
+    /// Its number in the browser's list, and one more than that is never 0.
+    number: u32 = 0
+    maker: marrow.Maker = .Other
+    /// Plugged in since the last look, so the list may not show it yet.
+    fresh: bool = false
+    seen: bool = false
+    now: u32 = 0
+    before: u32 = 0
+    /// Held when everything was let go. Counts again once it has been up.
+    muted: u32 = 0
+    cross_x: f64 = 0.0
+    cross_y: f64 = 0.0
+    axes: [f64; 4] = [0.0; 4]
+}
+
+@repr(C) @derive(Copy)
+priv struct Pads {
+    feel: Feel = Feel {}
+    /// In the order they came.
+    count: u32 = 0
+    slots: [Slot; 8] = [Slot {}; 8]
+    /// The number of the one that counts. 0 for none.
+    active: u32 = 0
+}
+
+priv fn place_of(p: Pads, number: u32) -> Option<u64> {
+    for i in 0..p.count.to_u64() { if p.slots[i].number == number { return .Some(i) } }
+    .None
+}
+
+priv fn maker_of(p: Pads) -> marrow.Maker { if place_of(p, p.active) is .Some(i) { p.slots[i].maker } else { .Other } }
+
+priv fn add_slot(mut p: Pads, slot: Slot) {
+    let i = p.count.to_u64()
+    if i >= PADS { return }
+    p.slots[i] = slot
+    p.count += 1
+}
+
+priv fn drop_slot(mut p: Pads, i: u64) {
+    for k in i + 1..p.count.to_u64() { p.slots[k - 1] = p.slots[k] }
+    p.count -= 1
+}
+
+priv fn choose_first(mut p: Pads) { if place_of(p, p.active).is_none() { p.active = if p.count > 0 { p.slots[0].number } else { 0 } } }
+
+priv fn plug_in(mut p: Pads, index: u32, maker: marrow.Maker) {
+    if place_of(p, index + 1) is .Some(i) { p.slots[i].maker = maker } else { add_slot(mut p, Slot { number: index + 1, maker, fresh: true }) }
+    if place_of(p, p.active).is_none() { p.active = index + 1 }
+}
+
+/// True when it was the one that counts.
+priv fn unplug(mut p: Pads, index: u32) -> bool {
+    let .Some(i) = place_of(p, index + 1) else { return false }
+    let active = p.active == index + 1
+    drop_slot(mut p, i)
+    choose_first(mut p)
+    active
+}
+
+priv fn release_pads(mut p: Pads) { for i in 0..p.count.to_u64() { p.slots[i].muted = p.slots[i].now } }
+
+priv fn is_down(pad: Pad, button: u32) -> bool { (pad.down >> button) & 1 == 1 }
+
+priv fn bit(on: bool, held: u32) -> u32 { if on { held } else { 0 } }
+
+priv fn pushed(x: f64, y: f64) -> bool { x * x + y * y > QUIET * QUIET }
+
+priv fn look_at(mut s: Slot, pad: Pad) {
+    s.maker = pad.maker
+    s.seen = true
+    s.fresh = false
+    for i in 0..4 { s.axes[i] = if std.f64.is_finite(pad.axes[i]) { pad.axes[i] } else { 0.0 } }
+    s.cross_x = (if is_down(pad, CROSS_RIGHT) { 1.0 } else { 0.0 }) - (if is_down(pad, CROSS_LEFT) { 1.0 } else { 0.0 })
+    s.cross_y = (if is_down(pad, CROSS_UP) { 1.0 } else { 0.0 }) - (if is_down(pad, CROSS_DOWN) { 1.0 } else { 0.0 })
+    s.now = bit(is_down(pad, JUMP), HELD_JUMP) | bit(is_down(pad, SPIN), HELD_SPIN) | bit(is_down(pad, DASH_FACE) || is_down(pad, DASH_TRIGGER), HELD_DASH)
+        | bit(is_down(pad, START), HELD_START) | bit(is_down(pad, RIGHT_STICK), HELD_RECENTER)
+        | bit(s.cross_x != 0.0 || s.cross_y != 0.0, HELD_CROSS)
+        | bit(pushed(s.axes[0], s.axes[1]), HELD_LEFT) | bit(pushed(s.axes[2], s.axes[3]), HELD_RIGHT)
+}
+
+/// Takes in all gamepads as they are now. True when the one that counts has gone since the last look.
+priv fn sample(mut p: Pads, pads: [Pad], dt: f64, mut out: Signal) -> bool {
+    for i in 0..p.count.to_u64() { p.slots[i].seen = false }
+    for i in 0..pads.len() {
+        if !pads[i].here { continue }
+        let number = i.to_u32() + 1
+        if place_of(p, number).is_none() {
+            add_slot(mut p, Slot { number })
+            if p.active == 0 { p.active = number }
+        }
+        if place_of(p, number) is .Some(k) { look_at(mut p.slots[k], pads[i]) }
+    }
+    let lost = drop_missing(mut p)
+    choose_first(mut p)
+    for i in 0..p.count.to_u64() {
+        p.slots[i].muted = p.slots[i].muted & p.slots[i].now
+        if p.slots[i].number != p.active && p.slots[i].now & (p.slots[i].now ^ p.slots[i].before) != 0 { p.active = p.slots[i].number }
+    }
+    if place_of(p, p.active) is .Some(i) { speak(p.slots[i], p.feel, dt, mut out) }
+    for i in 0..p.count.to_u64() { p.slots[i].before = p.slots[i].now }
+    lost
+}
+
+priv fn drop_missing(mut p: Pads) -> bool {
+    let lost = false
+    let i: u64 = 0
+    while i < p.count.to_u64() {
+        if p.slots[i].seen || p.slots[i].fresh {
+            if !p.slots[i].seen { p.slots[i].fresh = false }
+            i += 1
+        } else {
+            lost = lost || p.slots[i].number == p.active
+            drop_slot(mut p, i)
+        }
+    }
+    lost
+}
+
+priv fn speak(s: Slot, feel: Feel, dt: f64, mut out: Signal) {
+    let held = s.now & (s.now ^ s.muted)
+    let fresh = s.now & (s.now ^ s.before)
+    if s.muted & HELD_LEFT == 0 {
+        // The browser's sticks point down. Forward is up.
+        let push = shape(s.axes[0], -s.axes[1], MOVE_CURVE)
+        let cross = held & HELD_CROSS != 0
+        let both = within_one(push.x + if cross { s.cross_x } else { 0.0 }, push.y + if cross { s.cross_y } else { 0.0 })
+        out.x = both.x
+        out.y = both.y
+    }
+    if held & HELD_RIGHT != 0 {
+        let look = shape(s.axes[2], s.axes[3], LOOK_CURVE)
+        let time = if std.f64.is_finite(dt) && dt > 0.0 { dt } else { 0.0 }
+        out.yaw = look.x * feel.speed * time
+        out.pitch = tilt(look.y * time, feel)
+    }
+    out.jump = held & HELD_JUMP != 0
+    out.dash = held & HELD_DASH != 0
+    out.spin = held & HELD_SPIN != 0
+    out.pause = held & fresh & HELD_START != 0
+    out.recenter = held & fresh & HELD_RECENTER != 0
+    out.used = fresh != 0
+}

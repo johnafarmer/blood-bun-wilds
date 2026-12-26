@@ -1,0 +1,194 @@
+/// Ask for fresh blood before taking a context. A canvas can only say yes once.
+namespace arteries
+
+pub const ADAPTER: i32 = 10
+pub const DEVICE: i32 = 11
+pub const LOST: i32 = 12
+/// The answer to whether there is room.
+pub const ROOM: i32 = 14
+/// Some of the pipelines that are made aside are ready.
+pub const BREWED: i32 = 13
+
+@repr(C) @derive(Copy)
+pub struct Surface {
+    pub canvas: u32
+    pub context: u32
+    pub device: u32
+    pub format: u32
+    pub gpu: u32
+    pub width: u32
+    pub height: u32
+    pub half: bool
+    pub bright: bool
+    pub timer: u32
+    pub bc: bool
+    pub etc: bool
+    pub astc: bool
+    pub anisotropy: u32 = 1
+    /// How many of the picture's pixels go into one of the page's. 0 takes as many as the screen has.
+    pub ratio: f64 = 0.0
+    point: u32 = 0
+    smaller: [u32; 2] = [0; 2]
+    /// Pipelines on their way, each behind the place kept for it, or 0 when they are made on the spot.
+    brew: u32 = 0
+    /// Goes up whenever pipelines on their way are given up. One that comes later is nobody's business.
+    batch: u32 = 0
+    /// WebGL2 can say whether a program is ready without waiting for it.
+    aside: bool = false
+    /// The browser had neither WebGPU nor WebGL2 to give when it was asked last.
+    pub barren: bool = false
+    /// Two lists of all that is made from here on, buffers and pictures, or 0 when nobody counts.
+    pub kin: [u32; 2] = [0; 2]
+    /// Where to put commands that run before another recording on the same device.
+    before: u32 = 0
+}
+
+/// How large a picture would be, without touching the canvas.
+pub fn Surface.measure(mut s: Surface) needs { veins.Page } {
+    let mark = veins.Page.mark()
+    let ratio = if s.ratio > 0.0 { s.ratio } else { veins.Page.number(veins.get(1, "devicePixelRatio")) }
+    s.width = std.num.max(1, (ratio * veins.Page.number(veins.get(1, "innerWidth"))).to_u32())
+    s.height = std.num.max(1, (ratio * veins.Page.number(veins.get(1, "innerHeight"))).to_u32())
+    veins.Page.drain(mark)
+}
+
+pub fn Surface.resize(mut s: Surface) needs { veins.Page } {
+    s.measure()
+    let mark = veins.Page.mark()
+    veins.set(s.canvas, "width", s.width.to_f64())
+    veins.set(s.canvas, "height", s.height.to_f64())
+    if s.context != 0 && s.device == 0 {
+        veins.send(s.context, "viewport", [0.0, 0.0, s.width.to_f64(), s.height.to_f64()])
+    }
+    veins.Page.drain(mark)
+}
+
+pub fn Surface.fresh(mut s: Surface, doc: u32) needs { veins.Page } {
+    let old = veins.call(doc, "querySelector", [veins.text("canvas")])
+    s.canvas = veins.call(old, "cloneNode", [])
+    veins.send(old, "replaceWith", [veins.at(s.canvas)])
+    s.context = 0
+    s.device = 0
+    s.smaller = [0; 2]
+    s.brew = 0
+    s.aside = false
+    s.barren = false
+    s.kin = [0; 2]
+    s.before = 0
+    s.spill()
+    s.resize()
+}
+
+pub fn Surface.start(mut s: Surface, doc: u32) needs { veins.Page } {
+    s.fresh(doc)
+    s.gpu = veins.get(veins.get(1, "navigator"), "gpu")
+    let promise = if s.gpu == 0 { 0 } else { veins.call(s.gpu, "requestAdapter", []) }
+    veins.wait(promise, ADAPTER.to_u32())
+}
+
+/// Gives the device back with everything on it. Its loss is heard of soon. False when there is no way to, so nothing will be heard.
+pub fn Surface.give_back(s: Surface) -> bool needs { veins.Page } {
+    let mark = veins.Page.mark()
+    let given = if s.device != 0 {
+        veins.send(s.device, "destroy", [])
+        true
+    } else {
+        let loser = extension(s.context, "WEBGL_lose_context")
+        if loser != 0 { veins.send(loser, "loseContext", []) }
+        loser != 0
+    }
+    veins.Page.drain(mark)
+    given
+}
+
+pub fn Surface.connect(mut s: Surface, code: i32) -> bool needs { veins.Page } {
+    if code == ADAPTER && veins.keep() != 0 {
+        request(mut s)
+        return false
+    }
+    if code == DEVICE {
+        s.device = veins.keep()
+        s.context = veins.call(s.canvas, "getContext", [veins.text("webgpu")])
+        if s.context != 0 {
+            s.format = veins.call(s.gpu, "getPreferredCanvasFormat", [])
+            let config = veins.object()
+            veins.put(config, "format", s.format)
+            veins.put(config, "device", s.device)
+            if veins.try_send(s.context, "configure", [veins.at(config)]) {
+                s.anisotropy = 16
+                s.point = s.sampler(Filter { smooth: false })
+                veins.wait(veins.get(s.device, "lost"), LOST.to_u32())
+                return true
+            }
+            s.fresh(veins.get(1, "document"))
+        }
+        s.device = 0
+    }
+    let options = veins.object()
+    veins.set(options, "antialias", 0.0)
+    veins.set(options, "alpha", 0.0)
+    s.context = veins.call(s.canvas, "getContext", [veins.text("webgl2"), veins.at(options)])
+    if s.context == 0 {
+        s.barren = true
+        return false
+    }
+    if s.is_lost() {
+        // Right after a loss a browser may hand out a context that is lost already, and never says so.
+        veins.send(veins.WINDOW, "setTimeout", [veins.at(veins.callback(LOST.to_u32())), BREATH])
+        return false
+    }
+    extensions(mut s)
+    s.point = s.sampler(Filter { smooth: false })
+    veins.listen(s.canvas, "webglcontextlost", LOST.to_u32())
+    true
+}
+
+/// Milliseconds until a new try, when the browser gave nothing to draw with.
+priv const BREATH: f64 = 400.0
+
+/// WebGL2 answers every call on a lost context with nothing, and the word of the loss comes later. WebGPU carries on as if all were well
+/// until its own word comes, so there it is never lost.
+pub fn Surface.is_lost(s: Surface) -> bool needs { veins.Page } {
+    if s.device != 0 || s.context == 0 { return false }
+    let mark = veins.Page.mark()
+    let lost = veins.Page.number(veins.call(s.context, "isContextLost", [])) != 0.0
+    veins.Page.drain(mark)
+    lost
+}
+
+priv fn feature(features: u32, wanted: u32, key: str) -> bool needs { veins.Page } {
+    let name = veins.text(key)
+    if veins.Page.number(veins.call(features, "has", [name])) == 0.0 { return false }
+    veins.send(wanted, "push", [name])
+    true
+}
+
+priv fn request(mut s: Surface) needs { veins.Page } {
+    let features = veins.get(veins.EVENT, "features")
+    let wanted = veins.list()
+    s.half = true
+    s.bright = feature(features, wanted, "rg11b10ufloat-renderable")
+    s.bc = feature(features, wanted, "texture-compression-bc")
+    s.etc = feature(features, wanted, "texture-compression-etc2")
+    s.astc = feature(features, wanted, "texture-compression-astc")
+    s.timer = if feature(features, wanted, "timestamp-query") { 1 } else { 0 }
+    let opts = veins.object()
+    veins.put(opts, "requiredFeatures", wanted)
+    veins.wait(veins.call(veins.EVENT, "requestDevice", [veins.at(opts)]), DEVICE.to_u32())
+}
+
+priv fn extension(gl: u32, key: str) -> u32 needs { veins.Page } {
+    veins.call(gl, "getExtension", [veins.text(key)])
+}
+
+priv fn extensions(mut s: Surface) needs { veins.Page } {
+    let gl = s.context
+    s.bright = extension(gl, "EXT_color_buffer_float") != 0
+    s.half = s.bright || extension(gl, "EXT_color_buffer_half_float") != 0
+    s.timer = extension(gl, "EXT_disjoint_timer_query_webgl2")
+    s.bc = extension(gl, "EXT_texture_compression_bptc") != 0
+    s.etc = extension(gl, "WEBGL_compressed_texture_etc") != 0
+    s.astc = extension(gl, "WEBGL_compressed_texture_astc") != 0
+    s.anisotropy = if extension(gl, "EXT_texture_filter_anisotropic") == 0 { 1 }
+        else { veins.Page.number(veins.call(gl, "getParameter", [34047.0])).to_u32() }
+}

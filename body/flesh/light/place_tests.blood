@@ -1,0 +1,18 @@
+namespace flesh.light
+
+test "crossing a vein keeps the same sky from either bank and lifts only skylight" {
+    let plan = marrow.LightPlan { place_count: 2, lift_count: 1 }
+    plan.places[0] = marrow.PlaceLight { sun: 0xff0000, exposure: 0.6, azimuth: -90.0 }
+    plan.places[1] = marrow.PlaceLight { sun: 0x0000ff, exposure: 1.2 }
+    plan.lifts[0] = marrow.Lift { in_from: 34.0, in_to: 39.0, out_from: 41.0, out_to: 46.0, amount: 0.32 }
+    let zones = [marrow.Zone { to: 40.0 }, marrow.Zone { name: 1, from: 40.0, to: 80.0 }]
+    let b = marrow.Beat { through: 1.0, along: 40.0, dt: 0.01 }
+    let left = daylight(plan, zones, b, 0.0)
+    b.through = 0.0
+    b.zone = 1
+    let right = daylight(plan, zones, b, 0.6)
+    assert left.color == right.color && left.sun == right.sun
+    assert left.color == math.Vec3.new(0.5, 0.0, 0.5)
+    assert std.f32.abs(right.sky_light - 1.32) < 0.00001
+    assert right.exposure > 0.6 && right.exposure < left.exposure
+}

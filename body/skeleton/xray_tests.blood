@@ -1,0 +1,253 @@
+/// Holds every world against an x-ray of the one the first version of the game built: `fixtures/<world>.xray` with one thing a line, and
+/// `fixtures/<world>.heights` with every height of its ground.
+namespace skeleton
+
+/// Heights and places may be off by half a millimeter, and turns by a ten-thousandth of a radian.
+const MM: f32 = 0.0005
+const HAIR: f32 = 0.0001
+
+/// What is held against the x-ray: how much of each kind has been seen, and the first few breaks.
+struct Checkup { seen: Map<str, u64>, breaks: Vec<str> = [] }
+
+pub fn Checkup.count(mut a: Checkup, what: str) -> u64 {
+    let n = a.seen.get_cloned(what) ?? 0
+    a.seen.insert(what.clone(), n + 1)
+    n
+}
+
+pub fn Checkup.hold(mut a: Checkup, what: str, i: u64, got: f32, want: f64, within: f32) {
+    if std.f32.abs(got - want.to_f32()) <= within { return }
+    if a.breaks.len() < 12 { a.breaks.push("$what $i is $got, and was $want") } else { a.breaks.push("") }
+}
+
+pub fn Checkup.hold_place(mut a: Checkup, what: str, i: u64, got: math.Vec3, want: [f64]) {
+    a.hold(what, i, got.x, want[0], MM)
+    a.hold(what, i, got.y, want[1], MM)
+    a.hold(what, i, got.z, want[2], MM)
+}
+
+pub fn Checkup.hold_same(mut a: Checkup, what: str, i: u64, same: bool) {
+    if !same { a.breaks.push("$what $i is another kind") }
+}
+
+/// Reads out the first breaks, if there are any.
+pub fn Checkup.read_out(a: Checkup) needs { std.test.Asserts } {
+    for line in a.breaks { if line != "" { std.test.fail_msg(line) } }
+    assert a.breaks.len() == 0
+}
+
+/// The numbers of a line from its `from`th word on.
+priv fn numbers(words: [str], from: u64) -> Vec<f64> fails { std.Malformed } {
+    let found: Vec<f64> = []
+    for i in from..words.len() { found.push(std.num.parse_f64(words[i])?) }
+    found
+}
+
+priv fn hold_solid(mut a: Checkup, i: u64, got: marrow.Solid, words: [str]) fails { std.Malformed, UnknownFooting } {
+    let n = numbers(words[0..18], 1)?
+    a.hold_place("solid", i, got.center, n[0..3])
+    a.hold("solid radius", i, got.radius, n[3], MM)
+    a.hold_place("solid half", i, got.half, n[4..7])
+    a.hold_place("solid axis x", i, got.axis_x, n[7..10])
+    a.hold_place("solid axis y", i, got.axis_y, n[10..13])
+    a.hold_place("solid axis z", i, got.axis_z, n[13..16])
+    a.hold("solid bounce", i, got.bounce, n[16], MM)
+    a.hold_same("solid footing", i, got.footing == footing_of(words[18])?)
+    a.hold_same("solid number", i, got.id == i.to_i32())
+}
+
+priv fn hold_placed(mut a: Checkup, what: str, i: u64, got: marrow.Placed, kit: Kit, words: [str]) fails { std.Malformed } {
+    let n = numbers(words[0..9], 2)?
+    a.hold_same(what, i, kit.pieces[got.piece.to_u64()].name == words[1])
+    a.hold_place(what, i, got.at, n[0..3])
+    a.hold("yaw of $what", i, got.yaw, n[3], HAIR)
+    a.hold("pitch of $what", i, got.pitch, n[4], HAIR)
+    a.hold("roll of $what", i, got.roll, n[5], HAIR)
+    a.hold("scale of $what", i, got.scale, n[6], HAIR)
+}
+
+priv fn hold_haven(mut a: Checkup, what: str, i: u64, got: marrow.Haven, n: [f64]) {
+    a.hold_place(what, i, got.at, n[0..3])
+    a.hold("heading of $what", i, got.heading, n[3], HAIR)
+    if n.len() > 4 { a.hold("radius of $what", i, got.radius, n[4], MM) }
+}
+
+priv fn hold_water(mut a: Checkup, i: u64, got: marrow.Water, words: [str]) fails { std.Malformed } {
+    let n = numbers(words, 3)?
+    let kind = match got.flow { .Stream => "stream", .Pool => "pool", .Fall => "fall" }
+    a.hold_same("water", i, kind == words[2] && got.deep == (n[0] == 1.0) && got.bends.to_u64() == (n.len() - 2) / 4)
+    a.hold("speed of water", i, got.speed, n[1], MM)
+    for k in 0..got.bends.to_u64() {
+        let bend = got.line[k]
+        let at = 2 + k * 4
+        a.hold_place("bend of water", i, math.Vec3 { x: bend.x, y: bend.y, z: bend.z }, n[at..at + 3])
+        a.hold("width of water", i, bend.w, n[at + 3], MM)
+    }
+}
+
+/// Holds one line of the x-ray against the same thing in the bones.
+priv fn hold_line(mut a: Checkup, places: [str], kit: Kit, floor: Floor, bones: marrow.Bones, words: [str]) fails { std.Malformed, UnknownFooting } {
+    let i = a.count(words[0])
+    let what: view str = words[0]
+    if what == "placed" { hold_placed(mut a, what, i, bones.placed[i], kit, words)? }
+    else if what == "solid" { hold_solid(mut a, i, bones.solids[i], words)? }
+    else if what == "adrift" { hold_solid(mut a, i + bones.solid_count.to_u64(), bones.solids[i + bones.solid_count.to_u64()], words)? }
+    else if what == "water" { hold_water(mut a, i, bones.waters[i], words)? }
+    else if what == "path" { a.hold_place(what, i, bones.path[i], numbers(words, 1)?) }
+    else if what == "spawn" { hold_haven(mut a, what, i, bones.spawn, numbers(words, 1)?) }
+    else if what == "goal" { hold_haven(mut a, what, i, bones.goal, numbers(words, 1)?) }
+    else if what == "haven" { hold_haven(mut a, what, i, bones.havens[i], numbers(words, 1)?) }
+    else if what == "seed" { a.hold_same(what, i, bones.seed.to_f64() == numbers(words, 1)?[0]) }
+    else if what == "floor" { a.hold(what, i, bones.floor, numbers(words, 1)?[0], MM) }
+    else if what == "berry" {
+        let n = numbers(words, 1)?
+        a.hold_place(what, i, bones.berries[i].at, n)
+        a.hold_same(what, i, bones.berries[i].golden == (n[3] == 1.0))
+    } else if what == "zone" {
+        let n = numbers(words, 2)?
+        a.hold_same(what, i, places[bones.zones[i].name.to_u64()] == words[1])
+        a.hold(what, i, bones.zones[i].from, n[0], MM)
+        a.hold(what, i, bones.zones[i].to, n[1], MM)
+    } else if what == "drifter" {
+        let got = bones.drifters[i]
+        hold_placed(mut a, what, i, got.placed, kit, words)?
+        let n = numbers(words, 9)?
+        a.hold("period of drifter", i, got.period, n[0], HAIR)
+        a.hold("phase of drifter", i, got.phase, n[1], HAIR)
+        // The x-ray could show one that goes round, or by more than two places. None does.
+        a.hold_same(what, i, n[2] == 0.0 && n.len() == 9)
+        a.hold_place(what, i, got.placed.at, n[3..6])
+        a.hold_place(what, i, got.to, n[6..9])
+    } else if what == "view" {
+        let got = bones.views[i]
+        let n = numbers(words, 1)?
+        a.hold(what, i, got.from, n[0], MM)
+        a.hold(what, i, got.to, n[1], MM)
+        a.hold_place(what, i, got.look, n[2..5])
+        a.hold(what, i, got.distance, n[5], MM)
+        a.hold(what, i, got.up, n[6], MM)
+        a.hold(what, i, got.left, n[7], MM)
+        a.hold_same(what, i, got.holds_up == (n[8] == 1.0))
+    } else if what == "mound" {
+        let got = bones.mounds[i]
+        let n = numbers(words, 1)?
+        a.hold_place(what, i, got.at, n)
+        a.hold(what, i, got.radius, n[3], MM)
+        a.hold_same(what, i, got.count.to_u64() == n.len() - 4)
+        for k in 0..got.count.to_u64() { a.hold_same(what, i, got.berries[k].to_f64() == n[4 + k]) }
+    } else if what == "spout" {
+        let got = bones.spouts[i]
+        let n = numbers(words, 1)?
+        a.hold_place(what, i, got.at, n)
+        a.hold(what, i, got.radius, n[3], MM)
+        a.hold(what, i, got.height, n[4], MM)
+        a.hold(what, i, got.period, n[5], HAIR)
+        a.hold(what, i, got.phase, n[6], HAIR)
+    } else if what == "spot" {
+        let n = numbers(words[0..6], 1)?
+        a.hold("mark of spot", i, floor.along(n[0], n[1]).to_f32(), n[2], MM)
+        a.hold_same("footing of spot", i, floor.footing(n[0], n[1]) == footing_of(words[6])?)
+        a.hold("snow at spot", i, floor.snow(n[0], n[1]).to_f32(), std.num.parse_f64(words[7])?, MM)
+    } else if what == "door" {
+        a.hold_place(what, i, bones.door, numbers(words, 1)?)
+        a.hold_same(what, i, bones.has_door)
+    }
+}
+
+/// Every height, from the differences they were packed as.
+priv fn hold_ground(mut a: Checkup, ground: marrow.Ground, packed: [u8]) fails { std.compress.gzip.Error } {
+    let bytes = std.compress.gzip.decompress(packed, 4_000_000)?
+    let wide = ground.count_x.to_u64()
+    let last: i64 = 0
+    let step: i64 = 0
+    let at: u64 = 0
+    for i in 0..wide * ground.count_z.to_u64() {
+        if i % wide == 0 { step = 0 }
+        let value: u64 = 0
+        let shift: u64 = 0
+        while bytes[at] > 127 {
+            value |= (bytes[at] & 127).to_u64() << shift
+            shift += 7
+            at += 1
+        }
+        value |= bytes[at].to_u64() << shift
+        at += 1
+        let off = if value % 2 == 1 { -((value + 1) / 2).to_i64() } else { (value / 2).to_i64() }
+        step += off
+        last += step
+        a.hold("height", i, ground.heights[i], last.to_f64() / 10000.0, MM)
+    }
+    a.hold_same("ground", 0, at == bytes.len())
+}
+
+/// Where the art tool leaves its kits, seen from the folder the checks run in.
+priv fn read_kit(world: World) -> Kit needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, UnknownFooting } {
+    let kit = Kit {}
+    for family in world.kits() { kit.add(std.sys.Fs.read_text("assets/$family/kit.json")?)? }
+    kit
+}
+
+priv fn check_world(world: World)
+    needs { std.sys.Fs, std.test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, UnknownFooting, Fracture, std.compress.gzip.Error } {
+    let kit = read_kit(world)?
+    let bones: Vec<marrow.Bones> = [marrow.Bones {}]
+    world.raise(kit, mut bones[0])?
+    check_bones(world.id(), world.places(), kit, world.floor(), bones)?
+}
+
+priv fn check_course(course: Course)
+    needs { std.sys.Fs, std.test.Asserts }
+    fails { std.sys.IoError, std.Malformed, UnknownFooting, Fracture, std.compress.gzip.Error } {
+    let kit = course.kit()
+    let bones: Vec<marrow.Bones> = [marrow.Bones {}]
+    course.raise(kit, mut bones[0])?
+    // Its six stretches go by the names of the forest's places.
+    check_bones(course.id(), World.Forest.places(), kit, course.floor(), bones)?
+}
+
+priv fn check_bones(name: str, places: [str], kit: Kit, floor: Floor, bones: [marrow.Bones])
+    needs { std.sys.Fs, std.test.Asserts }
+    fails { std.sys.IoError, std.Malformed, UnknownFooting, std.compress.gzip.Error } {
+    let a = Checkup { seen: [] }
+    for line in std.sys.Fs.read_text("body/skeleton/fixtures/$name.xray")?.lines() {
+        let words = line.split(" ")
+        hold_line(mut a, places, kit, floor, bones[0], words)?
+    }
+    hold_ground(mut a, bones[0].ground, std.sys.Fs.read("body/skeleton/fixtures/$name.heights")?)?
+    a.read_out()
+
+    // Nothing missing from the x-ray, and nothing left over in the bones.
+    let counted: [(str, u32); 11] = [
+        ("placed", bones[0].placed_count), ("solid", bones[0].solid_count), ("berry", bones[0].berry_count), ("path", bones[0].path_count)
+        ("haven", bones[0].haven_count), ("water", bones[0].water_count), ("zone", bones[0].zone_count), ("view", bones[0].view_count)
+        ("drifter", bones[0].drifter_count), ("mound", bones[0].mound_count), ("spout", bones[0].spout_count)
+    ]
+    for (what, count) in counted { assert (a.seen.get_cloned(what) ?? 0) == count.to_u64() }
+}
+
+// It opens files and counts every height of a world, so it runs as a real program and never in the VM.
+@tag("native")
+test "the forest's bones lie where the x-ray shows them" {
+    provide { std.sys.Host } { check_world(.Forest)? }
+}
+
+@tag("native")
+test "the coast's bones lie where the x-ray shows them" {
+    provide { std.sys.Host } { check_world(.Coast)? }
+}
+
+@tag("native")
+test "the peaks' bones lie where the x-ray shows them" {
+    provide { std.sys.Host } { check_world(.Peaks)? }
+}
+
+@tag("native")
+test "the bones of the grey course lie where the x-ray shows them" {
+    provide { std.sys.Host } { check_course(.Grey)? }
+}
+
+@tag("native")
+test "the bones of the ice course lie where the x-ray shows them" {
+    provide { std.sys.Host } { check_course(.Ice)? }
+}

@@ -1,0 +1,137 @@
+/// The whole operation in one call: a source on the table, a compiled shader in the flask.
+namespace ichor
+
+/// Where a source is hurt, and how to stop it. Always the first wound found, since the rest is mostly splatter from it.
+@derive(Eq, Show)
+pub struct Wound {
+    pub file: str
+    /// Both count from 1.
+    pub line: u64
+    pub column: u64
+    /// What is wrong, in plain words.
+    pub say: str
+    /// What to do about it. Empty when `say` is enough.
+    pub cure: str
+    /// The line itself.
+    pub flesh: str
+    /// The variant it shows in, if the shader has any.
+    pub cut: str = ""
+}
+
+/// The message as it is printed: the place, the trouble, the line with a mark under it, the cure.
+pub fn Wound.text(w: Wound) -> str {
+    let out = "${w.file}:${w.line}:${w.column}: ${if w.cut.is_empty() { "" } else { "(${w.cut}) " }}${w.say}\n"
+    let number = "${w.line}"
+    out.push("  $number | ${w.flesh}\n  ")
+    for _ in 0..number.len() { out.push(" ") }
+    out.push(" | ")
+    for _ in 1..w.column { out.push(" ") }
+    out.push("^ it bleeds here\n")
+    if !w.cure.is_empty() { out.push("  Bandage: ${w.cure}\n") }
+    out
+}
+
+/// One file by name, with all its text.
+pub struct Source { pub file: str, pub text: str }
+
+/// The files a shader may `use`, nearest first, and the folders they come from.
+pub struct Shelf {
+    pub sources: Vec<Source> = []
+    pub folders: Vec<str> = []
+    /// Files lent by another package. A plain name in one of these stays in that package.
+    pub linked: Vec<Source> = []
+}
+
+/// One variant of a shader. A shader without variants has one, without a name.
+pub struct Cut { pub name: str, pub stain: stain.Stain }
+
+/// A compiled shader, in all its variants, and the uniform blocks they want filled. A file that only holds things for others to use
+/// has no cuts, and still has its cups.
+pub struct Flask {
+    pub name: str
+    pub cups: Vec<Cup>
+    pub cuts: Vec<Cut>
+    /// The functions for both sides, already in Blood.
+    pub twins: str = ""
+    /// When a shader borrows outside its package, remember all the pages it read, even what the card can leave out.
+    linked: Option<u64> = .None
+}
+
+/// Compiles one shader. `shelf` holds the files it may `use`.
+pub fn compile(shader: Source, shelf: Shelf) -> Flask fails { Wound } {
+    let first = open_up(shader, shelf)?
+    let names = [word_at(first, x.at) for x in first.variants]
+    let plain = plain_name(shader.file)
+    // What nobody chose gives the cups. The structs that fill them are poured once, for every variant and every shader.
+    for g in 0..3 { check_group(mut first, g)? }
+    let out = Flask { name: plain.clone(), cups: fill_cups(first)?, cuts: [] }
+    for s in shelf.linked {
+        if (first.pages.any { p => p.name == s.file }) {
+            out.linked = .Some(std.hash.fnv1a(std.bytes.of_str(first.source)))
+            break
+        }
+    }
+    if names.is_empty() {
+        let v = open_up(shader, shelf)?
+        check_file(mut v)?
+        out.twins = pour_twins(v)?
+        if !is_shelf(v) { out.cuts.push(Cut { name: "", stain: pour(v, out.cups, plain) }) }
+        return out
+    }
+    for i in 0..names.len() {
+        let stain = try {
+            let v = open_up(shader, shelf)?
+            let stain = pour_variant(mut v, i, out.cups, "$plain.${names[i]}")?
+            let twins = pour_twins(v)?
+            if i > 0 && twins != out.twins {
+                fail wound(v, v.variants[i].at, "A function for both sides comes out different here, and Blood has only one.", "Hand it what the choice changes.")
+            }
+            out.twins = twins
+            stain
+        } catch {
+            w => {
+                w.cut = names[i].clone()
+                fail w
+            },
+        }
+        out.cuts.push(Cut { name: names[i].clone(), stain })
+    }
+    out
+}
+
+priv fn pour_variant(mut v: Vat, i: u64, cups: Vec<Cup>, name: str) -> stain.Stain fails { Wound } {
+    choose(mut v, i)?
+    check_file(mut v)?
+    for c in fill_cups(v)? {
+        let same = for other in cups { if other == c { break true } } else { false }
+        if !same {
+            fail wound(v, v.groups[c.group.to_u64()].at, "This block changes shape here, and one struct fills it for every variant.", "Give its rows the longest length any variant needs.")
+        }
+    }
+    pour(v, cups, name)
+}
+
+priv fn open_up(shader: Source, shelf: Shelf) -> Vat fails { Wound } {
+    let v = Vat.new()
+    add_page(mut v, shader.file, shader.text)?
+    parse_all(mut v, shelf)?
+    v
+}
+
+/// Sets every choice the way variant `i` wants it.
+priv fn choose(mut v: Vat, i: u64) fails { Wound } {
+    for (at, value) in v.variants[i].sets.clone() {
+        let c = for c in 0..v.constants.len() {
+            if v.constants[c].choice && word_at(v, v.constants[c].at) == word_at(v, at) { break c }
+        } else { fail wound(v, at, "There is no `choice ${word_at(v, at)}`.", "") }
+        v.constants[c].set = value
+    }
+}
+
+/// `trees/leaf.ichor` is called `leaf`.
+pub fn plain_name(file: str) -> str {
+    let from: u64 = 0
+    for i in 0..file.len() { if file.byte(i) == '/' { from = i + 1 } }
+    let name: str = file[from..file.len()].clone()
+    if name.ends_with(".ichor") { name[0..name.len() - 6].clone() } else { name }
+}

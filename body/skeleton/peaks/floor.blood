@@ -1,0 +1,42 @@
+/// What the ground of the peaks is made of: where it is ice, where water shows, and how deep the powder lies.
+namespace skeleton
+
+/// Where loose snow lies deep: all of the powder, and less of it in the wood and on the way to the cabin.
+const POWDER_DEEP: [(f64, f64); 10] = [
+    (0.0, 0.26), (86.0, 0.26), (92.0, 0.16), (186.0, 0.16), (200.0, 0.22), (280.0, 0.2), (290.0, 0.0), (488.0, 0.0), (498.0, 0.2)
+    (572.0, 0.2)
+]
+
+/// Ice slides, everything else grips. The beds under open water are water, so nothing grows there.
+pub fn Mountain.footing(m: Mountain, x: f64, z: f64) -> marrow.Footing { m.footing_by(m.route.frame(x, z), x, z) }
+
+fn Mountain.footing_by(m: Mountain, seen: Seen, x: f64, z: f64) -> marrow.Footing {
+    let Seen { s, side, away } = seen
+    if s > LIP && s < LAND && away < LEAP_HALF + 1.0 { return .Water }
+    if away < STREAM_REACH + 5.0 && std.f64.abs(s - STREAM_MIDDLE) < stream_half(side) - 0.2 { return .Water }
+    let half = ice_half(s)
+    if half > 0.0 && (s < CHUTE_TO - 6.0 || away < half) {
+        let edge = if side < 0.0 { lerp(half + 0.2, WALL_OUT + WALL_WIDE, sweep(s)) } else { half + 0.2 }
+        if away < edge { return .Ice }
+    }
+    if s > 420.0 && s < 530.0 && m.lake.off_ice(x, z) < 0.0 { return if m.lake.off_water(x, z) < 0.0 { .Water } else { .Ice } }
+    if s > m.route.door - 34.0 && m.is_indoors(x, z) { return .Wood }
+    .Snow
+}
+
+/// Meters of loose snow: none on the packed track, the ice, the crowns of the drifts and indoors.
+pub fn Mountain.snow(m: Mountain, x: f64, z: f64) -> f64 { m.snow_by(m.route.frame(x, z), x, z) }
+
+fn Mountain.snow_by(m: Mountain, seen: Seen, x: f64, z: f64) -> f64 {
+    let Seen { s, away, .. } = seen
+    // Beside the ice it lies only behind the banks, and closes in over a few meters where the ice begins and ends.
+    let run = (ice_half(clamp(s, RUN_FROM, RUN_TO)) + 4.0) * within(s, RUN_FROM, RUN_TO, 11.0)
+    let chute = (ice_half(clamp(s, CHUTE_FROM, CHUTE_TO)) + 4.0) * within(s, CHUTE_FROM, CHUTE_TO, 11.0)
+    let depth = through(POWDER_DEEP, s) * smoothstep(1.7, 3.0, away - std.f64.max(run, chute))
+    if depth == 0.0 { return 0.0 }
+    if s < 92.0 {
+        for (middle, r, _) in m.crowns { depth *= smoothstep(r * 0.45, r, length_2(x - middle.x, z - middle.z)) }
+    }
+    if s > m.route.door - 34.0 { depth *= smoothstep(4.5, 7.0, m.route.cabin.at.to(Spot { x, z })) }
+    depth
+}

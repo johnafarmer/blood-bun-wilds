@@ -1,0 +1,210 @@
+/// Digging: which mound Bun can dig, how far each one is, and its berries on their way to him.
+namespace pulse
+
+/// 1 / 120 s in the digits the rules count with.
+priv const STEP: f64 = 0.008333333333333333
+/// Seconds from the first scoop to the last, and strokes of the front paws in them.
+priv const DIG_SECONDS: f64 = 0.9
+priv const STROKES: f64 = 7.0
+/// Faster than this over the ground, dash is a dash.
+priv const DIG_SPEED: f64 = 1.5
+/// Feet this far over or under a mound are not on it.
+priv const LEVEL_WITH: f64 = 0.6
+/// How far the stick has to be held, and for how long, to walk away from a mound.
+priv const LEAVE_STICK: f64 = 0.4
+priv const LEAVE_SECONDS: f64 = 0.1
+/// A happy extra press just after the last scoop does not fling him away from his berries.
+priv const AFTER_SECONDS: f64 = 0.3
+
+// The fountain. Berries rise and hang around him, then come to him one by one, a golden one last.
+priv const RISE_SECONDS: f64 = 0.4
+priv const FIRST_HOME: f64 = 0.55
+priv const NEXT_HOME: f64 = 0.14
+priv const GOLDEN_WAIT: f64 = 0.5
+priv const HOME_SECONDS: f64 = 0.2
+priv const RING: f64 = 0.62
+priv const HANG: f64 = 0.85
+priv const GOLDEN_HANG: f64 = 1.2
+priv const CHEST: f64 = 0.3
+/// From the point under him to his front paws.
+priv const PAWS: f64 = 0.24
+
+/// Where one berry came out, where it hangs, and when it goes to him.
+@repr(C) @derive(Copy)
+priv struct Arc { from: math.Vec3 = math.Vec3 {}, hang: math.Vec3 = math.Vec3 {}, age: f64 = 0.0, home: f64 = 0.0 }
+
+@repr(C) @derive(Copy)
+priv struct Spade {
+    dash: bool = false
+    jump: bool = false
+    /// The press that began a dig stays swallowed until the button comes up.
+    swallow: bool = false
+    leaving: f64 = 0.0
+    after: f64 = 0.0
+    /// In step with `marrow.Dig.flying`.
+    arcs: [Arc; 32] = [Arc {}; 32]
+}
+
+/// A new run fills every mound in again, berries and all. On the title they lie under the sand too.
+priv fn hide(mut p: Pulse, bones: marrow.Bones) {
+    p.dig = marrow.Dig {}
+    p.spade = Spade {}
+    for i in 0..bones.mound_count.to_u64() {
+        for k in 0..bones.mounds[i].count.to_u64() { p.run.hidden[bones.mounds[i].berries[k].to_u64()] = true }
+    }
+}
+
+priv fn mound_under(bones: marrow.Bones, stance: marrow.Stance) -> i32 {
+    let vx = stance.velocity.x.to_f64()
+    let vz = stance.velocity.z.to_f64()
+    if !stance.grounded || vx * vx + vz * vz >= DIG_SPEED * DIG_SPEED { return -1 }
+    for i in 0..bones.mound_count {
+        let mound = bones.mounds[i.to_u64()]
+        let dx = stance.at.x.to_f64() - mound.at.x.to_f64()
+        let dz = stance.at.z.to_f64() - mound.at.z.to_f64()
+        let radius = mound.radius.to_f64()
+        if dx * dx + dz * dz <= radius * radius && std.f64.abs(stance.at.y.to_f64() - mound.at.y.to_f64()) <= LEVEL_WITH { return i.to_i32() }
+    }
+    -1
+}
+
+priv fn still_full(p: Pulse, mound: i32) -> bool { mound >= 0 && p.dig.dug[mound.to_u64()] < 1.0 }
+
+priv fn stop_digging(mut p: Pulse) {
+    p.dig.digging = -1
+    p.spade.leaving = 0.0
+}
+
+/// Takes the press that digs out of the intent, and holds him still while he does.
+priv fn hold_spade(mut p: Pulse, bones: marrow.Bones, stance: marrow.Stance, mut intent: marrow.Intent) {
+    let pressed = intent.dash && !p.spade.dash
+    let jumped = intent.jump && !p.spade.jump
+    p.spade.dash = intent.dash
+    p.spade.jump = intent.jump
+    if !intent.dash { p.spade.swallow = false }
+    if p.spade.after > 0.0 { p.spade.after -= STEP }
+
+    if p.dig.digging >= 0 {
+        p.spade.leaving = if std.f64.hypot(intent.x.to_f64(), intent.z.to_f64()) > LEAVE_STICK { p.spade.leaving + STEP } else { 0.0 }
+        if jumped || p.spade.leaving > LEAVE_SECONDS || !stance.grounded { stop_digging(mut p) } else if pressed { p.spade.swallow = true }
+    } else if pressed {
+        let under = mound_under(bones, stance)
+        if still_full(p, under) {
+            p.dig.digging = under
+            p.spade.swallow = true
+        } else if under >= 0 && p.spade.after > 0.0 { p.spade.swallow = true }
+    }
+    if p.spade.swallow { intent.dash = false }
+    if p.dig.digging >= 0 {
+        intent.x = 0.0
+        intent.z = 0.0
+    }
+}
+
+/// After his movement, while playing.
+priv fn scoop(mut p: Pulse, bones: marrow.Bones, stance: marrow.Stance) {
+    if p.dig.flying_count > 0 { fly(mut p, stance.at) }
+    if p.dig.digging >= 0 {
+        let mound = p.dig.digging.to_u64()
+        let was = p.dig.dug[mound].to_f64()
+        let now = std.f64.min(1.0, was + STEP / DIG_SECONDS)
+        p.dig.dug[mound] = now.to_f32()
+        let stroke = std.f64.floor(now * STROKES + 0.5)
+        if stroke > std.f64.floor(was * STROKES + 0.5) { fling(mut p, stance, stroke % 2.0 == 0.0) }
+        if now > 0.9999 {
+            p.dig.dug[mound] = 1.0
+            burst(mut p, bones.mounds[mound], bones, stance)
+            p.spade.after = AFTER_SECONDS
+            stop_digging(mut p)
+        }
+    }
+    let under = mound_under(bones, stance)
+    p.dig.ready = if still_full(p, under) { under } else { -1 }
+}
+
+priv fn heading_of(stance: marrow.Stance) -> f64 { std.f64.atan2(stance.facing.x.to_f64(), stance.facing.y.to_f64()) }
+
+/// One stroke of a front paw, at the paw. Sand flies back, away from where he looks.
+priv fn fling(mut p: Pulse, stance: marrow.Stance, left: bool) {
+    let side = if left { 0.08 } else { -0.08 }
+    let fx = stance.facing.x.to_f64()
+    let fz = stance.facing.y.to_f64()
+    let at = beside(stance.at, fx * PAWS + fz * side, 0.0, fz * PAWS - fx * side)
+    let id = p.dig.digging.to_u32()
+    spill(mut p, marrow.Deed { what: .Scoop, id, at, flag: left, heading: heading_of(stance).to_f32() })
+}
+
+priv fn beside(at: math.Vec3, x: f64, y: f64, z: f64) -> math.Vec3 {
+    math.Vec3 { x: (at.x.to_f64() + x).to_f32(), y: (at.y.to_f64() + y).to_f32(), z: (at.z.to_f64() + z).to_f32() }
+}
+
+/// The mound is open. Blueberries leap out all round him, and the golden one goes up in front of his nose.
+priv fn burst(mut p: Pulse, mound: marrow.Mound, bones: marrow.Bones, stance: marrow.Stance) {
+    let heading = heading_of(stance)
+    let from = beside(stance.at, stance.facing.x.to_f64() * PAWS, 0.0, stance.facing.y.to_f64() * PAWS)
+    let home = FIRST_HOME
+    let found_golden = false
+    let place: u64 = 0
+    for golden in [false, true] {
+        for k in 0..mound.count.to_u64() {
+            let id = mound.berries[k].to_u64()
+            if bones.berries[id].golden != golden { continue }
+            let i = place
+            place += 1
+            if !p.run.hidden[id] { continue }
+            if golden { home += GOLDEN_WAIT }
+            let angle = if golden { heading } else { heading + (i.to_f64() + 0.5) / mound.count.to_f64() * std.f64.PI * 2.0 }
+            let out = if golden { RING * 0.9 } else { RING }
+            let up = if golden { GOLDEN_HANG } else { HANG + (i % 2).to_f64() * 0.14 }
+            let slot = p.dig.flying_count.to_u64()
+            p.spade.arcs[slot] = Arc { from, hang: beside(stance.at, std.f64.sin(angle) * out, up, std.f64.cos(angle) * out), home }
+            p.dig.flying[slot] = marrow.Flying { at: from, id: id.to_u32(), golden }
+            p.dig.flying_count += 1
+            found_golden = found_golden || golden
+            home += NEXT_HOME
+        }
+    }
+    let id = p.dig.digging.to_u32()
+    spill(mut p, marrow.Deed { what: .Dug, id, at: mound.at, flag: found_golden })
+}
+
+priv fn fly(mut p: Pulse, to: math.Vec3) {
+    let i: u64 = 0
+    while i < p.dig.flying_count.to_u64() {
+        p.spade.arcs[i].age += STEP
+        let arc = p.spade.arcs[i]
+        let rise = std.f64.clamp(arc.age / RISE_SECONDS, 0.0, 1.0)
+        let out = 1.0 - (1.0 - rise) * (1.0 - rise)
+        // Hanging in the air, each one still sinks and lifts a little.
+        let float = std.f64.max(0.0, arc.age - RISE_SECONDS)
+        let x = std.f64.lerp(arc.from.x.to_f64(), arc.hang.x.to_f64(), rise)
+        let y = std.f64.lerp(arc.from.y.to_f64(), arc.hang.y.to_f64(), out) - 0.05 * std.f64.sin(float * 6.0)
+        let z = std.f64.lerp(arc.from.z.to_f64(), arc.hang.z.to_f64(), rise)
+        let home = std.f64.clamp((arc.age - arc.home) / HOME_SECONDS, 0.0, 1.0)
+        let pull = home * home
+        x += (to.x.to_f64() - x) * pull
+        y += (to.y.to_f64() + CHEST - y) * pull
+        z += (to.z.to_f64() - z) * pull
+        p.dig.flying[i].at = math.Vec3 { x: x.to_f32(), y: y.to_f32(), z: z.to_f32() }
+        if home < 1.0 { i += 1 } else { catch_one(mut p, i) }
+    }
+}
+
+/// The ones behind it stay in order.
+priv fn catch_one(mut p: Pulse, i: u64) {
+    let berry = p.dig.flying[i]
+    for k in i + 1..p.dig.flying_count.to_u64() {
+        p.dig.flying[k - 1] = p.dig.flying[k]
+        p.spade.arcs[k - 1] = p.spade.arcs[k]
+    }
+    p.dig.flying_count -= 1
+    p.run.hidden[berry.id.to_u64()] = false
+    take(mut p, berry.id.to_u64(), berry.golden, berry.at)
+}
+
+/// Whatever is still in the air is his, wherever he is going.
+priv fn catch_all(mut p: Pulse) {
+    stop_digging(mut p)
+    p.dig.ready = -1
+    while p.dig.flying_count > 0 { catch_one(mut p, 0) }
+}

@@ -1,0 +1,154 @@
+/// Stone and wood on the card. Every shape is there once, in one buffer. A beat only sends where the visible copies stand.
+namespace flesh.stone
+
+/// What rock, walls and wood are painted with, in the order `Stone.add_forest` takes them. All of it repeats.
+pub const FOREST_PAINT: [flesh.ground.Daub; 13] = [
+    flesh.ground.Daub { name: "rocks/slate", color: true }, flesh.ground.Daub { name: "rocks/slate-n" }
+    flesh.ground.Daub { name: "rocks/beds", color: true }, flesh.ground.Daub { name: "rocks/beds-n" }
+    flesh.ground.Daub { name: "ground/moss", color: true }, flesh.ground.Daub { name: "ground/moss-n" }
+    flesh.ground.Daub { name: "ground/earth", color: true }, flesh.ground.Daub { name: "ground/patches" }
+    flesh.ground.Daub { name: "wood/bark", color: true }, flesh.ground.Daub { name: "wood/bark-n" }
+    flesh.ground.Daub { name: "wood/ends", color: true }, flesh.ground.Daub { name: "wood/ends-n" }
+    flesh.ground.Daub { name: "wood/heart", color: true }
+]
+
+/// What the forest's pieces are made of. Trees and plants are somebody else's.
+pub fn forest_trait(name: str) -> Trait {
+    let big = ["cliff-", "ledge-", "cave-arch", "boulder-c"]
+    let small = ["boulder-", "stone-step-", "pebbles-"]
+    let wood = ["log-", "stump-", "root-tunnel", "trunk-leaning", "branch-walk-", "platform-knot", "twig-fallen"]
+    for start in big { if name.starts_with(start) { return Trait { stuff: .Wall } } }
+    for start in small { if name.starts_with(start) { return Trait { stuff: .Rock } } }
+    if name == "log-float" { return Trait { stuff: .Wood, habit: .Floats } }
+    if name.starts_with("shelf-mushroom") { return Trait { stuff: .Wood, habit: .Springs } }
+    for start in wood { if name.starts_with(start) { return Trait { stuff: .Wood } } }
+    Trait { stuff: .None }
+}
+
+/// Walked from end to end on every tier, the forest never fills more than 14 draws of one kind.
+const FOREST_ROOM: [u32; 4] = [17, 17, 0, 17]
+
+/// Everything on the card that all its draws share.
+@derive(Copy)
+struct Shelf { points: arteries.Buffer, corners: arteries.Buffer, inside_out: arteries.Buffer, rows: arteries.Buffer }
+
+priv fn layouts() -> Vec<arteries.Layout> {
+    [
+        arteries.Layout { stride: 20, lanes: [
+            arteries.Attribute { location: 0, packing: .Snorm16 }, arteries.Attribute { location: 1, offset: 8, packing: .Snorm8 }
+            arteries.Attribute { location: 2, offset: 12, packing: .Unorm16 }, arteries.Attribute { location: 3, offset: 16, packing: .Unorm16 }
+        ] }
+        arteries.Layout { stride: 80, instance: true, lanes: [arteries.Attribute { location: i + 4, offset: i * 16 } for i in 0u32..5] }
+    ]
+}
+
+/// Offers the forest's stone and wood, and their shadows. `shore` comes from `flesh.stone.shore`.
+pub fn Stone.add_forest(
+    mut s: Stone, mut t: flesh.Tray, mut film: flesh.Film, pile: Pile, shore: Shore, thrift: Thrift, paint: [arteries.Picture]
+) needs { veins.Page } {
+    s.settle(pile, thrift, t.budget, FOREST_ROOM)
+    let level = shore.hang(t.surface)
+    let place = [shore.from.x, shore.from.y, shore.size.x, shore.size.y, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    if pile.tunnel is .Some(p) {
+        let (sin, cos) = std.f32.sin_cos(p.yaw)
+        let hole = [p.at.x, p.at.y, p.at.z, 1.0 / p.scale, sin, cos]
+        for i in 0..6 { place[4 + i] = hole[i] }
+    }
+    let block = t.surface.floats(.Uniform, place)
+    let shelf = s.shelve(t, mut film, pile)
+    let moving = t.budget.motion
+    let p = paint
+    let rock = rock.pour(if moving { .Moving } else { .Still })
+    s.offer(mut t, shelf, 0, Guise { settled: true, ink: rock, paint: arteries.Paint { blocks: [block], images: [level, p[0], p[1], p[4], p[5], p[6], p[7]] } })
+    let wall = wall.pour(if moving { .Moving } else { .Still })
+    let faces = [level, p[2], p[3], p[0], p[1], p[4], p[5], p[6], p[7]]
+    s.offer(mut t, shelf, 1, Guise { settled: true, ink: wall, paint: arteries.Paint { blocks: [block], images: faces.to_vec() } })
+    let wood = wood.pour(if moving { .Moving } else { .Still })
+    let grains = [level, p[8], p[9], p[10], p[11], p[12], p[4], p[5], p[6], p[7]]
+    s.offer(mut t, shelf, 3, Guise { settled: true, ink: wood, paint: arteries.Paint { blocks: [block], images: grains.to_vec() } })
+}
+
+/// How one kind is drawn.
+struct Guise {
+    ink: stain.Stain
+    paint: arteries.Paint
+    /// Seen from behind as well, like turf that hangs over a lip. Its shadow still comes from its far side alone.
+    two_sided: bool = false
+    /// Its ropes give in the wind, and so does their shadow.
+    slack: bool = false
+    /// Single blades of grass along its edges bend in the wind, in its shadow too.
+    blades: bool = false
+    /// Its depth is settled before any of it is lit. That pays where rocks stand behind rocks and cost much to light. Its ink never
+    /// discards, since the depth has chosen already.
+    settled: bool = false
+}
+
+fn Stone.settle(mut s: Stone, pile: Pile, thrift: Thrift, budget: flesh.Budget, room: [u32; 4]) {
+    assert pile.items.len() <= s.items.len() && pile.breeds.len() <= s.breeds.len()
+    s.room = room
+    assert s.slot_count() <= ALL_SLOTS
+    s.count = pile.items.len().to_u32()
+    for i in 0..pile.items.len() {
+        s.items[i] = pile.items[i]
+        s.moored[i] = pile.items[i].foot.z
+        s.bounced[i] = 0.0
+    }
+    for i in 0..pile.breeds.len() { s.breeds[i] = pile.breeds[i] }
+    s.thrift = thrift
+    s.eyes = budget.cascades
+    s.ends = budget.ends
+    s.ready = false
+    s.hall = Hall {}
+    s.evening = flesh.Evening.over([])
+}
+
+fn Stone.shelve(mut s: Stone, t: flesh.Tray, mut film: flesh.Film, pile: Pile) -> Shelf needs { veins.Page } {
+    // A closed shape casts from its far side, so a slope cannot stamp its own depth on the side in the sun.
+    let inside_out = pile.corners.clone()
+    for i in 0..inside_out.len() / 3 {
+        let a = inside_out[i * 3]
+        inside_out[i * 3] = inside_out[i * 3 + 1]
+        inside_out[i * 3 + 1] = a
+    }
+    let count = s.slot_count() * COPIES * ROW
+    let rows = t.surface.buffer(.Vertex, count.to_u32() * 4)
+    t.surface.stream(mut film.tape, rows, s.rows[0..count])
+    s.first_tap = film.tap()
+    // One for each draw, and one more for settling its depth.
+    for _ in 1..s.slot_count() * 2 { let _ = film.tap() }
+    Shelf {
+        points: t.surface.records(pile.scabs[..], veins.Page.signed(pile.scabs[0].at))
+        corners: t.surface.indices(pile.corners), inside_out: t.surface.indices(inside_out), rows
+    }
+}
+
+/// The draws of one kind, before the lens and before the sun. One tap turns both. Settling its depth takes a second.
+fn Stone.offer(s: Stone, mut t: flesh.Tray, shelf: Shelf, kind: u64, g: Guise) needs { veins.Page } {
+    s.lay_out(mut t, shelf, kind, .Shadow, g)
+    if g.settled { s.lay_out(mut t, shelf, kind, .Depth, g) }
+    s.lay_out(mut t, shelf, kind, .Solid, g)
+}
+
+priv fn Stone.lay_out(s: Stone, mut t: flesh.Tray, shelf: Shelf, kind: u64, pass: flesh.Pass, g: Guise) needs { veins.Page } {
+    let (from, to) = s.slots_of(kind)
+    let lit = pass == .Solid
+    let style = arteries.Style { depth: if lit && g.settled { .Equal } else { .Write }, cull: pass == .Shadow || !g.two_sided }
+    if lit { style.colors = t.colors() }
+    let ink = match pass {
+        .Shadow => cast.pour(if g.slack { .Slack } else if g.blades { .Blades } else { .Stiff })
+        .Depth => settle.pour(if g.blades { .Blades } else { .Stiff })
+        _ => g.ink.clone()
+    }
+    let p = t.surface.pipeline(ink, move style, move layouts())
+    let groups: Vec<arteries.Group> = [t.group(p, pass)]
+    if lit { groups.push(p.group(1, move g.paint.clone())) }
+    let corners = if pass == .Shadow { shelf.inside_out } else { shelf.corners }
+    let first = if pass == .Depth { s.first_tap + s.slot_count().to_u32() } else { s.first_tap }
+    let drops: Vec<flesh.Drop> = []
+    for k in from..to {
+        let streams: Vec<arteries.Stream> = [arteries.Stream { buffer: shelf.points }, arteries.Stream { buffer: shelf.rows, offset: (k * COPIES * ROW * 4).to_u32() }]
+        let batch = arteries.Batch { mesh: p.mesh(move streams, .Some(corners)), groups: groups.clone() }
+        drops.push(flesh.Drop { batch, draw: arteries.Draw { count: 0 }, tap: first + k.to_u32() })
+    }
+    t.add(pass, move p, move drops)
+}

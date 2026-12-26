@@ -1,0 +1,190 @@
+/// The big fall: a free sheet that leaves the lip, a thinner run down the rock, and everything that flies off them.
+namespace flesh.water
+
+priv const SHEET_ROW: u64 = 10
+priv const DROP_ROW: u64 = 9
+priv const THREADS: [u64; 4] = [12, 21, 32, 45]
+priv const SPRAY: [f64; 4] = [0.36, 0.64, 1.0, 1.5]
+
+/// Every thread is followed down from the creek's last row. The run on the rock looks for the face at each height.
+priv fn hang(mut r: Ribbon, ground: marrow.Ground, f: Descent, cling: bool, threads: u64) {
+    let columns = if cling { threads } else { threads * 2 }
+    let first = r.points.len()
+    let start = r.order.len()
+    for j in 0..=threads {
+        let t = j.to_f64() / threads.to_f64()
+        let seconds = t * f.seconds
+        let half = between(f.lip.half, f.spread, t)
+        let turn = ramp(0.0, 0.38, t)
+        let dx = between(f.entry.x, f.x, turn)
+        let dz = between(f.entry.z, f.z, turn)
+        let height = f.lip.y - seconds * (f.speed + 4.905 * seconds)
+        for i in 0..=columns {
+            let s = (2 * i).to_f64() / columns.to_f64() - 1.0
+            let x = f.lip.x + dz * half * s
+            let z = f.lip.z - dx * half * s
+            let reach = f.span * t
+            if cling && j > 0 {
+                let low = 0.0
+                for _ in 0..10 {
+                    let m = (low + reach) / 2.0
+                    if flesh.ground_height(ground, x + f.x * m, z + f.z * m) > height { low = m } else { reach = m }
+                }
+                reach += 0.018
+            }
+            let y = if j > 0 { height } else { height + clamped(flesh.ground_height(ground, x, z) + 0.008 - height, 0.0, 0.15) }
+            let point = (r.points.len() / SHEET_ROW).to_u32()
+            for v in [x + f.x * reach, y, z + f.z * reach, s * f.lip.half, seconds, t, std.f64.abs(s), f.x, f.z, if cling { 1.0 } else { 0.0 }] {
+                r.points.push(v.to_f32())
+            }
+            if i > 0 && j > 0 {
+                let up = columns.to_u32() + 1
+                for p in [point - up - 1, point - 1, point, point, point - up, point - up - 1] { r.order.push(p) }
+            }
+        }
+    }
+    r.reaches.push(reach_of(r.points, SHEET_ROW, first, start, r.order.len(), 0.24))
+}
+
+priv fn sheets(bones: marrow.Bones, falls: [Descent], tier: u64) -> Ribbon {
+    let r = Ribbon {}
+    for f in falls {
+        if f.span > 0.3 && flesh.ground_height(bones.ground, f.lip.x, f.lip.z) > f.lip.y - 0.7 { hang(mut r, bones.ground, f, true, THREADS[tier]) }
+        hang(mut r, bones.ground, f, false, THREADS[tier])
+    }
+    r
+}
+
+/// Nine numbers a drop: where it sets off, how far into its flight, its speed, how long it flies and how large it is.
+priv fn fling(mut drops: Vec<f32>, mut dice: marrow.Seed, at: [f64; 3], speed: [f64; 3], seconds: f64, size: f64) {
+    for f in [at[0], at[1], at[2], dice.next(), speed[0], speed[1], speed[2], seconds, size] { drops.push(f.to_f32()) }
+}
+
+priv fn mist(seed: u32, falls: [Descent], scale: f64) -> Vec<f32> {
+    let dice = marrow.Seed.new(seed ^ 709)
+    let drops: Vec<f32> = []
+    for f in falls {
+        for i in 0..std.f64.ceil(scale * 40.0).to_u64() {
+            let s = dice.next() * 2.0 - 1.0
+            let wisp = i % 4 == 0
+            let drift = if wisp { 0.33 } else { 0.62 }
+            let speed = [(dice.next() - 0.5) * drift, 0.19 + dice.next() * 0.4, (dice.next() - 0.5) * drift]
+            let seconds = if wisp { 3.4 + dice.next() * 1.8 } else { 1.2 + dice.next() }
+            let size = 0.47 + dice.next() * 0.83
+            fling(mut drops, mut dice, [f.toe.x + s * f.spread * f.z, f.toe.y + 0.08, f.toe.z - s * f.spread * f.x], speed, seconds, size)
+        }
+    }
+    drops
+}
+
+/// A stone the fall strikes: how high its top is, half its flat width and depth, and where it stands.
+@derive(Copy)
+priv struct Anvil { at: marrow.Placed, top: f64, wide: f64, deep: f64 }
+
+priv fn anvils_of(bones: marrow.Bones, known: [(u32, (f64, f64, f64))]) -> Vec<Anvil> {
+    let out: Vec<Anvil> = []
+    for p in bones.placed[0..bones.placed_count.to_u64()] {
+        for (piece, (top, wide, deep)) in known { if p.piece == piece { out.push(Anvil { at: p, top, wide, deep }) } }
+    }
+    out
+}
+
+priv fn spray_of(seed: u32, falls: [Descent], anvils: [Anvil], scale: f64) -> Vec<f32> {
+    let dice = marrow.Seed.new(seed ^ 83)
+    let drops: Vec<f32> = []
+    for f in falls {
+        for _ in 0..std.f64.ceil(scale * 1020.0).to_u64() {
+            let s = dice.next() * 2.0 - 1.0
+            let x = f.toe.x + s * f.spread * f.z
+            let z = f.toe.z - s * f.spread * f.x
+            if dice.next() < 0.53 {
+                let high = 0.97 + dice.next() * 4.0
+                let speed = [dice.next() * 5.0 - 2.5, high, dice.next() * 5.0 - 2.5]
+                let r = dice.next()
+                fling(mut drops, mut dice, [x, f.toe.y, z], speed, high / 4.905, 0.0016 + r * r * 0.009)
+            } else {
+                let sx = f.lip.x + s * f.lip.half * f.entry.z
+                let sz = f.lip.z - s * f.lip.half * f.entry.x
+                let speed = [(x - sx) / f.seconds + dice.next() - 0.5, -f.speed, (z - sz) / f.seconds + dice.next() - 0.5]
+                let size = 0.001 + dice.next() * 0.005
+                fling(mut drops, mut dice, [sx, f.lip.y, sz], speed, f.seconds, size)
+            }
+        }
+        for a in anvils { bounce(mut drops, mut dice, f, a, scale) }
+    }
+    drops
+}
+
+/// Off the wet edge that faces the water. The middle of every step Bun lands on stays clear.
+priv fn bounce(mut drops: Vec<f32>, mut dice: marrow.Seed, f: Descent, a: Anvil, scale: f64) {
+    let size = a.at.scale.to_f64()
+    let ax = a.at.at.x.to_f64()
+    let az = a.at.at.z.to_f64()
+    let top = a.at.at.y.to_f64() + size * a.top
+    if top < f.toe.y || top > f.lip.y { return }
+    let t = (std.f64.sqrt(f.speed * f.speed + 19.62 * (f.lip.y - top)) - f.speed) / (9.81 * f.seconds)
+    let x = between(f.lip.x, f.toe.x, t)
+    let z = between(f.lip.z, f.toe.z, t)
+    let w = size * a.wide
+    let d = size * a.deep
+    let c = std.f64.cos(a.at.yaw.to_f64())
+    let s = std.f64.sin(a.at.yaw.to_f64())
+    let u = clamped((x - ax) * c - (z - az) * s, -w, w)
+    let v = clamped((x - ax) * s + (z - az) * c, -d, d)
+    let dx = ax + u * c + v * s - x
+    let dz = az + v * c - u * s - z
+    let wet = 1.0 - ramp(0.25, 2.45, long(dx, dz) - between(f.lip.half, f.spread, t))
+    for _ in 0..std.f64.ceil(46.0 * scale * wet).to_u64() {
+        let up = 0.45 + dice.next() * 1.75
+        let px = clamped(u + dice.next() - 0.5, -w, w)
+        let pz = clamped(v + dice.next() - 0.5, -d, d)
+        let speed = [dx * 0.21 + dice.next() - 0.5, up, dz * 0.21 + dice.next() - 0.5]
+        let small = 0.002 + dice.next() * 0.004
+        fling(mut drops, mut dice, [ax + px * c + pz * s, top, az + pz * c - px * s], speed, up / 4.905, small)
+    }
+}
+
+/// Everything the water's pictures share.
+@derive(Copy)
+priv struct Pool { block: arteries.Buffer, map: arteries.Picture, behind: arteries.Picture, depth: arteries.Picture }
+
+priv fn wet_group(p: arteries.Pipeline, w: Pool) -> arteries.Group needs { veins.Page } {
+    p.group(1, move arteries.Paint { blocks: [w.block], images: [w.map, w.behind, w.depth] })
+}
+
+priv fn add_falls(mut t: flesh.Tray, w: Pool, bones: marrow.Bones, falls: [Descent], anvils: [Anvil], tier: u64) needs { veins.Page } {
+    let r = sheets(bones, falls, tier)
+    if r.order.is_empty() { return }
+    let s = t.surface
+    let moving = t.budget.motion
+    let p = s.pipeline(sheet.pour(if moving { .Moving } else { .Still }), move arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }, move [
+        arteries.Layout { stride: 40, lanes: [
+            arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 12 }, arteries.Attribute { location: 2, offset: 28 }
+        ] }
+    ])
+    let mesh = p.mesh(move [arteries.Stream { buffer: s.floats(.Vertex, r.points) }], .Some(s.indices(r.order)))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Clear), wet_group(p, w)] }
+    let drops: Vec<flesh.Drop> = []
+    // What flies off stays near the sheet.
+    let round = flesh.Chunk { reach: t.budget.reach, through: true, ..r.reaches[0].chunk }
+    for reach in r.reaches {
+        drops.push(flesh.Drop { batch: batch.clone(), draw: reach.draw, chunk: flesh.Chunk { reach: t.budget.reach, through: true, ..reach.chunk } })
+        round.radius = std.f32.max(round.radius, round.center.distance(reach.chunk.center) + reach.chunk.radius)
+    }
+    round.radius += 2.5
+    t.add(.Clear, move p, move drops)
+    let quad = s.indices([0, 1, 2, 2, 1, 3])
+    for misty in [false, true] {
+        let flung = if misty { mist(bones.seed, falls, SPRAY[tier]) } else { spray_of(bones.seed, falls, anvils, SPRAY[tier]) }
+        let cut = if misty { if moving { spray.Cut.MistMoving } else { spray.Cut.Mist } } else if moving { spray.Cut.DropsMoving } else { spray.Cut.Drops }
+        let q = s.pipeline(spray.pour(cut), move arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }, move [
+            arteries.Layout { stride: 36, instance: true, lanes: [
+                arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 16 }, arteries.Attribute { location: 2, offset: 32 }
+            ] }
+        ])
+        let cloud = q.mesh(move [arteries.Stream { buffer: s.floats(.Vertex, flung) }], .Some(quad))
+        let each = arteries.Batch { mesh: cloud, groups: [t.group(q, .Clear), wet_group(q, w)] }
+        let draw = arteries.Draw { count: 6, instances: (flung.len() / DROP_ROW).to_u32() }
+        t.add(.Clear, move q, move [flesh.Drop { batch: each, draw, chunk: round }])
+    }
+}

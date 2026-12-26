@@ -1,0 +1,74 @@
+// Looking down through the water of the coast: how much of the bottom still shows, bent by the ripples and lit by the net of light, and
+// what color the water itself puts in its place. The open sea and the pools see their ground the same way.
+use glass
+use clear
+use surf
+
+// Whether the picture so far is lent. Without it the bottom shows through the paint itself.
+choice SEES = false
+
+// Share of each color that is lost in a meter of water. Red goes first, so shallow water over sand turns turquoise.
+const LOSS = vec3(0.62, 0.105, 0.075)
+const SAND = vec3(0.56, 0.44, 0.29)
+
+fn left_after(meters: f32) -> vec3 { exp(-LOSS * meters) }
+
+// The sun and the open sky on something flat and white, before it takes a share.
+fn daylight(overhead: vec3) -> vec3 { frame.sun_color * (max(frame.sun.y, 0.06) * 0.32) + overhead * 0.45 }
+
+// What is asked: the way to the eye, all of it and as a direction and a length, how the surface leans, meters of water over the ground,
+// the water's own color once lit, the daylight, how many times deeper the water passes for than it is, how much it mirrors, and the
+// strength of the net of light.
+struct Look {
+    line: vec3, away: f32
+    view: vec3, depth: f32
+    body: vec3, deeper: f32
+    day: vec3, mirror: f32
+    slope: vec2, light: f32
+}
+
+// `cover` is how solid the water is painted. `drop` is how far down whatever is seen through it lies: next to nothing where a stone breaks
+// the surface.
+struct Seen { under: vec3, cover: f32, drop: f32 }
+
+// Within reach of the land's own drawing the bottom is the picture behind. Past that it is sand, worked out.
+fn drawn_at(away: f32) -> f32 { 1 - smoothstep(frame.reach * 0.55, frame.reach * 0.9, away) }
+
+fn bottom_painted(l: Look) -> Seen {
+    let drawn = drawn_at(l.away)
+    let worked = left_after(max(l.depth, 0) * ((1 - max(l.view.y, 0)) * 0.55 + 1) * l.deeper)
+    let clear = pow(dot(worked, vec3(0.3, 0.45, 0.25)), 1.7) * drawn
+    Seen {
+        under: mix(l.body, SAND * l.day, worked * (1 - drawn))
+        cover: max(1 - clear, saturate(l.mirror * 1.6)) * smoothstep(0, 0.012, l.depth)
+        drop: l.depth
+    }
+}
+
+fn bottom_seen(l: Look, behind: texture, depths: texture<depth>, net: texture, world: vec3, here: vec2) -> Seen {
+    let sand = SAND * l.day
+    let slant = ((1 - max(l.view.y, 0)) * 0.55 + 1) * l.deeper
+    let deep = (frame.steady * vec4(world, 1)).w
+    let thick = max(meters_at(depths, here) - deep, 0)
+    let lean = vec3(l.slope.x, 0, l.slope.y)
+    let bend = vec2(dot(picture_right(), lean), dot(picture_up(), lean)) * vec2(0.5, -0.7)
+    let bent = here + bend * (min(thick, 1.4) / max(deep, 1))
+    // A bent look must not land on something that stands in front of the water.
+    let past = meters_at(depths, bent) - deep
+    let clear = past > 0.02
+    let drop = max((if clear { past } else { thick }) / deep * l.line.y, 0)
+    // Wet sand mirrors the sun, but not with water on top of it.
+    let seen = min(behind.sample_level(if clear { bent } else { here }, 0).rgb, sand * 1.5)
+    let ground = world - l.view * (l.away * drop / max(l.line.y, 0.02))
+    let dx = dpdx(ground)
+    let dy = dpdy(ground)
+    if l.away < 22 && drop > 0.01 {
+        let near = smoothstep(0.02, 0.3, drop) * (1 - smoothstep(1.2, 3.5, drop)) * (1 - smoothstep(12, 22, l.away))
+        seen *= caustics_near(net, ground, 1, frame.time, dx, dy) * near * l.light + 0.86
+    }
+    Seen {
+        under: mix(mix(l.body, sand, left_after(max(l.depth, 0) * slant)), mix(l.body, seen, left_after(drop * slant)), drawn_at(l.away))
+        cover: smoothstep(0, 0.012, l.depth)
+        drop
+    }
+}

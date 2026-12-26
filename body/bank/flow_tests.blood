@@ -1,0 +1,61 @@
+namespace bank
+
+/// Numbers as they come in a shape: mostly small, in long runs, and now and then anything at all.
+priv fn odd_numbers(seed: u32, count: u64) -> Vec<i32> {
+    let s = marrow.Seed.new(seed)
+    [{
+        let wide = std.f64.pow(2.0, s.next() * s.next() * 18.0)
+        ((s.next() - 0.5) * wide).to_i32()
+    } for _ in 0..count]
+}
+
+@tag("native")
+test "whatever is squeezed in drips out again, to the last bit" (seed: u64) {
+    let numbers = odd_numbers(seed.to_u32(), 4000)
+    let p = Press.new(COLUMN_CELLS)
+    let seen: u32 = 0
+    for n in numbers {
+        seen = p.number(0, std.num.min(seen, 17).to_u64(), n)
+        p.plain(3, n.unsigned_abs() & 7)
+    }
+    let out = p.close()
+    let h = Habits.new(COLUMN_CELLS)
+    let d = Drip.open(out.words, out.spill)
+    let last: u32 = 0
+    for n in numbers {
+        let (value, size) = d.number(mut h, 0, std.num.min(last, 17).to_u64())
+        assert value == n
+        assert d.plain(3) == n.unsigned_abs() & 7
+        last = size
+    }
+    assert d.dry()
+}
+
+test "the largest numbers fit" {
+    let p = Press.new(COLUMN_CELLS)
+    for n in [262143i32, -262143, 131072, -65536, 32767, 0, 1, -1] { p.number(0, 0, n) }
+    let out = p.close()
+    let h = Habits.new(COLUMN_CELLS)
+    let d = Drip.open(out.words, out.spill)
+    for n in [262143i32, -262143, 131072, -65536, 32767, 0, 1, -1] { assert d.number(mut h, 0, 0).0 == n }
+    assert d.dry()
+}
+
+test "a leak is noticed at the end" (seed: u64) {
+    let numbers = odd_numbers(seed.to_u32() + 100, 500)
+    let p = Press.new(COLUMN_CELLS)
+    for n in numbers { p.number(0, 0, n) }
+    let out = p.close()
+    let at = 4 + seed * 7
+    out.words[at] = out.words[at] ^ 16
+    let h = Habits.new(COLUMN_CELLS)
+    let d = Drip.open(out.words, out.spill)
+    for _ in numbers { d.number(mut h, 0, 0) }
+    assert !d.dry()
+}
+
+test "what never changes costs next to nothing" {
+    let p = Press.new(COLUMN_CELLS)
+    for _ in 0u64..10000 { p.number(0, 0, 0) }
+    assert p.close().words.len() < 120
+}

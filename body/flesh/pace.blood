@@ -1,0 +1,150 @@
+/// Whole-frame samples in milliseconds. The card measures the work,
+/// the clock measures how long it has been going on.
+namespace flesh
+
+@repr(u8) @derive(Copy, Eq)
+pub enum Tier { Low, Medium, High, Ultra }
+
+pub fn Tier.budget(t: Tier) -> Budget {
+    match t {
+        .Low => Budget {}
+        .Medium => Budget {
+            cascades: 2, ends: [9.0, 36.0, 0.0, 0.0]
+            reach: 60.0, density: 0.6, shells: 12, motion: true
+        }
+        .High => Budget {
+            cascades: 3, resolution: 1280, ends: [7.0, 21.0, 60.0, 0.0]
+            reach: 90.0, density: 1.0, shells: 20, motion: true
+        }
+        .Ultra => Budget {
+            cascades: 4, resolution: 2048, ends: [6.0, 17.0, 40.0, 95.0]
+            reach: 140.0, density: 1.0, shells: 28, motion: true
+        }
+    }
+}
+
+priv fn minimum(t: Tier) -> f64 { match t { .Low | .Medium => 0.6, .High => 0.75, .Ultra => 0.85 } }
+priv fn maximum(t: Tier) -> f64 { match t { .Low => 0.8, .Medium => 0.9, .High | .Ultra => 1.0 } }
+
+priv fn target(t: Tier, hz: f64) -> f64 {
+    if t == .Ultra && hz >= 100.0 { std.f64.min(hz, 120.0) } else { 60.0 }
+}
+
+@repr(C)
+pub struct Pace {
+    pub tier: Tier = .Low
+    pub scale: f64 = 0.8
+    pub fps: f64 = 60.0
+    priv refresh: f64 = 60.0
+    priv locked: bool = false
+    priv changed: bool = false
+    priv age: f64 = 0.0
+    priv fast: f64 = 0.0
+    priv slow: f64 = 0.0
+    priv elapsed: f64 = 0.0
+    priv costs: [f64; 60] = [0.0; 60]
+    priv count: u64 = 0
+}
+
+pub fn pace(tier: Tier, refresh: f64, locked: bool) -> Pace {
+    Pace { tier, refresh, locked, scale: maximum(tier), fps: target(tier, refresh) }
+}
+
+pub fn Pace.ratio(p: Pace, pixel_ratio: f64) -> f64 {
+    p.scale * std.f64.min(pixel_ratio, if p.tier is .Low | .Medium { 1.5 } else { 2.0 })
+}
+
+priv fn clear_samples(mut p: Pace) {
+    p.fast = 0.0
+    p.slow = 0.0
+    p.elapsed = 0.0
+    p.count = 0
+}
+
+priv fn change(mut p: Pace, up: bool) {
+    if p.locked { return }
+    let next = if up {
+        match p.tier { .Low => Tier.Medium, .Medium => Tier.High, .High => Tier.Ultra, .Ultra => return }
+    } else {
+        match p.tier { .Ultra => Tier.High, .High => Tier.Medium, .Medium => Tier.Low, .Low => return }
+    }
+    p.tier = next
+    p.scale = if up { minimum(next) } else { maximum(next) }
+    p.fps = target(next, p.refresh)
+    p.changed = true
+    p.age = 0.0
+    clear_samples(mut p)
+}
+
+priv fn headroom(p: Pace, ms: f64) -> bool {
+    let next = if p.tier == .High { Tier.Ultra } else { Tier.High }
+    p.tier != .Ultra && ms * target(next, p.refresh) < 550.0
+}
+
+/// The median of the loading screen's trial frames, after warming both history buffers.
+pub fn Pace.calibrate(mut p: Pace, ms: f64) {
+    if ms <= 0.0 || !std.f64.is_finite(ms) { return }
+    let t = p.tier
+    let fit = p.scale * std.f64.sqrt(900.0 / (ms * p.fps))
+    if fit < minimum(t) * 0.96 { change(mut p, false) }
+    else if fit > maximum(t) * 1.4 && headroom(p, ms) { change(mut p, true) }
+    if p.tier == t { p.scale = std.f64.clamp(fit, minimum(t), maximum(t)) }
+    clear_samples(mut p)
+}
+
+@derive(Copy, Eq)
+pub enum Activity { Quiet, Moving, Hidden }
+
+/// Supply actual queue costs. Only switch when Bun is on the ground in play.
+@budget(max_heap_allocs: 0)
+pub fn Pace.sample(mut p: Pace, ms: f64, elapsed_ms: f64, activity: Activity, beat: marrow.Beat) {
+    if activity == .Hidden { clear_samples(mut p); return }
+    if ms <= 0.0 || !std.f64.is_finite(ms) || !std.f64.is_finite(elapsed_ms) { return }
+    let step = std.f64.clamp(elapsed_ms, 0.0, 100.0)
+    p.age += step
+    p.elapsed += step
+    // Insert one sample into the sorted half second. No full sort on a busy frame.
+    let i = p.count
+    while i > 0 && p.costs[i - 1] > ms {
+        p.costs[i] = p.costs[i - 1]
+        i -= 1
+    }
+    p.costs[i] = ms
+    p.count += 1
+    if p.count < (p.fps * 0.5 + 0.5).to_u64() { return }
+    let typical = (p.costs[(p.count - 1) / 2] + p.costs[p.count / 2]) * 0.5
+    let elapsed = p.elapsed
+    p.elapsed = 0.0
+    p.count = 0
+    let load = typical * p.fps / 1000.0
+    let safe = beat.bun.grounded && beat.run.phase == .Playing
+    let ready = safe && p.age >= (if p.changed { 30000.0 } else { 3000.0 })
+    let starting = !p.changed && p.age < 8000.0
+    let lo = minimum(p.tier)
+    let hi = maximum(p.tier)
+    if load > 1.06 {
+        p.fast = 0.0
+        if p.scale > lo && safe {
+            p.scale = std.f64.max(lo, p.scale - 0.05)
+            p.slow = 0.0
+        } else if p.scale == lo {
+            p.slow += elapsed
+            if ready && p.slow >= (if starting { 1500.0 } else { 5000.0 }) { change(mut p, false) }
+        }
+    } else if load < 0.84 {
+        p.slow = 0.0
+        if p.scale < hi {
+            p.fast += elapsed
+            if safe && p.fast >= 1000.0 {
+                p.scale = std.f64.min(hi, p.scale + 0.025)
+                p.fast = 0.0
+            }
+        } else if headroom(p, typical) {
+            p.fast += elapsed
+            if ready && activity == .Quiet && p.fast >= 5000.0 { change(mut p, true) }
+        } else { p.fast = 0.0 }
+    } else {
+        p.fast = 0.0
+        p.slow = 0.0
+    }
+}

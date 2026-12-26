@@ -1,0 +1,64 @@
+/// Rock against the steep faces of the coast: cliffs along the headland and walls along the cave.
+namespace skeleton
+
+const QUARTER_TURN: f64 = std.f64.HALF_PI
+
+/// A place on the edge of a cliff, and the heading that looks out from it.
+@derive(Copy)
+struct Brink { at: Spot, out: f64 }
+
+/// The edge some meters from the path. `side` is 1 on Bun's left and -1 on his right.
+pub fn Scaffold.brink(b: Scaffold, s: f64, side: f64, away: f64) -> Brink {
+    Brink { at: b.beside(s, side * away), out: b.heading(s) + side * QUARTER_TURN }
+}
+
+/// Sea cliffs along an edge, facing the sea, their turf level with the land. High faces stand in two tiers, the lower one a little
+/// farther back, so no lip half way down can catch somebody who falls into the sea.
+priv fn cliffs(mut b: Scaffold, from: f64, to: f64, edge: (Scaffold, f64) -> Brink) {
+    let last: Option<Spot> = .None
+    let count: u64 = 0
+    let steps = ((to - from) * 2.0).to_u64() + 1
+    for i in 0..steps {
+        let brink = edge(b, from + i.to_f64() * 0.5)
+        // The pieces stand at even distances along the edge, whichever way it bends.
+        if last is .Some(before) && before.to(brink.at) < 5.4 { continue }
+        last = .Some(brink.at)
+        // Just over the lowest turf behind it: it covers the ground's edge, and no corner stands proud of a slope.
+        let turf = std.f64.INFINITY
+        for across in [-3.4f64, 0.0, 3.4] {
+            let (sin, cos) = sin_cos(brink.out)
+            turf = std.f64.min(turf, b.soil.height(brink.at.x + cos * across - sin * 1.3, brink.at.z - sin * across - cos * 1.3))
+        }
+        cliff_face(mut b, brink, turf + 0.04, count)
+        count += 1
+    }
+}
+
+/// One stretch of cliff below its turf. Every third low one is of the smaller kind.
+priv fn cliff_face(mut b: Scaffold, brink: Brink, top: f64, number: u64) {
+    let small = number % 3 == 1 && top < 7.0
+    let piece = if small { "sea-cliff-b" } else { "sea-cliff-a" }
+    b.place(piece, brink.at.at(top - (if small { 7.0 } else { 10.0 })), Pose { yaw: brink.out })
+    if top <= 8.0 { return }
+    let below = brink.at.step(brink.out, -0.25, 0.0)
+    b.place("sea-cliff-a", below.at(top - 14.0 - (number % 2).to_f64() * 0.7), Pose { yaw: brink.out + 0.06 })
+}
+
+/// A wall of the cave in a straight line, from its top down to its foot. It faces to the right of the way from `a` to `b`, which are
+/// meters along the hall and meters to its left. `low` takes the smaller stone.
+priv fn cave_wall(mut b: Scaffold, hall: Hall, from: (f64, f64), to: (f64, f64), foot: f64, top: f64, low: bool = false) {
+    let wide = if low { 4.0 } else { 6.0 }
+    let high = if low { 5.0 } else { 6.0 }
+    let piece = if low { "cave-wall-b" } else { "cave-wall-a" }
+    let run = to.0 - from.0
+    let side = to.1 - from.1
+    let long = length_2(run, side)
+    let count = std.f64.max(1.0, std.f64.ceil(long / (wide - 0.3)))
+    let tiers = std.f64.max(1.0, std.f64.ceil((top - foot) / high)).to_u64()
+    let yaw = hall.heading + std.f64.atan2(side, run) - QUARTER_TURN
+    for i in 0..count.to_u64() {
+        let t = if count == 1.0 { 0.5 } else { (wide / 2.0 + (long - wide) * i.to_f64() / (count - 1.0)) / long }
+        let p = hall.spot(from.0 + run * t, from.1 + side * t)
+        for k in 0..tiers { b.place(piece, p.at(top - high * (k + 1).to_f64()), Pose { yaw }) }
+    }
+}

@@ -1,0 +1,51 @@
+/// All water of the coast: the open sea, the rock pools, the spouts and the light of the cave, and the rings and drops that Bun, the drifting
+/// logs and small fish make.
+namespace flesh.water
+
+@repr(C)
+pub struct Coast {
+    priv sea: Sea = Sea {}
+    priv spouts: Spouts = Spouts {}
+    priv logs: [Log; 8] = [Log {}; 8]
+    priv log_count: u32 = 0
+    priv wake: Wake = Wake {}
+    /// How high the sea stands and how wet the sand is, for the animals at its edge too.
+    pub tides: flesh.Tides
+}
+
+/// Before `Film.update`.
+@budget(max_heap_allocs: 0)
+pub fn Coast.update(mut c: Coast, mut film: flesh.Film, beat: marrow.Beat, bones: marrow.Bones) {
+    update_sea(c.sea, mut film, beat)
+    update_spouts(mut c.spouts, beat)
+    update_wake(mut c.wake, mut film, c.logs[0..c.log_count.to_u64()], beat, bones)
+    ride_waves(mut c.wake, c.tides, bones, beat.time.to_f32())
+}
+
+/// The water's next part, counted from 0. True after the last. `pieces` is the bag the world is put together from. `lap` has
+/// to be dry, `lent` is what `Lap.hang` gave back and `bay` is what it was made from. Add the water before other clear things: they float in it or stand in front.
+pub fn Coast.step(
+    mut c: Coast, part: u32, mut t: flesh.Tray, mut film: flesh.Film, bones: marrow.Bones, pieces: bank.Bag, lap: Lap, bay: flesh.Soundings
+    lent: flesh.Shallows
+) -> bool needs { veins.Page } {
+    match part {
+        0 => {
+            c.tides.keep(bay)
+            add_sea(mut c.sea, mut t, mut film, bay, lent, lent.foam)
+        }
+        1 => add_pools(mut t, lap.pools, lent)
+        2 => add_spouts(mut c.spouts, mut t, mut film.tape, bones, lent, lent.foam)
+        _ => {
+            c.log_count = find_logs(mut c.logs, bones, pieces, [("drift-float", 1.36, 0.34)])
+            add_wake(mut c.wake, mut t, mut film.tape, bones.seed)
+            for p in bones.placed[0..bones.placed_count.to_u64()] {
+                if pieces.piece_named("cave-skylight") == .Some(p.piece.to_u64()) {
+                    add_shaft(mut t, lent, p.at)
+                    break
+                }
+            }
+            return true
+        }
+    }
+    false
+}

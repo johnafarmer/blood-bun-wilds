@@ -1,0 +1,199 @@
+/// Bun knows his yard: which solids stand where, learned once when a world opens and only read after.
+/// Every solid is filed under the squares it touches. The few that touch many are kept on a list of their own.
+namespace paws
+
+/// Meters along one square, and how far out squares are counted.
+priv const SQUARE: f64 = 8.0
+priv const FAR: f64 = 262144.0
+priv const SHELVES: u64 = 1024
+priv const SMALL: i64 = 9
+/// The furthest the probe looks, in meters.
+pub const PROBE_REACH: f64 = 4.0
+
+/// The box around a solid, square to the axes.
+@repr(C) @derive(Copy)
+priv struct Span {
+    min_x: f64 = 0.0
+    min_y: f64 = 0.0
+    min_z: f64 = 0.0
+    max_x: f64 = 0.0
+    max_y: f64 = 0.0
+    max_z: f64 = 0.0
+}
+
+/// A solid on a shelf, and the one behind it. 0 is nobody, so all of them are one too high.
+@repr(C) @derive(Copy)
+priv struct Filed { solid: u16 = 0, behind: u16 = 0 }
+
+@repr(C)
+pub struct Yard {
+    priv spans: [Span; 1024] = [Span {}; 1024]
+    priv shelves: [u16; 1024] = [0; 1024]
+    priv filed: [Filed; 9216] = [Filed {}; 9216]
+    priv wide: [u16; 1024] = [0; 1024]
+    priv wide_count: u32 = 0
+}
+
+/// One with nothing in it. Zeroed memory is the same.
+pub fn Yard.new() -> Yard { Yard {} }
+
+/// Which squares lie within reach of a point. Empty when the point is off the map or no number at all.
+@derive(Copy)
+priv struct Squares { from_x: i64 = 0, to_x: i64 = -1, from_z: i64 = 0, to_z: i64 = -1 }
+
+priv fn abs(x: f32) -> f64 { std.f64.abs(x.to_f64()) }
+
+priv fn span_of(s: marrow.Solid) -> Span {
+    let hx = s.half.x.to_f64()
+    let hy = s.half.y.to_f64()
+    let hz = s.half.z.to_f64()
+    let r = s.radius.to_f64()
+    let ex = abs(s.axis_x.x) * hx + abs(s.axis_y.x) * hy + abs(s.axis_z.x) * hz + r
+    let ey = abs(s.axis_x.y) * hx + abs(s.axis_y.y) * hy + abs(s.axis_z.y) * hz + r
+    let ez = abs(s.axis_x.z) * hx + abs(s.axis_y.z) * hy + abs(s.axis_z.z) * hz + r
+    let x = s.center.x.to_f64()
+    let y = s.center.y.to_f64()
+    let z = s.center.z.to_f64()
+    Span { min_x: x - ex, min_y: y - ey, min_z: z - ez, max_x: x + ex, max_y: y + ey, max_z: z + ez }
+}
+
+priv fn outside(x: f64, low: f64, high: f64) -> f64 {
+    if x < low { low - x } else if x > high { x - high } else { 0.0 }
+}
+
+/// The distance from a point to a box, squared.
+priv fn span_distance_sq(b: Span, x: f64, y: f64, z: f64) -> f64 {
+    let dx = outside(x, b.min_x, b.max_x)
+    let dy = outside(y, b.min_y, b.max_y)
+    let dz = outside(z, b.min_z, b.max_z)
+    dx * dx + dy * dy + dz * dz
+}
+
+priv fn hold(x: f64, half: f64) -> f64 { if x < -half { -half } else if x > half { half } else { x } }
+
+/// The distance from a point to a solid, below zero inside it.
+priv fn solid_distance(s: marrow.Solid, x: f64, y: f64, z: f64) -> f64 {
+    let dx = x - s.center.x.to_f64()
+    let dy = y - s.center.y.to_f64()
+    let dz = z - s.center.z.to_f64()
+    let lx = dx * s.axis_x.x.to_f64() + dy * s.axis_x.y.to_f64() + dz * s.axis_x.z.to_f64()
+    let ly = dx * s.axis_y.x.to_f64() + dy * s.axis_y.y.to_f64() + dz * s.axis_y.z.to_f64()
+    let lz = dx * s.axis_z.x.to_f64() + dy * s.axis_z.y.to_f64() + dz * s.axis_z.z.to_f64()
+    let hx = s.half.x.to_f64()
+    let hy = s.half.y.to_f64()
+    let hz = s.half.z.to_f64()
+    let ex = lx - hold(lx, hx)
+    let ey = ly - hold(ly, hy)
+    let ez = lz - hold(lz, hz)
+    let apart = ex * ex + ey * ey + ez * ez
+    if apart > 0.0 { return std.f64.sqrt(apart) - s.radius.to_f64() }
+    let px = hx - std.f64.abs(lx)
+    let py = hy - std.f64.abs(ly)
+    let pz = hz - std.f64.abs(lz)
+    let depth = if px < py { if px < pz { px } else { pz } } else if py < pz { py } else { pz }
+    -(depth + s.radius.to_f64())
+}
+
+priv fn square(x: f64) -> i64 { std.f64.floor(x / SQUARE).to_i64() }
+
+priv fn squares_near(x: f64, z: f64, reach: f64) -> Squares {
+    if !(std.f64.abs(x) < FAR && std.f64.abs(z) < FAR) { return Squares {} }
+    Squares { from_x: square(x - reach), to_x: square(x + reach), from_z: square(z - reach), to_z: square(z + reach) }
+}
+
+/// Squares far apart may share a shelf. Whoever looks there measures the distance anyway.
+@overflow(wrap)
+priv fn shelf(x: i64, z: i64) -> u64 { (((x * 73856093) ^ (z * 19349663)) & 1023).to_u64() }
+
+/// Learns the solids that stay where they are. Call it again when another world opens.
+pub fn Yard.learn(mut y: Yard, solids: [marrow.Solid]) {
+    y.wide_count = 0
+    for i in 0..SHELVES { y.shelves[i] = 0 }
+    let used: u64 = 0
+    for i in 0..solids.len() {
+        let span = span_of(solids[i])
+        y.spans[i] = span
+        let from_x = square(std.f64.max(span.min_x, -FAR))
+        let to_x = square(std.f64.min(span.max_x, FAR))
+        let from_z = square(std.f64.max(span.min_z, -FAR))
+        let to_z = square(std.f64.min(span.max_z, FAR))
+        if (to_x - from_x + 1) * (to_z - from_z + 1) > SMALL {
+            y.wide[y.wide_count.to_u64()] = i.to_u16()
+            y.wide_count += 1
+            continue
+        }
+        for cz in from_z..=to_z {
+            for cx in from_x..=to_x {
+                let at = shelf(cx, cz)
+                y.filed[used] = Filed { solid: i.to_u16(), behind: y.shelves[at] }
+                used += 1
+                y.shelves[at] = used.to_u16()
+            }
+        }
+    }
+}
+
+/// Signed distance in meters from a point to the nearest ground or solid, at most 4. Below zero inside.
+/// The camera asks, so it never goes where Bun could not. It feels its way in finer steps than binary32 has.
+pub fn Yard.probe(y: Yard, place: Place, px: f64, py: f64, pz: f64) -> f64 {
+    let best = std.f64.min(ground_distance(place, px, py, pz), PROBE_REACH)
+    for k in 0..y.wide_count.to_u64() {
+        best = y.nearer(place.solids, y.wide[k].to_u64(), best, px, py, pz)
+    }
+    let near = squares_near(px, pz, PROBE_REACH)
+    for cz in near.from_z..=near.to_z {
+        for cx in near.from_x..=near.to_x {
+            let next = y.shelves[shelf(cx, cz)]
+            while next != 0 {
+                let filed = y.filed[next.to_u64() - 1]
+                best = y.nearer(place.solids, filed.solid.to_u64(), best, px, py, pz)
+                next = filed.behind
+            }
+        }
+    }
+    for s in place.drifters {
+        let d = solid_distance(s, px, py, pz)
+        if d < best { best = d }
+    }
+    if best < -PROBE_REACH { -PROBE_REACH } else { best }
+}
+
+/// The best distance so far, or this solid's when it is nearer. A solid whose box is further cannot be,
+/// and a hair of slack keeps rounding from ever leaving one out.
+priv fn Yard.nearer(y: Yard, solids: [marrow.Solid], i: u64, best: f64, px: f64, py: f64, pz: f64) -> f64 {
+    let far = (if best > 0.0 { best } else { 0.0 }) + 0.000001
+    if span_distance_sq(y.spans[i], px, py, pz) > far * far { return best }
+    let d = solid_distance(solids[i], px, py, pz)
+    if d < best { d } else { best }
+}
+
+priv fn on_grid(x: f64, count: u32) -> f64 {
+    let most = std.f64.max(0.0, count.to_f64() - 1.001)
+    if x < 0.0 { 0.0 } else if x > most { most } else { x }
+}
+
+priv fn ground_distance(g: Place, px: f64, py: f64, pz: f64) -> f64 {
+    let cell = g.cell.to_f64()
+    let cx = on_grid((px - g.origin_x.to_f64()) / cell, g.count_x)
+    let cz = on_grid((pz - g.origin_z.to_f64()) / cell, g.count_z)
+    let ix = std.f64.floor(cx)
+    let iz = std.f64.floor(cz)
+    let tx = cx - ix
+    let tz = cz - iz
+    let row = g.count_x.to_u64()
+    let at = iz.to_u64() * row + ix.to_u64()
+    let h00 = g.heights[at].to_f64()
+    let h10 = g.heights[at + 1].to_f64()
+    let h01 = g.heights[at + row].to_f64()
+    let h11 = g.heights[at + row + 1].to_f64()
+    let dx0 = h10 - h00
+    let dx1 = h11 - h01
+    let dz0 = h01 - h00
+    let dz1 = h11 - h10
+    let h = h00 + dx0 * tx + (dz0 + (dz1 - dz0) * tx) * tz
+    let dx = (dx0 + (dx1 - dx0) * tz) / cell
+    let dz = (dz0 + (dz1 - dz0) * tx) / cell
+    let far = (py - h) / std.f64.sqrt(dx * dx + 1.0 + dz * dz)
+    // Asked from nowhere, the ground is as far as anything can be.
+    if far < PROBE_REACH { far } else { PROBE_REACH }
+}

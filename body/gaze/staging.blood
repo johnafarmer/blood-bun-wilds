@@ -1,0 +1,123 @@
+/// Where the camera stands for each world's title and for the delivery. Bun and Rahn are the picture, so it is warm in here.
+namespace gaze
+
+/// The title camera, measured from Bun as he waits at the start.
+@repr(C) @derive(Copy)
+pub struct TitleShot {
+    /// Radians from the way he faces.
+    pub angle: f64 = 0.0
+    pub distance: f64 = 0.0
+    pub height: f64 = 0.0
+    /// The height looked at, and the meters looked past his side to leave room for the menu.
+    pub look: f64 = 0.0
+    pub side: f64 = 0.0
+    /// Degrees.
+    pub fov: f64 = 0.0
+}
+
+/// One picture of the delivery, in Rahn's own frame. The distance follows from fitting both dogs in.
+@repr(C) @derive(Copy)
+priv struct Picture {
+    look: Spot = Spot {}
+    /// Toward the camera, any length.
+    toward: Spot = Spot {}
+    fov: f64 = 0.0
+    /// Share of the picture both dogs may fill. 0 for the shot's own.
+    fill: f64 = 0.0
+}
+
+/// The inside of a room Rahn sleeps in: a box around his place that the camera stays in.
+@repr(C) @derive(Copy)
+priv struct Den {
+    there: bool = false
+    /// Radians from the goal's heading to the box's own.
+    turn: f64 = 0.0
+    low: Spot = Spot {}
+    high: Spot = Spot {}
+    /// The middle of the doorway in the wall at +z, and half its opening.
+    door: Spot = Spot {}
+    door_x: f64 = 0.0
+    door_y: f64 = 0.0
+    /// Points to pass after the doorway, round the dogs.
+    way: [Spot; 2] = [Spot {}; 2]
+}
+
+/// How one world stages its title and its ending.
+@repr(C) @derive(Copy)
+pub struct Staging {
+    pub title: TitleShot = TitleShot {}
+    pub title_tall: TitleShot = TitleShot {}
+    /// On a wide screen the arrival is looked at from the goal, not from Rahn.
+    priv arrival: Picture = Picture {}
+    priv arrival_tall: Picture = Picture {}
+    priv heads: Picture = Picture {}
+    priv heads_tall: Picture = Picture {}
+    priv rise: Picture = Picture {}
+    priv den: Den = Den {}
+}
+
+priv fn at(x: f64, y: f64, z: f64) -> Spot { Spot { x, y, z } }
+
+/// Under the oak. Every shot looks in from Rahn's left, where the grass is low and the sun is behind the lens.
+pub fn Staging.forest() -> Staging {
+    let heads = Picture { look: at(-0.25, 0.293, 0.55), toward: at(-0.95, 0.2, -0.1), fov: 36.0 }
+    Staging {
+        title: TitleShot { angle: 0.34, distance: 2.55, height: 1.04, look: 0.36, side: 0.72, fov: 44.0 }
+        title_tall: TitleShot { angle: 0.26, distance: 3.25, height: 1.18, look: 0.34, fov: 46.0 }
+        arrival: Picture { look: at(0.0, 0.28, 0.1), toward: at(-0.95, 0.27, 0.16), fov: 47.0 }
+        arrival_tall: Picture { look: at(-0.35, 0.25, 0.75), toward: at(-0.85, 0.22, 0.4), fov: 40.0 }
+        heads
+        heads_tall: heads
+        rise: Picture { look: at(-0.22, 0.28, 0.13), toward: at(-0.86, 0.49, 0.08), fov: 48.0 }
+    }
+}
+
+/// Against the great trunk, with the sea on the left. The first two look from the side, where Bun, nose to nose with Rahn, covers
+/// neither his eyes nor his nose.
+pub fn Staging.coast() -> Staging {
+    let heads = Picture { look: at(-0.25, 0.293, 0.55), toward: at(-0.95, 0.17, 0.14), fov: 36.0 }
+    Staging {
+        arrival: Picture { look: at(0.0, 0.34, 0.1), toward: at(-0.97, 0.2, 0.14), fov: 47.0, fill: 0.9 }
+        arrival_tall: Picture { look: at(-0.35, 0.25, 0.75), toward: at(-0.97, 0.25, 0.16), fov: 40.0, fill: 0.94 }
+        heads
+        heads_tall: heads
+        rise: Picture { look: at(-0.22, 0.28, 0.13), toward: at(-0.84, 0.4, 0.42), fov: 48.0 }
+        ..Staging.forest()
+    }
+}
+
+/// On the evening beach, against the silver log. The sun goes down at the left edge and the dune stands behind the two of them. Turned a
+/// little further round than on the coast, so the bowl shows between Rahn's paws and Bun's.
+pub fn Staging.evening() -> Staging {
+    let heads = Picture { look: at(-0.25, 0.27, 0.6), toward: at(-0.96, 0.24, -0.03), fov: 38.0 }
+    Staging {
+        arrival: Picture { look: at(0.0, 0.34, 0.1), toward: at(-0.95, 0.25, -0.07), fov: 47.0, fill: 0.86 }
+        heads
+        heads_tall: heads
+        rise: Picture { look: at(-0.22, 0.28, 0.13), toward: at(-0.9, 0.3, 0.16), fov: 48.0 }
+        ..Staging.coast()
+    }
+}
+
+/// In the cabin. The first two look past the dogs to the hearth and the open door. The last rises in the corner by the door, the one
+/// place from which every screen holds both sleepers with a natural lens.
+pub fn Staging.peaks() -> Staging {
+    Staging {
+        arrival_tall: Picture { look: at(-0.2, 0.62, 0.5), toward: at(-0.66, 0.53, 0.54), fov: 40.0, fill: 0.94 }
+        heads: Picture { look: at(-0.25, 0.293, 0.55), toward: at(-0.95, 0.2, -0.1), fov: 36.0, fill: 0.66 }
+        heads_tall: Picture { look: at(-0.2, 0.5, 0.6), toward: at(-0.81, 0.41, 0.42), fov: 36.0, fill: 0.95 }
+        rise: Picture { look: at(-0.22, 0.28, 0.13), toward: at(-0.45, 0.41, 0.79), fov: 48.0 }
+        // 16 cm off its logs and under the slope of the roof.
+        den: Den {
+            there: true
+            turn: -1.65
+            low: at(-3.72, 0.1, -2.2)
+            high: at(2.4, 2.41, 2.2)
+            door: at(1.27, 1.16, 2.58)
+            door_x: 1.1
+            door_y: 1.2
+            way: [at(0.5, 1.95, 2.05), at(-1.9, 2.1, 2.05)]
+        }
+        ..Staging.forest()
+    }
+}

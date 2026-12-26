@@ -1,0 +1,209 @@
+/// Bottling. Writes a checked source out in one of the two languages, with every name drained down to a letter or two.
+namespace ichor
+
+@derive(Copy, Eq)
+pub enum Tongue { Wgsl, Glsl }
+
+/// One text being written, and what it turned out to need.
+pub struct Pour {
+    pub tongue: Tongue
+    /// Where lines go right now, and the finished parts.
+    pub out: str = ""
+    pub records: str = ""
+    pub constants: str = ""
+    pub fns: str = ""
+    pub names: Vec<str>
+    /// The next free name, and the first one that belongs to no function.
+    pub next: u64 = 0
+    pub fn_names: Vec<str> = []
+    pub record_names: Vec<str> = []
+    pub constant_names: Vec<str> = []
+    pub local_names: Vec<str> = []
+    pub fn_done: Vec<bool>
+    pub record_done: Vec<bool>
+    pub constant_done: Vec<bool>
+    pub texture_used: Vec<bool>
+    /// The stage being written, or none.
+    pub stage: u32 = 4294967295
+    pub group_used: [bool; 3] = [false; 3]
+    /// `%` for `i32`, `%` for `f32`, and `mat3` of a `mat4`, where the target has none.
+    pub helpers: [bool; 3] = [false; 3]
+}
+
+/// Where a value goes once it is worked out.
+@derive(Copy, Eq)
+pub enum Sink {
+    /// There is none.
+    Drain
+    /// Back to the caller.
+    Return
+    /// Into the local with this name.
+    Keep(u64)
+}
+
+/// How tightly a piece of text holds together. A loose piece inside a tight one gets brackets.
+priv const LOOSE: u32 = 0
+priv const SUM: u32 = 7
+priv const PRODUCT: u32 = 8
+priv const FRONT: u32 = 9
+priv const CORE: u32 = 10
+
+/// Two and three letters that already mean something to one of the two targets.
+priv const TAKEN: [str; 20] = [
+    "as", "do", "abs", "all", "any", "asm", "cos", "dot", "exp", "get", "let", "log", "new", "pow", "set", "sin", "std", "tan", "try", "use",
+]
+
+/// `a`, `b`, .. `aa`, .. without the letters that stand for blocks: f, i, m, o, q, r and v. None has a digit, so `t0` is always free.
+priv fn short_names(count: u64) -> Vec<str> {
+    let first = "abcdeghjklnpstuwxyz"
+    let rest = "abcdefghijklmnopqrstuvwxyz"
+    let out: Vec<str> = [first[i..i + 1].clone() for i in 0..first.len()]
+    let done: u64 = 0
+    while out.len() < count {
+        let longer = "${out[done]}"
+        done += 1
+        for i in 0..rest.len() {
+            let name = "$longer${rest[i..i + 1]}"
+            if !one_of(name, TAKEN) { out.push(name) }
+        }
+    }
+    out
+}
+
+priv fn new_pour(v: Vat, tongue: Tongue) -> Pour {
+    let things = v.fns.len() + v.records.len() + v.constants.len()
+    let p = Pour {
+        tongue
+        names: short_names(things + v.locals.len() + v.nodes.len() / 8 + 64)
+        local_names: ["" for _ in v.locals]
+        fn_done: [false for _ in v.fns]
+        record_done: [false for _ in v.records]
+        constant_done: [false for _ in v.constants]
+        texture_used: [false for _ in v.textures]
+    }
+    p.fn_names = [if f.seen == .Yes { fresh(mut p) } else { "" } for f in v.fns]
+    p.record_names = [fresh(mut p) for _ in v.records]
+    p.constant_names = [if c.seen == .Yes && !at_node(v, c.value).known { fresh(mut p) } else { "" } for c in v.constants]
+    p
+}
+
+priv fn fresh(mut p: Pour) -> str {
+    p.next += 1
+    if p.next > p.names.len() { p.names = short_names(p.names.len() * 2) }
+    p.names[p.next - 1].clone()
+}
+
+/// The name of field number `i` in any block or struct.
+priv fn field_name(p: Pour, i: u32) -> str { p.names[i.to_u64()].clone() }
+
+/// A type in the language being written.
+priv fn type_text(mut p: Pour, v: Vat, k: Kind) -> str {
+    let wgsl = p.tongue == .Wgsl
+    if k.count > 0 {
+        let one = type_text(mut p, v, k.one())
+        return if wgsl { "array<$one,${k.count}>" } else { "$one[${k.count}]" }
+    }
+    if k.base == .Record {
+        pour_record(mut p, v, k.record.to_u64())
+        return p.record_names[k.record.to_u64()].clone()
+    }
+    if k.base == .Matrix { return if wgsl { "mat${k.width}x${k.width}f" } else { "mat${k.width}" } }
+    if k.width > 1 {
+        return match (k.base) {
+            .Int => if wgsl { "vec${k.width}i" } else { "ivec${k.width}" },
+            .Uint => if wgsl { "vec${k.width}u" } else { "uvec${k.width}" },
+            _ => if wgsl { "vec${k.width}f" } else { "vec${k.width}" },
+        }
+    }
+    match k.base {
+        .Bool => "bool",
+        .Int => if wgsl { "i32" } else { "int" },
+        .Uint => if wgsl { "u32" } else { "uint" },
+        _ => if wgsl { "f32" } else { "float" },
+    }
+}
+
+/// `a:f32` or `float a`.
+priv fn pair_text(mut p: Pour, v: Vat, name: str, k: Kind) -> str {
+    let t = type_text(mut p, v, k)
+    if p.tongue == .Wgsl { "$name:$t" } else { "$t $name" }
+}
+
+priv fn pour_record(mut p: Pour, v: Vat, r: u64) {
+    if p.record_done[r] { return }
+    p.record_done[r] = true
+    let fields = fields_text(mut p, v, v.records[r].fields)
+    p.records.push("struct ${p.record_names[r]}{$fields}${if p.tongue == .Glsl { ";" } else { "" }}")
+}
+
+/// The fields of a struct or a block, without its textures.
+priv fn fields_text(mut p: Pour, v: Vat, fields: Vec<Field>) -> str {
+    let out = ""
+    for i in 0..fields.len() {
+        if fields[i].kind.base == .Texture { continue }
+        out.push(pair_text(mut p, v, field_name(p, i.to_u32()), fields[i].kind))
+        out.push(if p.tongue == .Wgsl { "," } else { ";" })
+    }
+    out
+}
+
+priv fn number_text(p: Pour, k: Kind, worth: f64) -> str {
+    match k.base {
+        .Bool => if worth == 1.0 { "true" } else { "false" },
+        .Uint => "${worth.to_u64()}u",
+        .Int => "${worth.to_i64()}",
+        _ => {
+            let out = ""
+            std.text.push_f32_shortest(mut out, worth.to_f32())
+            if !out.contains(".") && !out.contains("e") { out.push(".") }
+            if out.starts_with("0.") && out.len() > 2 {
+                out[1..out.len()].clone()
+            } else if out.starts_with("-0.") && out.len() > 3 {
+                "-${out[2..out.len()]}"
+            } else if out.ends_with(".0") {
+                out[0..out.len() - 1].clone()
+            } else { out }
+        },
+    }
+}
+
+/// A function and, before it, all it calls.
+priv fn pour_fn(mut p: Pour, v: Vat, f: u32) {
+    let i = f.to_u64()
+    if p.fn_done[i] { return }
+    p.fn_done[i] = true
+    for c in v.fns[i].calls { pour_fn(mut p, v, c) }
+    if f == v.vertex || f == v.fragment { return }
+    let next = p.next
+    let params = ""
+    for l in v.fns[i].locals {
+        let local = v.locals[l.to_u64()]
+        let name = fresh(mut p)
+        p.local_names[l.to_u64()] = name.clone()
+        if !params.is_empty() { params.push(",") }
+        params.push(if local.kind.base == .Texture { texture_param(p, name, local.kind) } else { pair_text(mut p, v, name, local.kind) })
+    }
+    let gives = v.fns[i].kind
+    let t = if gives == NOTHING { "void" } else { type_text(mut p, v, gives) }
+    let body = body_text(mut p, v, v.fns[i].body, if gives == NOTHING { .Drain } else { .Return })
+    p.fns.push(if p.tongue == .Glsl { "$t ${p.fn_names[i]}($params){$body}\n" }
+        else { "fn ${p.fn_names[i]}($params)${if gives == NOTHING { "" } else { "->$t" }}{$body}\n" })
+    p.next = next
+}
+
+/// The lines of a block, written on their own.
+priv fn body_text(mut p: Pour, v: Vat, block: u32, sink: Sink) -> str {
+    let outer = std.mem.replace(mut p.out, "")
+    pour_block(mut p, v, block, sink)
+    std.mem.replace(mut p.out, outer)
+}
+
+priv fn pour_constant(mut p: Pour, v: Vat, c: u64) {
+    if p.constant_done[c] { return }
+    p.constant_done[c] = true
+    let value = v.constants[c].value
+    let text = say(mut p, v, value, LOOSE)
+    let t = type_text(mut p, v, at_node(v, value).kind)
+    let name = p.constant_names[c].clone()
+    p.constants.push(if p.tongue == .Wgsl { "const $name=$text;" } else { "const $t $name=$text;" })
+}

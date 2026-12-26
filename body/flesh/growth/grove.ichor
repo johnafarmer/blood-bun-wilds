@@ -1,0 +1,52 @@
+use fog
+use motion
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+input { corner: vec2, foot: vec4, look: vec2 }
+material { zenith: vec4, horizon: vec4, glow: vec4, profiles: texture }
+varying {
+    uv: vec2, light: vec3, sky: vec3, veil: vec3
+    now: vec4 if MOTION, before: vec4 if MOTION
+}
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let to_eye = frame.eye.xz - input.foot.xz
+    let away = length(to_eye)
+    let right = vec2(to_eye.y, -to_eye.x) / max(away, 1)
+    let offset = right * input.corner.x
+    let p = input.foot.xyz + vec3(offset.x, input.corner.y, offset.y) * input.foot.w
+    let ray = p - frame.eye
+    let direction = normalize(ray)
+    let haze = air_opacity(length(ray), (frame.eye.y + p.y) * 0.5)
+    let to_sun = dot(direction, frame.sun) * 0.5 + 0.5
+    let blue = mix(material.horizon.xyz, material.zenith.xyz, 0.35)
+    let far = mix(blue, material.glow.xyz, pow(to_sun, 6) * 0.35) * 0.92
+    let beyond = smoothstep(75, 150, away)
+    let sky = mix(frame.haze, far, beyond) * 0.72
+    varying.sky = mix(air_light(direction), far, beyond) * haze
+    varying.light = (frame.sun_color * 0.11 + sky) * (input.look.y * (1 - haze))
+    varying.uv = (vec2(input.look.x + 0.5, 0.01) + 0.96 * input.corner) / vec2(4, 3)
+    let edge = (input.look.y - 0.82) / 0.3 * 28 + 150
+    varying.veil = vec3(smoothstep(edge, edge + 12, away), smoothstep(frame.reach * 0.86, frame.reach * 0.98, away), input.corner.y)
+    if MOTION {
+        varying.now = frame.steady * vec4(p, 1)
+        varying.before = frame.clip_before * vec4(p, 1)
+    }
+    frame.clip * vec4(p, 1)
+}
+
+fn fragment() {
+    let ink = material.profiles.sample(varying.uv)
+    if !dissolve(pixel.at, varying.veil.x, varying.veil.y) { discard }
+    if MOTION {
+        if !dissolve(pixel.at, 0, (ink.a - 0.4) / 0.1 + 0.5) { discard }
+    } else {
+        if ink.a <= 0.4 { discard }
+    }
+    output.color = vec4(ink.rgb * varying.light * (varying.veil.z * 0.45 + 0.6) + varying.sky, 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

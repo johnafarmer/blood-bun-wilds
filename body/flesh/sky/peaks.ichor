@@ -1,0 +1,74 @@
+// The mountains' sky: a low sun's evening, a clear night with stars and northern lights, thin cloud drawn out along the wind, and the ranges
+// all round in whatever light the place has.
+use night
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+material { cloud: texture, ranges: texture, lights: texture }
+varying { ray: vec3 }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 4 - 1
+    let p = frame.unclip * vec4(corner, 1, 1)
+    varying.ray = p.xyz - frame.eye * p.w
+    vec4(corner, 1, 1)
+}
+
+// Lit from below by the low sun. It thins away as the stars come out.
+fn evening_cloud(ray: vec3, sky: vec3) -> vec3 {
+    let drift = frame.dusk_glow.w * vec2(0.0006, 0.00022)
+    let plane = ray.xz / (max(ray.y, 0) + 0.16)
+    // Long in one direction and fine across it.
+    let along = vec2(plane.x * 0.94 + plane.y * 0.34, plane.y * 0.94 - plane.x * 0.34)
+    let broad = material.cloud.sample(along * vec2(0.036, 0.11) + drift).rg
+    let fine = material.cloud.sample(along * vec2(0.13, 0.52) + drift * 1.7 + broad.g * 0.05).g
+    let veil = smoothstep(0.49, 0.76, broad.r * 0.66 + fine * 0.34)
+    let cover = veil * smoothstep(0.02, 0.14, ray.y) * ((1 - smoothstep(0.45, 0.95, ray.y)) * 0.7 + 0.3)
+    let to_sun = dot(ray, frame.sun) * 0.5 + 0.5
+    let lit = mix(frame.dusk_low.xyz * 1.12, frame.dusk_glow.xyz * 1.3, to_sun * to_sun * 0.75 + 0.15)
+    mix(sky, lit, cover * (1 - frame.dusk_top.w * 0.88) * 0.72)
+}
+
+// Their color, and how much of the sky they cover.
+fn mountains(ray: vec3) -> vec4 {
+    let zenith = frame.dusk_top.xyz
+    let horizon = frame.dusk_low.xyz
+    let glow = frame.dusk_glow.xyz
+    let height = (asin(ray.y) + 0.12) / 0.49
+    let seen = material.ranges.sample_level(vec2(atan2(ray.z, ray.x) / (2 * PI), clamp(height, 0.002, 0.998)), 0)
+    let far = 1 - saturate((seen.a - 0.5) * 2)
+    // The slope is stored across the view and upward. What is left of it faces us.
+    let across = (seen.r - 0.502) * 2
+    let rise = seen.g
+    let toward = sqrt(max(1 - across * across - rise * rise, 0))
+    let flat = normalize(ray.xz)
+    let n = vec3(-flat.y * across - flat.x * toward, rise, flat.x * across - flat.y * toward)
+    let sun = frame.sun_color * (max(dot(n, frame.sun), 0) / PI)
+    let sky = mix(horizon, zenith, 0.85) * (rise * 0.4 + 0.52)
+    // The last light finds the high snow from whichever side it is seen, strongest on slopes that lean to it.
+    let lean = saturate(across * 0.55 + rise * 0.5 + 0.35)
+    let last = glow * (lean * lean * smoothstep(0.045, 0.17, ray.y) * (1 - frame.dusk_top.w) * 1.7)
+    let north = vec3(0.01, 0.085, 0.027) * (frame.north.w * (dot(n, frame.north.xyz) * 0.5 + 0.5))
+    // Snow, or bare rock and woods, which are darker and a little warmer.
+    let ground = mix(vec3(0.6, 0.74, 1.15), vec3(1), seen.b) * seen.b
+    // Air between here and there, thicker in the valleys.
+    let low = (1 - smoothstep(0.02, 0.13, ray.y)) * smoothstep(0.1, 0.5, far)
+    let to_sun = dot(ray, frame.sun) * 0.5 + 0.5
+    let air = mix(mix(horizon, zenith, 0.35), glow, pow(to_sun, 6) * 0.35) * 0.92
+    vec4(mix(ground * (sun + sky + last + north), air, min(far * 0.26 + low * 0.3 + 0.03, 0.8)), smoothstep(0.1, 0.42, seen.a))
+}
+
+fn fragment() {
+    let ray = normalize(varying.ray)
+    let above = evening_cloud(ray, sky_over(material.lights, ray)) + stars(ray)
+    let far = mountains(ray)
+    // Below the picture's foot there is only air.
+    output.color = vec4(mix(air_light(ray), mix(above, far.rgb, far.a), smoothstep(-0.12, -0.07, ray.y)), 1)
+    if MOTION { output.velocity = motion(frame.steady * vec4(ray, 0), frame.clip_before * vec4(ray, 0)) }
+}

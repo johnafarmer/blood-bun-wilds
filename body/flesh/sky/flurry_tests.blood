@@ -1,0 +1,89 @@
+/// Holds the thrown snow against the one that flew there before, throw for throw.
+namespace flesh.sky
+
+priv fn fresh_flurry() -> Vec<Flurry> {
+    let all: Vec<Flurry> = [Flurry { tier: 2, dice: marrow.Seed.new(91 ^ 771) }]
+    all[0].clear()
+    all
+}
+
+/// One beat as the fixture tells it: place, speed, heading, what he does and how deep he is in it.
+priv fn told(words: [str], i: u32) -> marrow.Beat fails { std.Malformed } {
+    let n: [f32; 13] = [0.0; 13]
+    for k in 0u64..13 { n[k] = std.num.parse_f64(words[k + 1])?.to_f32() }
+    let beat = marrow.Beat { time: i.to_f64() / 60.0, dt: 1.0 / 60.0, paused: i > 400 }
+    beat.bun.at = math.Vec3.new(n[0], 1.0, n[1])
+    beat.bun.velocity = math.Vec3.new(n[2], 0.0, n[3])
+    beat.bun.speed = n[4]
+    beat.bun.heading = n[5]
+    beat.bun.turn_rate = n[6]
+    beat.bun.grounded = n[7] == 1.0
+    beat.bun.dashing = n[8] == 1.0
+    beat.bun.sliding = n[9] == 1.0
+    beat.bun.footing = if n[10] == 1.0 { .Ice } else { .Snow }
+    beat.bun.snow = n[11]
+    beat.bun.shake = n[12]
+    if i == 161 { beat.deeds[0] = marrow.Deed { what: .Jump, footing: .Snow, at: beat.bun.at, speed: n[4] } }
+    if i == 190 { beat.deeds[0] = marrow.Deed { what: .Land, footing: .Snow, at: beat.bun.at, speed: 4.5 } }
+    beat.deed_count = if i == 161 || i == 190 { 1 } else { 0 }
+    beat
+}
+
+@tag("native")
+test "every flake his paws throw up flies where it flew" {
+    provide { std.sys.SystemFs } {
+        let all = fresh_flurry()
+        let film = flesh.Film.new()
+        let boughs = [flesh.growth.Puff { at: math.Vec3.new(4.0, 2.0, -18.0), around: 0.5, rise: 0.2, push: math.Vec3.new(0.0, 0.4, 0.0), scatter: 0.7, count: 20, size: 0.1, life: 1.5 }]
+        let i: u32 = 0
+        let looks: u64 = 0
+        for line in std.sys.Fs.read_text("body/flesh/sky/fixtures/peaks.flurry")?.lines() {
+            let words = line.split(" ")
+            if words[0] == "beat" {
+                i += 1
+                let beat = told(words, i)?
+                all[0].update(mut film, beat, if i == 90 { boughs[0..1] } else { boughs[0..0] }, [])
+            } else if words[0] == "seen" { assert (all[0].newest > all[0].time) == (words[1] == "1") } else {
+                let at = std.num.parse_u64(words[1])? * FLURRY_ROW
+                for k in 0..FLURRY_ROW { assert std.f64.abs(all[0].rows[at + k].to_f64() - std.num.parse_f64(words[2 + k])?) < 0.002 }
+                looks += 1
+            }
+        }
+        assert i == 420 && looks == 480
+        // In a pause nothing moves, so nothing was anywhere else.
+        assert all[0].clock[0] == all[0].clock[1]
+    }
+}
+
+test "low throws less, and less motion throws less still" {
+    let all = fresh_flurry()
+    let throw = Throw { at: [0.0; 3], around: 0.1, rise: 0.1, push: [0.0; 3], scatter: 1.0, count: 50.0, size: 0.05, life: 1.0 }
+    all[0].throw_up(throw)
+    assert all[0].next == 50
+    all[0].tier = 0
+    all[0].next = 0
+    all[0].throw_up(throw)
+    assert all[0].next == 15
+    all[0].calm = true
+    all[0].throw_up(throw)
+    assert all[0].next == 20
+}
+
+test "when another quality takes over, the latest snow stays in the air, and the next flake falls on none of it" {
+    for (from, to) in [(1u32, 0u32), (0u32, 1u32)] {
+        let old: Vec<Flurry> = [Flurry { tier: from }]
+        let had = POOLS[from.to_u64()]
+        // Once round and a little more, so the oldest lies in the middle.
+        for n in 0..had + 7 {
+            old[0].rows[old[0].next.to_u64() * FLURRY_ROW + 3] = n.to_f32()
+            old[0].next = (old[0].next + 1) % had
+        }
+        let new: Vec<Flurry> = [Flurry { tier: to }]
+        new[0].carry(old[0])
+        let room = POOLS[to.to_u64()]
+        let keep = std.num.min(had, room)
+        for k in 0..keep { assert new[0].rows[k.to_u64() * FLURRY_ROW + 3] == (had + 7 - keep + k).to_f32() }
+        assert new[0].next == keep % room
+        for k in keep..room { assert new[0].rows[k.to_u64() * FLURRY_ROW + 3] < 0.0 }
+    }
+}

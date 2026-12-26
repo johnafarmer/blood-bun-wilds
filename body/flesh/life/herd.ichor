@@ -1,0 +1,61 @@
+// Animals drawn in herds: one shape for each kind, and every one of them an instance.
+use light
+use motion
+use bends
+
+choice MOTION = false
+choice ROUGH = 0.8
+variants {
+    gull: GLIDES = true, ROUGH = 0.72
+    gull_moving: GLIDES = true, ROUGH = 0.72, MOTION = true
+    piper: RUNS = true
+    piper_moving: RUNS = true, MOTION = true
+    crab: SIDLES = true, ROUGH = 0.42
+    crab_moving: SIDLES = true, ROUGH = 0.42, MOTION = true
+    fish: WRIGGLES = true, ROUGH = 0.3
+    fish_moving: WRIGGLES = true, ROUGH = 0.3, MOTION = true
+    dolphin: LEAPS = true, ROUGH = 0.22
+    dolphin_moving: LEAPS = true, ROUGH = 0.22, MOTION = true
+    hare: BOUNDS = true, ROUGH = 0.86
+    hare_moving: BOUNDS = true, ROUGH = 0.86, MOTION = true
+    bunting: RUNS = true, ROUGH = 0.82
+    bunting_moving: RUNS = true, ROUGH = 0.82, MOTION = true
+    ptarmigan: RUNS = true, ROUGH = 0.84
+    ptarmigan_moving: RUNS = true, ROUGH = 0.84, MOTION = true
+    owl: GLIDES = true, SHOULDER = 0.056, WRIST = 0.31, ROUGH = 0.88
+    owl_moving: GLIDES = true, SHOULDER = 0.056, WRIST = 0.31, ROUGH = 0.88, MOTION = true
+    reindeer: PACES = true, ROUGH = 0.9
+    reindeer_moving: PACES = true, ROUGH = 0.9, MOTION = true
+}
+
+// The last ones are the animal's own: where it is and its size, which way it faces, and its four numbers. Then the same of a beat ago.
+input { at: vec3, normal: vec3, color: vec4, fold: vec4, detail: vec3, place: vec4, facing: vec4, own: vec4,
+    old_place: vec4 if MOTION, old_facing: vec4 if MOTION, old_own: vec4 if MOTION }
+varying { world: vec3, normal: vec3, tint: vec4, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let world = face(bend(input.at, input.fold, input.detail.y, input.own), input.facing) * input.place.w + input.place.xyz
+    varying.world = world
+    varying.normal = face(input.normal, input.facing)
+    varying.tint = vec4(input.color.rgb, saturate(input.fold.w))
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        let old = face(bend(input.at, input.fold, input.detail.y, input.old_own), input.old_facing) * input.old_place.w + input.old_place.xyz
+        varying.before = frame.clip_before * vec4(old, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let world = varying.world
+    let tint = varying.tint.rgb
+    let wing = varying.tint.a
+    // A wing bends too far for the normal it was made with, so it takes the one it has on screen.
+    let normal = normalize(mix(normalize(varying.normal), normalize(cross(dpdx(world), -dpdy(world))), wing))
+    let color = shade(Surface { world, normal, tint, rough: ROUGH, metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0 })
+    // Feathers are thin: the sun behind a wing shines through it, and pale plumage takes light from the whole sky.
+    let own = tint * frame.sun_color * (wing * (saturate(-dot(normal, frame.sun)) * 0.2 + 0.05))
+    output.color = vec4(fog(color + own, world), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

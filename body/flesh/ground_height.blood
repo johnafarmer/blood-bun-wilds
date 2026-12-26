@@ -1,0 +1,22 @@
+/// The height of the ground between its grid points, the same smooth patch the level was laid out on.
+namespace flesh
+
+pub fn ground_height(g: marrow.Ground, x: f64, z: f64) -> f64 {
+    let across = (g.count_x - 1).to_f64()
+    let down = (g.count_z - 1).to_f64()
+    let fx = std.f64.min(std.f64.max((x - g.origin_x.to_f64()) / g.cell.to_f64(), 0.0), across)
+    let fz = std.f64.min(std.f64.max((z - g.origin_z.to_f64()) / g.cell.to_f64(), 0.0), down)
+    let ix = std.f64.floor(fx)
+    let iz = std.f64.floor(fz)
+    let row = iz.to_u64() * g.count_x.to_u64()
+    let below = std.f64.min(iz + 1.0, down).to_u64() * g.count_x.to_u64()
+    let left = ix.to_u64()
+    let right = std.f64.min(ix + 1.0, across).to_u64()
+    let a = g.heights[row + left].to_f64()
+    let b = g.heights[row + right].to_f64()
+    let c = g.heights[below + left].to_f64()
+    let d = g.heights[below + right].to_f64()
+    let tx = fx - ix
+    let tz = fz - iz
+    (a + (b - a) * tx) * (1.0 - tz) + (c + (d - c) * tx) * tz
+}

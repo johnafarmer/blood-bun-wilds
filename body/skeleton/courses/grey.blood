@@ -1,0 +1,90 @@
+/// The ground of the grey course and the path over it, laid once everything stands.
+namespace skeleton
+
+const GREY_TREADS: [(f64, marrow.Footing); 1] = [(0.0, .Grass)]
+/// Where the last line begins, along x.
+const CORNER_OUT: f64 = -1.5
+
+/// Everything the path bends round, on flat ground.
+priv fn yard_spine(marks: YardMarks) -> Spine {
+    let turn = std.f64.sqrt(2.0)
+    let control: Vec<Point> = []
+    let start: [(f64, f64); 9] = [
+        (-2.0, 4.0), (-2.0, 6.0), (-2.0, 8.0), (-turn, 8.0 + turn), (0.0, 10.0), (turn, 8.0 + turn), (2.0, 8.0), (2.0, 5.0), (2.0, 2.0)
+    ]
+    for (x, z) in start { control.push(Point { x, z }) }
+    // Down the lane, and in and out between the pillars.
+    control.push(lane(marks.slalom - 2.0))
+    for i in 0..7 { control.push(Point { x: LANE + [0.0f64, 1.4, 0.0, -1.4, 0.0, 1.4, 0.0][i], z: LANE_FROM - marks.slalom - 1.25 * i.to_f64() }) }
+    for u in [marks.slalom + 7.9, marks.slalom + 8.3, marks.room - 1.5, marks.room - 0.6, marks.room + 1.0] { control.push(lane(u)) }
+    // Round the corner in the room, and out along -x.
+    let z = LANE_FROM - marks.room - 2.0
+    control.push(Point { x: LANE - 0.134, z: z + 0.5 })
+    control.push(Point { x: LANE - 0.5, z: z + 0.134 })
+    for x in [LANE - 1.0, 0.0, -1.0, CORNER_OUT, -12.0, -20.0, marks.goal - 2.0] { control.push(Point { x, z }) }
+    Spine.through(control, 0.1)
+}
+
+/// Rolling land, pressed flat round the path, with the ditches cut into it and a bank on each side of the first run.
+priv fn yard_soil(yard: Yard, spine: Spine, marks: YardMarks) -> Soil {
+    let line: Vec<Spot> = [p.spot() for p in spine.points]
+    let (low, high) = bounds(line)
+    let room = Spot { x: LANE, z: LANE_FROM - marks.room - 1.3 }
+    let goal = Spot { x: marks.goal, z: room.z - 0.7 }
+    for laid in yard.laid {
+        let reach = if is_one_of(laid.piece, ["wall", "slab"]) { 3.0 * laid.pose.scale } else { 2.0 }
+        low = Spot { x: std.f64.min(low.x, laid.at.x - reach), z: std.f64.min(low.z, laid.at.z - reach) }
+        high = Spot { x: std.f64.max(high.x, laid.at.x + reach), z: std.f64.max(high.z, laid.at.z + reach) }
+    }
+    low = Spot { x: std.f64.min(low.x, goal.x) - 4.0, z: std.f64.min(low.z, goal.z - 3.0) - 4.0 }
+    high = Spot { x: high.x + 4.0, z: high.z + 4.0 }
+    let origin = Spot { x: std.f64.floor(low.x * 2.0) / 2.0, z: std.f64.floor(low.z * 2.0) / 2.0 }
+    let count_x = std.f64.ceil((high.x - origin.x) * 2.0).to_u64() + 1
+    let count_z = std.f64.ceil((high.z - origin.z) * 2.0).to_u64() + 1
+    let rolling = Grain { seed: GREY_SEED, scale: 26.0, layers: 2 }
+    let soil = Soil.dig(origin, 0.5, count_x, count_z) { x, z =>
+        rolling.at(x, z) * 0.3 * smoothstep(2.2, 7.5, spine.along(x, z).away)
+    }
+    soil.flatten(room, 4.2, 0.0, 1.5)
+    soil.flatten(goal, 2.6, 0.0, 1.3)
+    for ditch in yard.ditches { soil.carve(ditch.line, ditch.width, ditch.depth, ditch.bank) }
+    for x in [-7.0f64, 7.0] { soil.carve([Spot { x, z: 1.0 }, Spot { x, z: 9.0 }], 1.6, -0.8, 1.8) }
+    soil
+}
+
+const GREY_SEED: u32 = 1234
+
+/// Meters along the path to the place on it nearest to this one.
+priv fn mark(b: Scaffold, p: Point) -> f64 { b.spine.along(p.x, p.z).s }
+
+pub fn Yard.scaffold(yard: Yard, marks: YardMarks) -> (Scaffold, Ends) {
+    let spine = yard_spine(marks)
+    let soil = yard_soil(yard, spine, marks)
+    let b = Scaffold.new(spine, soil)
+    b.laid = yard.laid.clone()
+    b.drifters = yard.drifters.clone()
+    b.berries = yard.berries.clone()
+    b.havens = yard.havens.clone()
+    b.line = .Some([0.0 for _ in b.spine.points])
+    for d in yard.decks { b.bridge(mark(b, lane(d.from)), d.y1, mark(b, lane(d.to)), d.y2) }
+
+    // Berries along the three stretches with nothing to jump over: the first run, the slalom and the room.
+    let z = LANE_FROM - marks.room
+    let corner = mark(b, Point { x: CORNER_OUT, z: z - 2.0 })
+    let rows: [(f64, f64, f64); 3] = [
+        (1.2, mark(b, lane(0.0)) - 1.2, 2.2), (mark(b, lane(marks.slalom)) + 0.5, mark(b, lane(marks.slalom + 7.5)) - 0.5, 1.1)
+        (mark(b, Point { x: LANE, z: z + 1.1 }), corner - 0.6, 1.2)
+    ]
+    for (from, to, step) in rows {
+        let s = from
+        while s <= to {
+            b.berry(b.spine.at(s).spot().at(0.35))
+            s += step
+        }
+    }
+    let ends: Vec<f64> = [mark(b, b.havens[i].at) for i in [0u64, 3, 5, 7, 9]]
+    ends.push(b.spine.length)
+    let goal = Rest { at: Point { x: marks.goal, z: z - 2.0 }, heading: WEST, radius: 1.2 }
+    let spawn = Rest { at: Point { x: -2.0, z: 4.0 }, heading: 0.0, radius: 0.0 }
+    (b, Ends { seed: GREY_SEED, spawn, nap: goal, floor: -2.0, ends, treads: GREY_TREADS.to_vec() })
+}

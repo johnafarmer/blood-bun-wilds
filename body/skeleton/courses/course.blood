@@ -1,0 +1,51 @@
+/// The two test courses: plain boxes on gentle ground, where each move Bun has gets a stretch of its own. Nobody plays them. They are
+/// where a change to how he moves is tried first.
+namespace skeleton
+
+@derive(Copy, Eq)
+pub enum Course { Grey, Ice }
+
+pub fn Course.id(course: Course) -> str { if course is .Grey { "grey" } else { "ice" } }
+
+/// The boxes it is built of. They come from no file.
+pub fn Course.kit(course: Course) -> Kit { if course is .Grey { grey_kit() } else { ice_kit() } }
+
+/// Raises a course and lays its bones in `bones`, which has to be empty.
+pub fn Course.raise(course: Course, kit: Kit, mut bones: marrow.Bones) fails { Fracture } {
+    match course {
+        .Grey => {
+            let yard = Yard {}
+            let marks = yard.build()
+            let (b, ends) = yard.scaffold(marks)
+            knit(b, kit, ends, mut bones)?
+        }
+        .Ice => {
+            let (b, ends) = scaffold_ice(Rink.new())
+            knit(b, kit, ends, mut bones)?
+        }
+    }
+}
+
+/// Gets ready to answer what is underfoot there, and how far along the path it is.
+pub fn Course.floor(course: Course) -> Floor {
+    match course {
+        .Grey => {
+            let yard = Yard {}
+            Floor.Plain { spine: yard_spine(yard.build()), treads: GREY_TREADS.to_vec() }
+        }
+        .Ice => {
+            let rink = Rink.new()
+            Floor.Rink { way: rink.way(), rink }
+        }
+    }
+}
+
+/// A piece that is one rounded box, `half` big with its rounded corners, or a log when it has only a length.
+priv fn boxy(name: str, center: Point, half: Point, radius: f64, footing: marrow.Footing, bounce: f64 = 0.0) -> Piece {
+    Piece { name: name.clone(), family: "grey", lumps: [box_lump(center, half, radius, footing, bounce)] }
+}
+
+priv fn box_lump(center: Point, half: Point, radius: f64, footing: marrow.Footing, bounce: f64) -> Lump {
+    let inner = Point { x: std.f64.max(0.0, half.x - radius), y: std.f64.max(0.0, half.y - radius), z: std.f64.max(0.0, half.z - radius) }
+    Lump { center, half: inner, radius, turn: (0.0, 0.0, 0.0, 1.0), bounce, footing }
+}

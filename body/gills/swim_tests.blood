@@ -1,0 +1,59 @@
+/// The ride holds its breath and goes on, and nobody comes home twice.
+namespace gills
+
+test "he waits, sets off once, holds still in a pause, and comes home" {
+    let s = Swim {}
+    s.pause()
+    assert !s.paused && !s.flows() && !s.is_riding()
+    s.set_off()
+    s.go_by(3.0, false)
+    s.set_off()
+    assert s.is_riding() && s.since == 3.0
+    s.pause()
+    assert s.paused && !s.is_riding() && !s.flows()
+    s.go_on()
+    s.go_by(1.0, true)
+    assert s.stage == .Home && s.since == 0.0 && s.flows() && !s.is_riding()
+    s.pause()
+    s.go_by(1.0, true)
+    assert !s.paused && s.since == 1.0
+}
+
+test "losing the focus and then the page is one pause, and coming back does not end it" {
+    let (s, n) = (Swim {}, nerves.Nerves.new())
+    n.wake()
+    s.set_off()
+    let _ = n.set_playing(true)
+    n.look_away()
+    s.heed(n.read([], 0.0), true)
+    let _ = n.set_playing(s.is_riding())
+    assert s.paused
+    // Back again. Nobody has pressed anything.
+    for _ in 0..3 {
+        s.heed(n.read([], 0.016), false)
+        assert s.paused
+    }
+    s.heed(marrow.Wish { pause: true }, false)
+    assert s.is_riding()
+    // Out of sight without a word from the hands, and with a second one that would undo the first.
+    s.heed(marrow.Wish {}, true)
+    assert s.paused
+    s.heed(marrow.Wish { pause: true }, true)
+    assert s.paused
+}
+
+test "the beat tells the menus of berries and jumps, and of nothing new in a pause" {
+    let (trip, beat, s) = (rush.Trip.new(), marrow.Beat {}, Swim {})
+    trip.start(0.0)
+    s.set_off()
+    trip.course.had = 7
+    trip.course.taken[3] = true
+    trip.course.taken[6] = true
+    trip.did = .Launched
+    s.tell(trip, marrow.Wish {}, mut beat)
+    assert beat.run.phase == .Playing && beat.run.berries == 7 && beat.deed_count == 3 && beat.deeds[1].what == .Berry && beat.deeds[1].id == 6 && beat.deeds[2].what == .Jump
+    beat.deed_count = 0
+    s.pause()
+    s.tell(trip, marrow.Wish {}, mut beat)
+    assert beat.paused && beat.deed_count == 0
+}

@@ -1,0 +1,120 @@
+/// One small honest bag for each world, and one lie at a time told by it.
+namespace skeleton
+
+/// 33 m of flat land each way, which is three squares by three.
+priv fn is_refused(bag: SeedBag) -> bool {
+    let ground: Vec<marrow.Ground> = [marrow.Ground { cell: 1.0, count_x: 34, count_z: 34 }]
+    try {
+        let _ = Field.unpack(bag.to_bytes(), ground[0])?
+        false
+    } catch {
+        std.Malformed { .. } => true
+        bind.TooLarge { .. } => false
+    }
+}
+
+priv const PLANTED: SetDown = SetDown { x: 1.0, y: 0.0, z: 1.0, yaw: 0.0, pitch: 0.0, roll: 0.0, size: 1.0, piece: 2, berry: -1, haven: -1, mound: -1 }
+priv const SPROUT: Sprout = Sprout { x: 2.0, z: 2.0, yaw: 0.0, size: 1.0, tint: 0.5, density: 0.5, piece: 3 }
+priv const FAR: Clump = Clump { x: 0.0, y: 0.0, z: 0.0, radius: 9.0, near: false, from: 0, count: 7, patch: 4 }
+
+/// Two beds on the peaks: a berry and a stem in the first, two stems in the second.
+priv fn honest_peaks() -> SeedBag {
+    SeedBag {
+        world: .Peaks, path: [Spot {}, Spot { x: 9.0 }], length: 9.0, ends: [1.0, 2.0, 3.0, 4.0, 5.0, 9.0], seed: 1, pieces: 5
+        beds: [marrow.Bed { x: 8.0, z: 8.0, set: 1, wild: 1 }, marrow.Bed { x: 24.0, z: 8.0, from: 2, wild: 2 }]
+        set: [PLANTED], sprouts: [SPROUT, SPROUT, SPROUT], sprouted: [1, 2], dressing: [PLANTED]
+    }
+}
+
+/// One bed in the forest, and cards on two of its squares.
+priv fn honest_forest() -> SeedBag {
+    SeedBag {
+        beds: [marrow.Bed { x: 8.0, z: 8.0, wild: 40 }], marks: [7 for _ in 0..ROWS], set: [], sprouts: [], sprouted: [0], dressing: []
+        herbs: [4 for _ in 0..HERBS.len()], wood: Wood { outside: [false for _ in 0..9] }
+        clumps: [FAR, Clump { near: true, from: 7, count: 2, ..FAR }, Clump { from: 9, patch: 8, ..FAR }], world: .Forest, ..honest_peaks()
+    }
+}
+
+test "an honest bag is opened" {
+    assert !is_refused(honest_peaks())
+    assert !is_refused(honest_forest())
+    assert !is_refused(SeedBag { world: .Coast, herbs: [4 for _ in 0..SHOOTS.len()], wood: Wood {}, clumps: [], ..honest_forest() })
+}
+
+test "a bag with a path that goes nowhere, or too few places on it, is refused" {
+    assert is_refused(SeedBag { path: [], ..honest_peaks() })
+    assert is_refused(SeedBag { path: [Spot {}], ..honest_peaks() })
+    assert is_refused(SeedBag { ends: [1.0, 9.0], ..honest_peaks() })
+}
+
+test "a bag whose lists are shorter or longer than its beds say is refused" {
+    let bag = honest_peaks()
+    assert is_refused(SeedBag { set: [], ..bag.clone() })
+    assert is_refused(SeedBag { set: [PLANTED, PLANTED], ..bag.clone() })
+    assert is_refused(SeedBag { sprouts: [], ..bag.clone() })
+    assert is_refused(SeedBag { sprouts: [SPROUT, SPROUT, SPROUT, SPROUT], ..bag.clone() })
+    assert is_refused(SeedBag { sprouted: [1], sprouts: [SPROUT], ..bag.clone() })
+    assert is_refused(SeedBag { sprouted: [1, 2, 0], ..bag.clone() })
+    // As many as there are, but not where the beds want them.
+    assert is_refused(SeedBag { sprouted: [2, 1], ..bag.clone() })
+    assert is_refused(SeedBag { marks: [7 for _ in 0..ROWS * 2], ..bag.clone() })
+    assert is_refused(SeedBag { marks: [7 for _ in 0..ROWS - 1], ..honest_forest() })
+    assert is_refused(SeedBag { sprouted: [41], sprouts: [SPROUT for _ in 0..41], ..honest_forest() })
+}
+
+test "a bag whose beds do not lie one behind another is refused" {
+    let bag = honest_peaks()
+    bag.beds[1].from = 1
+    assert is_refused(bag)
+    bag.beds[1].from = 3
+    assert is_refused(bag)
+}
+
+test "a bag of the peaks with room for a plant that is not packed is refused" {
+    let bag = honest_peaks()
+    bag.beds[1].wild = 3
+    assert is_refused(bag)
+}
+
+test "a bag that asks for billions of sprigs or cards is refused" {
+    let bag = honest_forest()
+    bag.beds[0].wild = std.u32.MAX
+    assert is_refused(bag)
+    bag.beds[0].wild = MOST_SPRIGS.to_u32()
+    assert !is_refused(bag)
+    bag.beds[0].wild += 1
+    assert is_refused(bag)
+    let woods = honest_forest()
+    woods.clumps[2].count = std.u32.MAX
+    assert is_refused(woods)
+    woods.clumps[2].count = MOST_CARDS.to_u32() - 9
+    assert !is_refused(woods)
+    woods.clumps[2].count += 1
+    assert is_refused(woods)
+}
+
+test "a bag with cards off the land, out of order or in two places at once is refused" {
+    for lie in [Clump { from: 9, patch: 9, ..FAR }, Clump { from: 9, patch: 3, ..FAR }, Clump { from: 9, ..FAR }, Clump { from: 8, patch: 8, ..FAR }] {
+        let bag = honest_forest()
+        bag.clumps[2] = lie
+        assert is_refused(bag)
+    }
+    assert is_refused(SeedBag { clumps: [FAR], ..honest_peaks() })
+    assert is_refused(SeedBag { wood: Wood { outside: [false for _ in 0..8] }, ..honest_forest() })
+}
+
+test "a bag with a piece nobody has is refused" {
+    assert is_refused(SeedBag { set: [SetDown { piece: 5, ..PLANTED }], ..honest_peaks() })
+    assert is_refused(SeedBag { dressing: [SetDown { piece: 5, ..PLANTED }], ..honest_peaks() })
+    assert is_refused(SeedBag { sprouts: [SPROUT, SPROUT, Sprout { piece: 5, ..SPROUT }], ..honest_peaks() })
+    assert is_refused(SeedBag { herbs: [5 for _ in 0..HERBS.len()], ..honest_forest() })
+    assert is_refused(SeedBag { herbs: [4 for _ in 0..HERBS.len() - 1], ..honest_forest() })
+}
+
+test "a bag with a berry, a haven or a mound no world has room for is refused" {
+    let lies: [SetDown; 4] = [
+        SetDown { berry: marrow.BERRIES.to_i32(), ..PLANTED }, SetDown { haven: marrow.FEW.to_i32(), ..PLANTED }
+        SetDown { mound: marrow.FEW.to_i32(), ..PLANTED }, SetDown { berry: -2, ..PLANTED }
+    ]
+    for lie in lies { assert is_refused(SeedBag { set: [lie], ..honest_peaks() }) }
+}

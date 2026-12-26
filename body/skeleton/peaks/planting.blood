@@ -1,0 +1,94 @@
+/// What grows wild on the peaks, and what the page needs to know of it. So little does that it is packed as it stands. Trees that Bun can
+/// touch are set down with the level, since they are solid.
+namespace skeleton
+
+/// How much of each plant a place grows, by weight.
+priv fn grows_in(place: u64) -> Vec<(str, f64)> {
+    match place {
+        0 => [("seedhead-frosted", 5.0), ("grass-frosted", 4.0), ("willow-shoots", 1.0)]
+        1 => [("willow-shoots", 5.0), ("grass-frosted", 3.0), ("seedhead-frosted", 1.0)]
+        2 => [("bracken-dry", 4.0), ("juniper", 2.0), ("grass-frosted", 2.0)]
+        3 => [("grass-frosted", 3.0), ("juniper", 1.0)]
+        4 => [("grass-frosted", 3.0), ("willow-shoots", 1.0)]
+        _ => [("grass-frosted", 3.0), ("juniper", 1.0), ("seedhead-frosted", 1.0)]
+    }
+}
+
+/// Meters from the path where nothing grows yet, and where the last plant stands.
+const STEMS_CLEAR: f64 = 1.7
+const STEMS_LAST: f64 = 24.0
+const STEMS_CELL: f64 = 2.0
+
+/// Picks one of these by its weight.
+priv fn pick_plant(plants: [(str, f64)], pick: f64) -> str {
+    let total = 0.0
+    for (_, weight) in plants { total += weight }
+    let left = pick * total
+    for (piece, weight) in plants {
+        left -= weight
+        if left <= 0.0 { return piece.clone() }
+    }
+    plants[0].0.clone()
+}
+
+priv fn sow_stems(b: Scaffold, m: Mountain, kit: Kit, rocks: Crush, mut plot: Plot) fails { Fracture } {
+    let soil = b.soil
+    let end_x = soil.origin.x + (soil.count_x - 1).to_f64() * soil.cell
+    let end_z = soil.origin.z + (soil.count_z - 1).to_f64() * soil.cell
+    let z0 = soil.origin.z
+    while z0 < end_z {
+        let x0 = soil.origin.x
+        while x0 < end_x {
+            let x = std.f64.min(end_x, x0 + plot.dice.next() * STEMS_CELL)
+            let z = std.f64.min(end_z, z0 + plot.dice.next() * STEMS_CELL)
+            x0 += STEMS_CELL
+            sow_tuft(b, m, kit, rocks, mut plot, x, z)?
+        }
+        z0 += STEMS_CELL
+    }
+}
+
+/// Stems of one kind stand together, two to four at a time.
+priv fn sow_tuft(b: Scaffold, m: Mountain, kit: Kit, rocks: Crush, mut plot: Plot, x: f64, z: f64) fails { Fracture } {
+    let colony = 0.5 + 0.5 * sin(x * 0.61 + sin(z * 0.43) * 1.7)
+    let chance = plot.dice.next()
+    let pick = plot.dice.next()
+    let near = b.spine.along(x, z)
+    let place = peaks_place(near.s)
+    // Willows crowd the banks of the frozen stream.
+    let bank = if place == 1 && near.away > 4.0 && near.away < 8.5 { 0.3 } else { 0.0 }
+    if near.away < STEMS_CLEAR || near.away > STEMS_LAST || near.s >= b.spine.length { return }
+    if chance > 0.2 + bank + 0.7 * colony * (1.0 - smoothstep(6.0, STEMS_LAST, near.away)) || !(m.footing(x, z) is .Snow) { return }
+    let piece = kit.number(pick_plant(grows_in(place), pick))?
+    for _ in 0..2 + (plot.dice.next() * 3.0).to_u64() {
+        let px = x + (plot.dice.next() - 0.5) * 1.1
+        let pz = z + (plot.dice.next() - 0.5) * 1.1
+        if b.away(Spot { x: px, z: pz }) < STEMS_CLEAR || !(m.footing(px, pz) is .Snow) { continue }
+        let at = Point { x: px, y: b.soil.height(px, pz) - 0.02, z: pz }
+        let yaw = plot.dice.next() * 6.283
+        let size = 0.75 + plot.dice.next() * 0.5
+        let density = plot.dice.next()
+        let tint = plot.dice.next()
+        plot.sprout(at, piece, yaw, size, density, tint, rocks.at(at, 0.15))
+    }
+}
+
+priv fn survey_peaks(b: Scaffold, m: Mountain, kit: Kit, ends: Ends) -> SeedBag fails { Fracture } {
+    let plot = lay_out(b, kit, ["peaks-trees", "peaks-plants"], ends.seed, [])?
+    let woods = sow_woods(b, m)
+    for tree in woods {
+        let pose = tree.pose
+        let piece = kit.number(tree.piece)?
+        plot.set_down(tree.at, marrow.Sprig { at: tree.at.to_vec3(), yaw: pose.yaw.to_f32(), size: pose.scale.to_f32(), piece })
+    }
+    let rocks = Crush.new(b.soil)
+    for w in weights_of(b.laid, kit, [.Snow, .Ice, .Rock])? { rocks.lay(w) }
+    rocks.sort()
+    sow_stems(b, m, kit, rocks, mut plot)?
+    let bag = SeedBag {
+        world: .Peaks, path: [p.spot() for p in b.spine.points], length: b.spine.length, ends: ends.ends.clone(), seed: ends.seed, sunk: 0.02
+        groves: sow_groves(b, woods), dressing: dress_gorge(b, kit)?
+    }
+    bag.number_beds(plot)
+    bag
+}

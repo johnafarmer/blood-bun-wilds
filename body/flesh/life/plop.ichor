@@ -1,0 +1,34 @@
+// The rings a frog leaves where it dived.
+use light
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// Where it went in, and how far the rings have run, 0 to 1.
+material { place: vec4 }
+varying { world: vec3, corner: vec2 }
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 2 - 1
+    let world = material.place.xyz + vec3(corner.x, 0, corner.y) * 0.425
+    varying.world = world
+    varying.corner = corner
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let world = varying.world
+    let age = material.place.w
+    let d = length(varying.corner)
+    let wave = 1 - smoothstep(0.005, 0.038, abs(d - age * 0.88))
+    let echo = 1 - smoothstep(0.004, 0.024, abs(d - age * 0.61))
+    let tint = mix(vec3(0.43, 0.56, 0.5), vec3(1), wave)
+    let color = shade(Surface { world, normal: vec3(0, 1, 0), tint, rough: 1, metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0 })
+    let opacity = (wave + echo * 0.56) * (1 - age) * 0.51
+    output.color = vec4(fog(color, world), opacity)
+    if MOTION { output.velocity = vec4(0) }
+}

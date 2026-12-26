@@ -1,0 +1,196 @@
+/// The x-ray view. Even the plain grey test uses the real ground and rounded solids.
+namespace flesh.light
+
+@derive(Copy)
+priv struct Piece { draw: arteries.Draw, chunk: flesh.Chunk }
+
+priv struct Shapes {
+    vertices: Vec<f32> = []
+    indices: Vec<u32> = []
+    pieces: Vec<Piece> = []
+    low: math.Vec3 = math.Vec3 {}
+    high: math.Vec3 = math.Vec3 {}
+    start: u64 = 0
+}
+
+priv fn point(mut g: Shapes, p: math.Vec3, n: math.Vec3, id: f32) {
+    g.low = g.low.min(p)
+    g.high = g.high.max(p)
+    for f in [p.x, p.y, p.z, id, n.x, n.y, n.z] { g.vertices.push(f) }
+}
+
+priv fn patch(mut g: Shapes, start: math.Vec3) {
+    g.low = start
+    g.high = start
+    g.start = g.indices.len()
+}
+
+priv fn close_patch(mut g: Shapes, moving: bool) {
+    let center = g.low.add(g.high).scale(0.5)
+    let radius = if moving { -1.0f32 } else { center.distance(g.high) }
+    let draw = arteries.Draw { first: g.start.to_u32(), count: (g.indices.len() - g.start).to_u32() }
+    g.pieces.push(Piece { draw, chunk: flesh.Chunk { center, radius } })
+}
+
+priv fn quad(mut g: Shapes, a: u32, width: u32) {
+    let c = a + width
+    for i in [a, c, a + 1, a + 1, c, c + 1] { g.indices.push(i) }
+}
+
+/// The same grid diagonal under the eye as underfoot. Share every row across patches.
+priv fn ground(mut g: Shapes, land: marrow.Ground) {
+    let base = (g.vertices.len() / 7).to_u32()
+    let w = land.count_x
+    let h = land.count_z
+    if w < 2 || h < 2 { return }
+    for z in 0u32..h {
+        for x in 0u32..w {
+            let i = (z * w + x).to_u64()
+            let p = math.Vec3.new(land.origin_x + land.cell * x.to_f32(), land.heights[i], land.origin_z + land.cell * z.to_f32())
+            let dx = land.heights[if x > 0 { i - 1 } else { i }] - land.heights[if x + 1 < w { i + 1 } else { i }]
+            let dz = land.heights[if z > 0 { i - w.to_u64() } else { i }] - land.heights[if z + 1 < h { i + w.to_u64() } else { i }]
+            point(mut g, p, math.Vec3.new(dx, 2.0 * land.cell, dz).normalize_or_zero(), 0.0)
+        }
+    }
+    let row: u32 = 0
+    while row + 1 < h {
+        let bottom = std.num.min(row + 32, h - 1)
+        let col: u32 = 0
+        while col + 1 < w {
+            let right = std.num.min(col + 32, w - 1)
+            patch(mut g, math.Vec3.new(land.origin_x + land.cell * col.to_f32(), land.heights[(row * w + col).to_u64()], land.origin_z + land.cell * row.to_f32()))
+            g.high.x = land.origin_x + land.cell * right.to_f32()
+            g.high.z = land.origin_z + land.cell * bottom.to_f32()
+            for z in row..=bottom {
+                for x in col..=right {
+                    let i = z * w + x
+                    let y = land.heights[i.to_u64()]
+                    g.low.y = std.num.min(g.low.y, y)
+                    g.high.y = std.num.max(g.high.y, y)
+                    if x < right && z < bottom { quad(mut g, base + i, w) }
+                }
+            }
+            close_patch(mut g, false)
+            col = right
+        }
+        row = bottom
+    }
+}
+
+priv fn axis(s: marrow.Solid, v: math.Vec3) -> math.Vec3 {
+    s.axis_x.scale(v.x).add(s.axis_y.scale(v.y)).add(s.axis_z.scale(v.z))
+}
+
+priv fn side(x: f32) -> f32 { if x < 0.0 { -1.0 } else { 1.0 } }
+
+/// Six faces, two strips on either side of a flat middle for a rounded edge.
+priv fn box(mut g: Shapes, s: marrow.Solid, id: f32) {
+    let axes = [math.Vec3.X, math.Vec3.Y, math.Vec3.Z]
+    let steps: u32 = if s.radius > 0.0001 { 5 } else { 1 }
+    let half = s.half.abs()
+    for face in 0..3 {
+        for sign in [-1.0f32, 1.0] {
+            let start = (g.vertices.len() / 7).to_u32()
+            let out = axes[face].scale(sign * steps.to_f32())
+            let u = axes[(face + 2) % 3].scale(sign)
+            let v = axes[(face + 1) % 3]
+            for y in 0u32..=steps {
+                for x in 0u32..=steps {
+                    let p = out.add(u.scale(2.0 * x.to_f32() - steps.to_f32())).add(v.scale(2.0 * y.to_f32() - steps.to_f32()))
+                    let corner = math.Vec3.new(side(p.x), side(p.y), side(p.z))
+                    let n = if steps == 1 { out } else { p.sub(corner).normalize_or_zero() }
+                    let local = corner.mul(half).add(n.scale(s.radius))
+                    point(mut g, s.center.add(axis(s, local)), axis(s, n), id)
+                    if x < steps && y < steps { quad(mut g, start + y * (steps + 1) + x, steps + 1) }
+                }
+            }
+        }
+    }
+}
+
+priv fn solids(mut g: Shapes, bones: marrow.Bones) {
+    let cells = Map.new<(i32, i32), Vec<u64>>()
+    for i in 0..bones.solid_count.to_u64() {
+        let p = bones.solids[i].center
+        let key = (std.f32.floor(p.x / 24.0).to_i32(), std.f32.floor(p.z / 24.0).to_i32())
+        let row = cells.remove(key) ?? []
+        row.push(i)
+        cells.insert(key, move row)
+    }
+    for key in cells.keys_view() {
+        let .Some(row) = cells.get_view(key) else { continue }
+        patch(mut g, bones.solids[row[0]].center)
+        for j in 0..row.len() { box(mut g, bones.solids[row[j]], 0.0) }
+        close_patch(mut g, false)
+    }
+    for i in 0..bones.drifter_count.to_u64() {
+        let d = bones.drifters[i]
+        if d.solids == 0 { continue }
+        patch(mut g, d.placed.at)
+        for j in 0..d.solids.to_u64() { box(mut g, bones.solids[d.solids_from.to_u64() + j], (i + 1).to_f32()) }
+        close_patch(mut g, true)
+    }
+}
+
+@repr(C)
+pub struct Grey {
+    priv shifts: [f32; 128] = [0.0; 128]
+    priv ready: bool = false
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Grey.update(mut grey: Grey, beat: marrow.Beat, bones: marrow.Bones) {
+    for i in 0..bones.drifter_count.to_u64() {
+        let delta = beat.drifters[i].sub(bones.drifters[i].placed.at)
+        let now = [delta.x, delta.y, delta.z]
+        for j in 0..3 {
+            let k = i * 4 + j
+            grey.shifts[k + 64] = if grey.ready { grey.shifts[k] } else { now[j] }
+            grey.shifts[k] = now[j]
+        }
+    }
+    grey.ready = true
+}
+
+priv fn offer(mut t: flesh.Tray, pass: flesh.Pass, ink: stain.Stain, pieces: [Piece], v: arteries.Buffer, index: arteries.Buffer, shifts: arteries.Buffer) needs { veins.Page } {
+    let style = arteries.Style { depth: .Write, cull: true }
+    if pass == .Solid { style.colors = t.colors() }
+    let layout = arteries.Layout { stride: 28, lanes: [arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 16 }] }
+    let p = t.surface.pipeline(ink, move style, move [layout])
+    let mesh = p.mesh(move [arteries.Stream { buffer: v }], .Some(index))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, pass), p.group(1, move arteries.Paint { blocks: [shifts] })] }
+    let drops = [flesh.Drop { batch: batch.clone(), draw: piece.draw, chunk: piece.chunk } for piece in pieces]
+    t.add(pass, move p, move drops)
+}
+
+/// `floor` is false once the real ground is there to stand on.
+pub fn Grey.add(mut proof: Grey, mut t: flesh.Tray, mut tape: veins.Tape, bones: marrow.Bones, floor: bool = true) needs { veins.Page } {
+    proof.ready = false
+    let g = Shapes {}
+    solids(mut g, bones)
+    let casters = g.pieces.len()
+    let count = g.indices.len()
+    if floor { ground(mut g, bones.ground) }
+    let v = t.surface.floats(.Vertex, g.vertices)
+    let index = t.surface.indices(g.indices)
+    let shifts = t.surface.buffer(.Uniform, 512)
+    t.surface.stream(mut tape, shifts, proof.shifts)
+    // The ground receives only. Closed solids cast from the far face, so a
+    // sloping face cannot stamp its own depth pattern on the sunward side.
+    if count > 0 {
+        for i in 0..(count / 3) {
+            let a = i * 3
+            let u = g.indices[a]
+            g.indices[a] = g.indices[a + 1]
+            g.indices[a + 1] = u
+        }
+        let back = t.surface.indices(g.indices[0..count])
+        offer(mut t, .Shadow, cast.pour(), g.pieces[0..casters], v, back, shifts)
+    }
+    let motion = t.budget.motion
+    offer(mut t, .Solid, grey.pour(if motion { .Moving } else { .Still }), g.pieces, v, index, shifts)
+    let style = arteries.Style { depth: .Read, colors: t.colors() }
+    let p = t.surface.pipeline(dome.pour(if motion { .Moving } else { .Still }), move style, move [])
+    let batch = arteries.Batch { mesh: p.mesh(move [], .None), groups: [t.group(p, .Solid)] }
+    t.add(.Solid, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: 3 } }])
+}

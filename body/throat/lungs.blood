@@ -1,0 +1,425 @@
+/// The lungs: the thin half, which moves the air. It builds one graph of browser parts when it opens and keeps it for good. After that a
+/// frame only turns dials on it and breathes into the slots the throat picked. It decides nothing.
+namespace throat
+
+/// The lungs answer to a few codes from here on and to all from `DECODED`, and to the same ones below zero for whatever went wrong.
+pub const CODES: i32 = 4096
+priv const WAKE: i32 = 4096
+priv const HIDE: i32 = 4097
+priv const HEARD: i32 = 4098
+/// A sound being decoded: this, plus 256 for each world entered before this one, plus its number. None is given out twice, so a sound can
+/// come as late as it likes and never lands in another world. There are enough for four million worlds.
+pub const DECODED: i32 = 1 << 30
+
+@repr(C)
+pub struct Lungs {
+    pub throat: Throat = Throat {}
+    priv tape: veins.Tape = veins.Tape {}
+    priv air: u32 = 0
+    priv doc: u32 = 0
+    /// The tape asks the clock first. Then come the dials: the buses and the room, the finale and the breath, every bed, every layer, the
+    /// spots and the slide. The slots and the reeds follow, and the last piece keeps things.
+    priv asked: u64 = 0
+    priv keeper: u64 = 0
+    priv clock: u32 = 0
+    priv running: u32 = 0
+    priv master: u64 = 0
+    priv music: u64 = 0
+    priv effects: u64 = 0
+    priv ambience: u64 = 0
+    priv room: u64 = 0
+    /// What a world hangs its own things on.
+    priv limiter: u32 = 0
+    priv out: u32 = 0
+    priv send: u32 = 0
+    priv beds: [Pipe; 16] = [Pipe {}; 16]
+    priv layers: [Pipe; 12] = [Pipe {}; 12]
+    priv breath: Pipe = Pipe {}
+    priv finale: Pipe = Pipe {}
+    priv spots: [Pipe; 4] = [Pipe {}; 4]
+    /// The slide has one dial more, on whatever source it has now: the piece of tape that turns it, and where its number lies.
+    priv slide: Pipe = Pipe {}
+    priv bend: u64 = 0
+    priv bend_to: u64 = 0
+    priv slots: [Bronchus; 18] = [Bronchus {}; 18]
+    priv reeds: [Reed; 48] = [Reed {}; 48]
+    priv buffers: [u32; 160] = [0; 160]
+    /// How many worlds were entered before this one, and how many of its sounds are still being decoded.
+    priv turn: u32 = 0
+    priv awaited: u32 = 0
+    /// The loops that wait until the sound runs.
+    priv late: Latecomers = Latecomers {}
+    priv start_at: f64 = 0.0
+    priv now: f64 = 0.0
+    priv flowing: bool = false
+    priv world: World = .Forest
+    priv touched: bool = false
+    priv pad_asked: bool = false
+}
+
+// ---------------------------------------------------------------- building the graph
+
+/// Builds the whole graph on an `AudioContext`, once, and before anybody marks the tray. Without one there is no sound, and no harm done.
+pub fn Lungs.open(mut l: Lungs, air: u32, doc: u32) needs { veins.Page } {
+    l.air = air
+    l.doc = doc
+    l.throat.mix.levels = Levels {}
+    if air == 0 { return }
+    let reflect = veins.get(veins.WINDOW, "Reflect")
+    let object = veins.get(veins.WINDOW, "Object")
+    l.clock = veins.slot()
+    l.running = veins.slot()
+    l.tape.used = 0
+    l.tape.call(reflect, "get", [veins.at(air), veins.text("currentTime")], l.clock)
+    l.tape.call(reflect, "get", [veins.at(air), veins.text("state")], l.running)
+    l.tape.call(object, "is", [veins.at(l.running), veins.text("running")], l.running)
+    l.asked = l.tape.used
+
+    l.limiter = limiter_of(air)
+    let master = gain_into(air, l.limiter)
+    let music = gain_into(air, master)
+    let effects = gain_into(air, master)
+    let ambience = gain_into(air, master)
+    l.out = master
+    l.send = gain_into(air, master)
+    veins.send(l.send, "disconnect", [])
+    join(effects, l.send)
+    l.master = dial(mut l.tape, master, "gain")
+    l.music = dial(mut l.tape, music, "gain")
+    l.effects = dial(mut l.tape, effects, "gain")
+    l.ambience = dial(mut l.tape, ambience, "gain")
+    l.room = dial(mut l.tape, l.send, "gain")
+    l.finale = pipe_into(air, mut l.tape, music, false, false)
+    l.breath = pipe_into(air, mut l.tape, effects, true, true)
+    for i in 0..BEDS { l.beds[i] = pipe_into(air, mut l.tape, ambience, true, false) }
+    for i in 0..LAYERS { l.layers[i] = pipe_into(air, mut l.tape, music, false, false) }
+    for i in 0..ENDLESS { l.spots[i] = pipe_into(air, mut l.tape, ambience, true, true, 1.0) }
+    l.slide = pipe_into(air, mut l.tape, effects, true, true, 1.0)
+    l.bend = part_into(mut l.tape, l.slide.sources[0], "playbackRate", 1.0, veins.slot(), reflect)
+    l.bend_to = l.tape.used
+    for i in 0..ROOM { l.slots[i] = bronchus_into(air, mut l.tape, [effects, ambience], reflect) }
+    for i in 0..REEDS { l.reeds[i] = reed_into(air, mut l.tape, music, reflect) }
+    l.keeper = l.tape.used
+    l.tape.call(veins.WINDOW, "Object", [0.0], 0)
+    for i in 0..SOUNDS { l.buffers[i] = veins.slot() }
+
+    for name in ["pointerdown", "pointerup", "keydown"] {
+        veins.send(veins.WINDOW, "addEventListener", [veins.text(name), veins.at(veins.callback(WAKE.to_u32())), 1.0])
+    }
+    veins.listen(doc, "visibilitychange", HIDE.to_u32())
+}
+
+// ---------------------------------------------------------------- sounds
+
+/// Clears the lungs for a world. `pieces` are the names `Placed.piece` counts, which only the peaks ask for. Its sounds are poured in after
+/// this, in any order.
+pub fn Lungs.start(mut l: Lungs, world: World, bones: marrow.Bones, pieces: [str] = []) needs { veins.Page } {
+    if l.air == 0 { return }
+    let mark = veins.Page.mark()
+    // Whatever of the last world still sounds stops here, and what is still being decoded will find nobody waiting.
+    for i in 0..BEDS { still(mut l.beds[i]) }
+    for i in 0..LAYERS { still(mut l.layers[i]) }
+    still(mut l.breath)
+    still(mut l.finale)
+    for i in 0..ENDLESS { still(mut l.spots[i]) }
+    still(mut l.slide)
+    for i in 0..ROOM {
+        if l.slots[i].used { let _ = veins.Page.run(l.tape.words[l.slots[i].from..l.slots[i].begin]) }
+        l.slots[i].used = false
+    }
+    for i in 0..REEDS {
+        if l.reeds[i].used { let _ = veins.Page.run(l.tape.words[l.reeds[i].from..l.reeds[i].begin]) }
+        l.reeds[i].used = false
+    }
+    let _ = ask(mut l)
+    hang_guard(l.air, l.limiter, ceiling_of(world))
+    hang_room(l.air, l.send, l.out, room_of(world), bones.seed)
+    l.throat.start(world, bones, pieces, l.now)
+    l.world = world
+    l.turn += 1
+    l.awaited = 0
+    l.late = Latecomers {}
+    l.start_at = l.now + 0.08
+    let all = world.sounds()
+    for i in 0..all.len() { if all[i].brew != .Recorded { ferment(mut l, i, all[i]) } }
+    veins.Page.drain(mark)
+}
+
+/// Makes a sound that comes in no bag, and puts it where the others go.
+priv fn ferment(mut l: Lungs, number: u64, sound: Sound) needs { veins.Page } {
+    let rate = veins.Page.number(veins.get(l.air, "sampleRate"))
+    let drops = brew(sound.brew, sound.to, rate)
+    let buffer = veins.call(l.air, "createBuffer", [1.0, drops.len().to_f64(), rate])
+    veins.send(buffer, "copyToChannel", [veins.at(floats_of(drops)), 0.0])
+    keep(mut l, l.buffers[number], buffer)
+    l.throat.arrive(number.to_u32(), sound.to)
+    circulate(mut l, number, sound)
+}
+
+/// Pours in one sound, as the MP3 it is in its bag. One this world has no use for runs off, and one that never comes is silence.
+pub fn Lungs.pour(mut l: Lungs, name: str, mp3: [u8]) needs { veins.Page } {
+    let sound = number_of(l.world.sounds(), name)
+    if l.air == 0 || sound == HUSH { return }
+    let mark = veins.Page.mark()
+    let memory = veins.get(veins.MEMORY, "buffer")
+    let bytes = veins.new("Uint8Array", [veins.at(memory), veins.Page.bytes(mp3).to_f64(), mp3.len().to_f64()])
+    // The browser takes away what it is given to decode, so it gets a copy.
+    let copy = veins.get(veins.call(bytes, "slice", []), "buffer")
+    l.awaited += 1
+    veins.wait(veins.call(l.air, "decodeAudioData", [veins.at(copy)]), code_for(l.turn, sound))
+    veins.Page.drain(mark)
+}
+
+/// True once everything poured in so far can be heard, or never will be.
+pub fn Lungs.ready(l: Lungs) -> bool { l.awaited == 0 }
+
+priv fn code_for(turn: u32, sound: u32) -> u32 { DECODED.to_u32() + turn * 256 + sound }
+
+/// Which sound a code is about. None when it was given out in another world.
+priv fn sound_of(turn: u32, code: i32) -> Option<u64> {
+    let at = (if code < 0 { -code } else { code } - DECODED).to_u32()
+    if at / 256 == turn { .Some((at % 256).to_u64()) } else { .None }
+}
+
+/// A sound came out of the decoder, or did not.
+priv fn take_sound(mut l: Lungs, code: i32) needs { veins.Page } {
+    let .Some(sound) = sound_of(l.turn, code) else { return }
+    l.awaited -= 1
+    if code < 0 { return }
+    keep(mut l, l.buffers[sound], veins.EVENT)
+    l.throat.arrive(sound.to_u32(), veins.Page.number(veins.get(veins.EVENT, "duration")))
+    circulate(mut l, sound, l.world.sounds()[sound].clone())
+}
+
+/// Puts a browser object where it stays. `Object(x)` is `x` itself, and the tape can lay an answer in a slot.
+priv fn keep(mut l: Lungs, slot: u32, object: u32) needs { veins.Page } {
+    l.tape.words[l.keeper + 2] = slot.to_f64()
+    l.tape.words[l.keeper + 4] = veins.at(object)
+    let _ = veins.Page.run(l.tape.words[l.keeper..l.keeper + 5])
+}
+
+// ---------------------------------------------------------------- loops
+
+priv fn still(mut p: Pipe) needs { veins.Page } {
+    for i in 0..p.blowing.to_u64() {
+        veins.send(p.sources[i], "stop", [])
+        veins.send(p.sources[i], "disconnect", [])
+    }
+    p.blowing = 0
+}
+
+/// Starts a sound that goes round, if this is one, wherever it is wanted. Two streams may share one recording.
+priv fn circulate(mut l: Lungs, sound: u64, file: Sound) needs { veins.Page } {
+    if file.to <= file.from { return }
+    let number = sound.to_u32()
+    let flowing = ask(mut l)
+    if !may_begin(mut l.late, sound, flowing) { return }
+    for i in 0..BEDS { if l.throat.plan.beds[i] == number { l.beds[i] = blow_into(mut l, sound, file, l.beds[i]) } }
+    for i in 0..LAYERS { if l.throat.plan.layers[i] == number { l.layers[i] = blow_into(mut l, sound, file, l.layers[i]) } }
+    if l.throat.plan.known.breath == number { l.breath = blow_into(mut l, sound, file, l.breath) }
+    if l.throat.plan.known.slide == number { l.slide = blow_into(mut l, sound, file, l.slide) }
+    let endless: u64 = 0
+    for i in 0..l.throat.haunts.count.to_u64() {
+        let one = l.throat.haunts.each[i]
+        if !is_endless(one) || endless == ENDLESS { continue }
+        if one.sound == number { l.spots[endless] = blow_into(mut l, sound, file, l.spots[endless]) }
+        endless += 1
+    }
+}
+
+/// The sound runs, so whoever waited for it begins, where the clock says that it would be by now.
+priv fn catch_up(mut l: Lungs) needs { veins.Page } {
+    if !l.late.any { return }
+    let mark = veins.Page.mark()
+    let all = l.world.sounds()
+    // Whoever has to wait again after all does so until the next time.
+    for _ in 0..all.len() { if next_late(mut l.late) is .Some(sound) { circulate(mut l, sound, all[sound].clone()) } }
+    veins.Page.drain(mark)
+}
+
+/// Gives a pipe its source, or its two when one channel is heard on both sides: half a turn apart, so the two never sound alike.
+priv fn blow_into(mut l: Lungs, sound: u64, file: Sound, pipe: Pipe) -> Pipe needs { veins.Page } {
+    if !file.wide {
+        blow(mut l, sound, file, pipe.mouth, pipe.sources[0], 0.0)
+        return Pipe { blowing: 1, ..pipe }
+    }
+    for (i, side) in [(0u64, -0.9f64), (1, 0.9)] {
+        let panner = panner_into(l.air, pipe.mouth)
+        veins.set(veins.get(panner, "pan"), "value", side)
+        blow(mut l, sound, file, panner, pipe.sources[i], i.to_f64() * (file.to - file.from) / 2.0)
+    }
+    Pipe { blowing: 2, ..pipe }
+}
+
+/// All loops run on one clock, so a layer that comes late still falls in with the bar. `ahead` starts one so many seconds further on.
+priv fn blow(mut l: Lungs, sound: u64, file: Sound, mouth: u32, slot: u32, ahead: f64) needs { veins.Page } {
+    let source = veins.call(l.air, "createBufferSource", [])
+    veins.put(source, "buffer", l.buffers[sound])
+    veins.set(source, "loop", 1.0)
+    veins.set(source, "loopStart", file.from)
+    veins.set(source, "loopEnd", file.to)
+    join(source, mouth)
+    let when = std.f64.max(l.now + 0.04, l.start_at)
+    veins.send(source, "start", [when, file.from + (when - l.start_at + ahead) % (file.to - file.from)])
+    keep(mut l, slot, source)
+}
+
+/// The one piece that is only for Bun and Rahn, played once from its first note.
+priv fn begin_finale(mut l: Lungs) needs { veins.Page } {
+    let mark = veins.Page.mark()
+    let source = veins.call(l.air, "createBufferSource", [])
+    veins.put(source, "buffer", l.buffers[l.throat.plan.finale.to_u64()])
+    join(source, l.finale.mouth)
+    veins.send(source, "start", [])
+    keep(mut l, l.finale.sources[0], source)
+    l.finale.blowing = 1
+    veins.Page.drain(mark)
+}
+
+// ---------------------------------------------------------------- one frame
+
+/// Asks the speakers for the time, and whether they run.
+priv fn ask(mut l: Lungs) -> bool needs { veins.Page } {
+    let _ = veins.Page.run(l.tape.words[0..l.asked])
+    l.now = veins.Page.number(l.clock)
+    l.flowing = veins.Page.number(l.running) != 0.0
+    l.flowing
+}
+
+/// One frame: the throat listens to the beat, and the lungs do what it says.
+pub fn Lungs.breathe(mut l: Lungs, beat: marrow.Beat, bones: marrow.Bones) needs { veins.Page } {
+    if l.air == 0 { return }
+    let running = ask(mut l)
+    if !running && !l.pad_asked && pad_pressed(beat.wish) {
+        l.pad_asked = true
+        l.wake()
+    }
+    if running { catch_up(mut l) }
+    l.throat.hear(beat, bones, l.now, running)
+    for i in 0..l.throat.mix.struck.to_u64() { pluck(mut l, l.throat.mix.notes[i]) }
+    turn_dials(mut l)
+    for i in 0..l.throat.mix.fresh.to_u64() { exhale(mut l, l.throat.mix.voices[i]) }
+    if l.throat.mix.finale_begins { begin_finale(mut l) }
+}
+
+/// Writes every number on the tape and runs it, but only as many beds and layers as the world has.
+priv fn turn_dials(mut l: Lungs) needs { veins.Page } {
+    let beds = l.throat.plan.bed_count.to_u64()
+    let layers = l.throat.plan.layer_count.to_u64()
+    l.tape.words[l.master] = l.throat.mix.master.to_f64()
+    l.tape.words[l.music] = l.throat.mix.levels.music.to_f64() * l.throat.mix.near.to_f64()
+    l.tape.words[l.effects] = l.throat.mix.levels.effects.to_f64()
+    l.tape.words[l.ambience] = l.throat.mix.levels.ambience.to_f64()
+    l.tape.words[l.room] = l.throat.mix.room.to_f64()
+    for i in 0..beds { turn(mut l.tape, l.beds[i], l.throat.mix.beds[i]) }
+    for i in 0..layers { l.tape.words[l.layers[i].gain] = l.throat.mix.layers[i].to_f64() }
+    l.tape.words[l.finale.gain] = l.throat.mix.finale.to_f64()
+    turn(mut l.tape, l.breath, l.throat.mix.breath)
+    let _ = veins.Page.run(l.tape.words[l.asked..if beds > 0 { l.beds[beds - 1].to } else { l.breath.to }])
+    if layers > 0 { let _ = veins.Page.run(l.tape.words[l.layers[0].from..l.layers[layers - 1].to]) }
+    for i in 0..ENDLESS {
+        if l.spots[i].blowing == 0 { continue }
+        turn(mut l.tape, l.spots[i], l.throat.mix.spots[i])
+        let _ = veins.Page.run(l.tape.words[l.spots[i].from..l.spots[i].to])
+    }
+    if l.slide.blowing > 0 {
+        turn(mut l.tape, l.slide, l.throat.mix.slide)
+        l.tape.words[l.bend] = l.throat.mix.slide.rate.to_f64()
+        let _ = veins.Page.run(l.tape.words[l.slide.from..l.bend_to])
+    }
+}
+
+/// Writes how a drone is to be heard on the dials its pipe has.
+priv fn turn(mut t: veins.Tape, p: Pipe, d: Drone) {
+    t.words[p.gain] = d.gain.to_f64()
+    if p.cutoff > 0 { t.words[p.cutoff] = d.cutoff.to_f64() }
+    if p.pan > 0 { t.words[p.pan] = d.pan.to_f64() }
+}
+
+/// Lets one sound out through its slot.
+priv fn exhale(mut l: Lungs, v: Voice) needs { veins.Page } {
+    let b = l.slots[v.slot.to_u64()]
+    if v.ambient != b.ambient {
+        let lead = b.lead[if v.ambient { 1 } else { 0 }]
+        let _ = veins.Page.run(l.tape.words[lead..lead + b.lead[1] - b.lead[0]])
+        l.slots[v.slot.to_u64()].ambient = v.ambient
+    }
+    l.tape.words[b.buffer] = veins.at(l.buffers[v.sound.to_u64()])
+    l.tape.words[b.rate] = v.rate.to_f64()
+    l.tape.words[b.cutoff] = v.cutoff.to_f64()
+    l.tape.words[b.pan] = v.pan.to_f64()
+    l.tape.words[b.gain] = v.gain.to_f64()
+    let _ = veins.Page.run(l.tape.words[(if b.used { b.from } else { b.begin })..b.to])
+    l.slots[v.slot.to_u64()].used = true
+}
+
+/// Seconds a note takes to die away once it is let go.
+priv const RELEASE: f64 = 0.7
+
+/// Strikes one note of a song on its reed.
+priv fn pluck(mut l: Lungs, n: Strike) needs { veins.Page } {
+    let r = l.reeds[n.slot.to_u64()]
+    let held = n.when + n.held.to_f64()
+    l.tape.words[r.layer] = veins.at(if n.layer.to_u64() == LAYERS { l.finale.mouth } else { l.layers[n.layer.to_u64()].mouth })
+    l.tape.words[r.pan] = n.pan.to_f64()
+    l.tape.words[r.gain] = n.gain.to_f64()
+    l.tape.words[r.buffer] = veins.at(l.buffers[n.sound.to_u64()])
+    l.tape.words[r.rate] = n.rate.to_f64()
+    l.tape.words[r.when] = n.when
+    l.tape.words[r.hold] = n.gain.to_f64()
+    l.tape.words[r.hold + 1] = held
+    l.tape.words[r.fade] = held + RELEASE
+    l.tape.words[r.stop] = held + RELEASE
+    let from = if r.used { r.from } else { r.begin }
+    let _ = veins.Page.run(l.tape.words[from..if n.held < 0.0 { r.rings } else { r.to }])
+    l.reeds[n.slot.to_u64()].used = true
+}
+
+// ---------------------------------------------------------------- waking and sleeping
+
+/// Any button, or a stick pushed well over.
+priv fn pad_pressed(wish: marrow.Wish) -> bool {
+    let far = std.num.max(std.f32.abs(wish.stick.x), std.f32.abs(wish.stick.y)) > 0.25
+    wish.hand == .Pad && (wish.jump || wish.dash || wish.pause || wish.recenter || far)
+}
+
+/// The player touched something, so the page may make sound from now on.
+pub fn Lungs.wake(mut l: Lungs) needs { veins.Page } {
+    l.touched = true
+    if l.air == 0 { return }
+    let mark = veins.Page.mark()
+    veins.wait(veins.call(l.air, "resume", []), HEARD.to_u32())
+    veins.Page.drain(mark)
+}
+
+/// True when a gamepad asked for sound and the browser still wants a key or a click first.
+pub fn Lungs.needs_press(l: Lungs) -> bool { l.pad_asked && l.air != 0 && !l.flowing }
+
+/// Nothing is heard until the breath is let go of again.
+pub fn Lungs.hold_breath(mut l: Lungs, on: bool) needs { veins.Page } {
+    if l.air == 0 { return }
+    if !on { return if l.touched { l.wake() } }
+    let mark = veins.Page.mark()
+    veins.wait(veins.call(l.air, "suspend", []), HEARD.to_u32())
+    veins.Page.drain(mark)
+}
+
+/// A hidden page holds its breath.
+priv fn hide(mut l: Lungs) needs { veins.Page } {
+    if veins.Page.number(veins.get(l.doc, "hidden")) != 0.0 { veins.wait(veins.call(l.air, "suspend", []), HEARD.to_u32()) }
+    else if l.touched { l.wake() }
+}
+
+/// Takes an event that was meant for the lungs. False for anybody else's.
+pub fn Lungs.event(mut l: Lungs, code: i32) -> bool needs { veins.Page } {
+    let size = if code < 0 { -code } else { code }
+    if size < CODES || size > HEARD && size < DECODED { return false }
+    if l.air == 0 { return true }
+    let mark = veins.Page.mark()
+    if code == WAKE { if !ask(mut l) { l.wake() } }
+    else if code == HIDE { hide(mut l) }
+    else if code == HEARD { if ask(mut l) { catch_up(mut l) } }
+    else if size >= DECODED { take_sound(mut l, code) }
+    veins.Page.drain(mark)
+    true
+}

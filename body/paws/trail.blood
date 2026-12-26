@@ -1,0 +1,280 @@
+/// A trail is a run of the first version of the game, written down: the ground, the solids, every wish, and
+/// after every step one number made from all of Bun's state. Following it proves he still moves the same,
+/// to the last bit.
+namespace paws
+
+priv const MAGIC: u32 = 0x53574150
+/// The flags in front of a step: which buttons are down, and what came before it.
+priv const JUMP: u8 = 1
+priv const DASH: u8 = 2
+priv const STAND: u8 = 4
+priv const RAISE: u8 = 8
+priv const WISH: u8 = 16
+priv const STATE: u8 = 32
+
+/// How far along a trail he came. `strayed` when the last of those steps was not the one written down.
+@derive(Copy, Eq)
+pub struct Followed { pub steps: u32 = 0, pub strayed: bool = false }
+
+priv fn real(mut r: std.bytes.Reader) -> f32 { std.f32.from_bits(r.u32_le() ?? 0) }
+
+priv fn word(mut r: std.bytes.Reader) -> u32 { r.u32_le() ?? 0 }
+
+priv fn vec3(mut r: std.bytes.Reader) -> math.Vec3 {
+    let x = real(mut r)
+    let y = real(mut r)
+    math.Vec3 { x, y, z: real(mut r) }
+}
+
+priv fn vec2(mut r: std.bytes.Reader) -> math.Vec2 {
+    let x = real(mut r)
+    math.Vec2 { x, y: real(mut r) }
+}
+
+priv fn footing_of(n: u32) -> marrow.Footing {
+    match n {
+        0 => .Grass
+        1 => .Soil
+        2 => .Moss
+        3 => .Rock
+        4 => .Wood
+        5 => .Leaf
+        6 => .Mushroom
+        7 => .Gravel
+        8 => .Water
+        9 => .Quilt
+        10 => .Ice
+        11 => .Snow
+        _ => .Sand
+    }
+}
+
+priv fn read_solid(mut r: std.bytes.Reader) -> marrow.Solid {
+    let center = vec3(mut r)
+    let radius = real(mut r)
+    let half = vec3(mut r)
+    let bounce = real(mut r)
+    let axis_x = vec3(mut r)
+    let axis_y = vec3(mut r)
+    let axis_z = vec3(mut r)
+    let id = word(mut r).to_i32()
+    marrow.Solid { center, radius, half, bounce, axis_x, axis_y, axis_z, id, footing: footing_of(word(mut r)) }
+}
+
+/// Numbers in the order `Tuning` names them.
+priv fn read_tuning(mut r: std.bytes.Reader) -> Tuning {
+    let t = Tuning {}
+    t.dt = real(mut r)
+    t.radius = real(mut r)
+    t.run_speed = real(mut r)
+    t.ground_accel = real(mut r)
+    t.stop_decel = real(mut r)
+    t.turn_accel = real(mut r)
+    t.air_accel = real(mut r)
+    t.glide_drag = real(mut r)
+    t.gravity_rise = real(mut r)
+    t.gravity_fall = real(mut r)
+    t.apex_band = real(mut r)
+    t.apex_scale = real(mut r)
+    t.jump_speed = real(mut r)
+    t.tap_speed = real(mut r)
+    t.hop_speed = real(mut r)
+    t.max_fall_speed = real(mut r)
+    t.dash_speed = real(mut r)
+    t.dash_time = real(mut r)
+    t.dash_wait_time = real(mut r)
+    t.jump_buffer_time = real(mut r)
+    t.coyote_time = real(mut r)
+    t.ledge_reach = real(mut r)
+    t.step_height = real(mut r)
+    t.snap_distance = real(mut r)
+    t.walk_cos = real(mut r)
+    t.max_hops = real(mut r)
+    t.ledge_step = real(mut r)
+    t.ice_run = real(mut r)
+    t.ice_push = real(mut r)
+    t.ice_ease = real(mut r)
+    t.ice_steer = real(mut r)
+    t.ice_drag = real(mut r)
+    t.ice_top = real(mut r)
+    t.ice_top_drag = real(mut r)
+    t.ice_grip = real(mut r)
+    t.ice_air_drag = real(mut r)
+    t.ice_lean = real(mut r)
+    t.ice_face = real(mut r)
+    t.ice_show = real(mut r)
+    t
+}
+
+/// A world read from a recording, owned here and lent to him as a `Place`.
+pub struct Stage {
+    pub origin_x: f32
+    pub origin_z: f32
+    pub cell: f32
+    pub count_x: u32
+    pub count_z: u32
+    pub heights: Vec<f32>
+    pub solids: Vec<marrow.Solid>
+    pub drifters: Vec<marrow.Solid>
+}
+
+priv fn read_solids(mut r: std.bytes.Reader) -> Vec<marrow.Solid> { [read_solid(mut r) for _ in 0..word(mut r)] }
+
+priv fn read_stage(mut r: std.bytes.Reader) -> Stage {
+    let origin_x = real(mut r)
+    let origin_z = real(mut r)
+    let cell = real(mut r)
+    let count_x = word(mut r)
+    let count_z = word(mut r)
+    let heights = [real(mut r) for _ in 0..count_x * count_z]
+    let solids = read_solids(mut r)
+    Stage { origin_x, origin_z, cell, count_x, count_z, heights, solids, drifters: read_solids(mut r) }
+}
+
+pub fn Stage.place(s: Stage) -> Place {
+    Place {
+        origin_x: s.origin_x
+        origin_z: s.origin_z
+        cell: s.cell
+        count_x: s.count_x
+        count_z: s.count_z
+        heights: s.heights
+        solids: s.solids
+        drifters: s.drifters
+    }
+}
+
+priv fn bit(on: bool, value: u32) -> u32 { if on { value } else { 0 } }
+
+priv fn deed_bits(p: Paws) -> u32 {
+    let bits: u32 = 0
+    for i in 0..p.deed_count.to_u64() {
+        bits = bits | (match p.deeds[i].what {
+            .Jump => 1
+            .Hop => 2
+            .Dash => 4
+            .Land => 8
+            .Bounce => 16
+            .Ledge => 32
+            _ => 64
+        })
+    }
+    bits
+}
+
+/// All that carries over from one step to the next, in the order the first version kept it.
+priv fn state_words(p: Paws) -> [u32; 37] {
+    let s = p.stance
+    [
+        s.at.x.to_bits(), s.at.y.to_bits(), s.at.z.to_bits()
+        s.velocity.x.to_bits(), s.velocity.y.to_bits(), s.velocity.z.to_bits()
+        bit(s.grounded, 1)
+        s.normal.x.to_bits(), s.normal.y.to_bits(), s.normal.z.to_bits()
+        s.facing.x.to_bits(), s.facing.y.to_bits()
+        bit(s.dashing, 1), s.hops_left, p.dashes_left.to_u32()
+        s.air_time.to_bits()
+        s.support.to_u32()
+        p.landing.to_bits()
+        deed_bits(p)
+        bit(p.jump_held, 1) | bit(p.dash_held, 2)
+        p.coyote.to_bits(), p.jump_buffer.to_bits(), p.dash_time.to_bits(), p.dash_wait.to_bits()
+        bit(p.rising, 1)
+        p.dash_way.x.to_bits(), p.dash_way.y.to_bits()
+        p.ride.x.to_bits(), p.ride.y.to_bits(), p.ride.z.to_bits()
+        bit(p.turning, 1)
+        p.carry.x.to_bits(), p.carry.y.to_bits()
+        s.lift.to_bits()
+        p.slide.to_bits(), bit(s.sliding, 1), p.dash_keep.to_bits()
+    ]
+}
+
+/// The other way round: puts him in a state that was written down.
+priv fn read_state(mut r: std.bytes.Reader, mut p: Paws) {
+    p.stand(vec3(mut r), math.Vec2 {})
+    p.stance.velocity = vec3(mut r)
+    p.stance.grounded = word(mut r) != 0
+    p.stance.normal = vec3(mut r)
+    p.stance.facing = vec2(mut r)
+    p.stance.dashing = word(mut r) != 0
+    p.stance.hops_left = word(mut r)
+    p.dashes_left = word(mut r).to_i32()
+    p.stance.air_time = real(mut r)
+    p.stance.support = word(mut r).to_i32()
+    p.landing = real(mut r)
+    // His deeds are the last step's, and the next begins without them.
+    let _ = word(mut r)
+    let buttons = word(mut r)
+    p.jump_held = buttons & 1 != 0
+    p.dash_held = buttons & 2 != 0
+    p.coyote = real(mut r)
+    p.jump_buffer = real(mut r)
+    p.dash_time = real(mut r)
+    p.dash_wait = real(mut r)
+    p.rising = word(mut r) != 0
+    p.dash_way = vec2(mut r)
+    p.ride = vec3(mut r)
+    p.turning = word(mut r) != 0
+    p.carry = vec2(mut r)
+    p.stance.lift = real(mut r)
+    p.slide = real(mut r)
+    p.stance.sliding = word(mut r) != 0
+    p.dash_keep = real(mut r)
+}
+
+/// One number for the whole state. Turning before multiplying keeps two flipped signs from hiding each other.
+@overflow(wrap)
+pub fn Paws.digest(p: Paws) -> u32 {
+    let h: u32 = 0x811c9dc5
+    for w in state_words(p) {
+        h = h ^ w
+        h = ((h << 5) | (h >> 27)) * 0x9e3779b1
+    }
+    // Only while there is something, so a trail without a whirl keeps its numbers.
+    let whirl = whirl_bits(p.whirl) | bit(p.hang.stands, 0x10000) | (p.hang.slides << 17)
+    if whirl != 0 { h = (((h ^ whirl) << 5) | ((h ^ whirl) >> 27)) * 0x9e3779b1 }
+    h
+}
+
+/// The world a trail was recorded in.
+pub fn Stage.from_trail(trail: [u8]) -> Stage {
+    let r = std.bytes.Reader.new(trail)
+    let _ = r.skip(8)
+    let _ = read_tuning(mut r)
+    read_stage(mut r)
+}
+
+/// Follows a trail to its end, or to the first step that is not the one written down.
+/// `yard` and `p` are lent for it and hold the trail's own world after.
+pub fn follow_trail(trail: [u8], mut yard: Yard, mut p: Paws) -> Followed {
+    let r = std.bytes.Reader.new(trail)
+    if word(mut r) != MAGIC { return Followed { strayed: true } }
+    let steps = word(mut r)
+    p.wake(read_tuning(mut r))
+    let stage = read_stage(mut r)
+    yard.learn(stage.solids)
+    let wish = marrow.Intent {}
+    for step in 0..steps {
+        let flags = r.u8() ?? 0
+        let ground = footing_of((r.u8() ?? 0).to_u32())
+        if flags & STAND != 0 {
+            let at = vec3(mut r)
+            p.stand(at, vec2(mut r))
+        }
+        if flags & STATE != 0 { read_state(mut r, mut p) }
+        if flags & RAISE != 0 { p.raise(std.f64.from_bits(r.u64_le() ?? 0)) }
+        if flags & WISH != 0 {
+            wish.x = real(mut r)
+            wish.z = real(mut r)
+            wish.pace = real(mut r)
+        }
+        wish.jump = flags & JUMP != 0
+        wish.dash = flags & DASH != 0
+        for d in mut stage.drifters {
+            d.center = vec3(mut r)
+            d.velocity = vec3(mut r)
+        }
+        p.step(yard, stage.place(), ground, wish)
+        if p.digest() != word(mut r) { return Followed { steps: step + 1, strayed: true } }
+    }
+    Followed { steps, strayed: !r.is_empty() }
+}

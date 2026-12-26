@@ -1,0 +1,138 @@
+// The forest floor: packed soil on the path, moss and turf beside it, gravel where water runs, dead leaves in the lee, and bare bank
+// wherever the land stands up too steeply to hold any of them.
+use light
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true, GROUND_SHADE = true
+}
+
+input { at: vec4, height: f32, lean: vec2, layers: vec4 }
+material {
+    from: vec2, side: f32, away: f32
+    soil: texture, relief: texture
+    moss: texture, velvet: texture
+    patches: texture, grit: texture, duff: texture
+    bank: texture, strata: texture
+}
+varying { world: vec3, normal: vec3, layers: vec4, away: f32, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let flat = material.from + input.at.xy * material.side
+    let world = vec3(flat.x, input.height, flat.y)
+    varying.world = world
+    varying.normal = vec3(input.lean.x, sqrt(max(1 - dot(input.lean, input.lean), 0)), input.lean.y)
+    varying.layers = input.layers
+    varying.away = input.at.z * material.away
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(world, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let world = varying.world
+    let smooth = normalize(varying.normal)
+    // A long slope sample can reach down the cliff even where the ground itself is level. Keep the soil and its light on the rim.
+    let facet = normalize(cross(dpdx(world), dpdy(world)))
+    facet *= sign(dot(facet, frame.eye - world))
+    let rim = smoothstep(0.22, 0.62, facet.y - smooth.y) * smoothstep(0.8, 0.98, facet.y)
+    let n = normalize(mix(smooth, facet, rim))
+    let close = 1 - smoothstep(4, 23, distance(world, frame.eye))
+    let moss = varying.layers.x
+    let meadow = varying.layers.y
+    let open = varying.layers.w
+
+    // One turn of the broad pattern takes 89 m. The other scales are shifted by it, so the small grain does not line up along the trail.
+    let p = world.xz
+    let land = p + world.y * vec2(0.42, -0.67)
+    let broad = material.patches.sample(land * 0.0112).rgb
+    let shift = broad.xy - 0.5
+    let patches = material.patches.sample(land * 0.054 + shift * 0.26).rgb
+    let flakes = material.patches.sample(land * 0.33 + shift.yx).rgb
+    let warp = shift * 0.58 + (patches.xy - 0.5) * 0.051
+
+    let uv = p * 0.69 + warp
+    let crossing = vec2(p.x * 0.46 - p.y * 0.888, p.x * 0.888 + p.y * 0.46) * 0.438 - warp.yx
+    let field = smoothstep(0.62, 0.85, patches.y + broad.z * 0.49)
+    let soil = mix(material.soil.sample(uv).rgb, material.soil.sample(crossing).rgb, field)
+    let a = material.relief.sample(uv).rgb
+    let b = material.relief.sample(crossing).rgb
+    let turned = vec2(b.r * 0.46 + b.g * 0.888 - 0.174, b.g * 0.46 - b.r * 0.888 + 0.714)
+    let earth = mix(a, vec3(turned, b.z), field)
+    let pile = p * 0.77 - warp
+    let green = material.moss.sample(pile).rgb
+    let roots = material.velvet.sample(pile).rgb
+
+    let tread = varying.away + (patches.x - 0.5) * 0.73 + (flakes.z - 0.5) * 0.39
+    let path = smoothstep(0.31, 1.32, tread)
+    let shoulders = smoothstep(0.28, 0.78, tread) * (1 - smoothstep(0.84, 1.41, tread))
+    let print = material.patches.sample(p * vec2(1.23, 0.81) + warp).r
+    // Paws pack the high spots first. Darker pockets of grit remain between them even down the middle.
+    let wear = smoothstep(0.39, 0.62, flakes.r * 0.72 + patches.b * 0.28 + (print - 0.5) * 0.28)
+    let packed = (1 - smoothstep(0.07, 0.78, tread + (0.5 - wear) * 0.25)) * open * (wear * 0.48 + 0.52)
+    let puddle = smoothstep(1.11, 1.32, print + flakes.y * 0.54 + patches.z * 0.47)
+    let seep = smoothstep(0.89, 1.3, broad.z + patches.r * 0.68)
+    let wet = saturate(varying.layers.z + (flakes.y - 0.5) * 0.23 + puddle * 0.32 * (1 - path) + seep * 0.36 + (1 - open) * 0.64)
+
+    let slope = 1 - n.y
+    let edge = (patches.g - 0.5) * 0.34 + (flakes.r - 0.5) * 0.18
+    let steep = smoothstep(0.105, 0.42, slope + edge * smoothstep(0.05, 0.2, slope))
+    let matting = broad.g * 0.61 + patches.x * 0.49 + flakes.y * 0.21
+    let cover = smoothstep(0.42, 0.89, moss * 0.22 + meadow * 0.28 + matting - steep * 0.29 - wet * 0.18) * path
+    let turf = mix(green, green * vec3(1.23, 1.24, 0.78), meadow)
+
+    let gravel = smoothstep(0.15, 0.89, wet * (patches.z + 0.41) + flakes.x - 0.51)
+    let pebbles = material.grit.sample(p * 0.62 + warp).rgb
+    let leaves = material.duff.sample(p * 0.48 - warp).rgb
+    let stony = smoothstep(0.15, 0.34, pebbles.b) * (gravel * 0.93 + 0.07) * (1 - packed * 0.69)
+    let shelter = saturate(1 - meadow - moss * 0.69)
+    let drift = smoothstep(0.14, 0.85, path * (shelter * 0.54 + 0.24) + flakes.x - 0.42 + broad.r - 0.47 + shoulders * 0.36
+        + (1 - open) * 0.96)
+    let fallen = smoothstep(0.09, 0.29, leaves.b) * (1 - packed * 0.83) * drift * (1 - wet * 0.8)
+
+    let trail = soil * (vec3(0.55, 0.58, 0.51) * packed + 1)
+    let bare = mix(trail, soil * vec3(0.81, 1.01, 1.23), gravel * (1 - packed * 0.48))
+    let bed = mix(mix(bare, turf, cover), vec3(0.33, 0.29, 0.245) * pow(pebbles.b, 1.39), stony)
+    let dead = mix(vec3(0.041, 0.014, 0.006), vec3(0.39, 0.166, 0.027), pow(leaves.b, 1.56))
+    let mud = smoothstep(0.21, 0.87, wet)
+    let shade = (patches.y * 0.31 + 0.84) * (broad.r * 0.42 + 0.77) * (1 - mud * 0.53) * (1.13 - path * 0.24)
+    let detail = mix(earth, roots, cover)
+    let depth = (close * 0.86 + 0.47) * (1 - mud * 0.48) * (1 - packed * 0.47)
+    let bump = (mix(mix(detail.xy, pebbles.xy, stony), leaves.xy, fallen) - 0.5) * depth
+
+    // Both upright projections blend through bends in the hillside. Level ground skips their four reads.
+    let wall = world * vec3(0.253, -0.253, 0.253) + vec3(warp.x, warp.y, -warp.x) * 0.49
+    let side = smoothstep(-0.43, 0.43, abs(n.x) - abs(n.z))
+    let dx = dpdx(wall)
+    let dy = dpdy(wall)
+    let rock = vec3(0)
+    let grain = vec3(0)
+    if steep > 0 {
+        rock = mix(material.bank.sample_grad(wall.xy, dx.xy, dy.xy).rgb, material.bank.sample_grad(wall.zy, dx.zy, dy.zy).rgb, side)
+        let front = material.strata.sample_grad(wall.xy, dx.xy, dy.xy).xy - 0.5
+        let end = material.strata.sample_grad(wall.zy, dx.zy, dy.zy).xy - 0.5
+        grain = mix(vec3(front.x, -front.y, 0), vec3(0, -end.y, end.x), side)
+    }
+    let cushion = smoothstep(0.56, 0.97, matting + n.y * 0.35)
+    rock *= mix(vec3(0.65, 0.69, 0.68), vec3(0.25, 0.44, 0.17), cushion)
+    let ground = mix(bed, dead, fallen) * mix(vec3(1), vec3(0.72, 0.62, 0.49), drift * path * 0.68)
+
+    let rough = mix(mix(clamp(detail.z, 0.69, 0.97), 0.81, steep), flakes.z * 0.26 + 0.31, mud * 0.82)
+    // Where the land curls away inside a pixel, its shine spreads.
+    let curl = max(abs(dpdx(smooth)), abs(dpdy(smooth)))
+    let color = shade(Surface {
+        world: world
+        normal: normalize(n + mix(vec3(bump.x, 0, bump.y), grain * (close * 0.84 + 0.98), steep))
+        tint: mix(ground, rock, steep) * shade * open
+        rough: rough + max(max(curl.x, curl.y), curl.z), metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    // The sky left between the stones is laid into the ground. Close the shine only at the join.
+    if MOTION { color *= 1 - (1 - open) * (1 - open) * 0.78 }
+    output.color = vec4(fog(color, world), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

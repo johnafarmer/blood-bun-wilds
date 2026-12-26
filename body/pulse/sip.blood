@@ -1,0 +1,222 @@
+/// Sips a save. A save is one small piece of JSON, read a few times a visit, so this knows the grammar and nothing more: no tree, no table,
+/// and no memory of what it has passed. Every question walks through the text again.
+///
+/// `sip` tastes all of the text first. A single wrong letter anywhere spoils it, as it does for a browser. After that a `Drop` is a piece of
+/// good text, so whatever walks over it finds what the grammar promises. Nothing here calls itself, so no save is too deep to read.
+namespace pulse
+
+/// One value, just as it is written.
+@derive(Copy)
+struct Drop { text: [u8] }
+
+/// All of a text as one value, or nothing when it is not JSON.
+priv fn sip(text: [u8]) -> Option<Drop> {
+    let from = past_blanks(text, 0)
+    let .Some(to) = end_of(text, from) else { return .None }
+    if past_blanks(text, to) < text.len() { return .None }
+    .Some(Drop { text: text[from..to] })
+}
+
+// ---------------------------------------------------------------- the grammar
+
+/// The letter at a place. Past the end there is a 0, which is good for nothing.
+priv fn letter(t: [u8], at: u64) -> u8 { if at < t.len() { t[at] } else { 0 } }
+
+priv fn past_blanks(t: [u8], from: u64) -> u64 {
+    let at = from
+    while letter(t, at) == ' ' || letter(t, at) == '\n' || letter(t, at) == '\r' || letter(t, at) == '\t' { at += 1 }
+    at
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Where the value that begins at `from` ends. `open` has a bracket for everything that still has to be closed.
+priv fn end_of(t: [u8], from: u64) -> Option<u64> {
+    let open: Vec<u8> = []
+    let at = from
+    while true {
+        // A value begins here.
+        let c = letter(t, at)
+        if c == '{' || c == '[' {
+            at = past_blanks(t, at + 1)
+            if letter(t, at) != (if c == '{' { '}' } else { ']' }) {
+                open.push(c)
+                if c == '{' { at = past_name(t, at)? }
+                continue
+            }
+            at += 1
+        } else { at = end_of_plain(t, at)? }
+        // And one has ended. So may what it stands in.
+        while true {
+            if open.is_empty() { return .Some(at) }
+            let inside = open[open.len() - 1]
+            at = past_blanks(t, at)
+            let next = letter(t, at)
+            if next == ',' {
+                at = past_blanks(t, at + 1)
+                if inside == '{' { at = past_name(t, at)? }
+                break
+            }
+            if next != (if inside == '{' { '}' } else { ']' }) { return .None }
+            open.truncate(open.len() - 1)
+            at += 1
+        }
+    }
+    .None
+}
+
+/// Over the name of a field and its colon, to where its value begins.
+priv fn past_name(t: [u8], from: u64) -> Option<u64> {
+    let at = past_blanks(t, end_of_words(t, from)?)
+    if letter(t, at) != ':' { return .None }
+    .Some(past_blanks(t, at + 1))
+}
+
+/// Anything with nothing else inside it.
+priv fn end_of_plain(t: [u8], at: u64) -> Option<u64> {
+    let c = letter(t, at)
+    if c == '"' { return end_of_words(t, at) }
+    if c == '-' || is_digit(c) { return end_of_number(t, at) }
+    for word in ["true", "false", "null"] { if std.bytes.starts_with(t[at..], std.bytes.of_str(word)) { return .Some(at + word.len()) } }
+    .None
+}
+
+priv fn end_of_words(t: [u8], from: u64) -> Option<u64> {
+    if letter(t, from) != '"' { return .None }
+    let at = from + 1
+    while at < t.len() && t[at] >= ' ' {
+        if t[at] == '"' { return .Some(at + 1) }
+        if t[at] == '\\' {
+            at += 1
+            let c = letter(t, at)
+            if c == 'u' {
+                for i in 1..5u64 { if hex_of(letter(t, at + i)) > 15 { return .None } }
+                at += 4
+            } else if plain_of(c) == 0 { return .None }
+        }
+        at += 1
+    }
+    .None
+}
+
+priv fn past_digits(t: [u8], from: u64) -> Option<u64> {
+    let at = from
+    while is_digit(letter(t, at)) { at += 1 }
+    if at > from { .Some(at) } else { .None }
+}
+
+priv fn end_of_number(t: [u8], from: u64) -> Option<u64> {
+    let at = if letter(t, from) == '-' { from + 1 } else { from }
+    // Nothing follows a leading zero but a point or an exponent.
+    at = if letter(t, at) == '0' { at + 1 } else { past_digits(t, at)? }
+    if letter(t, at) == '.' { at = past_digits(t, at + 1)? }
+    if letter(t, at) == 'e' || letter(t, at) == 'E' {
+        at += 1
+        if letter(t, at) == '+' || letter(t, at) == '-' { at += 1 }
+        at = past_digits(t, at)?
+    }
+    .Some(at)
+}
+
+/// What a letter behind a backslash stands for, or 0 for one that may not stand there.
+priv fn plain_of(c: u8) -> u8 {
+    match c {
+        '"' | '\\' | '/' => c
+        'b' => 8
+        'f' => 12
+        'n' => '\n'
+        'r' => '\r'
+        't' => '\t'
+        _ => 0
+    }
+}
+
+/// 0 to 15, or more for what is no digit.
+priv fn hex_of(c: u8) -> u32 {
+    if is_digit(c) { (c - '0').to_u32() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u32() + 10 } else { 99 }
+}
+
+// ---------------------------------------------------------------- what is in a drop
+
+fn Drop.is_object(d: Drop) -> bool { d.text[0] == '{' }
+
+/// The next field of an object, or nothing at its end or when it is none. `at` begins at 0.
+fn Drop.next_field(d: Drop, mut at: u64) -> Option<(Drop, Drop)> {
+    let .Some(from) = d.next_place(at, '{') else { return .None }
+    let named = end_of_words(d.text, from) ?? return .None
+    let begins = past_name(d.text, from) ?? return .None
+    at = end_of(d.text, begins) ?? return .None
+    .Some((Drop { text: d.text[from..named] }, Drop { text: d.text[begins..at] }))
+}
+
+/// The next value of a list, in the same way.
+fn Drop.next_item(d: Drop, mut at: u64) -> Option<Drop> {
+    let .Some(from) = d.next_place(at, '[') else { return .None }
+    at = end_of(d.text, from) ?? return .None
+    .Some(Drop { text: d.text[from..at] })
+}
+
+/// Over the bracket, or over the comma behind the last value, to whatever comes next inside.
+fn Drop.next_place(d: Drop, at: u64, bracket: u8) -> Option<u64> {
+    if d.text[0] != bracket { return .None }
+    let here = past_blanks(d.text, at)
+    if at > 0 && letter(d.text, here) != ',' { return .None }
+    let next = past_blanks(d.text, here + 1)
+    if letter(d.text, next) == '}' || letter(d.text, next) == ']' { .None } else { .Some(next) }
+}
+
+/// The value of a field. When there are two of a name the last one counts, as in a browser.
+fn Drop.get(d: Drop, name: str) -> Option<Drop> {
+    let found: Option<Drop> = .None
+    let at: u64 = 0
+    while d.next_field(mut at) is .Some((key, value)) { if key.is_words(name) { found = .Some(value) } }
+    found
+}
+
+fn Drop.is_words(d: Drop, words: str) -> bool { if d.words() is .Some(own) { own == words } else { false } }
+
+fn Drop.number(d: Drop) -> Option<f64> {
+    if d.text[0] != '-' && !is_digit(d.text[0]) { return .None }
+    let x = std.num.parse_f64(std.text.from_utf8_lossy(d.text)) ?? return .None
+    if std.f64.is_finite(x) { .Some(x) } else { .None }
+}
+
+fn Drop.truth(d: Drop) -> Option<bool> { if d.text[0] == 't' { .Some(true) } else if d.text[0] == 'f' { .Some(false) } else { .None } }
+
+/// The words between the quotes, with every escape undone. Half of a pair that lost its other half becomes a question mark in a diamond.
+fn Drop.words(d: Drop) -> Option<str> {
+    if d.text[0] != '"' { return .None }
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 1
+    while at + 1 < d.text.len() {
+        let c = d.text[at]
+        at += 1
+        if c != '\\' {
+            out.push_byte(c)
+            continue
+        }
+        let escaped = d.text[at]
+        at += 1
+        if escaped != 'u' {
+            out.push_byte(plain_of(escaped))
+            continue
+        }
+        let sign = four_of(d.text, at)
+        at += 4
+        if sign >= 0xd800 && sign < 0xdc00 && letter(d.text, at) == '\\' && letter(d.text, at + 1) == 'u' {
+            let low = four_of(d.text, at + 2)
+            if low >= 0xdc00 && low < 0xe000 {
+                sign = 0x10000 + (sign - 0xd800) * 1024 + (low - 0xdc00)
+                at += 6
+            }
+        }
+        out.push_str(std.text.from_scalar(if sign >= 0xd800 && sign < 0xe000 { 0xfffd } else { sign }))
+    }
+    .Some(std.text.from_utf8_lossy(out))
+}
+
+priv fn four_of(t: [u8], from: u64) -> u32 {
+    let sign: u32 = 0
+    for i in 0..4u64 { sign = sign * 16 + hex_of(letter(t, from + i)) % 16 }
+    sign
+}

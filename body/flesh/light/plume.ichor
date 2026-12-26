@@ -1,0 +1,85 @@
+// Gold on the air and a curl of smoke above the cabin.
+use motion
+use hearth
+
+choice LAMP = false
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+    lamp: LAMP = true
+    moving_lamp: LAMP = true, MOTION = true
+}
+
+material { cloud: texture }
+input { place: vec4, lot: vec4 }
+varying { corner: vec2, light: vec2, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn face(clip: mat4, corner: vec2) -> vec3 {
+    let right = normalize(vec3(clip[0].x, clip[1].x, clip[2].x))
+    let up = normalize(vec3(clip[0].y, clip[1].y, clip[2].y))
+    right * corner.x + up * corner.y
+}
+
+@both fn drift(age: f32, lot: f32, time: f32, wind: vec2) -> vec3 {
+    let up = 1 - pow(1 - age, 1.7)
+    let curl = sin(age * 7 + lot * 9 + time * 0.11) * age * 0.3
+    let push = wind * (age * age * 1.15)
+    vec3(push.x + curl, up * 5.2, push.y + curl * 0.6)
+}
+
+fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 2 - 1
+    varying.corner = corner
+    let center = frame.home.xyz + outdoors(input.place.xyz)
+    let at = center
+    let old = center
+    let span = input.place.w
+    let prior = span
+    if LAMP {
+        if input.lot.y == 0 { at = input.place.xyz }
+        let distance = (frame.steady * vec4(at, 1)).w
+        varying.light = vec2(smoothstep(0.5, 2.2, distance) * frame.turn.w * input.lot.x, 0)
+        at += normalize(frame.eye - at) * 0.25
+        old = at
+    } else {
+        let age = fract(frame.turn.z / 9 + input.lot.x)
+        let last = min(age, fract(frame.fire_color.w / 9 + input.lot.x))
+        let lot = fract(input.lot.y)
+        varying.light = vec2(age, lot)
+        at += drift(age, lot, frame.turn.z, frame.wind.xz)
+        old += drift(last, lot, frame.fire_color.w, frame.wind_before.xz)
+        span = sqrt(age) * 0.85 + 0.2
+        prior = sqrt(last) * 0.85 + 0.2
+    }
+    let world = at + face(frame.steady, corner) * span
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(old + face(frame.clip_before, corner) * prior, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+@both fn fall(r: f32) -> f32 {
+    ((1 - r) * (1 - r) * 0.6 + exp(-14 * r * r) * 0.4) * (1 - smoothstep(0.7, 1, r))
+}
+
+fn fragment() {
+    let r = length(varying.corner)
+    let opacity = 0.0
+    let color = frame.lamp_color.xyz
+    if LAMP {
+        opacity = fall(r) * varying.light.x
+    } else {
+        let age = varying.light.x
+        let own = varying.light.y
+        let uv = (varying.corner * 0.5 + 0.5) * 0.21 + vec2(own, own * 3 - frame.turn.z * 0.006)
+        let cloud = material.cloud.sample(uv).r
+        let thick = (1 - smoothstep(0.1, 1, r)) * smoothstep(0.28, 0.72, cloud)
+        opacity = thick * smoothstep(0, 0.08, age) * (1 - smoothstep(0.35, 1, age)) * 0.62 * frame.home.w
+        color = mix(vec3(0.5, 0.36, 0.26), frame.haze * 1.8 + frame.dusk_low.xyz * 1.4 + 0.07, smoothstep(0, 0.16, age))
+    }
+    output.color = vec4(color, opacity)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, opacity) }
+}

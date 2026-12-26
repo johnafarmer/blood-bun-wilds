@@ -1,0 +1,25 @@
+/// A sound that sleeps through a journey, as with a gamepad in a browser that waits for a key.
+namespace throat
+
+test "nothing begins while the sound sleeps, and then only the loops of the last world, each once" {
+    let late = Latecomers {}
+    for loops in [[3u64, 9, 40], [5, 9, 12], [9, 41, 77]] {
+        // Another world: whoever waited for the last one is forgotten.
+        late = Latecomers {}
+        for sound in loops { assert !may_begin(mut late, sound, false) }
+        // The same recording may be poured in twice.
+        assert !may_begin(mut late, loops[0], false)
+    }
+    let begun: Vec<u64> = []
+    while next_late(mut late) is .Some(sound) { begun.push(sound) }
+    assert begun == [9, 41, 77]
+    assert next_late(mut late).is_none()
+}
+
+test "with the sound awake a loop begins at once, and one that comes in a hidden tab waits for its return" {
+    let late = Latecomers {}
+    assert may_begin(mut late, 4, true) && next_late(mut late).is_none()
+    assert !may_begin(mut late, 6, false)
+    assert may_begin(mut late, 7, true)
+    assert next_late(mut late) == Option.Some(6u64) && next_late(mut late).is_none()
+}

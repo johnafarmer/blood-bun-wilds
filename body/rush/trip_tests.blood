@@ -1,0 +1,65 @@
+/// From the first wave to the sand.
+namespace rush
+
+test "berries lie in the order he meets them, on water or in the air, and never under it" {
+    let c = Course.new()
+    assert c.count > 100
+    for i in 0..c.count.to_u64() {
+        let b = c.berries[i]
+        if i > 0 { assert c.berries[i - 1].along <= b.along }
+        let tide = wave.Tide { time: 60.0, front: b.along + rest_at(b.along.to_f64()).to_f32(), foam: -1000.0, surge: 0.0, seed: 0.0, parts: 0.0, opens: 0.0 }
+        assert clearance(b.at(tide), b.up, tide).height > 0.2
+    }
+}
+
+test "the board runs up the sand by itself, lies still there, and he is home" {
+    let r = Ride.new()
+    r.start_at(0.0, 2060.0)
+    let steps: u64 = 0
+    while !r.home && steps < 1800 {
+        r.wish(marrow.Wish {})
+        r.step()
+        steps += 1
+    }
+    assert r.home && r.on == .Sand
+    let s = r.seat(1.0)
+    assert s.at.y > wave.sand(s.at.x, s.at.z) && s.speed == 0.0
+    assert s.at.sub(REST).length() < REST_ROOM
+    assert std.f32.abs(REST.y - beach(REST.x, REST.z)) < 0.05 && std.f32.abs(QUILT.y - beach(QUILT.x, QUILT.z)) < 0.05
+}
+
+@tag("native")
+test "a berry once had stays his" {
+    let t = Trip.new()
+    t.start(0.0)
+    let had: u32 = 0
+    for _ in 0..3000 {
+        t.step()
+        assert t.course.had >= had
+        had = t.course.had
+    }
+    let taken: u32 = 0
+    for x in t.course.taken { if x { taken += 1 } }
+    assert taken == had && had > 0
+}
+
+test "no berry ever hangs in the lip, wherever it throws" {
+    let c = Course.new()
+    for time in 0..12 {
+        for i in 0..c.count.to_u64() {
+            let b = c.berries[i]
+            let tide = wave.Tide {
+                time: 40.0 + time.to_f32() * 9.0, front: b.along + rest_at(b.along.to_f64()).to_f32(), foam: -1000.0, surge: 0.0, seed: 0.0, parts: 0.0, opens: 0.0
+            }
+            assert from_lip(b.at(tide), tide) > 0.3
+        }
+    }
+}
+
+test "from the first bend to the barrel there is always a berry in sight ahead" {
+    let c = Course.new()
+    for i in 1..c.count.to_u64() {
+        if c.berries[i].along > INSIDE { break }
+        assert c.berries[i].along - c.berries[i - 1].along < 60.0
+    }
+}

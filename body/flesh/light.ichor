@@ -1,0 +1,132 @@
+use shadow
+use fog
+use hearth
+
+// Pale fur keeps the brightness of the grass without taking on its green.
+choice NEUTRAL_GROUND = false
+choice SIDE_LIGHT = false
+
+fn vault(ray: vec3) -> vec3 {
+    let halo = pow(max(dot(ray, frame.sun), 0), 24) * 0.23
+    mix(frame.horizon, frame.zenith, pow(max(ray.y, 0), 0.55)) + frame.sun_color * halo
+}
+
+fn sky_light(normal: vec3) -> vec3 {
+    mix(frame.bounce, vault(normal), normal.y * 0.5 + 0.5) * frame.sky_light + northern(normal, frame.north)
+}
+
+fn lit(world: vec3, normal: vec3, tint: vec3) -> vec3 {
+    let face = max(dot(normal, frame.sun), 0)
+    let direct = frame.sun_color * (face * visibility(world, normal) / PI)
+    let sky = sky_light(normal)
+    if frame.home.w > 0 {
+        let warm = gather(world, normal)
+        sky = sky * (1 - warm.shut) + warm.diffuse / PI
+    }
+    tint * (direct + sky)
+}
+
+struct Surface {
+    world: vec3, normal: vec3, tint: vec3
+    rough: f32, metal: f32, shade: f32, through: f32
+    coat: f32, coat_rough: f32
+}
+
+fn blurred(ray: vec3, rough: f32) -> vec3 {
+    let uv = (vec2(ray.y, dot(ray, frame.sun)) * 0.5 + 0.5) * (127.0 / 128.0) + 0.5 / 128
+    let row = (rough * 31 + 0.5) / 32
+    let part = frame.blur.sample_level(vec2(uv.x, row), 0).xy
+    let halo = frame.blur.sample_level(vec2(uv.y, row), 0).z
+    let sky = mix(frame.bounce, frame.horizon, part.x) + (frame.zenith - frame.horizon) * part.y
+    (sky + frame.sun_color * (halo * 0.23)) * frame.sky_light
+}
+
+fn schlick(c: f32) -> f32 { exp2((-5.55473 * c - 6.98316) * c) }
+
+fn ggx(nl: f32, nv: f32, nh: f32, rough: f32) -> f32 {
+    let a = rough * rough
+    let a2 = a * a
+    let denom = 1 - nh * nh * (1 - a2)
+    let g = nl * sqrt(a2 + (1 - a2) * nv * nv) + nv * sqrt(a2 + (1 - a2) * nl * nl)
+    a2 / (PI * denom * denom) * (0.5 / max(g, 0.000001))
+}
+
+fn scatter(f0: vec3, pair: vec2) -> vec3 {
+    let average = f0 + (1 - f0) * 0.047619
+    let back = average * (1 - pair.x - pair.y)
+    (f0 * pair.x + pair.y) * back / (1 - back)
+}
+
+fn reflected(n: vec3, v: vec3, rough: f32) -> vec3 {
+    let r = rough * rough
+    blurred(normalize(mix(reflect(-v, n), n, r * r)), rough)
+}
+
+fn through_light(normal: vec3, tint: vec3, amount: f32) -> vec3 {
+    tint * vec3(1.05, 1.34, 0.76) * frame.sun_color * (saturate(-dot(normal, frame.sun)) * amount)
+}
+
+// A rock sees the ground below its lip and the blue overhead above it. Both are broad enough to
+// blend by tilt alone. Keep the sharper reflection in the glass table for the shine.
+fn side_light(n: vec3, sun: f32) -> vec3 {
+    let up = saturate(n.y * 0.81 + 0.5)
+    let earth = frame.bounce * (vec3(1.36, 1.18, 1.12) + frame.sun_color * (0.09 * saturate(frame.sun.y * 2)))
+    let sky = mix(frame.horizon, frame.zenith, 0.76) * vec3(1.13, 1.34, 1.51)
+    let halo = frame.sun_color * (0.02 * sun)
+    (mix(earth, sky, up) + halo) * frame.sky_light
+}
+
+// A glimpse of reflected sky under a ledge. The waterline and its reach are already in the shore map.
+fn water_light(y: f32, up: f32, tide: vec2) -> vec3 {
+    let near_water = tide.y * saturate(1 - (y - tide.x) * 0.56)
+    vec3(0.015, 0.17, 0.32) * (near_water * saturate(0.62 - up) * frame.sky_light)
+}
+
+fn shade(s: Surface) -> vec3 {
+    let n = s.normal
+    let v = normalize(frame.eye - s.world)
+    let h = normalize(frame.sun + v)
+    let nl = saturate(dot(n, frame.sun))
+    let nv = saturate(dot(n, v))
+    let nh = saturate(dot(n, h))
+    let fresnel = schlick(saturate(dot(v, h)))
+    let r = clamp(s.rough, 0.045, 1)
+    let pair = frame.gloss.sample_level(vec2(r, nv), 0).rg
+    let f0 = mix(vec3(0.04), s.tint, s.metal)
+    let light = frame.sun_color * (nl * visibility(s.world, n))
+    let spec = (f0 + (1 - f0) * fresnel) * ggx(nl, nv, nh, r)
+    let compensate = 1 + f0 * (1 / (pair.x + pair.y) - 1)
+    let diffuse = s.tint * (1 - s.metal)
+    let direct = light * (diffuse * (0.96 * (1 - fresnel) / PI) + spec * compensate)
+    let sky = blurred(n, 1) + northern(n, frame.north)
+    if SIDE_LIGHT { sky = side_light(n, nl) + northern(n, frame.north) }
+    let ao = s.shade
+    if frame.home.w > 0 {
+        let warm = gather(s.world, n)
+        direct += diffuse * warm.diffuse / PI
+        if warm.shut > 0 { direct += warm.fire * fire_glint(s.world, n, v, r, f0) }
+        ao *= 1 - warm.shut
+    }
+    let single = 0.04 * pair.x + pair.y
+    let many = scatter(vec3(0.04), pair)
+    let bounce = mix(many, scatter(s.tint, pair), s.metal)
+    let indirect = diffuse * (1 - single - many) * sky * ao
+    let occlusion = saturate(ao + pow(nv + ao, exp2(-1 - 16 * r)) - 1)
+    let shine = reflected(n, v, r) * (f0 * pair.x + pair.y) + sky * bounce
+    if NEUTRAL_GROUND {
+        let ground = smoothstep(-0.4, 0.74, -n.y) * 0.93
+        let luma = vec3(0.2126, 0.7152, 0.0722)
+        let neutral = mix(sky, vec3(dot(sky, luma)), ground)
+        indirect = diffuse * (1 - single - many) * neutral * ao
+        shine = mix(shine, vec3(dot(shine, luma)), ground)
+    }
+    let color = direct + indirect + shine * occlusion
+    if s.coat > 0 {
+        let wet = clamp(s.coat_rough, 0.045, 1)
+        let cc = frame.gloss.sample_level(vec2(wet, nv), 0).rg
+        let gleam = light * ((0.04 + 0.96 * fresnel) * ggx(nl, nv, nh, wet))
+        let glint = reflected(n, v, wet) * ((0.04 * cc.x + cc.y) * ao)
+        color = color * (1 - s.coat * (0.04 + 0.96 * schlick(nv))) + s.coat * (gleam + glint)
+    }
+    color + through_light(n, s.tint, s.through)
+}

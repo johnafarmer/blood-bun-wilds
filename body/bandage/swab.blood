@@ -1,0 +1,67 @@
+/// Swabs a finished build for the words behind `?tools=1`. Friends, films and measurements need them in the ordinary build, and the
+/// arcade's must not have a drop of them.
+namespace bandage
+
+/// What only `tongue` says, and what only `conch` does. The ordinary build is held against the same lists, so a word that is spelled another
+/// way one day stops that build instead of slipping past the arcade's.
+priv const TONGUE_WORDS: [str; 6] = ["tools", "warp", "URLSearchParams", "phaseTime", "grounded", "lookX"]
+priv const CONCH_WORDS: [str; 3] = ["tools", "URLSearchParams", "splashes"]
+
+/// The files of a build with a loose word in them, each with the first word it lets slip. The bags are the same in every build, and in
+/// thirty million squeezed bytes four letters may meet by chance.
+priv fn swab(dir: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<(str, str)> = []
+    for entry in std.sys.Fs.list(dir)? {
+        let path = "$dir/${entry.name}"
+        if entry.name == "bags" { continue }
+        if entry.kind == .Dir {
+            for (file, word) in swab(path)? { found.push((file.clone(), word.clone())) }
+            continue
+        }
+        if slip_in(std.sys.Fs.read(path)?) is .Some(word) { found.push((path, word)) }
+    }
+    found
+}
+
+priv fn slip_in(data: [u8]) -> Option<str> {
+    for word in TONGUE_WORDS { if has_word(data, word) { return .Some(word.clone()) } }
+    for word in CONCH_WORDS { if has_word(data, word) { return .Some(word.clone()) } }
+    .None
+}
+
+priv fn has_word(data: [u8], word: str) -> bool {
+    let w = std.bytes.of_str(word)
+    if data.len() < w.len() { return false }
+    for i in 0..data.len() - w.len() + 1 { if data[i] == w[0] && data[i..i + w.len()] == w { return true } }
+    false
+}
+
+/// The arcade's build is sealed when nothing in it knows any of the words.
+priv fn check_sealed(dir: str) needs { std.sys.Fs } fails { std.sys.IoError, Unfit } {
+    let slips = swab(dir)?
+    let told: Vec<str> = ["$word in $path" for (path, word) in slips]
+    if !told.is_empty() { fail Unfit { why: "The arcade would hear test words: ${std.text.join(told, ", ")}." } }
+    if !skin.RIDE_IS_OPEN { check_quiet(dir)? }
+}
+
+/// The ordinary build has to know every one of its own.
+priv fn check_loose(dir: str, mouth: Mouth) needs { std.sys.Fs } fails { std.sys.IoError, Unfit } {
+    let module = std.sys.Fs.read("$dir/heart.wasm")?
+    let words = if mouth == .Conch { CONCH_WORDS.to_vec() } else { TONGUE_WORDS.to_vec() }
+    for word in words { if !has_word(module, word) { fail Unfit { why: "The ${organ_of(mouth)} no longer says $word, so the arcade's build is not searched for what it says instead." } } }
+}
+
+/// While the wave is shut nobody reads of it: not in the page, not in its styles, not beside its pictures. What is squeezed into a module or
+/// a bag is for whoever digs.
+priv fn check_quiet(dir: str) needs { std.sys.Fs } fails { std.sys.IoError, Unfit } {
+    for entry in std.sys.Fs.list(dir)? {
+        let path = "$dir/${entry.name}"
+        if entry.kind == .Dir {
+            check_quiet(path)?
+            continue
+        }
+        if ![".html", ".css", ".js", ".svg", ".txt"].any({ end => entry.name.ends_with(end) }) { continue }
+        let text = std.sys.Fs.read(path)?
+        for word in ["surf", "Surf"] { if has_word(text, word) { fail Unfit { why: "$path speaks of something nobody has found yet: $word." } } }
+    }
+}

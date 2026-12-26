@@ -1,0 +1,168 @@
+/// The two whole texts of a shader, and the label on the flask.
+namespace ichor
+
+/// What the blocks are called in both texts: the variable, then its type.
+priv const GROUP_NAMES: [str; 3] = ["f", "m", "o"]
+priv const BLOCK_NAMES: [str; 3] = ["F", "M", "O"]
+
+priv fn pour(v: Vat, cups: Vec<Cup>, name: str) -> stain.Stain {
+    let bindings = lay_bindings(v)
+    let cuts = v.fragment != NONE && v.fns[v.fragment.to_u64()].touches[touch_index(.Discard)] != NONE
+    stain.Stain {
+        name: name.clone()
+        wgsl: pour_wgsl(v, bindings)
+        vert: pour_glsl(v, v.vertex)
+        frag: pour_glsl(v, v.fragment)
+        blocks: [stain.Block { name: BLOCK_NAMES[c.group.to_u64()].clone(), group: c.group, binding: 0, size: c.size, stage: .Both } for c in cups]
+        textures: [stain.Texture {
+            name: "t$i", group: v.textures[i].group, binding: bindings[i]
+            sampler: if has_sampler(v.textures[i].kind) { .Some(bindings[i] + 1) } else { .None }
+            shape: v.textures[i].kind.shape, sample: v.textures[i].kind.sample, stage: .Both
+        } for i in 0..v.textures.len()]
+        inputs: lanes_out(v, v.inputs)
+        outputs: lanes_out(v, v.outputs)
+        cuts
+        canvas: v.canvas
+    }
+}
+
+priv fn lanes_out(v: Vat, fields: Vec<Field>) -> Vec<stain.Lane> {
+    [stain.Lane {
+        name: word_at(v, fields[i].at), location: i.to_u32(), width: fields[i].kind.width
+        kind: match fields[i].kind.base { .Int => .Int, .Uint => .Uint, _ => .Float }
+    } for i in 0..fields.len()]
+}
+
+/// A group's block is at 0, whether it has one or not, and its textures follow, each with its sampler right behind it.
+priv fn lay_bindings(v: Vat) -> Vec<u32> {
+    let next: [u32; 3] = [1; 3]
+    let out: Vec<u32> = []
+    for t in v.textures {
+        out.push(next[t.group.to_u64()])
+        next[t.group.to_u64()] += if has_sampler(t.kind) { 2 } else { 1 }
+    }
+    out
+}
+
+/// True when a function other than the stage itself reads what only the stage is handed.
+priv fn is_shared(p: Pour, v: Vat, stage: u32, touches: [Touch]) -> bool {
+    for f in 0..v.fns.len() {
+        if !p.fn_done[f] || f.to_u32() == stage { continue }
+        for t in touches { if v.fns[f].touches[touch_index(t)] != NONE { return true } }
+    }
+    false
+}
+
+priv fn pour_wgsl(v: Vat, bindings: Vec<u32>) -> str {
+    let p = new_pour(v, .Wgsl)
+    let vs = wgsl_vertex(mut p, v)
+    let fs = if v.fragment == NONE { "" } else { wgsl_fragment(mut p, v) }
+    let head = ""
+    for g in 0..3 {
+        if !p.group_used[g] { continue }
+        let fields = fields_text(mut p, v, v.groups[g].fields)
+        head.push("struct ${BLOCK_NAMES[g]}{$fields}@group($g) @binding(0) var<uniform> ${GROUP_NAMES[g]}:${BLOCK_NAMES[g]};\n")
+    }
+    for i in 0..v.textures.len() {
+        if !p.texture_used[i] { continue }
+        let t = v.textures[i]
+        head.push("@group(${t.group}) @binding(${bindings[i]}) var t$i:${texture_type(p, t.kind)};")
+        if has_sampler(t.kind) { head.push("@group(${t.group}) @binding(${bindings[i] + 1}) var s$i:${sampler_type(t.kind)};") }
+        head.push("\n")
+    }
+    if p.helpers[2] { head.push("fn m2(a:mat4x4f)->mat3x3f{return mat3x3f(a[0].xyz,a[1].xyz,a[2].xyz);}\n") }
+    "$head${p.records}${p.constants}${p.fns}$vs$fs"
+}
+
+/// `@location(0) a:vec3f,` for each. Whole numbers are never blended between corners.
+priv fn located(mut p: Pour, v: Vat, fields: Vec<Field>, blends: bool) -> str {
+    let out = ""
+    for i in 0..fields.len() {
+        let flat = if blends && fields[i].kind.base != .Float { "@interpolate(flat) " } else { "" }
+        out.push("@location($i) $flat${pair_text(mut p, v, field_name(p, i.to_u32()), fields[i].kind)},")
+    }
+    out
+}
+
+priv fn wgsl_vertex(mut p: Pour, v: Vat) -> str {
+    pour_fn(mut p, v, v.vertex)
+    let i = v.vertex.to_u64()
+    let next = p.next
+    let body = stage_text(mut p, v, v.vertex)
+    p.next = next
+    let shared = is_shared(p, v, v.vertex, [.Input, .VertexGiven])
+    let given = v.fns[i].touches[touch_index(.VertexGiven)] != NONE
+    let taken = given || v.fns[i].touches[touch_index(.Input)] != NONE
+    let mark = if v.invariant { "@invariant " } else { "" }
+    let out = "struct V{${mark}@builtin(position) p0:vec4f,${located(mut p, v, v.varyings, true)}}\n"
+    if taken {
+        out.push("struct I{${located(mut p, v, v.inputs, false)}")
+        if given { out.push("@builtin(vertex_index) n0:u32,@builtin(instance_index) n1:u32,") }
+        out.push("}\n")
+    }
+    if shared { out.push("var<private> i:I;\n") }
+    let param = if !taken { "" } else if shared { "i0:I" } else { "i:I" }
+    out.push("@vertex fn vs($param)->V{${if shared { "i=i0;" } else { "" }}var v:V;$body}\n")
+    out
+}
+
+priv fn wgsl_fragment(mut p: Pour, v: Vat) -> str {
+    pour_fn(mut p, v, v.fragment)
+    let i = v.fragment.to_u64()
+    let next = p.next
+    let body = stage_text(mut p, v, v.fragment)
+    p.next = next
+    let given = v.fns[i].touches[touch_index(.PixelGiven)] != NONE
+    let taken = given || v.fns[i].touches[touch_index(.Varying)] != NONE
+    let shared = is_shared(p, v, v.fragment, [.Varying, .PixelGiven])
+    let out = ""
+    if shared { out.push("var<private> v:V;var<private> q:bool;\n") }
+    let gives = !v.outputs.is_empty()
+    if gives { out.push("struct R{${located(mut p, v, v.outputs, false)}}\n") }
+    let params = if !taken { "" } else if shared { "v0:V,@builtin(front_facing) q0:bool" } else { "v:V,@builtin(front_facing) q:bool" }
+    out.push("@fragment fn fs($params)${if gives { "->R" } else { "" }}{${if shared { "v=v0;q=q0;" } else { "" }}${if gives { "var r:R;" } else { "" }}$body}\n")
+    out
+}
+
+/// The body of a stage. Every way out of it hands over what it filled.
+priv fn stage_text(mut p: Pour, v: Vat, f: u32) -> str {
+    let body = v.fns[f.to_u64()].body
+    p.stage = f
+    let out = body_text(mut p, v, body, if f == v.vertex { .Return } else { .Drain })
+    if f == v.fragment && p.tongue == .Wgsl && !v.outputs.is_empty() && !always_leaves(v, body) { out.push("return r;") }
+    p.stage = NONE
+    out
+}
+
+/// GLSL knows nothing of the other stage, so each gets a text of its own.
+///
+/// The picture is written upside down on purpose. That way the first row of a drawn texture is its top one, as in WebGPU, and every
+/// place, slope and texel means the same in both. Only what goes straight to the canvas is written the right way up.
+priv fn pour_glsl(v: Vat, f: u32) -> str {
+    if f == NONE { return "#version 300 es\nvoid main(){}\n" }
+    let p = new_pour(v, .Glsl)
+    pour_fn(mut p, v, f)
+    let body = stage_text(mut p, v, f)
+    if body.ends_with("return;") { body = body[0..body.len() - 7].clone() }
+    let out = "#version 300 es\nprecision highp float;precision highp int;\n"
+    for g in 0..3 {
+        if !p.group_used[g] { continue }
+        let fields = fields_text(mut p, v, v.groups[g].fields)
+        out.push("layout(std140) uniform ${BLOCK_NAMES[g]}{$fields}${GROUP_NAMES[g]};\n")
+    }
+    for i in 0..v.textures.len() { if p.texture_used[i] { out.push("uniform highp ${texture_type(p, v.textures[i].kind)} t$i;\n") } }
+    if f == v.vertex {
+        if v.invariant { out.push("invariant gl_Position;\n") }
+        for i in 0..v.inputs.len() { out.push("layout(location=$i) in ${pair_text(mut p, v, "i$i", v.inputs[i].kind)};") }
+    } else {
+        for i in 0..v.outputs.len() { out.push("layout(location=$i) out ${pair_text(mut p, v, "r$i", v.outputs[i].kind)};") }
+    }
+    for i in 0..v.varyings.len() {
+        let flat = if v.varyings[i].kind.base != .Float { "flat " } else { "" }
+        out.push("$flat${if f == v.vertex { "out" } else { "in" }} ${pair_text(mut p, v, "v$i", v.varyings[i].kind)};")
+    }
+    out.push("\n")
+    if p.helpers[0] { out.push("int m0(int a,int b){return a-a/b*b;}\n") }
+    if p.helpers[1] { out.push("float m1(float a,float b){return a-b*trunc(a/b);}\n") }
+    "$out${p.records}${p.constants}${p.fns}void main(){$body}\n"
+}

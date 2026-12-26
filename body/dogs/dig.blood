@@ -1,0 +1,31 @@
+/// Digging: chest low, rump up, the front paws in turn. A stroke is one paw through the sand, right on odd halves and left on even ones.
+namespace dogs
+
+/// Strokes a second. The rules scoop at the same pace, and each scoop sets the clock again.
+const STROKES: f64 = 7.0 / 0.9
+
+@repr(C) @derive(Copy)
+struct Dig {
+    /// 0 standing to 1 digging.
+    amount: f64 = 0.0
+    stroke: f64 = 0.0
+}
+
+fn Dig.update(mut d: Dig, beat: marrow.Beat, dt: f64) {
+    let active = beat.dig.digging >= 0
+    if active && d.amount < 0.02 { d.stroke = 0.0 }
+    d.amount = near(d.amount, as_one(active), if active { 19.0 } else { 15.0 }, dt)
+    if d.amount < 0.001 { d.amount = 0.0 }
+    d.stroke = (d.stroke + dt * STROKES) % 2.0
+    for i in 0..beat.deed_count.to_u64() {
+        if beat.deeds[i].what == .Scoop {
+            // A dig that goes on from half way starts on whichever paw is next.
+            let late = d.stroke - if beat.deeds[i].flag { 1.5 } else { 0.5 }
+            let off = if late > 1.0 { late - 2.0 } else if late < -1.0 { late + 2.0 } else { late }
+            d.stroke = (d.stroke - off * 0.6 + 2.0) % 2.0
+        }
+    }
+}
+
+/// Where a front paw is in its turn, in radians. 0 is the pull through the sand, half a turn the reach over it.
+fn Dig.turn(d: Dig, side: f64) -> f64 { std.f64.PI * (d.stroke - if side > 0.0 { 1.5 } else { 0.5 }) }

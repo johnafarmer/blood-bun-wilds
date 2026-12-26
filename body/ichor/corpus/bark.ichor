@@ -1,0 +1,116 @@
+// What a forest is made of: a skinned, lit, shadowed and fogged surface, with a normal map, holes in it, and how it moved.
+use air
+
+const BONES = 48
+
+// A picture that is not smoothed over time needs no motion, and a shadow map needs nothing but the holes.
+choice MOTION = false
+choice HOLES_ONLY = false
+
+variants {
+    plain: MOTION = false
+    smooth: MOTION = true
+    shadow: HOLES_ONLY = true
+}
+
+material {
+    cutoff: f32
+    rough: f32
+    ink: texture
+    relief: texture
+}
+
+object {
+    place: mat4
+    place_before: mat4
+    bones: [mat4; BONES]
+}
+
+input {
+    at: vec3
+    normal: vec3
+    tangent: vec4
+    uv: vec2
+    joints: uvec4
+    weights: vec4
+}
+
+varying {
+    world: vec3
+    normal: vec3
+    tangent: vec4
+    uv: vec2
+    now: vec4 if MOTION
+    before: vec4 if MOTION
+}
+
+output {
+    color: vec4 if !HOLES_ONLY
+    motion: vec2 if MOTION
+}
+
+struct Skin { at: vec3, normal: vec3, tangent: vec3 }
+
+fn skinned(at: vec3, normal: vec3, tangent: vec3) -> Skin {
+    let w = input.weights
+    let j = input.joints
+    let bend = [object.bones[j.x], object.bones[j.y], object.bones[j.z], object.bones[j.w]]
+    let out = Skin { at: vec3(0), normal: vec3(0), tangent: vec3(0) }
+    for i in 0..4 {
+        out.at += (bend[i] * vec4(at, 1)).xyz * w[i]
+        out.normal += (bend[i] * vec4(normal, 0)).xyz * w[i]
+        out.tangent += (bend[i] * vec4(tangent, 0)).xyz * w[i]
+    }
+    out
+}
+
+fn vertex() -> vec4 {
+    let skin = skinned(input.at, input.normal, input.tangent.xyz)
+    let turn = mat3(object.place)
+    let world = object.place * vec4(skin.at, 1)
+    varying.world = world.xyz
+    varying.normal = turn * skin.normal
+    varying.tangent = vec4(turn * skin.tangent, input.tangent.w)
+    varying.uv = input.uv
+    let now = frame.clip * world
+    if MOTION {
+        varying.now = now
+        varying.before = frame.clip_before * (object.place_before * vec4(skin.at, 1))
+    }
+    now
+}
+
+// Every pixel throws its own dice, and throws again in the next picture.
+fn dither(at: vec2) -> f32 {
+    fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715))))
+}
+
+fn lit(ink: vec3) -> vec3 {
+    let relief = material.relief.sample(varying.uv)
+    let side = if pixel.front { 1.0 } else { -1.0 }
+    let n = normalize(varying.normal) * side
+    let t = normalize(varying.tangent.xyz)
+    let b = cross(n, t) * varying.tangent.w
+    let slope = relief.xy * 2 - 1
+    let normal = normalize(t * slope.x + b * slope.y + n * sqrt(max(1 - dot(slope, slope), 0.05)))
+
+    let to_eye = frame.eye - varying.world
+    let away = length(to_eye)
+    let view = to_eye / away
+    let half = normalize(view + frame.sun)
+    let facing = saturate(dot(normal, frame.sun))
+    let light = if facing > 0 { facing * sunlit(varying.world, away) } else { 0 }
+    let gloss = pow(saturate(dot(normal, half)), mix(180, 4, relief.a * material.rough))
+    let through = saturate(-dot(normal, frame.sun)) * relief.b
+    let sun = frame.sun_color * frame.sun_strength
+    let sky = mix(vec3(0.05, 0.06, 0.04), frame.haze, normal.y * 0.5 + 0.5)
+    let color = ink * (sun * (light + through * 0.14) + sky) + sun * gloss * light * 0.04
+    hazed(color, away)
+}
+
+fn fragment() {
+    let ink = material.ink.sample(varying.uv)
+    if ink.a < material.cutoff + (dither(pixel.at + frame.phase * 5.588) - 0.5) * 0.045 { discard }
+    if !HOLES_ONLY { output.color = vec4(lit(ink.rgb), 1) }
+    if MOTION { output.motion = varying.now.xy / varying.now.w - varying.before.xy / varying.before.w }
+}

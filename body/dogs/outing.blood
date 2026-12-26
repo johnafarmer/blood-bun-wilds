@@ -1,0 +1,278 @@
+/// A written-down outing: what a dog was told in every frame, the ground he found, and where his bones went. It is how the motion here is
+/// held against the one everybody already loves. Nothing in the game reads one.
+namespace dogs
+
+/// The words kept for each frame, and for each frame that has bones: the place, the coat, then seven for every joint.
+const TOLD: u64 = 28
+const HELD: u64 = 15
+const SHAPE: u64 = 7
+
+const FOOTINGS: [marrow.Footing; 13] = [.Grass, .Soil, .Moss, .Rock, .Wood, .Leaf, .Mushroom, .Gravel, .Water, .Quilt, .Ice, .Snow, .Sand]
+const PHASES: [marrow.Phase; 5] = [.Title, .Playing, .Returning, .Delivery, .Done]
+const WHATS: [marrow.What; 18] = [
+    .Jump, .Hop, .Dash, .Land, .Bounce, .Ledge, .Berry, .Golden, .Haven, .Splash, .Scoop, .Dug, .SpoutWarns, .SpoutOpens, .SpoutCalms
+    .Ride, .Fell, .Returned
+]
+
+pub struct Outing {
+    pub frames: u64
+    /// Bones are kept once in so many frames, from the first on.
+    pub every: u64
+    pub low: bool
+    pub spawn: math.Vec3
+    pub score: [f32; 9]
+    joints: u64
+    origin_x: f64
+    origin_z: f64
+    cell: f64
+    count_x: u64
+    count_z: u64
+    heights: Vec<f32>
+    deeds: Vec<u32>
+    /// The next deed nobody has told him yet.
+    next: u64
+    told: Vec<u32>
+    shapes: Vec<u32>
+}
+
+/// How far one pose is from the one written down, at the joint that is farthest off.
+@derive(Copy)
+pub struct Stray {
+    pub meters: f64 = 0.0
+    pub radians: f64 = 0.0
+    /// The coat's lean and fan, in meters.
+    pub coat: f64 = 0.0
+    pub at_joint: u64 = 0
+    pub turn_joint: u64 = 0
+}
+
+/// Pages are missing, or it is not an outing at all.
+@derive(Copy, Show)
+pub struct Torn { pub at: u64 }
+
+fn next_u32(mut r: std.bytes.Reader) -> u32 fails { Torn } {
+    let .Some(x) = r.u32_le() else { fail Torn { at: r.pos() } }
+    x
+}
+
+fn next_f32(mut r: std.bytes.Reader) -> f32 fails { Torn } { std.f32.from_bits(next_u32(mut r)?) }
+
+fn next_f64(mut r: std.bytes.Reader) -> f64 fails { Torn } {
+    let low = next_u32(mut r)?
+    f64_of(low, next_u32(mut r)?)
+}
+
+fn f64_of(low: u32, high: u32) -> f64 { std.f64.from_bits(low.to_u64() | (high.to_u64() << 32)) }
+
+/// Words kept column by column, each against the one above it, byte by byte. Gives them back row by row.
+fn next_rows(mut r: std.bytes.Reader, high: u64, wide: u64) -> Vec<u32> fails { Torn } {
+    let .Some(bytes) = r.take(high * wide * 4) else { fail Torn { at: r.pos() } }
+    let out: Vec<u32> = [0 for _ in 0..high * wide]
+    for c in 0..wide {
+        let above: u32 = 0
+        for row in 0..high {
+            let word: u32 = 0
+            for byte in 0..4 { word |= bytes[(c * 4 + byte) * high + row].to_u32() << (byte * 8).to_u32() }
+            above ^= word
+            out[row * wide + c] = above
+        }
+    }
+    out
+}
+
+fn mat4_of(m: [f32; 16]) -> math.Mat4 {
+    math.Mat4.from_cols(
+        math.Vec4 { x: m[0], y: m[1], z: m[2], w: m[3] },
+        math.Vec4 { x: m[4], y: m[5], z: m[6], w: m[7] },
+        math.Vec4 { x: m[8], y: m[9], z: m[10], w: m[11] },
+        math.Vec4 { x: m[12], y: m[13], z: m[14], w: m[15] },
+    )
+}
+
+/// The joints of a dog at rest, as the recorder writes them.
+pub fn read_bones(file: [u8], mut into: Skeleton) -> bool fails { Torn } {
+    into = Skeleton {}
+    let r = std.bytes.Reader.new(file)
+    for _ in 0..next_u32(mut r)? {
+        let .Some(letters) = r.take(16) else { fail Torn { at: r.pos() } }
+        let name = std.text.from_utf8_lossy(letters)
+        let at = math.Vec3 { x: next_f32(mut r)?, y: next_f32(mut r)?, z: next_f32(mut r)? }
+        let turn = math.Quat { x: next_f32(mut r)?, y: next_f32(mut r)?, z: next_f32(mut r)?, w: next_f32(mut r)? }
+        let m: [f32; 16] = [0.0; 16]
+        for i in 0..16 { m[i] = next_f32(mut r)? }
+        if !into.add(name.trim(), at, turn, mat4_of(m)) { return false }
+    }
+    true
+}
+
+/// The length of what is inside, and then the inside, pressed small.
+fn unpack(file: [u8]) -> Vec<u8> fails { Torn } {
+    let outer = std.bytes.Reader.new(file)
+    let size = next_u32(mut outer)?.to_u64()
+    let options = std.compress.deflate.Options { max_out: size, ..std.compress.deflate.Options.default() }
+    try { std.compress.deflate.inflate_zlib(file[4..file.len()], options)? } catch { _ => fail Torn { at: 4 } }
+}
+
+pub fn Outing.read(file: [u8]) -> Outing fails { Torn } {
+    let raw = unpack(file)?
+    let r = std.bytes.Reader.new(raw)
+    let frames = next_u32(mut r)?.to_u64()
+    let every = next_u32(mut r)?.to_u64()
+    let kept = next_u32(mut r)?.to_u64()
+    let low = next_u32(mut r)? == 1
+    let joints = next_u32(mut r)?.to_u64()
+    let spawn = math.Vec3 { x: next_f32(mut r)?, y: next_f32(mut r)?, z: next_f32(mut r)? }
+    let score: [f32; 9] = [0.0; 9]
+    for i in 0..9 { score[i] = next_f32(mut r)? }
+    let origin_x = next_f64(mut r)?
+    let origin_z = next_f64(mut r)?
+    let cell = next_f64(mut r)?
+    let count_x = next_u32(mut r)?.to_u64()
+    let count_z = next_u32(mut r)?.to_u64()
+    let cells = next_u32(mut r)?.to_u64()
+    let places: Vec<u64> = []
+    for _ in 0..cells { places.push(next_u32(mut r)?.to_u64()) }
+    // Ground nobody stepped on is not written down. A paw that strays there finds a deep hole and gives itself away.
+    let heights: Vec<f32> = [-1000.0 for _ in 0..count_x * count_z]
+    for i in 0..cells { heights[places[i]] = next_f32(mut r)? }
+    let deeds: Vec<u32> = []
+    for _ in 0..next_u32(mut r)?.to_u64() * 4 { deeds.push(next_u32(mut r)?) }
+    let told = next_rows(mut r, frames, TOLD)?
+    let shapes = next_rows(mut r, kept, HELD + joints * SHAPE)?
+    Outing {
+        frames, every, low, spawn, score, joints, origin_x, origin_z, cell, count_x, count_z, heights, deeds, next: 0, told, shapes
+    }
+}
+
+/// How high the ground is at a place, between the four corners around it.
+pub fn Outing.floor(o: Outing, x: f64, z: f64) -> f64 {
+    let fx = limit((x - o.origin_x) / o.cell, 0.0, (o.count_x - 1).to_f64())
+    let fz = limit((z - o.origin_z) / o.cell, 0.0, (o.count_z - 1).to_f64())
+    let col = fx.to_u64()
+    let row = fz.to_u64()
+    let right = std.num.min(col + 1, o.count_x - 1)
+    let below = std.num.min(row + 1, o.count_z - 1)
+    let tx = fx - col.to_f64()
+    let tz = fz - row.to_f64()
+    let a = o.heights[row * o.count_x + col].to_f64()
+    let b = o.heights[row * o.count_x + right].to_f64()
+    let c = o.heights[below * o.count_x + col].to_f64()
+    let d = o.heights[below * o.count_x + right].to_f64()
+    (a + (b - a) * tx) * (1.0 - tz) + (c + (d - c) * tx) * tz
+}
+
+/// Tells the beat all that was said in one frame. Frames are told in order.
+pub fn Outing.tell(mut o: Outing, frame: u64, mut beat: marrow.Beat) {
+    let row = frame * TOLD
+    let flags = o.told[row]
+    let f: [f32; 25] = [0.0; 25]
+    for i in 0..25 { f[i] = std.f32.from_bits(o.told[row + 3 + i]) }
+    beat.time = f64_of(o.told[row + 1], o.told[row + 2])
+    beat.dt = f[0]
+    beat.bun = marrow.Bun {
+        at: math.Vec3 { x: f[1], y: f[2], z: f[3] }
+        velocity: math.Vec3 { x: f[4], y: f[5], z: f[6] }
+        normal: math.Vec3 { x: f[7], y: f[8], z: f[9] }
+        speed: f[10], heading: f[11], turn_rate: f[12], air_time: f[13], wade: f[14], snow: f[15], shake: f[16], lift: f[17]
+        glance: math.Vec3 { x: f[18], y: f[19], z: f[20] }
+        grounded: flags & 1 != 0, dashing: flags & 2 != 0, sliding: flags & 4 != 0, glances: flags & 16 != 0
+        support: if flags & 32 != 0 { 0 } else { -1 }
+        footing: FOOTINGS[((flags >> 8) & 255).to_u64()]
+        ..marrow.Bun {}
+    }
+    beat.dig.digging = if flags & 8 != 0 { 0 } else { -1 }
+    beat.lens.eye = math.Vec3 { x: f[21], y: f[22], z: f[23] }
+    beat.run.phase = PHASES[((flags >> 16) & 255).to_u64()]
+    beat.run.phase_time = f[24]
+    beat.deed_count = 0
+    while o.next < o.deeds.len() && o.deeds[o.next].to_u64() == frame {
+        let deed = marrow.Deed { flag: o.deeds[o.next + 2] == 1, speed: std.f32.from_bits(o.deeds[o.next + 3]), ..marrow.Deed {} }
+        deed.what = WHATS[o.deeds[o.next + 1].to_u64()]
+        beat.deeds[beat.deed_count.to_u64()] = deed
+        beat.deed_count += 1
+        o.next += 4
+    }
+}
+
+pub fn Outing.has_bones(o: Outing, frame: u64) -> bool { frame % o.every == 0 }
+
+/// The most a bone may stray, in meters and in radians: a fiftieth of a millimeter and a hundredth of a degree. Nobody could see five
+/// times as much.
+const MOST_METERS: f64 = 0.00002
+const MOST_RADIANS: f64 = 0.000175
+
+/// Close enough to be the same dog.
+pub fn Stray.is_close(s: Stray) -> bool { s.meters <= MOST_METERS && s.radians <= MOST_RADIANS && s.coat <= MOST_METERS }
+
+fn number_at(shapes: [u32], at: u64) -> f64 { std.f32.from_bits(shapes[at]).to_f64() }
+
+fn turn_at(shapes: [u32], at: u64) -> Turn {
+    Turn { x: number_at(shapes, at), y: number_at(shapes, at + 1), z: number_at(shapes, at + 2), w: number_at(shapes, at + 3) }
+}
+
+/// Holds a pose against the bones written down for a frame.
+pub fn Outing.stray(o: Outing, frame: u64, pose: Pose, skeleton: Skeleton) -> Stray {
+    let row = frame / o.every * (HELD + o.joints * SHAPE)
+    let out = Stray {}
+    let place = Spot.new(f64_of(o.shapes[row], o.shapes[row + 1]), f64_of(o.shapes[row + 2], o.shapes[row + 3]),
+        f64_of(o.shapes[row + 4], o.shapes[row + 5]))
+    out.see(ROOT, pose.place, matrix(place, turn_at(o.shapes, row + 6)))
+    let coat = pose.coat
+    let told = [coat.lean.x, coat.lean.y, coat.lean.z, coat.fringe_left, coat.fringe_right]
+    for i in 0..5 { out.coat = bigger(out.coat, size(told[i].to_f64() - number_at(o.shapes, row + 10 + i))) }
+    out.see_bones(pose, skeleton, o.shapes, row + HELD)
+    out
+}
+
+/// Every bone, as it is handed out for a shader: each matrix takes its joint from rest to where it is now.
+fn Stray.see_bones(mut s: Stray, pose: Pose, skeleton: Skeleton, shapes: [u32], from: u64) {
+    for joint in 0..PARENTS.len() {
+        let hinge = skeleton.hinges[joint]
+        if hinge.there {
+            let number = hinge.number.to_u64()
+            let at = from + number * SHAPE
+            let now = Spot.new(number_at(shapes, at), number_at(shapes, at + 1), number_at(shapes, at + 2))
+            let .Some(outward) = hinge.inward.try_inverse() else { continue }
+            s.see(joint, pose.bones[number].mul(outward), matrix(now, turn_at(shapes, at + 3)))
+        }
+    }
+}
+
+fn across(v: math.Vec4) -> Spot { Spot.new(v.x.to_f64(), v.y.to_f64(), v.z.to_f64()) }
+
+fn Stray.see(mut s: Stray, joint: u64, got: math.Mat4, want: math.Mat4) {
+    let far = across(got.w_axis).minus(across(want.w_axis)).length()
+    if !(far <= s.meters) {
+        s.meters = far
+        s.at_joint = joint
+    }
+    // Twice the root of two times the sine of half the angle is how far apart two turns are as matrices.
+    let x = across(got.x_axis).minus(across(want.x_axis))
+    let y = across(got.y_axis).minus(across(want.y_axis))
+    let z = across(got.z_axis).minus(across(want.z_axis))
+    let apart = std.f64.sqrt(x.dot(x) + y.dot(y) + z.dot(z))
+    let turned = 2.0 * std.f64.asin(smaller(1.0, apart / std.f64.sqrt(8.0)))
+    if !(turned <= s.radians) {
+        s.radians = turned
+        s.turn_joint = joint
+    }
+}
+
+/// A joint's name in the models.
+pub fn joint_name(joint: u64) -> str { NAMES[joint].clone() }
+
+/// Keeps the worst of both.
+pub fn Stray.widen(mut s: Stray, more: Stray) {
+    if !(more.meters <= s.meters) {
+        s.meters = more.meters
+        s.at_joint = more.at_joint
+    }
+    if !(more.radians <= s.radians) {
+        s.radians = more.radians
+        s.turn_joint = more.turn_joint
+    }
+    s.coat = bigger(s.coat, more.coat)
+}
+
+/// Back to the first frame.
+pub fn Outing.rewind(mut o: Outing) { o.next = 0 }

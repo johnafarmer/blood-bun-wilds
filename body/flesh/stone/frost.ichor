@@ -1,0 +1,131 @@
+// The mountains' stone, with the snow that lies on it and the ice that hangs from it. A number baked into each point says which it is.
+use alpine
+use pose
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true, SIDE_LIGHT = true
+}
+
+input {
+    at: vec4, normal: vec4, uv: vec2, tone: vec2
+    foot: vec4, turn: vec4, sheet: vec4, before: vec4, corner: vec4
+}
+material {
+    zenith: vec3, stars: f32
+    horizon: vec3, lights: f32
+    glow: vec3
+    slate: texture, cut: texture
+    powder: texture, grain: texture
+    packed: texture, marks: texture
+}
+varying { world: vec3, normal: vec3, uv: vec2, tone: vec2, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+struct Skin { tint: vec3, lean: vec3, rough: f32, glow: vec3 }
+
+@invariant fn vertex() -> vec4 {
+    let p = turned(input.turn.xyz, input.corner.xyz + input.at.xyz * input.turn.w)
+    let world = input.foot.xyz + squash(p, input.before.w)
+    varying.world = world
+    varying.normal = turned(input.turn.xyz, input.normal.xyz)
+    varying.uv = input.sheet.xy + input.uv * input.sheet.zw
+    varying.tone = input.tone
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(input.before.xyz + squash(p, input.corner.w), 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+// Snow and stone. `drop` is how far below the lip of a shelf the point lies, and `load` how much snow hangs there.
+fn dry(p: vec3, n: vec3, s: Side, kind: f32, open: f32, drop: f32, load: f32) -> Skin {
+    let powder = around(material.powder, s, 1.38, 1, 0)
+    let pile = relief_of(material.grain, s, 1.38, 1)
+    let out = Skin { tint: powder, lean: pile.lean * 0.7, rough: pile.rough * 0.3 + 0.6, glow: vec3(0) }
+    if kind > 1.5 {
+        // Trodden snow is smooth and a little bluer, without freckles.
+        out.tint = mix(around(material.packed, s, 4.3, 1, 0), powder, 0.68) * vec3(0.9, 0.95, 1.03)
+    } else if kind < 0.5 {
+        // Snow settles wherever stone faces up, thick in the hollows, so the caps grow out of it and meet each other.
+        let broken = around(material.marks, s, 2.3, 1, 0).b
+        let lies = smoothstep(0.44, 0.6, n.y + (broken - 0.5) * 0.5 + (1 - open) * 0.25)
+        // It hangs over the lip of a shelf in slow, soft folds, here a finger and there two hands deep, blue beneath and with its shade on
+        // the stone.
+        let run = p.x + p.z * 0.83
+        let hang = max(sin(run * 2.1) * 0.07 + sin(run * 5.3 + p.y) * 0.045 + broken * 0.08 + 0.13, 0.03) * load * 1.25
+        let settled = max(lies, smoothstep(0, 0.035, hang - drop))
+        let rounded = mix(vec3(0.62, 0.72, 0.96), vec3(1), max(smoothstep(0, 0.75, (hang - drop) / hang), lies))
+        let shaded = smoothstep(0, 0.13, drop - hang) * 0.45 + 0.55
+        out.tint = mix(stone_tone(around(material.slate, s, 2.7, 1, 0)) * shaded, powder * rounded, settled)
+        let cut = relief_of(material.cut, s, 2.7, 1)
+        // What hangs is round at its top.
+        let top = 1 - saturate(drop / hang)
+        out.lean = mix(out.lean + vec3(0, top * top * 0.9 * (1 - lies), 0), cut.lean * 1.9, 1 - settled)
+        out.rough = mix(out.rough, clamp(cut.rough, 0.5, 0.96), 1 - settled)
+    }
+    out
+}
+
+// Thick clear ice: turquoise where light gets through, deep blue-green in its heart, white where air froze in it. `thin` is how short the
+// way through is.
+fn ice(p: vec3, n: vec3, s: Side, falling: bool, open: f32, thin: f32, seam: f32) -> Skin {
+    let view = normalize(frame.eye - p)
+    let run = if falling { 0.17 } else { 1.0 }
+    let cloud = max(around(material.marks, s, 1.21, run, 0).b - (if falling { 0.32 } else { 0.24 }), 0)
+    // A second look at the same frost, sunk into the piece, gives the ice its depth. In hanging ice it is drawn out downward.
+    let drawn = if falling { 0.24 } else { 1.0 }
+    let deep = p - view * 0.55
+    let inner_at = vec2(deep.x + deep.z * 0.83, deep.y * drawn) / 2.3
+    let inner = material.marks.sample_grad(inner_at, vec2(s.dx.x + s.dx.z * 0.83, s.dx.y * drawn) / 2.3, vec2(s.dy.x + s.dy.z * 0.83, s.dy.y * drawn) / 2.3).b
+    let lace = around(material.marks, s, 3.1, run, 0).r
+    let clear = saturate(max(thin, if falling { 0.42 } else { 0.16 }) + (inner - 0.45) * 0.5)
+    let edge = 1 - abs(dot(n, view))
+    // Light that entered anywhere comes out turquoise: from the sky all over, from the sun most of all when it stands behind, and along
+    // every edge, where the way through is short.
+    let behind = max(-dot(view, frame.sun), 0) * max(-dot(view, frame.sun), 0) * 0.16 + max(-dot(n, frame.sun), 0) * 0.1 + 0.035
+    let above = evening(vec3(0, 1, 0), material.zenith, material.horizon, material.glow)
+    let through = frame.haze * 0.42 + above * 0.3 + frame.sun_color * behind
+    let shine = evening(normalize(vec3(0.3, 0.7, 0.3)), material.zenith, material.horizon, material.glow) * (edge * edge * edge * edge * 0.3)
+    let out = Skin { tint: vec3(0), lean: vec3(clear - 0.5, 0, clear - 0.5) * 0.16, rough: (1 - clear) * 0.12 + 0.09, glow: shine }
+    if falling {
+        // From near white on its thin folds, through turquoise, to deep green-blue in the creases between them.
+        let body = mix(vec3(0.004, 0.17, 0.23), vec3(0.09, 0.64, 0.71), smoothstep(0.12, 0.8, thin + (inner - 0.45) * 1.1))
+        let fold = mix(body, vec3(0.84, 0.97, 1), min(smoothstep(0.66, 1, thin) * 0.42 + cloud * 1.25 + lace * 0.6, 0.9))
+        out.tint = mix(vec3(0.002, 0.23, 0.29), fold, smoothstep(0.1, 0.72, open)) * mix(vec3(0.22, 0.6, 0.72), vec3(1), open)
+        // Water that froze as it ran stands in flutes, and each one catches the light on its own.
+        out.lean += relief_of(material.grain, s, 1.15, 0.13).lean * 1.15 + relief_of(material.grain, s, 0.37, 0.1).lean * 0.45
+        // It is lit through from behind and above, so it holds more light than a slab lying on stone: pale in the thin folds, turquoise in
+        // the thick, and a little left in the deepest crease.
+        let vein = clamp((inner - 0.45) * 1.5 + 0.86, 0.4, 1.35)
+        let held = mix(vec3(0.03, 0.62, 0.68), vec3(0.42, 0.95, 1), smoothstep(0.35, 1, thin)) * (thin * 0.95 + edge * edge * 0.4 + 0.25)
+        // Laid out on the side the face looks to, or a glint would be drawn out into a dash.
+        let laid = vec2(if abs(n.x) > abs(n.z) { p.z } else { p.x }, p.y)
+        let glints = sparkle(laid, 1 - smoothstep(4, 26, distance(p, frame.eye)), 38, p) * open
+        out.glow += held * ((open * 0.62 + 0.38) * vein) * through + (frame.sun_color * 0.16 + frame.haze * 0.5) * (glints * 3)
+    } else {
+        let blue = mix(vec3(0.006, 0.105, 0.17), vec3(0.2, 0.7, 0.77), clear)
+        out.tint = mix(blue, vec3(0.8, 0.96, 1), min(cloud * (seam * 0.9 + 0.42 + max(n.y, 0) * 0.35) + lace * 0.42, 0.85))
+        out.tint *= mix(vec3(0.34, 0.44, 0.68), vec3(1), open)
+        out.glow += vec3(0.17, 0.72, 0.79) * ((clear * 0.85 + edge * edge * 0.55 + 0.08) * (open * 0.75 + 0.25)) * through
+    }
+    out
+}
+
+fn fragment() {
+    let p = varying.world
+    let n = normalize(varying.normal)
+    // 0 stone, 1 snow, 2 trodden snow, 3 a slab of ice, 4 ice that hangs.
+    let kind = round(varying.tone.x * 4)
+    let s = side_of(p, if MOTION { by_chance(n, pixel.at) } else { by_side(n) })
+    let open = varying.tone.y
+    let skin = if kind > 2.5 { ice(p, n, s, kind > 3.5, open, varying.uv.x, varying.uv.y) } else { dry(p, n, s, kind, open, varying.uv.x, varying.uv.y) }
+    let tint = if kind > 2.5 { skin.tint } else { skin.tint * mix(vec3(0.34, 0.44, 0.68), vec3(1), open) }
+    let color = shade(Surface {
+        world: p, normal: normalize(n + skin.lean), tint: tint, rough: skin.rough + curl(n), metal: 0
+        shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    output.color = vec4(fog(color + skin.glow, p), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

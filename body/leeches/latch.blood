@@ -1,0 +1,143 @@
+/// Finding a browser, getting a grip on it, and letting go. Each leech brings a browser of its own: no window, no sound, no history.
+namespace leeches
+
+/// Something that will not flow, in one line.
+@derive(std.Show)
+pub struct Clot { pub why: str }
+
+/// What a leech touches while it feeds.
+pub bundle Wet = { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+
+/// Which of the two kinds of graphics the page may draw with.
+@derive(Copy, std.Eq)
+pub enum Artery { WebGpu, WebGl2 }
+
+pub fn Artery.named(name: str) -> Artery fails { Clot } {
+    if name == "webgpu" { return .WebGpu }
+    if name == "webgl2" { return .WebGl2 }
+    fail Clot { why: "No artery called $name. There is webgpu, and there is webgl2" }
+}
+
+pub fn Artery.name(a: Artery) -> str { if a == .WebGpu { "webgpu" } else { "webgl2" } }
+
+pub struct Grip {
+    pub artery: Artery = .WebGpu
+    pub width: u64 = 1280
+    pub height: u64 = 720
+    /// The page is on a screen that fingers can touch.
+    pub touch: bool = false
+    /// How it treats a page that asks for the mouse.
+    pub mouse: Mouse = .Held
+    /// Where the browser is. Looked for in the usual places when empty.
+    pub browser: str = ""
+}
+
+/// One browser, one page in it, and the line between them.
+pub struct Leech {
+    priv line: http.WsConn
+    priv host: std.sys.IoChild
+    /// The browser's own folder, thrown away with it.
+    priv nest: str
+    priv session: str = ""
+    priv asked: u64 = 0
+    pub news: News = News {}
+}
+
+priv const SECOND: u64 = 1000000000
+priv const MOUTHFUL: u64 = 268435456
+/// The browser puts sockets in its folders, and the path of a socket may be 108 bytes at most. A temp folder may be any length, so nests
+/// are dug here, whatever it is called. Nobody else gets to look inside.
+priv const BURROW: str = "/tmp"
+priv const LEASH: str = "/usr/bin/setpriv"
+priv const ONLY_MINE: u32 = 448
+priv const USUAL: [str; 4] = ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+
+priv fn find_host(wanted: str) -> str needs { std.sys.Fs } fails { Clot } {
+    if !wanted.is_empty() { return wanted.clone() }
+    for path in USUAL { if std.sys.Fs.exists(path) ?? false { return path.clone() } }
+    fail Clot { why: "Nobody to cling to. Name a browser with --browser" }
+}
+
+priv fn habits(nest: str, grip: Grip) -> Vec<str> {
+    let flags: Vec<str> = [
+        "--headless=new", "--mute-audio", "--user-data-dir=$nest", "--remote-debugging-port=0", "--window-size=${grip.width},${grip.height}",
+        "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync", "--disable-background-networking",
+        "--disable-component-update", "--password-store=basic", "--hide-scrollbars", "--disable-renderer-backgrounding",
+        "--disable-background-timer-throttling", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-webgpu",
+    ]
+    if std.os.linux() {
+        flags.push("--use-angle=vulkan")
+        // Without a window, WebGPU finds a card only when the page is put together by the processor. A capture of the whole page is
+        // black then, so pictures are drawn straight from the canvas.
+        if grip.artery == .WebGpu {
+            for flag in ["--enable-features=Vulkan", "--disable-vulkan-surface", "--disable-gpu-compositing"] { flags.push(flag.clone()) }
+        }
+    }
+    flags.push("about:blank")
+    flags
+}
+
+/// The browser writes down where it listens once it does: a port, and a path on the next line.
+priv fn find_vein(mut host: std.sys.IoChild, nest: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Clot } {
+    let until = std.sys.Clock.now() + 30 * SECOND
+    while std.sys.Clock.now() < until {
+        let note = std.sys.Fs.read_text("$nest/DevToolsActivePort") ?? ""
+        let lines = note.lines()
+        if lines.len() >= 2 { return "ws://127.0.0.1:${lines[0]}${lines[1]}" }
+        if (host.try_wait() ?? .None) is .Some(end) { fail Clot { why: "The browser walked off before it could be bitten: $end" } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    fail Clot { why: "The browser never said where it listens" }
+}
+
+/// Starts a browser and clings to one empty page in it. Give every leech back with `let_go`.
+pub fn latch(grip: Grip) -> Leech needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Clot } {
+    let tag = std.sys.Random.bytes(6) catch { e => fail Clot { why: "No luck to draw a name from: $e" } }
+    let nest = "$BURROW/leech-${std.enc.hex_str(tag)}"
+    let cmd = tied(find_host(grip.browser)?, habits(nest, grip))
+    cmd.env = .Some(tucked_in(nest))
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
+    std.sys.Fs.create_dir_mode(nest, ONLY_MINE) catch { e => fail Clot { why: "$e" } }
+    errdefer sweep(nest)
+    let host = std.sys.spawn_io(cmd, options) catch { e => fail Clot { why: "$e" } }
+    errdefer host.abort()
+    let url = find_vein(mut host, nest)?
+    // A picture travels as one long line of text, so there has to be room for it.
+    let bite = http.WsClientConfig { max_frame_bytes: MOUTHFUL, max_message_bytes: MOUTHFUL }
+    let line = provide { std.sys.TlsRoots.Empty, http.LiteralLookup } {
+        http.WsConn.connect(url, [], .None, http.WsDialConfig { allow_insecure: true, allow_private_ips: true, client: bite }) catch {
+            e => fail Clot { why: "The browser would not be bitten: $e" }
+        }
+    }
+    Leech { line, host, nest }
+}
+
+/// The command for a browser that ends with whoever started it, however that comes about, where the system has a word for it.
+priv fn tied(host: str, move habits: Vec<str>) -> std.sys.Command needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(LEASH) ?? false) {
+        let cmd = std.sys.command(host)
+        cmd.args = move habits
+        return cmd
+    }
+    let cmd = std.sys.command(LEASH)
+    cmd.args = ["--pdeathsig", "KILL", host.clone()]
+    cmd.args.append_move(move habits)
+    cmd
+}
+
+/// Everything the browser would find around it anyway, with its nest for a temp folder.
+priv fn tucked_in(nest: str) -> Vec<str> needs { std.sys.Env } {
+    let around: Vec<str> = ["TMPDIR=$nest"]
+    for (name, value) in std.sys.Env.vars() { if name != "TMPDIR" { around.push("$name=$value") } }
+    around
+}
+
+priv fn sweep(nest: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(nest) ?? () }
+
+/// Lets go of the browser, stops it and everything it started, and sweeps up after it.
+pub fn Leech.let_go(move l: Leech) needs { Wet, std.sys.Fs, std.sys.Process } {
+    let Leech { line, host, nest, session: _, asked: _, news: _ } = move l
+    line.abort()
+    host.abort()
+    sweep(nest)
+}

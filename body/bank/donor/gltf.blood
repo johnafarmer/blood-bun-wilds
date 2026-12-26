@@ -1,0 +1,176 @@
+/// What the art tools export, as far as the bank reads it. The names are the format's own.
+namespace bank
+
+@derive(std.Json)
+pub struct Gltf {
+    pub nodes: Vec<GltfNode> = []
+    pub meshes: Vec<GltfMesh> = []
+    pub skins: Vec<GltfSkin> = []
+    pub accessors: Vec<GltfAccessor> = []
+    pub bufferViews: Vec<GltfView> = []
+    pub extensionsRequired: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct GltfNode {
+    pub name: str = ""
+    pub children: Vec<u64> = []
+    pub mesh: Option<u64> = .None
+    pub skin: Option<u64> = .None
+    pub matrix: Option<Vec<f64>> = .None
+    pub translation: Vec<f64> = [0.0, 0.0, 0.0]
+    pub rotation: Vec<f64> = [0.0, 0.0, 0.0, 1.0]
+    pub scale: Vec<f64> = [1.0, 1.0, 1.0]
+}
+
+@derive(std.Json)
+pub struct GltfMesh { pub primitives: Vec<GltfPrimitive> = [] }
+
+@derive(std.Json)
+pub struct GltfPrimitive {
+    pub attributes: Map<str, u64> = Map.new()
+    pub indices: Option<u64> = .None
+    pub mode: u64 = 4
+    pub targets: Vec<std.json.Value> = []
+}
+
+@derive(std.Json)
+pub struct GltfSkin {
+    pub inverseBindMatrices: u64
+    pub joints: Vec<u64> = []
+}
+
+@derive(std.Json)
+pub struct GltfAccessor {
+    pub bufferView: Option<u64> = .None
+    pub byteOffset: u64 = 0
+    pub componentType: u64
+    pub normalized: bool = false
+    pub count: u64
+    pub r#type: str
+}
+
+@derive(std.Json)
+pub struct GltfView {
+    pub byteOffset: u64 = 0
+    pub byteLength: u64
+    pub byteStride: Option<u64> = .None
+    pub extensions: GltfWrap = GltfWrap {}
+}
+
+@derive(std.Json)
+pub struct GltfWrap { pub EXT_meshopt_compression: Option<GltfSqueezed> = .None }
+
+@derive(std.Json)
+pub struct GltfSqueezed {
+    pub byteOffset: u64 = 0
+    pub byteLength: u64
+    pub byteStride: u64
+    pub count: u64
+    pub mode: str
+    pub filter: str = "NONE"
+}
+
+/// Why the bank turned something away. A donor is told plainly what to do about it.
+@derive(Eq, Show)
+pub struct Refused { pub why: str }
+
+/// A GLB with everything in it unwrapped.
+pub struct Glb {
+    pub name: str
+    pub json: Gltf
+    /// The bytes of each view and how far apart its rows are, 0 where the rows touch.
+    views: Vec<Vec<u8>>
+    strides: Vec<u64>
+}
+
+/// A list of numbers, exactly as stored. `full` is what a whole number is a share of, or 0 where it is no share.
+pub struct Numbers {
+    pub wide: u64
+    pub full: f64
+    pub floats: bool
+    pub values: Vec<f64>
+}
+
+pub fn Numbers.rows(n: Numbers) -> u64 { n.values.len() / n.wide }
+
+/// A value as the number it means.
+pub fn Numbers.at(n: Numbers, row: u64, column: u64) -> f64 {
+    let v = n.values[row * n.wide + column]
+    if n.full > 0.0 { std.f64.max(v / n.full, -1.0) } else { v }
+}
+
+pub fn Glb.refuse(g: Glb, why: str) -> Refused { Refused { why: "${g.name} $why" } }
+
+pub fn Glb.open(name: str, bytes: [u8]) -> Glb fails { Refused } {
+    let g = Glb { name: name.clone(), json: Gltf {}, views: [], strides: [] }
+    if bytes.len() < 28 || std.bytes.load_u32_le(bytes, 0) != 0x46546C67 { fail g.refuse("is not a GLB") }
+    let long = std.bytes.load_u32_le(bytes, 12).to_u64()
+    if std.bytes.load_u32_le(bytes, 16) != 0x4E4F534A || 28 + long > bytes.len() { fail g.refuse("does not say what is in it") }
+    g.json = std.json.decode_bytes<Gltf>(bytes[20..20 + long]) catch { std.json.Bad { .. } => fail g.refuse("has a list of parts that cannot be read") }
+    for asked in g.json.extensionsRequired {
+        if asked != "EXT_meshopt_compression" && asked != "KHR_mesh_quantization" { fail g.refuse("needs `$asked`, which the bank does not read") }
+    }
+    let data = bytes[28 + long..]
+    for v in g.json.bufferViews {
+        let (at, size) = if v.extensions.EXT_meshopt_compression is .Some(m) { (m.byteOffset, m.byteLength) } else { (v.byteOffset, v.byteLength) }
+        if at > data.len() || size > data.len() - at { fail g.refuse("points past its own end") }
+        let piece = data[at..at + size]
+        let open: Option<Vec<u8>> = if v.extensions.EXT_meshopt_compression is .Some(m) {
+            match m.mode {
+                "ATTRIBUTES" => unwrap_points(piece, m.count, m.byteStride)
+                "TRIANGLES" => unwrap_triangles(piece, m.count, m.byteStride)
+                _ => .None
+            }
+        } else { .Some(piece.to_vec()) }
+        let .Some(plain) = move open else { fail g.refuse("is wrapped in a way the bank cannot undo") }
+        if v.extensions.EXT_meshopt_compression is .Some(m) {
+            if m.filter == "OCTAHEDRAL" && m.byteStride == 4 { unwrap_directions(mut plain) } else if m.filter != "NONE" { fail g.refuse("uses the filter ${m.filter}, which the bank does not undo") }
+        }
+        g.views.push(move plain)
+        g.strides.push(v.byteStride ?? 0)
+    }
+    g
+}
+
+/// An accessor, as whole numbers or floats, never rounded.
+pub fn Glb.numbers(g: Glb, accessor: u64) -> Numbers fails { Refused } {
+    let .Some(a) = g.json.accessors.get_view(accessor) else { fail g.refuse("points at numbers that are not there") }
+    let wide: u64 = match a.r#type {
+        "SCALAR" => 1
+        "VEC2" => 2
+        "VEC3" => 3
+        "VEC4" => 4
+        "MAT4" => 16
+        _ => fail g.refuse("has numbers in a shape the bank does not know")
+    }
+    let (size, full): (u64, f64) = match a.componentType {
+        5120 => (1, 127.0)
+        5121 => (1, 255.0)
+        5122 => (2, 32767.0)
+        5123 => (2, 65535.0)
+        5125 | 5126 => (4, 0.0)
+        _ => fail g.refuse("has a kind of number that does not exist")
+    }
+    let view_number = a.bufferView ?? g.views.len()
+    if view_number >= g.views.len() { fail g.refuse("has a list with no numbers in it") }
+    let bytes: [u8] = g.views[view_number]
+    let stride = if g.strides[view_number] == 0 { size * wide } else { g.strides[view_number] }
+    if a.count == 0 || a.byteOffset + (a.count - 1) * stride + size * wide > bytes.len() { fail g.refuse("has a list that runs past its end") }
+    let values: Vec<f64> = Vec.with_capacity(a.count * wide)
+    for r in 0..a.count {
+        for c in 0..wide {
+            let at = a.byteOffset + r * stride + c * size
+            values.push(match a.componentType {
+                5120 => bytes[at].to_i8().to_f64()
+                5121 => bytes[at].to_f64()
+                5122 => std.bytes.load_i16_le(bytes, at).to_f64()
+                5123 => std.bytes.load_u16_le(bytes, at).to_f64()
+                5125 => std.bytes.load_u32_le(bytes, at).to_f64()
+                _ => std.f32.from_bits(std.bytes.load_u32_le(bytes, at)).to_f64()
+            })
+        }
+    }
+    for v in values { if !v.is_finite() { fail g.refuse("holds something that is not a number") } }
+    Numbers { wide, full: if a.normalized { full } else { 0.0 }, floats: a.componentType == 5126, values: move values }
+}

@@ -1,0 +1,146 @@
+/// The land on the card. One mesh holds every patch at every detail, and each beat a few taps are turned to the patches in view, the
+/// nearest first and the finest where Bun is.
+namespace flesh.ground
+
+/// How far a tier's ground goes, how far of that is drawn in detail, and the most triangles it may cost.
+@repr(C) @derive(Copy)
+pub struct Spread { pub detail: f32 = 95.0, pub reach: f32 = 95.0, pub triangles: u32 = 119200 }
+
+/// Low, medium, high and ultra, for a world with no view past its own ground.
+pub const SPREADS: [Spread; 4] = [
+    Spread { detail: 39.0, reach: 39.0, triangles: 19800 }, Spread { detail: 63.0, reach: 63.0, triangles: 53000 }
+    Spread { detail: 95.0, reach: 95.0, triangles: 119200 }, Spread { detail: 143.0, reach: 143.0, triangles: 242800 }
+]
+
+/// No lens has seen more patches than this at once.
+const TAPS: u64 = 128
+
+/// Keep it in the lent memory.
+@repr(C)
+pub struct Land {
+    priv patches: [Patch; 832] = [Patch {}; 832]
+    priv count: u32 = 0
+    /// The patches by how near they were when the lens last moved two meters.
+    priv near: [u16; 832] = [0; 832]
+    priv away: [f32; 832] = [0.0; 832]
+    priv eye: math.Vec3 = math.Vec3 {}
+    priv sorted: bool = false
+    priv first_tap: u32 = 0
+    priv spread: Spread = Spread {}
+    /// Triangles drawn this beat.
+    pub triangles: u32 = 0
+}
+
+/// A picture as the bank names it, and whether it holds color or plain numbers. All of them repeat.
+pub struct Daub { pub name: str, pub color: bool = false }
+
+/// What the forest floor is painted with, in the order `Land.add_forest` takes them.
+pub const FOREST_PAINT: [Daub; 9] = [
+    Daub { name: "ground/earth", color: true }, Daub { name: "ground/earth-n" }, Daub { name: "ground/moss", color: true }
+    Daub { name: "ground/moss-n" }, Daub { name: "ground/patches" }, Daub { name: "ground/grit" }, Daub { name: "ground/duff" }
+    Daub { name: "ground/bank", color: true }, Daub { name: "ground/bank-n" }
+]
+
+/// What moss and meadow grow in the forest, place by place.
+pub const FOREST_COVER: [Cover; 6] = [
+    Cover { second: 1.0 }, Cover { first: 0.42 }, Cover { first: 1.0 }, Cover {}, Cover { first: 1.0 }, Cover { second: 1.0 }
+]
+
+/// Offers the forest floor. Add it after what stands on it, so that a rock in front saves the floor behind it.
+pub fn Land.add_forest(mut land: Land, mut t: flesh.Tray, mut film: flesh.Film, crust: Crust, spread: Spread, paint: [arteries.Picture]) needs { veins.Page } {
+    let ink = floor.pour(if t.budget.motion { .Moving } else { .Still })
+    let measure = t.surface.floats(.Uniform, [crust.from.x, crust.from.y, crust.half * 65535.0, AWAY])
+    land.add(mut t, mut film, crust, spread, ink, arteries.Paint { blocks: [measure], images: paint.to_vec() })
+}
+
+/// The points of the ground on the card. It is the largest thing there, so a world may send it ahead, with its corners after it.
+fn Crust.points_on(c: Crust, s: arteries.Surface) -> arteries.Buffer needs { veins.Page } { s.records(c.clods[..], veins.Page.shorts(c.clods[0].at)) }
+
+/// `there` is where the points and the corners lie, when they went ahead.
+fn Land.add(
+    mut land: Land, mut t: flesh.Tray, mut film: flesh.Film, crust: Crust, spread: Spread, ink: stain.Stain, move paper: arteries.Paint
+    shown: Option<arteries.Buffer> = .None, there: Option<[arteries.Buffer; 2]> = .None
+) needs { veins.Page } {
+    land.settle(crust, spread)
+    let style = arteries.Style { depth: .Write, cull: true, colors: t.colors() }
+    let layout = arteries.Layout { stride: 20, lanes: [
+        arteries.Attribute { location: 0, packing: .Unorm16 }
+        arteries.Attribute { location: 1, offset: 8 }
+        arteries.Attribute { location: 2, offset: 12, packing: .Snorm16 }
+    ] }
+    // Not every world tells its covers by the point.
+    if ink.inputs.len() > 3 { layout.lanes.push(arteries.Attribute { location: 3, offset: 16, packing: .Unorm8 }) }
+    let layouts: Vec<arteries.Layout> = [layout]
+    // What a world wants to say about its points beyond that comes in a stream of its own, two numbers to each.
+    if shown.is_some() { layouts.push(arteries.Layout { stride: 4, lanes: [arteries.Attribute { location: 4, packing: .Unorm16 }] }) }
+    let p = t.surface.pipeline(ink, move style, move layouts)
+    let lies = there ?? [crust.points_on(t.surface), t.surface.indices(crust.corners)]
+    let streams: Vec<arteries.Stream> = [arteries.Stream { buffer: lies[0] }]
+    if shown is .Some(b) { streams.push(arteries.Stream { buffer: b }) }
+    let mesh = p.mesh(move streams, .Some(lies[1]))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Solid), p.group(1, move paper)] }
+    let drops: Vec<flesh.Drop> = []
+    for i in 0..TAPS {
+        let tap = film.tap()
+        if i == 0 { land.first_tap = tap }
+        drops.push(flesh.Drop { batch: batch.clone(), draw: arteries.Draw { count: 0 }, tap })
+    }
+    t.add(.Solid, move p, move drops)
+}
+
+priv fn Land.settle(mut land: Land, crust: Crust, spread: Spread) {
+    assert crust.patches.len() <= PATCHES
+    land.count = crust.patches.len().to_u32()
+    for i in 0..crust.patches.len() {
+        land.patches[i] = crust.patches[i]
+        land.near[i] = i.to_u16()
+    }
+    land.spread = spread
+    land.sorted = false
+}
+
+/// Nearest first. The order hardly changes from one time to the next, so each patch only slips a few places.
+priv fn Land.sort(mut land: Land, eye: math.Vec3) {
+    if land.sorted && eye.distance_sq(land.eye) <= 4.0 { return }
+    land.eye = eye
+    land.sorted = true
+    let count = land.count.to_u64()
+    for i in 0..count { land.away[i] = eye.distance(land.patches[i].center) - land.patches[i].radius }
+    for i in 1..count {
+        let patch = land.near[i]
+        let k = i
+        while k > 0 && land.away[land.near[k - 1].to_u64()] > land.away[patch.to_u64()] {
+            land.near[k] = land.near[k - 1]
+            k -= 1
+        }
+        land.near[k] = patch
+    }
+}
+
+/// Which mesh a patch is drawn with at this distance, as a share of the detailed range.
+priv fn look_at(patch: Patch, share: f32) -> u64 {
+    if share > 1.0 { 3 } else if patch.steep || share < 0.22 { 0 } else if share < 0.44 { 1 } else if share < 0.73 { 2 } else { 3 }
+}
+
+/// Call after `Film.update`, before the tape runs.
+@budget(max_heap_allocs: 0)
+pub fn Land.update(mut land: Land, mut film: flesh.Film, lens: marrow.Lens) {
+    land.sort(lens.eye)
+    let most = land.spread.triangles * 3
+    let used: u32 = 0
+    let open: u64 = 0
+    for i in 0..land.count.to_u64() {
+        let at = land.near[i].to_u64()
+        if open == TAPS || land.away[at] > land.spread.reach { break }
+        let patch = land.patches[at]
+        if !film.sees(0, flesh.Chunk { center: patch.center, radius: patch.radius }) { continue }
+        let look = look_at(patch, land.away[at] / land.spread.detail)
+        while look < LOOKS && used + patch.count[look] > most { look += 1 }
+        if look == LOOKS { continue }
+        film.turn(land.first_tap + open.to_u32(), 0, flesh.Spurt { first: patch.first[look], count: patch.count[look] })
+        used += patch.count[look]
+        open += 1
+    }
+    land.triangles = used / 3
+    for i in open..TAPS { film.turn(land.first_tap + i.to_u32(), 0, flesh.Spurt {}) }
+}

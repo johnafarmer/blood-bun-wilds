@@ -1,0 +1,34 @@
+/// Rahn, asleep in the sun. A slow warm breath that never stops, and a small snore every few seconds.
+namespace throat
+
+@repr(C) @derive(Copy)
+priv struct Nap {
+    seed: marrow.Seed = marrow.Seed.new(0)
+    /// Seconds to the next snore.
+    wait: f64 = 0.0
+    /// How deep he breathes, eased. Deep asleep he is easier to hear than when he is up with Bun.
+    breath: f64 = 0.0
+}
+
+priv const ASLEEP: f64 = 0.72
+priv const AWAKE: f64 = 0.3
+
+priv fn new_nap(seed: u32) -> Nap {
+    let n = Nap { seed: marrow.Seed.new(seed ^ 0x7261686e) }
+    n.wait = 1.4 + n.seed.next() * 2.4
+    n
+}
+
+/// He is awake only while the two of them share the berries.
+priv fn asleep(phase: marrow.Phase) -> bool { phase != .Delivery }
+
+priv fn breathe(mut n: Nap, sleeping: bool, dt: f64) { n.breath = ease(n.breath, if sleeping { ASLEEP } else { AWAKE }, 3.5, dt) }
+
+/// True as a snore begins.
+priv fn snores(mut n: Nap, sleeping: bool, dt: f64) -> bool {
+    if !sleeping { return false }
+    n.wait -= dt
+    if n.wait > 0.0 { return false }
+    n.wait = between(mut n.seed, 4.2, 8.0)
+    true
+}

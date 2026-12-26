@@ -1,0 +1,80 @@
+/// The special places a paw goes: through the air, over the ice, into the sand, and clear of deep snow.
+namespace dogs
+
+/// The least a hind paw hangs below its hip in a bound, in leg lengths.
+const ROOM: f64 = 0.52
+
+/// In the air. At the top the front wrists curl back and the knees fold outside them. Coming down, open the elbows first and carry the
+/// hocks high. In a long fall, spread the paws and bring the hocks underneath.
+fn Leg.fly(mut l: Leg, s: Stride, aloft: f64) {
+    let side = l.side
+    let span = l.span
+    let rise = s.rise
+    let reach = if s.cushion > 0.0 { 1.0 } else { s.reach }
+    // The last foot to leave the ground trails the other by a few frames. The air hop drives both hind feet together.
+    let drive = bigger(s.kick, rise * (1.0 - 0.135 * (1.0 + side)))
+    let z = l.pick(-0.1 + (0.68 + 0.05 * side) * rise + (0.66 + 0.061 * side) * reach,
+        0.47 - 1.17 * drive - 0.71 * reach - 0.12 * s.kick + 0.27 * s.drop)
+    let y = l.pick(0.53 + 0.19 * rise - (0.482 + 0.038 * side) * reach,
+        0.48 - 0.36 * drive - 0.14 * reach - 0.087 * s.kick - 0.12 * s.drop)
+    let angle = l.pick(1.18 - 1.32 * rise - 1.16 * reach, 0.84 + 0.41 * drive - 0.3 * reach)
+    l.target.x += side * span * (0.09 * s.drop + l.pick(-0.047 * s.fold, 0.105 * s.fold + 0.11 * s.kick))
+    l.target.z = mix(l.target.z, l.rest.z + span * mix(z, l.pick(0.7, -0.73), s.dash), aloft)
+    l.target.y = mix(l.target.y, l.rest.y + span * mix(y, l.pick(0.54, 0.49), s.dash), aloft)
+    l.pitch = mix(l.pitch, mix(angle, l.pick(-0.08, 1.19), s.dash), aloft)
+}
+
+/// Four paws wide on the ice, the front ones reaching. Weight and slide move them, not a gait.
+fn Leg.ride(mut l: Leg, i: Slide, amount: f64) {
+    let side = l.side
+    // Left and right, front and back, never quite the same.
+    let own = l.pick(0.0, 2.1) + (if side > 0.0 { 0.0 } else { 1.3 })
+    let drift = 0.06 * std.f64.sin(1.7 * i.time + own) + 0.025 * std.f64.sin(4.3 * i.time + 2.0 * own)
+    let mine = (if l.front { 0u32 } else { 2u32 }) + (if side > 0.0 { 1u32 } else { 0u32 })
+    let slip = if i.slipping == mine { i.slip } else { 0.0 }
+    let bend = i.lean / 0.44
+    // His feet stay outside the bend he leans into. The outer front paw reaches round it.
+    let outer = limit(-side * bend, 0.0, 1.0)
+    let x = side * (l.pick(0.3, 0.34) + 0.05 * i.rush + 0.06 * i.brake + 0.1 * outer + 0.15 * slip) - 0.16 * bend + 0.5 * drift
+    let z = l.pick(0.4 + 0.07 * i.rush + 0.15 * i.brake + 0.1 * outer + drift - 0.08 * slip,
+        -0.24 - 0.06 * i.rush + 0.34 * i.brake + drift - 0.2 * slip)
+    let up = 0.0
+    let pitch = l.pick(0.1 * i.brake, -0.08)
+    if i.correct > 0.001 {
+        // One paw at a time picks up, quick and low, and comes down a little farther out.
+        let turn = (i.steps + l.pick(0.0, 0.5) + (if side > 0.0 { 0.0 } else { 0.25 })) % 1.0
+        let lift = if turn < 0.25 { std.f64.sin(std.f64.PI * turn / 0.25) } else { 0.0 }
+        let out = if turn < 0.25 { soft(0.0, 0.25, turn) } else { 1.0 - (turn - 0.25) / 0.75 }
+        up += 0.13 * lift * i.correct
+        pitch += 0.5 * lift * i.correct
+        x += side * 0.07 * (out - 0.5) * i.correct
+        z += 0.1 * (out - 0.5) * i.correct
+    }
+    if i.scramble > 0.001 {
+        // Diagonal pairs dig for grip and slip back under him.
+        let turn = ROUND * (i.paws + (if l.front == (side > 0.0) { 0.0 } else { 0.5 }))
+        let high = bigger(0.0, -std.f64.sin(turn))
+        x = mix(x, side * 0.2, 0.6 * i.scramble)
+        z = mix(z, l.pick(0.16, -0.14) + 0.34 * std.f64.cos(turn), i.scramble)
+        up += 0.3 * high * i.scramble
+        pitch += l.pick(0.7, 0.85) * high * i.scramble
+    }
+    l.target = l.target.toward(l.rest.along(Spot { x, y: up, z }, l.span), amount)
+    l.pitch = mix(l.pitch, pitch, amount)
+}
+
+/// Reach out over the mound, drop in, and drag back under the chest.
+fn Leg.scoop(mut l: Leg, d: Dig) {
+    let turn = d.turn(l.side)
+    let sin = std.f64.sin(turn)
+    let up = 0.5 - 0.5 * std.f64.cos(turn)
+    let reach = Spot { x: -l.side * 0.09, y: 0.4 * up * up - 0.05, z: 0.36 - 0.37 * sin }
+    l.target = l.target.toward(l.rest.along(reach, l.span), d.amount)
+    l.pitch = mix(l.pitch, 0.62 * sin + 0.35 * (1.0 - up), d.amount)
+}
+
+/// A bound drops his hips over the gathered hind legs. Keep each paw far enough below its hip for the leg to fold under him.
+fn Leg.tuck(mut l: Leg, mut r: Rig, snow: f64) {
+    r.follow(l.upper)
+    l.target.y = smaller(l.target.y, mix(l.target.y, r.joints[l.upper].at.y - ROOM * l.span, snow))
+}

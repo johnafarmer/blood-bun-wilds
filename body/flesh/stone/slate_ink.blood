@@ -1,0 +1,32 @@
+/// Poured by ichor from `slate.ichor`. Change the source, never this file: it heals over.
+namespace flesh.stone.slate
+
+// `frame` is filled by the struct poured from `caster.ichor`.
+
+pub fn pour() -> stain.Stain {
+    stain.Stain {
+        name: "slate"
+        wgsl: r#"struct F{a:mat4x4f,b:vec3f,c:f32,d:vec3f,e:f32,g:vec4f,h:vec3f,j:f32,}@group(0) @binding(0) var<uniform> f:F;
+struct V{@builtin(position) p0:vec4f,}
+struct I{@location(0) a:vec3f,}
+@vertex fn vs(i:I)->V{var v:V;v.p0=f.a*vec4f(i.a,1.);return v;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;}f;
+layout(location=0) in vec3 i0;
+void main(){gl_Position=f.a*vec4(i0,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+void main(){}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 128, stage: .Both }
+        ]
+        inputs: [
+            stain.Lane { name: "at", location: 0, kind: .Float, width: 3 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}

@@ -1,0 +1,55 @@
+/// Where the drawn stick stands. `nerves` hears the thumbs; this only says where to draw them.
+namespace skin
+
+/// The stick as a thumb holds it, in the page's pixels: where it landed, and where it is now.
+@repr(C) @derive(Copy)
+pub struct Thumb {
+    pub active: bool = false
+    pub origin_x: f64 = 0.0
+    pub origin_y: f64 = 0.0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+}
+
+/// A place on the page, in its pixels.
+@repr(C) @derive(Copy, Eq)
+pub struct Region { pub left: f64 = 0.0, pub top: f64 = 0.0, pub right: f64 = 0.0, pub bottom: f64 = 0.0 }
+
+/// Where the three touch buttons are drawn, and which half of the page holds the stick.
+@repr(C) @derive(Copy, Eq)
+pub struct Layout { pub jump: Region = Region {}, pub dash: Region = Region {}, pub spin: Region = Region {}, pub stick_on_right: bool = false }
+
+/// How far the drawn paw goes from the middle of its ring, the same as a thumb's whole push.
+priv const REACH: f64 = 48.0
+
+@repr(C) @derive(Copy)
+pub struct Stick {
+    /// Its resting place.
+    priv rest_x: f64 = 0.0
+    priv rest_y: f64 = 0.0
+    priv ring_x: f64 = 0.0
+    priv ring_y: f64 = 0.0
+    priv paw_x: f64 = 0.0
+    priv paw_y: f64 = 0.0
+}
+
+/// Moves ring and paw to a thumb, or to rest without one. True when either really moved.
+fn Stick.follow(mut s: Stick, thumb: Thumb) -> bool {
+    let before = s
+    if thumb.active {
+        let dx = thumb.x - thumb.origin_x
+        let dy = thumb.y - thumb.origin_y
+        let far = std.f64.sqrt(dx * dx + dy * dy)
+        let hold = if far > REACH { REACH / far } else { 1.0 }
+        s.ring_x = thumb.origin_x
+        s.ring_y = thumb.origin_y
+        s.paw_x = thumb.origin_x + dx * hold
+        s.paw_y = thumb.origin_y + dy * hold
+    } else {
+        s.ring_x = s.rest_x
+        s.ring_y = s.rest_y
+        s.paw_x = s.rest_x
+        s.paw_y = s.rest_y
+    }
+    s.ring_x != before.ring_x || s.ring_y != before.ring_y || s.paw_x != before.paw_x || s.paw_y != before.paw_y
+}

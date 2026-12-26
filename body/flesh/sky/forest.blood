@@ -1,0 +1,64 @@
+/// Hangs the forest's sky behind everything. Add it after the other solids: it only fills the gaps they leave.
+namespace flesh.sky
+
+@repr(C) @derive(Copy)
+pub struct ForestSky {
+    /// How far the clouds have drifted, and the room a block of sixteen bytes leaves.
+    priv drift: [f32; 4] = [0.0; 4]
+}
+
+pub fn ForestSky.carry(mut sky: ForestSky, old: ForestSky) { sky.drift = old.drift }
+
+/// The clouds hold still while the game does, and nearly still for a calm player.
+@budget(max_heap_allocs: 0)
+pub fn ForestSky.update(mut sky: ForestSky, beat: marrow.Beat) {
+    if beat.paused { return }
+    let step = beat.dt * beat.wind.speed * (if beat.calm { 0.0005 } else { 0.0016 })
+    sky.drift[0] += beat.wind.toward.x * step
+    sky.drift[1] += beat.wind.toward.z * step
+}
+
+/// The way the river leaves the foot of the big fall.
+priv fn downstream(bones: marrow.Bones) -> Option<f64> {
+    for w in bones.waters[0..bones.water_count.to_u64()] {
+        if w.flow != .Fall || w.bends < 2 { continue }
+        let lip = w.line[0]
+        let toe = w.line[w.bends.to_u64() - 1]
+        return .Some(std.f64.atan2(toe.z.to_f64() - lip.z.to_f64(), toe.x.to_f64() - lip.x.to_f64()))
+    }
+    .None
+}
+
+/// The clouds and the skyline of one forest. Painting them costs a tenth of a second, so it can be done `step` by `step`.
+pub struct Heavens { clouds: Clouds, skyline: Skyline, above: flesh.Painting = flesh.Painting {}, beyond: flesh.Painting = flesh.Painting {} }
+
+pub fn Heavens.over(bones: marrow.Bones) -> Heavens {
+    Heavens { clouds: Clouds.new(bones.seed), skyline: Skyline.new(bones.seed ^ 9175, downstream(bones)) }
+}
+
+/// A little more of it. True once both are dry.
+pub fn Heavens.step(mut h: Heavens) -> bool {
+    if h.above.is_blank() {
+        if h.clouds.step() { h.above = flesh.Painting.of(CLOUD_SIDE, CLOUD_SIDE, std.mem.take(mut h.clouds.pixels)) }
+        return false
+    }
+    if h.beyond.is_blank() {
+        if h.skyline.step() { h.beyond = flesh.Painting.of(RIDGE_WIDTH, RIDGE_HEIGHT, std.mem.take(mut h.skyline.pixels)) }
+        return false
+    }
+    h.above.step() && h.beyond.step()
+}
+
+/// `heavens` has to be dry. It can be used again for the next tray.
+pub fn ForestSky.add(mut sky: ForestSky, mut t: flesh.Tray, mut tape: veins.Tape, heavens: Heavens) needs { veins.Page } {
+    let s = t.surface
+    let cloud = heavens.above.hang(s, true)
+    let ridge = heavens.beyond.hang(s, true)
+    let block = s.buffer(.Uniform, 16)
+    s.stream(mut tape, block, sky.drift)
+    let style = arteries.Style { depth: .Read, colors: t.colors() }
+    let p = s.pipeline(forest.pour(if t.budget.motion { .Moving } else { .Still }), move style, move [])
+    let paint = arteries.Paint { blocks: [block], images: [cloud, ridge] }
+    let batch = arteries.Batch { mesh: p.mesh(move [], .None), groups: [t.group(p, .Solid), p.group(1, move paint)] }
+    t.add(.Solid, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: 3 } }])
+}

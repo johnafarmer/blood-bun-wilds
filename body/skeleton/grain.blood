@@ -1,0 +1,50 @@
+/// The grain in the land: smooth noise between about -1 and 1, the same every time it is cut from the same seed.
+namespace skeleton
+
+@derive(Copy)
+pub struct Grain {
+    pub seed: u32
+    /// Meters from one hump to the next in the broadest layer. Each layer after it is half as wide, and `fade` times as strong.
+    pub scale: f64
+    pub layers: u32
+    pub fade: f64 = 0.5
+}
+
+pub fn Grain.at(grain: Grain, x: f64, z: f64) -> f64 {
+    let sum = 0.0
+    let all = 0.0
+    let strength = 1.0
+    let scale = grain.scale
+    for layer in 0..grain.layers {
+        sum += hump(x / scale, z / scale, grain.seed + layer * 101) * strength
+        all += strength
+        strength *= grain.fade
+        scale *= 0.5
+    }
+    sum / all
+}
+
+/// One layer: a value at every whole number, and a soft slope between them.
+priv fn hump(x: f64, z: f64, seed: u32) -> f64 {
+    let west = std.f64.floor(x)
+    let north = std.f64.floor(z)
+    let u = soften(x - west)
+    let v = soften(z - north)
+    let ix = west.to_i32().to_u32()
+    let iz = north.to_i32().to_u32()
+    let a = pick(ix, iz, seed)
+    let b = pick(ix.wrapping_add(1), iz, seed)
+    let c = pick(ix, iz.wrapping_add(1), seed)
+    let d = pick(ix.wrapping_add(1), iz.wrapping_add(1), seed)
+    (a + (b - a) * u) * (1.0 - v) + (c + (d - c) * u) * v
+}
+
+priv fn soften(t: f64) -> f64 { t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+
+@overflow(wrap)
+priv fn pick(ix: u32, iz: u32, seed: u32) -> f64 {
+    let h = (ix * 0x27d4eb2d) ^ (iz * 0x165667b1) ^ (seed * 0x9e3779b9)
+    h = (h ^ (h >> 15)) * 0x85ebca6b
+    h = (h ^ (h >> 13)) * 0xc2b2ae35
+    (h ^ (h >> 16)).to_f64() / 2147483648.0 - 1.0
+}

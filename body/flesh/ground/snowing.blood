@@ -1,0 +1,209 @@
+/// The mountains' snow on its way. It takes a few hundred milliseconds in all, so it is laid in short steps, and the page can go on showing
+/// how far it is.
+namespace flesh.ground
+
+/// What is done next. Most of them take many steps.
+@derive(Copy, Eq)
+priv enum Stage { Spread, Path, Posts, Fill, Banks, Settle, Loosen, Flood, Round, Along, Across, Shade, Boughs, Crust, Shore, Pictures, Hills, Shorelines, Lips, Done }
+
+pub struct Snowing {
+    stage: Stage = .Spread
+    /// The row, the point or the solid the stage goes on with.
+    at: u64 = 0
+    blanket: Blanket = Blanket { soil: skeleton.Soil {} }
+    survey: Survey = Survey {}
+    /// The heights, or the ice, as they were before this stage.
+    before: Vec<f32> = []
+    others: Vec<marrow.Solid> = []
+    /// How much of the sky each point still sees.
+    shade: skeleton.Soil = skeleton.Soil {}
+    land: Baring = Baring {}
+    shore: Vec<f32> = []
+    slopes: Vec<u8> = []
+    footing: Vec<u8> = []
+    heights: Vec<u8> = []
+    hills: Hills = Hills {}
+    lips: Lipping = Lipping {}
+}
+
+/// Points and rows that are done in one step.
+priv const POINTS: u64 = 2048
+priv const ROWS: u64 = 8
+priv const SOLIDS: u64 = 16
+
+/// `bag` is the mountains' shapes, `soil` what Bun stands on, and `floor` is `skeleton.World.Peaks.floor()`.
+pub fn peaks_snow(bones: marrow.Bones, bag: bank.Bag, soil: skeleton.Soil, floor: skeleton.Floor) -> Snow {
+    let s = Snowing {}
+    while !s.step(bones, bag, soil, floor) {}
+    s.take()
+}
+
+/// The finished snow. After this it can begin anew.
+pub fn Snowing.take(mut s: Snowing) -> Snow {
+    let done = std.mem.replace(mut s, Snowing {})
+    Snow {
+        blanket: done.blanket, crust: done.land.crust, hills: done.hills, cornice: done.lips.cornice, slopes: done.slopes, footing: done.footing
+        heights: done.heights
+    }
+}
+
+priv fn Snowing.go_to(mut s: Snowing, next: Stage) {
+    s.stage = next
+    s.at = 0
+}
+
+/// Moves on by `some`. True when that was the last of `all`.
+priv fn Snowing.passed(mut s: Snowing, some: u64, all: u64) -> bool {
+    s.at = std.num.min(all, s.at + some)
+    s.at == all
+}
+
+/// A little more of it. True once the snow lies.
+pub fn Snowing.step(mut s: Snowing, bones: marrow.Bones, bag: bank.Bag, soil: skeleton.Soil, floor: skeleton.Floor) -> bool {
+    let count = soil.heights.len()
+    let end = std.num.min(count, s.at + POINTS)
+    match s.stage {
+        .Spread => {
+            s.blanket = spread(soil)
+            s.go_to(.Path)
+        }
+        .Path => if near_path(mut s.survey.near, soil, { p, round => floor.pieces_near(p, round) }) { s.go_to(.Posts) }
+        .Posts => {
+            s.survey.set_posts(soil, floor, s.at)
+            let (_, down) = blocks(soil)
+            if s.passed(1, down + 1) { s.go_to(.Fill) }
+        }
+        .Fill => {
+            s.survey.fill(mut s.blanket, floor, s.at)
+            let (_, down) = blocks(soil)
+            if s.passed(1, down) { s.go_to(.Banks) }
+        }
+        .Banks => {
+            let (own, others) = banks(bones, bag)
+            for solid in own { cover(mut s.blanket.soil, solid) }
+            s.others = move others
+            s.before = s.blanket.soil.heights.clone()
+            s.go_to(.Settle)
+        }
+        .Settle => {
+            s.blanket.settle(soil.heights, s.before, s.at, s.at + ROWS)
+            if s.passed(ROWS, soil.count_z) { s.go_to(.Loosen) }
+        }
+        .Loosen => {
+            for k in s.at..end {
+                s.blanket.loose[k] *= STANDS
+                s.blanket.soil.heights[k] += s.blanket.loose[k]
+            }
+            if s.passed(POINTS, count) { s.go_to(.Flood) }
+        }
+        .Flood => {
+            s.blanket.flood(bones)
+            s.before = s.blanket.soil.heights.clone()
+            s.go_to(.Round)
+        }
+        .Round => {
+            s.blanket.round_some(s.before, s.at, end)
+            if s.passed(POINTS, count) {
+                s.before = [if ice { 1.0f32 } else { 0.0 } for ice in s.blanket.ice]
+                s.go_to(.Along)
+            }
+        }
+        .Along => {
+            soften_some(s.before, 1, s.at, end, mut s.blanket.frozen)
+            if s.passed(POINTS, count) {
+                std.mem.swap(mut s.before, mut s.blanket.frozen)
+                s.blanket.frozen.clear()
+                s.go_to(.Across)
+            }
+        }
+        .Across => {
+            soften_some(s.before, soil.count_x, s.at, end, mut s.blanket.frozen)
+            if s.passed(POINTS, count) {
+                s.shade = s.blanket.soil.shade([])
+                s.go_to(.Shade)
+            }
+        }
+        .Shade => {
+            let to = std.num.min(s.others.len(), s.at + SOLIDS)
+            s.blanket.soil.shade_more(mut s.shade, s.others[s.at..to])
+            if s.passed(SOLIDS, s.others.len()) { s.go_to(.Boughs) }
+        }
+        .Boughs => {
+            let placed = bones.placed_count.to_u64()
+            for p in bones.placed[s.at..std.num.min(placed, s.at + SOLIDS)] {
+                let name = bag.piece_name(p.piece.to_u64())
+                if std.slice.eq(name, "fir-small") || std.slice.eq(name, "berry-bush") {
+                    shade_boughs(mut s.shade, s.blanket.soil, p)
+                }
+            }
+            if s.passed(SOLIDS, placed) { s.go_to(.Crust) }
+        }
+        .Crust => if s.land.step(s.blanket.soil) {
+            s.shore = [if ice { 1000.0f32 } else { 0.0 } for ice in s.blanket.ice]
+            s.go_to(.Shore)
+        }
+        .Shore => {
+            s.blanket.walk_ashore(mut s.shore, s.at, std.num.min(2 * count, s.at + POINTS))
+            if s.passed(POINTS, 2 * count) { s.go_to(.Pictures) }
+        }
+        .Pictures => {
+            s.print(s.at, end)
+            if s.passed(POINTS, count) { s.go_to(.Hills) }
+        }
+        .Hills => if s.hills.step(s.blanket.soil) { s.go_to(.Shorelines) }
+        .Shorelines => {
+            s.lips.lines = [even(chain) for chain in s.blanket.shorelines()]
+            s.go_to(.Lips)
+        }
+        .Lips => if s.lips.step(s.blanket, bones.seed, floor) { s.go_to(.Done) }
+        .Done => {}
+    }
+    s.stage == .Done
+}
+
+/// A small fir or berry bush has no solid trunk. Its low branches still keep light off the snow.
+/// A tree on an island leaves the ice below it alone.
+priv fn shade_boughs(mut shade: skeleton.Soil, snow: skeleton.Soil, p: marrow.Placed) {
+    let foot = skeleton.Spot { x: p.at.x.to_f64(), z: p.at.z.to_f64() }
+    let reach = p.scale.to_f64() * 0.96
+    if reach <= 0.0 { return }
+    let high = p.at.y.to_f64() - snow.height(foot.x, foot.z)
+    if high > 0.32 || high < -0.8 { return }
+    shade.work(foot, foot, reach) { x, z, sky =>
+        let (dx, dz) = (x - foot.x, z - foot.z)
+        let cover = std.f64.max(0.0, 1.0 - (dx * dx + dz * dz) / (reach * reach))
+        std.f64.min(sky, 1.0 - 0.56 * cover * cover)
+    }
+}
+
+/// The land as Bun stands on it, before there is anything on it.
+priv fn spread(soil: skeleton.Soil) -> Blanket {
+    let count = soil.heights.len()
+    Blanket {
+        soil: skeleton.Soil { heights: soil.heights.clone(), origin: soil.origin, cell: soil.cell, count_x: soil.count_x, count_z: soil.count_z }
+        loose: [0.0f32 for _ in 0..count], ice: [false for _ in 0..count], away: [0.0f32 for _ in 0..count]
+        inside: [-REACH.to_f32() for _ in 0..count], water: [0.0f32 for _ in 0..count]
+    }
+}
+
+/// Some points of the three pictures that go to the card.
+priv fn Snowing.print(mut s: Snowing, from: u64, to: u64) {
+    for k in from..to {
+        let lean = s.land.crust.clods[k].lean
+        for n in [lean[0].to_f32() / 32767.0, lean[1].to_f32() / 32767.0, s.blanket.loose[k], std.num.min(s.blanket.away[k], 5.0)] { push_half(mut s.slopes, n) }
+        s.footing.push(unorm8(s.blanket.frozen[k]))
+        s.footing.push(unorm8(((s.blanket.inside[k].to_f64() / REACH + 1.0) * 0.5).to_f32()))
+        s.footing.push(unorm8(s.shore[k] / 5.0))
+        s.footing.push(unorm8(s.shade.heights[k]))
+        let h = s.blanket.soil.heights[k]
+        let coarse = std.f32.round(h * 16.0) / 16.0
+        push_half(mut s.heights, coarse)
+        push_half(mut s.heights, h - coarse)
+    }
+}
+
+priv fn push_half(mut out: Vec<u8>, x: f32) {
+    let h = flesh.stone.half(x)
+    out.push((h & 255).to_u8())
+    out.push((h >> 8).to_u8())
+}

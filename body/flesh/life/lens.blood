@@ -1,0 +1,16 @@
+/// Room round the lens, so nothing small ever sits in front of it.
+namespace flesh.life
+
+/// How much of its size a small thing keeps this near to the lens. A little more room is left along the line to Bun, and it eases back at
+/// the sides, so a turn never cuts a wing off.
+priv fn lens_share(beat: marrow.Beat, at: math.Vec3) -> f32 {
+    let away = at.sub(beat.lens.eye)
+    let d2 = away.dot(away)
+    if d2 >= 3.24 { return 1.0 }
+    if d2 <= 0.81 { return 0.0 }
+    let line = beat.bun.at.sub(beat.lens.eye)
+    let size = line.dot(line)
+    let t = marrow.clamp(away.dot(line) / (if size > 0.0 { size } else { 1.0 }), 0.0, 1.0)
+    let gap = away.distance(line.scale(t))
+    marrow.smoothstep(1.2 - 0.3 * marrow.smoothstep(0.25, 0.5, gap), 1.8, std.f32.sqrt(d2))
+}

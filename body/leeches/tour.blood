@@ -1,0 +1,166 @@
+/// One page, all three worlds one after the other, and round again: a friend plays each from its first step to Rahn, goes back to the title
+/// and picks the next one there. After every visit whatever is still alive in the page is counted.
+namespace leeches
+
+priv const WORLDS: [skeleton.World; 3] = [.Forest, .Coast, .Peaks]
+
+/// What the title calls each of them.
+priv fn name_of(world: skeleton.World) -> str {
+    match world {
+        .Forest => "Forest"
+        .Coast => "Sunny coast"
+        .Peaks => "Snowy peaks"
+    }
+}
+
+/// One world of the tour, played once, and who was alive back at the title.
+pub struct Stay { pub round: u64, pub report: Report, pub heads: Vec<Head> = [], pub load: Load = Load {} }
+
+/// `stay` is how many seconds he looks round in each world before he goes back, or 0 when he plays it to its end.
+pub struct Tour { pub rounds: u64, pub device: Device, pub grip: Grip, pub tier: str, pub turn: str, pub stay: u64 = 0 }
+
+pub fn go_round(page: Page, url: str, tour: Tour) -> Vec<Stay> needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Clot } {
+    let lands: Vec<friends.Land> = []
+    for world in WORLDS { lands.push(land_of(page.where, world)?) }
+    let leech = latch(tour.grip)?
+    defer leech.let_go()
+    let first = settled(tour.tier)
+    if tour.device == .Gamepad { first.push(PAD) }
+    let hands = Hands.new(tour.device, tour.grip)
+    let stays: Vec<Stay> = []
+    for round in 1..=tour.rounds {
+        for i in 0..WORLDS.len() {
+            std.sys.Stdio.eprintln("${page.name}: round $round, ${WORLDS[i].id()} by ${held_by(tour.device, tour.grip.mouse)}")
+            let report = Report { page: page.name.clone(), world: WORLDS[i].id(), device: tour.device, size: "${tour.grip.width}x${tour.grip.height}", mouse: tour.grip.mouse }
+            let stay = Stay { round, report }
+            let went = in_turn(tour.turn) {
+                if stays.is_empty() {
+                    leech.open(address(url, WORLDS[0].id()), tour.grip, first)?
+                    leech.wait_for(READY)?
+                } else { leech.tell_cuff("release")? }
+                let stayed = try visit(mut leech, mut hands, mut stay, WORLDS[i], lands[i], tour.grip, tour.stay)
+                // Between two worlds the page draws nothing, so somebody else can have the card.
+                leech.tell_cuff("hold")?
+                stayed
+            }?
+            if went is .Err(e) { stay.report.clots.push(e.why.clone()) }
+            for clot in leech.news.clots { stay.report.clots.push(clot.clone()) }
+            if stay.heads.len() > 1 { std.sys.Stdio.eprintln("  back at the title: handles ${stay.heads[0].count}, ${stay.heads[1].count} MB of Blood") }
+            let broke = !stay.report.clots.is_empty()
+            stays.push(move stay)
+            if broke { return stays }
+        }
+    }
+    stays
+}
+
+pub fn Leech.tell_cuff(mut l: Leech, what: str) needs { Wet } fails { Clot } { let _ = l.ask("cuff.$what()")? }
+
+/// Does something while nobody else has the card, for machines on which several share one. `turn` is the file they all lock, or empty.
+priv fn in_turn<R>(turn: str, act: () -> R from { act } fails E) -> R needs { std.sys.Fs } fails { Clot, E } {
+    if turn.is_empty() { return act()? }
+    let hold = std.sys.Fs.open(turn, .ReadWriteCreateNoFollow) catch { e => fail Clot { why: "Nobody can take turns on $turn: $e" } }
+    defer std.sys.Fs.close_quiet(move hold)
+    std.sys.Fs.lock(hold, .Exclusive) catch { e => fail Clot { why: "Nobody can take turns on $turn: $e" } }
+    act()?
+}
+
+priv fn visit(mut l: Leech, mut hands: Hands, mut stay: Stay, world: skeleton.World, land: friends.Land, grip: Grip, seconds: u64) needs { Wet, std.sys.Fs } fails { Clot } {
+    pick_world(mut l, mut hands, world, land)?
+    hands.settle(mut l)?
+    stay.report.kind = l.sight()?.kind
+    if stay.report.kind != grip.artery.name() { fail Clot { why: "The page was asked for ${grip.artery.name()} and draws with ${stay.report.kind}" } }
+    if seconds > 0 {
+        l.frames(seconds * 60)?
+        stay.report.finished = true
+        stay.report.again = "looked in"
+    } else {
+        let _ = l.ask("cuff.rhythm()")?
+        let steps: Vec<(f64, f64)> = []
+        run_home(mut l, mut hands, mut stay.report, land, mut steps)?
+        let said = l.ask("cuff.rhythm()")?
+        count_gaps(mut stay.report, std.json.decode<Vec<Vec<f64>>>(said) ?? [], steps)
+        play_again(mut l, mut hands)?
+        stay.report.again = "yes"
+    }
+    back_to_title(mut l, mut hands)?
+    stay.heads = l.census(grip.artery)?
+    stay.load = l.weigh()?
+}
+
+/// Presses a world on the title until it is open and Bun stands at its first step. The first press looks at it, the second goes there.
+priv fn pick_world(mut l: Leech, mut hands: Hands, world: skeleton.World, land: friends.Land) needs { Wet } fails { Clot } {
+    l.frames(60)?
+    if hands.device == .Gamepad { hands.squeeze_once(mut l, 0)? }
+    let until = std.sys.Clock.now() + 120 * SECOND
+    let start = land.world().spawn.at
+    while l.told()?.phase != "playing" {
+        if std.sys.Clock.now() > until { fail Clot { why: "The title never opened the ${world.id()}" } }
+        let _ = hands.choose(mut l, name_of(world))?
+        l.frames(30)?
+    }
+    let at = l.told()?.at
+    let off = std.f64.hypot(at[0] - start.x.to_f64(), at[2] - start.z.to_f64())
+    if off > 4.0 { fail Clot { why: "He set off for the ${world.id()} and woke up at ${whole(at[0])}, ${whole(at[2])}" } }
+}
+
+priv fn back_to_title(mut l: Leech, mut hands: Hands) needs { Wet } fails { Clot } {
+    press_pause(mut l, mut hands)?
+    l.wait_for("game.state().paused", 10)?
+    l.frames(40)?
+    if !hands.choose(mut l, "Back to title")? { fail Clot { why: "He stopped, and nothing said Back to title" } }
+    l.wait_for("game.state().phase === 'title'", 10)?
+    // Whatever was still on its way arrives, and what is heard on the way out fades.
+    let until = std.sys.Clock.now() + 30 * SECOND
+    let calm = std.sys.Clock.now() + 3 * SECOND
+    loop {
+        l.frames(30)?
+        let now = std.sys.Clock.now()
+        if l.news.flowing.len() == 0 && now > std.num.max(calm, l.news.stirred + SECOND) { return }
+        if now > until { fail Clot { why: "The title was still loading after 30 s" } }
+    }
+}
+
+/// The share by which Blood's memory may still grow in the second half of a long tour, and the least rounds a tour has two halves in.
+priv const SETTLES: f64 = 0.05
+priv const LONG_TOUR: u64 = 6
+
+priv fn in_round(stays: [Stay], round: u64, world: str) -> Option<u64> { stays.find_index { s => s.round == round && s.report.world == world } }
+
+/// Whatever a world leaves behind, it leaves every time, so it grows by one a round at least. Code that has once run keeps a few small things
+/// for good, so the count begins with the second round. Memory that Blood has once had is never given back, only used again, and it takes some
+/// rounds until there is enough of it. A short tour cannot tell that from a leak and says nothing about it.
+pub fn left_behind(stays: [Stay]) -> Vec<str> {
+    let out: Vec<str> = []
+    if stays.is_empty() { return out }
+    let last = stays[stays.len() - 1].round
+    if last < 3 { return out }
+    for stay in stays {
+        if stay.round != last { continue }
+        for i in 0..stay.heads.len() {
+            let memory = stay.heads[i].name == "Blood MB"
+            if memory && last < LONG_TOUR { continue }
+            let from = if memory { last / 2 } else { 2 }
+            let .Some(k) = in_round(stays, from, stay.report.world) else { continue }
+            let (was, is) = (stays[k].heads[i].count, stay.heads[i].count)
+            let grown = if memory { is > was * (1.0 + SETTLES) } else { is - was >= (last - from).to_f64() }
+            if grown { out.push("${stay.report.world}: ${stay.heads[i].name} went from $was in round $from to $is in round $last") }
+        }
+    }
+    out
+}
+
+pub fn read_heads(stays: [Stay]) -> str {
+    if stays.is_empty() || stays[0].heads.is_empty() { return "" }
+    let head: Vec<str> = ["round", "world"]
+    for h in stays[0].heads { head.push(h.name.clone()) }
+    for name in ["script MB", "arrays MB", "browser MB"] { head.push(name.clone()) }
+    let rows: Vec<Vec<str>> = []
+    for stay in stays {
+        let row: Vec<str> = ["${stay.round}", stay.report.world.clone()]
+        for h in stay.heads { row.push("${h.count}") }
+        for x in [stay.load.script, stay.load.buffers, stay.load.browser] { row.push(std.text.fmt_f64_fixed(x, 1)) }
+        rows.push(row)
+    }
+    "At the title after each visit:\n${table(head, rows)}\n"
+}

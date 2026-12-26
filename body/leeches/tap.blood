@@ -1,0 +1,30 @@
+/// Taps a built page for its own ground, so a friend knows what he runs on with nothing but the page at hand.
+namespace leeches
+
+/// How the land lies in a page's world. A page of Blood carries it in its bags. For any other the world is raised from the lists of its
+/// pieces, which lie beside this folder.
+priv fn land_of(where: str, world: skeleton.World) -> friends.Land needs { std.sys.Fs } fails { Clot } {
+    let ledger = "$where/bags/ledger.txt"
+    if std.sys.Fs.exists(ledger) ?? false { return tap(where, world)? }
+    friends.open_land(world) catch { friends.NoWay { why } => fail Clot { why: "There are no bags in $where to take the ground from. $why" } }
+}
+
+/// The world as the page itself has it, to the last bit.
+priv fn tap(folder: str, world: skeleton.World) -> friends.Land needs { std.sys.Fs } fails { Clot } {
+    let name = "${world.id()}-land"
+    let file = file_of_bag(std.sys.Fs.read("$folder/bags/ledger.txt") ?? [], name)?
+    let bytes = std.sys.Fs.read("$folder/bags/$file") catch { e => fail Clot { why: "The bag called $name would not open: $e" } }
+    let bones: Vec<marrow.Bones> = [marrow.Bones {}]
+    try { bank.open(bytes)?.raise(mut bones[0])? } catch { e => fail Clot { why: "The bag called $name is spoiled: $e" } }
+    // Only somebody after golden berries looks for the leaning trunks, and nobody at a page is.
+    friends.Land.of(move bones, world.floor(), []) catch { friends.NoWay { why } => fail Clot { why } }
+}
+
+priv fn file_of_bag(text: [u8], name: str) -> str fails { Clot } {
+    let ledger = bank.open_ledger(text) catch { e => fail Clot { why: "The page's ledger is spoiled: $e" } }
+    let at: u64 = 0
+    while ledger.next(mut at) is .Some(entry) {
+        if std.slice.eq(entry.name, name) { return std.text.from_utf8_lossy(entry.file) }
+    }
+    fail Clot { why: "The page's ledger knows no bag called $name" }
+}

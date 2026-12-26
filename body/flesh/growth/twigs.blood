@@ -1,0 +1,101 @@
+/// Four shoots per species, made a quarter sheet at a time as the
+/// world opens. All the smaller levels fit back over the first one.
+namespace flesh.growth
+
+fn on_branch(name: str) -> Leaf {
+    match name {
+        "oak-old" => .Oak
+        "beech-a" | "beech-b" => .Beech
+        "birch-a" => .Birch
+        "sapling-a" | "sapling-b" => .Sapling
+        "berry-bush" => .Blueberry
+        _ => .Bare
+    }
+}
+
+struct Twigs {
+    kind: Leaf = .Bare
+    side: u64 = 0
+    count: u64 = 0
+    color: Vec<u8> = []
+    relief: Vec<u8> = []
+}
+
+fn Twigs.new(kind: Leaf) -> Twigs {
+    let n = if kind is .Blueberry | .Sapling | .Heath | .Floor { 128u64 } else { 256u64 }
+    Twigs { kind, side: n, color: [0u8 for _ in 0..n*n*16], relief: [0u8 for _ in 0..n*n*16] }
+}
+
+fn Twigs.paint(mut t: Twigs, flowering: bool = false) {
+    let n = t.side
+    let shoot = spray_tile(t.kind, t.count.to_u32(), n)
+    if flowering { heath_detail(mut shoot, t.count) }
+    let left = (t.count % 2) * n
+    let top = (t.count / 2) * n
+    for y in 0..n {
+        let start = ((y + top) * 2 * n + left) * 4
+        for x in 0..n*4 {
+            t.color[start+x] = shoot.color[y*n*4+x]
+            t.relief[start+x] = shoot.relief[y*n*4+x]
+        }
+    }
+    t.count += 1
+}
+
+fn smaller(mut rgba: [u8], side: u64) {
+    for y in 0..side/2 {
+        for x in 0..side/2 {
+            let at = (y*side+x)*8
+            let dest = (y*(side/2)+x)*4
+            for k in 0..4 {
+                let j = at+k
+                let l = j+side*4
+                let a = rgba[j].to_u32()+rgba[j+4].to_u32()+rgba[l].to_u32()+rgba[l+4].to_u32()
+                rgba[dest+k] = ((a+2)/4).to_u8()
+            }
+        }
+    }
+}
+
+fn sheet(s: arteries.Surface, mut pixels: [u8], size: u32, kind: arteries.Pigment, sampler: u32) -> arteries.Picture needs { veins.Page } {
+    let levels = 1u32
+    while (size >> levels) > 0 { levels += 1 }
+    let tex = s.texture(arteries.Image { width: size, height: size, levels, pigment: kind })
+    for level in 0u32..levels {
+        let side = size >> level
+        s.fill(tex, 0, level, pixels[0..(side * side * 4).to_u64()])
+        if side > 1 { smaller(mut pixels, side.to_u64()) }
+    }
+    arteries.Picture { texture: tex, sampler }
+}
+
+// The bank's broad sprays are each two squares wide, the smaller ones
+// one. The second beech painting sits to the right of the pine.
+priv fn branch_uv(kind: Leaf, uv: [u16; 2], coast: bool) -> Option<(u32, u32)> {
+    let x = uv[0].to_u32() * (if coast { 8 } else { 10 })
+    let y = uv[1].to_u32() * 8
+    let small = kind is .Sapling | .Blueberry
+    let row = if small { 3u32 } else { 6u32 }
+    let col = match kind {
+        .Beech => if x >= 8 * 65535 { 8u32 } else { 2u32 }
+        .Birch => 4u32
+        _ => 0u32
+    }
+    let width = if small { 1u32 } else { 2u32 }
+    if x < col*65535 || x >= (col+width)*65535 || y < row*65535 || y >= (row+width)*65535 { return .None }
+    .Some(((x-col*65535)/width, (y-row*65535)/width))
+}
+
+/// Bark and berries keep their place on the bank's sheet. The fourth
+/// coordinate marks the second sheet and gives a spray one wind phase.
+fn dress(mut points: [bank.Scab], parent: [u32], kind: Leaf, middle: bool, world: skeleton.World) {
+    for i in 0..points.len() {
+        let .Some((u, v)) = branch_uv(kind, points[i].uv, world == .Coast) else { continue }
+        let dice = marrow.Seed.new(parent[i])
+        let pick = dice.next()
+        let id = if middle { 3u32 } else { (pick * (if kind == .Blueberry { 4.0 } else { 3.0 })).to_u32() }
+        let side = if dice.next() > 0.5 { 65535 - u } else { u }
+        points[i].uv = [((side + 65535 * (id%2))/2).to_u16(), ((v + 65535 * (id/2))/2).to_u16()]
+        points[i].at[3] = 1 + (dice.next() * 32766.0).to_i16()
+    }
+}

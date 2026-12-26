@@ -1,0 +1,74 @@
+/// Bun is home. From here on nobody pushes him about: `dogs` says where he walks, and this hands it to his paws and to the picture.
+namespace visit
+
+priv const STEP: f64 = 1.0 / 120.0
+/// The fastest he is seen to walk, in m/s.
+priv const STROLL: f64 = 7.0
+
+@repr(C)
+pub struct Visit {
+    /// When each moment of the delivery comes, in seconds from his arrival.
+    pub score: [f32; 9] = [0.0; 9]
+    /// Where he came from, once it has begun.
+    priv here: bool = false
+    priv from: math.Vec3 = math.Vec3 {}
+    priv facing: f32 = 0.0
+    /// He has curled up, and stays there.
+    priv asleep: bool = false
+    /// Where the last frame showed him.
+    priv seen: bool = false
+    priv last: math.Vec3 = math.Vec3 {}
+}
+
+/// One that has not begun. Zeroed memory is the same, but for the score.
+pub fn Visit.new() -> Visit { Visit {} }
+
+/// When each moment comes. Both dogs breathe and wake by it.
+pub fn moments() -> [f32; 9] {
+    let score: [f32; 9] = [0.0; 9]
+    for i in 0u64..9 { score[i] = (pulse.DELIVERY[i].step.to_f64() * STEP).to_f32() }
+    score
+}
+
+pub fn Visit.learn(mut v: Visit) { v.score = moments() }
+
+/// Where he is now. Past the last moment both of them sleep.
+priv fn Visit.home(v: Visit, goal: marrow.Haven, run: marrow.Run) -> dogs.Homecoming {
+    dogs.Homecoming.at(goal, v.from, v.facing, if run.phase == .Done { v.score[8] } else { run.phase_time }, v.score)
+}
+
+/// After the rules of a step.
+pub fn Visit.lead(mut v: Visit, goal: marrow.Haven, mut o: pulse.Outing) {
+    let phase = o.rules.run.phase
+    if phase != .Delivery && phase != .Done {
+        v.here = false
+        v.asleep = false
+        v.seen = false
+        return
+    }
+    if phase == .Delivery && !v.here {
+        v.here = true
+        v.from = o.bun.stance.at
+        v.facing = std.f64.atan2(o.bun.stance.facing.x.to_f64(), o.bun.stance.facing.y.to_f64()).to_f32()
+    }
+    if !v.here || v.asleep { return }
+    v.asleep = phase == .Done
+    let home = v.home(goal, o.rules.run)
+    o.lead(home.at, home.heading)
+}
+
+/// Before the camera looks.
+pub fn Visit.show(mut v: Visit, goal: marrow.Haven, dt: f64, mut beat: marrow.Beat) {
+    let done = beat.run.phase == .Done
+    if !v.here || !(done || beat.run.phase == .Delivery) { return }
+    let home = v.home(goal, beat.run)
+    beat.bun.heading = home.heading
+    beat.bun.turn_rate = 0.0
+    beat.bun.glance = home.glance
+    beat.bun.glances = home.glances && !done
+    let walked = std.f64.hypot(home.at.x.to_f64() - v.last.x.to_f64(), home.at.z.to_f64() - v.last.z.to_f64())
+    beat.bun.speed = if v.seen && !done && dt > 0.0 { std.f64.min(STROLL, walked / dt).to_f32() } else { 0.0 }
+    if done { beat.bun.at = home.at }
+    v.seen = !done
+    v.last = home.at
+}

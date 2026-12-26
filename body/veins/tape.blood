@@ -1,0 +1,29 @@
+namespace veins
+
+/// Record once, then transfuse the entire list in one crossing. A destination
+/// of zero discards the result. A negative count writes a property.
+@repr(C)
+pub struct Tape {
+    pub words: [f64; 32768] = [0.0; 32768]
+    pub used: u64 = 0
+}
+
+pub fn Tape.call(mut t: Tape, target: u32, key: str, args: [f64], dest: u32) needs { Page } {
+    append(mut t, target, text(key), args, dest, false)
+}
+
+pub fn Tape.set(mut t: Tape, target: u32, key: str, value: f64) needs { Page } {
+    append(mut t, target, text(key), [value], 0, true)
+}
+
+priv fn append(mut t: Tape, target: u32, key: f64, args: [f64], dest: u32, write: bool) {
+    let i = t.used
+    t.words[i] = target.to_f64()
+    t.words[i + 1] = key
+    t.words[i + 2] = dest.to_f64()
+    t.words[i + 3] = if write { -1.0 } else { args.len().to_f64() }
+    for j in 0..args.len() { t.words[i + 4 + j] = args[j] }
+    t.used += 4 + args.len()
+}
+
+pub fn Tape.run(t: Tape) -> bool needs { Page } { Page.run(t.words[0..t.used]) }

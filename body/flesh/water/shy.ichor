@@ -1,0 +1,16 @@
+// Water that keeps out of the way of the lens and of Bun.
+use frame
+
+// This near the lens it would only be a blur across the picture, so it thins out before.
+fn clear_of_lens(away: f32) -> f32 { smoothstep(0.7, 1.6, away) }
+
+// Nor may it hide Bun once he has stepped behind it. What stands well before him on the way to him opens.
+fn clear_of_bun(world: vec3) -> f32 {
+    let to = frame.bun.xyz + vec3(0, 0.3, 0) - frame.eye
+    let far = max(length(to), 0.01)
+    let look = to / far
+    let here = world - frame.eye
+    let along = dot(here, look)
+    let aside = length(here - look * along) * (far / max(along, 0.3))
+    max(smoothstep(0.32, 0.85, aside), 1 - smoothstep(0.8, 1.2, far - along)) * 0.92 + 0.08
+}

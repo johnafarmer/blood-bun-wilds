@@ -1,0 +1,304 @@
+/// Rings and drops: from Bun's paws as he wades, from a splash, from a log that rocks when he lands on it, and from whatever comes up to
+/// feed in a quiet pool.
+namespace flesh.water
+
+priv const SIDES: u32 = 26
+
+@repr(C) @derive(Copy)
+priv struct Ring { at: math.Vec3 = math.Vec3 {}, age: f32 = 2.0, strength: f32 = 0.0, x: f32 = 0.0, z: f32 = 0.0 }
+
+@repr(C) @derive(Copy)
+priv struct Drop { at: math.Vec3 = math.Vec3 {}, speed: math.Vec3 = math.Vec3 {}, life: f32 = 0.0 }
+
+@repr(C)
+pub struct Wake {
+    priv rings: [Ring; 36] = [Ring {}; 36]
+    priv drops: [Drop; 64] = [Drop {}; 64]
+    priv ring_rows: [f32; 324] = [0.0; 324]
+    /// Where each is and its size, and where it was a beat ago.
+    priv drop_rows: [f32; 512] = [0.0; 512]
+    priv next_ring: u32 = 0
+    priv next_drop: u32 = 0
+    priv dice: marrow.Seed = marrow.Seed.new(0)
+    /// Seconds to the next bite in a pool, and to his next paw. Which side that one is on.
+    priv feeding: f32 = 0.0
+    priv stride: f32 = 0.0
+    priv foot: f32 = 1.0
+    priv last_x: f32 = 0.0
+    priv last_z: f32 = 0.0
+    /// How many of each are out this beat.
+    priv rings_there: u32 = 0
+    priv drops_there: u32 = 0
+    priv ring_flow: u32 = 0
+    priv drop_flow: u32 = 0
+}
+
+priv fn roll(mut w: Wake) -> f32 { w.dice.next().to_f32() }
+
+/// How high the water stands at a place, taking the one nearest to a height when two lie over each other. It reads the line Bun wades by.
+priv fn water_at(bones: marrow.Bones, x: f32, z: f32, near: f32) -> Option<f32> {
+    let best = std.f32.INFINITY
+    let out: Option<f32> = .None
+    for i in 0..bones.water_count.to_u64() {
+        let bends = bones.waters[i].bends.to_u64()
+        if bones.waters[i].flow == .Fall || bends == 0 { continue }
+        for k in 0u64..std.num.max(1u64, bends - 1) {
+            let a = bones.waters[i].line[k]
+            let b = bones.waters[i].line[std.num.min(k + 1, bends - 1)]
+            let dx = b.x - a.x
+            let dz = b.z - a.z
+            let size = dx * dx + dz * dz
+            let t = marrow.clamp(((x - a.x) * dx + (z - a.z) * dz) / (if size > 0.0 { size } else { 1.0 }), 0.0, 1.0)
+            let h = marrow.lerp(a.y, b.y, t)
+            if (h - near).abs() > best { continue }
+            let ox = x - a.x - dx * t
+            let oz = z - a.z - dz * t
+            let half = marrow.lerp(a.w, b.w, t)
+            if ox * ox + oz * oz > half * half { continue }
+            out = .Some(h)
+            best = (h - near).abs()
+        }
+    }
+    out
+}
+
+priv fn ground_at(bones: marrow.Bones, x: f32, z: f32) -> f32 { flesh.ground_height(bones.ground, x.to_f64(), z.to_f64()).to_f32() }
+
+/// Starts one and says which.
+priv fn ring_at(mut w: Wake, x: f32, y: f32, z: f32, strength: f32) -> u64 {
+    let i = w.next_ring.to_u64() % 36
+    w.next_ring += 1
+    w.rings[i] = Ring { at: math.Vec3.new(x, y, z), age: 0.0, strength }
+    i
+}
+
+priv fn splash_at(mut w: Wake, x: f32, y: f32, z: f32, speed: f32, count: u32) -> u64 {
+    let crest = ring_at(mut w, x, y, z, marrow.clamp(speed * 0.17, 0.45, 1.0))
+    let power = marrow.clamp(speed * 0.37, 0.8, 3.2)
+    for _ in 0..count {
+        let a = roll(mut w) * std.f32.PI * 2.0
+        let vx = std.f32.sin(a)
+        let vz = std.f32.cos(a)
+        let up = power * (0.32 + roll(mut w) * 0.96)
+        w.drops[w.next_drop.to_u64() % 64] = Drop {
+            at: math.Vec3.new(x + vx * 0.085, y, z + vz * 0.085), speed: math.Vec3.new(vx * power * 0.61, up, vz * power * 0.61), life: up / 4.905
+        }
+        w.next_drop += 1
+    }
+    crest
+}
+
+/// Both sides of a log give when he lands on it.
+priv fn rock_log(mut w: Wake, logs: [Log], beat: marrow.Beat, bones: marrow.Bones, deed: marrow.Deed) {
+    for log in logs {
+        let p = beat.drifters[log.drifter.to_u64()]
+        if (deed.at.y - p.y - log.radius * 2.0).abs() > 0.23 { continue }
+        let along = marrow.clamp((deed.at.x - p.x) * log.x + (deed.at.z - p.z) * log.z, -log.half, log.half)
+        let cx = p.x + log.x * along
+        let cz = p.z + log.z * along
+        let off = math.Vec2.new(deed.at.x - cx, deed.at.z - cz)
+        if off.length() > log.radius + 0.13 { continue }
+        for side in [-1.0f32, 1.0] {
+            let x = cx + side * log.z * log.radius
+            let z = cz - side * log.x * log.radius
+            let .Some(h) = water_at(bones, x, z, deed.at.y) else { continue }
+            if (h - p.y - log.radius).abs() >= log.radius || ground_at(bones, x, z) >= h { continue }
+            let i = ring_at(mut w, x, h, z, marrow.clamp(0.11 * deed.speed, 0.28, 0.56))
+            w.rings[i].x = -side * log.z
+            w.rings[i].z = side * log.x
+        }
+        return
+    }
+}
+
+priv fn is_shoal(bones: marrow.Bones, p: math.Vec4) -> bool { p.w > 0.8 && ground_at(bones, p.x, p.z) < p.y - 0.28 }
+
+/// Every few seconds something small comes up in one of the deeper places.
+priv fn feed(mut w: Wake, bones: marrow.Bones, dt: f32) {
+    w.feeding -= dt
+    if w.feeding > 0.0 { return }
+    let shoals: u32 = 0
+    for turn in 0..2 {
+        let chosen = if turn == 1 && shoals > 0 { (roll(mut w) * shoals.to_f32()).to_u32() } else { 0 }
+        let seen: u32 = 0
+        for i in 0..bones.water_count.to_u64() {
+            if bones.waters[i].flow == .Fall { continue }
+            for k in 0..bones.waters[i].bends.to_u64() {
+                let p = bones.waters[i].line[k]
+                if !is_shoal(bones, p) { continue }
+                if turn == 1 && seen == chosen {
+                    let x = p.x + (roll(mut w) - 0.5) * p.w
+                    let z = p.z + (roll(mut w) - 0.5) * p.w
+                    if water_at(bones, x, z, p.y) is .Some(h) && ground_at(bones, x, z) < h - 0.16 {
+                        let _ = ring_at(mut w, x, h, z, 0.48)
+                        let _ = ring_at(mut w, x + 0.039, h, z - 0.05, 0.31)
+                    }
+                }
+                seen += 1
+            }
+        }
+        shoals = seen
+    }
+    w.feeding = 4.7 + roll(mut w) * 7.0
+}
+
+priv fn paddle(mut w: Wake, bun: marrow.Bun, bones: marrow.Bones, dt: f32) {
+    if bun.wade <= 0.0 {
+        w.stride = 0.0
+        return
+    }
+    let at = bun.at
+    if (w.last_x - at.x) * (w.last_x - at.x) + (w.last_z - at.z) * (w.last_z - at.z) > 2.0 { w.stride = 0.0 }
+    w.stride -= dt
+    if w.stride > 0.0 { return }
+    w.last_x = at.x
+    w.last_z = at.z
+    if bun.speed < 0.4 {
+        // A small shift of weight moves a front paw and the back one across from it. One wave under his belly would be lost in his coat.
+        let dx = std.f32.sin(bun.heading)
+        let dz = std.f32.cos(bun.heading)
+        let px = (dz * 0.121 + dx * 0.21) * w.foot
+        let pz = (dz * 0.21 - dx * 0.121) * w.foot
+        if water_at(bones, at.x, at.z, at.y) is .Some(h) && (h - at.y - bun.wade).abs() < 0.1 {
+            let crest = splash_at(mut w, at.x + px, h, at.z + pz, 1.9, 4)
+            w.rings[crest].strength = 0.62
+            let _ = ring_at(mut w, at.x - px, h, at.z - pz, 0.46)
+        }
+    } else {
+        let x = bun.velocity.x / bun.speed
+        let z = bun.velocity.z / bun.speed
+        let crest = splash_at(mut w, at.x + z * w.foot * 0.105, at.y + bun.wade, at.z - x * w.foot * 0.105, bun.speed, 3)
+        // No arc in front once he has overtaken his own waves.
+        if bun.speed > 1.0 {
+            w.rings[crest].x = x
+            w.rings[crest].z = z
+        }
+    }
+    w.stride = 0.46 / (1.0 + bun.speed)
+    w.foot *= -1.0
+}
+
+/// Where a drop is so many seconds after it was thrown up.
+priv fn Drop.after(d: Drop, seconds: f32) -> math.Vec3 {
+    math.Vec3.new(d.at.x + d.speed.x * seconds, d.at.y + seconds * (d.speed.y - 4.905 * seconds), d.at.z + d.speed.z * seconds)
+}
+
+priv fn update_wake(mut w: Wake, mut film: flesh.Film, logs: [Log], beat: marrow.Beat, bones: marrow.Bones) {
+    if beat.paused {
+        // Nothing moves, so nothing was anywhere else.
+        for i in 0u64..64 { for k in 0u64..3 { w.drop_rows[i * 8 + 4 + k] = w.drop_rows[i * 8 + k] } }
+        return
+    }
+    let dt = beat.dt
+    feed(mut w, bones, dt)
+    paddle(mut w, beat.bun, bones, dt)
+    for deed in beat.deeds[0..beat.deed_count.to_u64()] {
+        if deed.what == .Land && deed.footing == .Wood { rock_log(mut w, logs, beat, bones, deed) }
+        if deed.what == .Whirl && beat.bun.wade > 0.0 && beat.bun.grounded {
+            let _ = splash_at(mut w, deed.at.x, deed.at.y + beat.bun.wade, deed.at.z, 6.0, if beat.calm { 4 } else { 20 })
+        }
+        if deed.what != .Splash { continue }
+        let h = water_at(bones, deed.at.x, deed.at.z, deed.at.y) ?? (deed.at.y + beat.bun.wade)
+        let _ = splash_at(mut w, deed.at.x, h, deed.at.z, deed.speed, 24)
+    }
+    let there: u64 = 0
+    for i in 0u64..64 {
+        let d = w.drops[i]
+        if d.life <= 0.0 { continue }
+        d.life -= dt
+        w.drops[i].life = d.life
+        let seconds = d.speed.y / 4.905 - std.f32.max(d.life, 0.0)
+        let at = d.after(seconds)
+        if d.life <= 0.0 {
+            if water_at(bones, at.x, at.z, at.y) is .Some(h) && ground_at(bones, at.x, at.z) < h {
+                let _ = ring_at(mut w, at.x, h, at.z, 0.09 + std.f32.min(d.speed.y, 4.0) * 0.034)
+            }
+            continue
+        }
+        let last = d.after(std.f32.max(seconds - dt, 0.0))
+        let row = [at.x, at.y, at.z, 0.003 + d.speed.y * 0.002, last.x, last.y, last.z, 0.0]
+        for k in 0u64..8 { w.drop_rows[there * 8 + k] = row[k] }
+        there += 1
+    }
+    w.drops_there = there.to_u32()
+    if w.drop_flow > 0 { film.instances(w.drop_flow, w.drops_there) }
+    there = 0
+    for i in 0u64..36 {
+        let r = w.rings[i]
+        if r.age >= 1.0 { continue }
+        r.age += dt / (r.strength + 0.25)
+        w.rings[i].age = r.age
+        let row = [r.at.x, r.at.y, r.at.z, r.strength, r.age, r.x, r.z, 0.0, 0.0]
+        for k in 0u64..9 { w.ring_rows[there * 9 + k] = row[k] }
+        there += 1
+    }
+    w.rings_there = there.to_u32()
+    if w.ring_flow > 0 { film.instances(w.ring_flow, w.rings_there) }
+}
+
+/// How much of the sea's height counts at a height over the sea: all of it on the sea, nothing in a pool above it.
+priv fn on_sea(y: f32) -> f32 {
+    let t = marrow.clamp((y.abs() - 0.03) / 0.03, 0.0, 1.0)
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// The sea of a level is flat. What floats on it rides the waves that are drawn.
+@budget(max_heap_allocs: 0)
+priv fn ride_waves(mut w: Wake, tides: flesh.Tides, bones: marrow.Bones, time: f32) {
+    for i in 0..w.rings_there.to_u64() {
+        let x = w.ring_rows[i * 9]
+        let z = w.ring_rows[i * 9 + 2]
+        let share = on_sea(w.ring_rows[i * 9 + 1])
+        if share <= 0.0 { continue }
+        let here = std.f32.max(tides.height(bones, x, z, time), 0.0)
+        w.ring_rows[i * 9 + 1] += here * share
+        w.ring_rows[i * 9 + 7] = (std.f32.max(tides.height(bones, x + 0.2, z, time), 0.0) - here) * 5.0 * share
+        w.ring_rows[i * 9 + 8] = (std.f32.max(tides.height(bones, x, z + 0.2, time), 0.0) - here) * 5.0 * share
+    }
+    for i in 0..w.drops_there.to_u64() {
+        let y = w.drop_rows[i * 8 + 1]
+        let lift = std.f32.max(tides.height(bones, w.drop_rows[i * 8], w.drop_rows[i * 8 + 2], time), 0.0) * on_sea(y)
+        w.drop_rows[i * 8 + 1] += lift
+        w.drop_rows[i * 8 + 5] += lift
+    }
+}
+
+priv fn add_wake(mut w: Wake, mut t: flesh.Tray, mut tape: veins.Tape, seed: u32) needs { veins.Page } {
+    w.rings = [Ring {}; 36]
+    w.drops = [Drop {}; 64]
+    w.dice = marrow.Seed.new(seed ^ 348)
+    w.feeding = 4.0 + roll(mut w) * 4.0
+    w.foot = 1.0
+    let s = t.surface
+    let moving = t.budget.motion
+    let rings = s.buffer(.Vertex, w.ring_rows.len().to_u32() * 4)
+    s.stream(mut tape, rings, w.ring_rows)
+    let p = s.pipeline(ring.pour(if moving { .Moving } else { .Still }), move arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }, move [
+        arteries.Layout { stride: 36, instance: true, lanes: [
+            arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 16 }, arteries.Attribute { location: 2, offset: 28 }
+        ] }
+    ])
+    let hoop: Vec<u32> = []
+    for j in 1..=SIDES {
+        let v = j * 2
+        for i in [v - 2, v - 1, v, v, v - 1, v + 1] { hoop.push(i) }
+    }
+    w.ring_flow = t.flow()
+    let round = arteries.Batch { mesh: p.mesh(move [arteries.Stream { buffer: rings }], .Some(s.indices(hoop))), groups: [t.group(p, .Clear)] }
+    t.add(.Clear, move p, move [flesh.Drop { batch: round, draw: arteries.Draw { count: hoop.len().to_u32() }, chunk: flesh.Chunk { flow: w.ring_flow } }])
+
+    let drops = s.buffer(.Vertex, w.drop_rows.len().to_u32() * 4)
+    s.stream(mut tape, drops, w.drop_rows)
+    let q = s.pipeline(drop.pour(if moving { .Moving } else { .Still }), move arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }, move [
+        arteries.Layout { stride: 24, lanes: [arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 16 }] }
+        arteries.Layout { stride: 32, instance: true, lanes: [arteries.Attribute { location: 2 }, arteries.Attribute { location: 3, offset: 16 }] }
+    ])
+    let corners = s.floats(.Vertex, [
+        0.0, 2.0, 0.0, 2.6, 0.95, 0.0, -1.0, 0.0, 0.0, 0.84, 0.63, 0.0
+        1.0, 0.0, 1.0, 0.9, 0.73, 0.0, 0.0, -2.0, -1.0, 0.16, 0.4, 0.0
+    ])
+    let order = s.indices([0, 1, 2, 0, 2, 3, 0, 3, 1, 1, 3, 2])
+    w.drop_flow = t.flow()
+    let each = arteries.Batch { mesh: q.mesh(move [arteries.Stream { buffer: corners }, arteries.Stream { buffer: drops }], .Some(order)), groups: [t.group(q, .Clear)] }
+    t.add(.Clear, move q, move [flesh.Drop { batch: each, draw: arteries.Draw { count: 12 }, chunk: flesh.Chunk { flow: w.drop_flow } }])
+}

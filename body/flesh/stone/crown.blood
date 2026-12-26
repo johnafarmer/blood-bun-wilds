@@ -1,0 +1,61 @@
+/// The slim stacks end in a few flat facets, and their corners stand up like folded paper when the lens looks over them. Here each gets a
+/// round crown of turf that folds softly over its lip, with the rock's own corners drawn in beneath.
+namespace flesh.stone
+
+/// Where Bun stands, in the piece's own meters, and how far out the turf bends down.
+priv const TOP: f32 = 9.0
+priv const OUT: f32 = 1.42
+/// From the middle to the hanging edge: how far out, how far down, and how open to the sky.
+priv const RINGS: [(f32, f32, f32); 7] = [
+    (0.5, 0.0, 1.0), (0.8, 0.004, 1.0), (0.9, 0.03, 1.0), (0.97, 0.09, 1.0), (1.01, 0.18, 0.95), (1.02, 0.3, 0.8), (1.0, 0.43, 0.6)
+]
+
+/// How far the turf reaches in a direction. Never less than Bun may stand.
+priv fn reach(turn: f32) -> f32 {
+    OUT + 0.07 * std.f32.sin(2.0 * turn + 0.6) + 0.05 * std.f32.sin(3.0 * turn + 2.1) + 0.025 * std.f32.sin(7.0 * turn)
+}
+
+/// The hanging edge is uneven, as grass is.
+priv fn hang(turn: f32) -> f32 { 0.8 + 0.22 * std.f32.sin(5.0 * turn + 1.0) + 0.16 * std.f32.sin(11.0 * turn) }
+
+/// `turns` is how many steps go round it.
+fn crown(mut points: Vec<Loose>, mut corners: Vec<u32>, turns: u32) {
+    for p in mut points {
+        let out = math.Vec2.new(p.at.x, p.at.z).length()
+        let near = marrow.smoothstep(7.5, 8.45, p.at.y)
+        if near <= 0.0 || out <= 0.0 { continue }
+        let most = reach(std.f32.atan2(p.at.x, p.at.z)) - 0.07
+        let held = marrow.lerp(out, std.num.min(out, most), near) / out
+        let drop = 0.05 + 0.16 * marrow.clamp((out * held / most - 0.7) / 0.3, 0.0, 1.0)
+        p.at = math.Vec3.new(p.at.x * held, std.num.min(p.at.y, TOP - drop), p.at.z * held)
+    }
+    let first = points.len()
+    // Turf all the way round. The way across wears it off in the middle.
+    points.push(Loose { at: math.Vec3 { y: TOP }, normal: math.Vec3 {}, uv: math.Vec2 {}, tone: math.Vec2 { y: 1.0 } })
+    let own: Vec<u32> = []
+    let base = first.to_u32()
+    for ring in 0u32..7 {
+        let (far, down, open) = RINGS[ring.to_u64()]
+        for k in 0u32..turns {
+            let turn = 2.0 * std.f32.PI * k.to_f32() / turns.to_f32()
+            let r = reach(turn) * far
+            let y = TOP - down * if ring > 3 { hang(turn) } else { 1.0 }
+            let at = math.Vec3.new(std.f32.sin(turn) * r, y, std.f32.cos(turn) * r)
+            points.push(Loose { at, normal: math.Vec3 {}, uv: math.Vec2 { x: 1.0 }, tone: math.Vec2 { y: open } })
+            let i = base + 1 + ring * turns + k
+            let beside = base + 1 + ring * turns + (k + 1) % turns
+            if ring == 0 { for c in [base, i, beside] { own.push(c) } }
+            else { for c in [i - turns, i, beside, i - turns, beside, beside - turns] { own.push(c) } }
+        }
+    }
+    for t in 0..own.len() / 3 {
+        let at = [points[own[t * 3 + i].to_u64()].at for i in 0u64..3]
+        let face = at[1].sub(at[0]).cross(at[2].sub(at[0]))
+        for i in 0..3 {
+            let k = own[t * 3 + i].to_u64()
+            points[k].normal = points[k].normal.add(face)
+        }
+    }
+    for i in first..points.len() { points[i].normal = points[i].normal.normalize_or_zero() }
+    for c in own { corners.push(c) }
+}

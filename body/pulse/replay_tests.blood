@@ -1,0 +1,193 @@
+/// Whole recorded outings in the real worlds, with Bun's real movement, on nothing but the wishes. Every deed has to come out in the same
+/// step and in the same order, and he may never be more than a hair from where he was.
+namespace pulse
+
+/// The recording works in twice the digits, so the last one of ours may differ. Over a whole run it stays under a millimeter.
+priv const HAIR: f32 = 0.001
+/// m/s, for a lift of the water and for how fast he ran.
+priv const PUFF: f32 = 0.01
+/// Whether somebody who stood still is on the water or a hair inside it came down to a rounding, spout by spout. Here he is always
+/// on it, so a column may stand this much lower under him for a moment. He rides the same.
+priv const FROTH: f32 = 0.02
+
+/// The columns of a run.
+priv const WISH: u64 = 3
+priv const SNOW: u64 = 7
+priv const SHAKEN: u64 = 8
+priv const WATERS: u64 = 9
+
+priv fn near(a: f32, b: f32, hair: f32) -> bool { std.f32.abs(a - b) <= hair }
+
+/// What a run is told against, in the order it was written down.
+priv struct Diary {
+    trail: Trail
+    asks: Vec<(u64, u32)> = []
+    deeds: Vec<(u64, marrow.Deed)> = []
+    saves: Vec<u64> = []
+}
+
+priv fn read_diary(mut vial: Vial, steps: u64, spouts: u64) -> Diary {
+    let diary = Diary { trail: vial.trail(steps, WATERS + spouts, 4) }
+    for _ in 0..vial.int() {
+        let step = vial.int().to_u64()
+        diary.asks.push((step, vial.int()))
+    }
+    for _ in 0..vial.int() {
+        let step = vial.int().to_u64()
+        diary.deeds.push((step, vial.deed()))
+    }
+    for _ in 0..vial.int() { diary.saves.push(vial.int().to_u64()) }
+    diary
+}
+
+/// Where the art tool leaves its kits, seen from the folder the checks run in.
+priv fn read_kit(world: skeleton.World) -> skeleton.Kit
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, skeleton.UnknownFooting } {
+    let kit = skeleton.Kit {}
+    for family in world.kits() { kit.add(std.sys.Fs.read_text("assets/$family/kit.json")?)? }
+    kit
+}
+
+/// The hands as they were for one step, already turned into the world.
+priv fn hand_over(mut h: Hands, trail: Trail, step: u64) {
+    let buttons = trail.whole(0, step)
+    h = Hands {
+        jump: Button { down: buttons & 1 == 1 }
+        dash: Button { down: buttons & 2 == 2 }
+        x: trail.real(WISH, step)
+        z: trail.real(WISH + 1, step)
+        playing: buttons & 4 == 4
+    }
+}
+
+priv fn replay(world: skeleton.World, name: str)
+    needs { std.sys.Fs, std.test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, std.compress.deflate.Error, skeleton.UnknownFooting, skeleton.Fracture } {
+    let bones = new_world()
+    world.raise(read_kit(world)?, mut bones[0])?
+    replay_over(bones, world.floor(), name)?
+}
+
+/// The same over a test course, which nobody but us ever plays.
+priv fn replay_course(course: skeleton.Course, name: str)
+    needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.compress.deflate.Error, skeleton.Fracture } {
+    let bones = new_world()
+    course.raise(course.kit(), mut bones[0])?
+    replay_over(bones, course.floor(), name)?
+}
+
+priv fn replay_over(bones: [marrow.Bones], floor: skeleton.Floor, name: str)
+    needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.compress.deflate.Error } {
+    let yards = [paws.Yard.new()]
+    let outings = new_outing()
+    outings[0].open(bones[0], floor, mut yards[0])
+    outings[0].start(bones[0], floor)
+
+    let vial = uncork(name)?
+    let steps = vial.int().to_u64()
+    let diary = read_diary(mut vial, steps, bones[0].spout_count.to_u64())
+    let ask: u64 = 0
+    let deed: u64 = 0
+    let save: u64 = 0
+    let farthest: f32 = 0.0
+    for step in 0..steps {
+        while ask < diary.asks.len() && diary.asks[ask].0 == step {
+            if diary.asks[ask].1 == 1 { outings[0].rules.to_haven() } else { let _ = outings[0].rules.skip() }
+            ask += 1
+        }
+        assert runs(outings[0]) == (diary.trail.whole(0, step) & 4 == 4)
+        hand_over(mut outings[0].hands, diary.trail, step)
+        outings[0].set_down = false
+        outings[0].step(bones[0], floor, yards[0])
+        // A step that sets him down leaves him there, and the recording where he was.
+        if !outings[0].set_down { farthest = std.f32.max(farthest, check_step(outings[0], diary.trail, step, bones[0].spout_count.to_u64())) }
+
+        for i in 0..outings[0].rules.deed_count.to_u64() {
+            assert deed < diary.deeds.len() && diary.deeds[deed].0 == step
+            check_deed(step, outings[0].rules.deeds[i], diary.deeds[deed].1)
+            deed += 1
+        }
+        assert deed == diary.deeds.len() || diary.deeds[deed].0 > step
+        outings[0].rules.deed_count = 0
+        let saved = save < diary.saves.len() && diary.saves[save] == step
+        assert outings[0].rules.clotted == saved
+        if saved { save += 1 }
+        outings[0].rules.clotted = false
+    }
+    if farthest > HAIR { std.test.fail_msg("he strayed $farthest m") }
+    assert ask == diary.asks.len() && deed == diary.deeds.len() && save == diary.saves.len()
+    check_end(mut vial, outings[0].rules)
+}
+
+/// How far he is from where he was, and whether everything else is as it was.
+priv fn check_step(o: Outing, trail: Trail, step: u64, spouts: u64) -> f32 needs { std.test.Asserts } {
+    let tokens = trail.whole(1, step)
+    let dig = o.rules.dig
+    assert dig.ready + 1 == (tokens & 255).to_i32()
+    assert dig.digging + 1 == ((tokens >> 8) & 255).to_i32()
+    assert dig.flying_count == (tokens >> 16) & 255
+    assert o.rules.gushes.riding + 1 == (tokens >> 24).to_i32()
+    let dug: f32 = 0.0
+    for share in dig.dug { dug += share }
+    assert near(dug * 1000.0, trail.whole(2, step).to_f32(), 0.51)
+    if !near(o.lie.powder, trail.real(SNOW, step), HAIR) { std.test.fail_msg("step $step: snow ${o.lie.powder} for ${trail.real(SNOW, step)}") }
+    if !near(o.shake.through(), trail.real(SHAKEN, step), HAIR) { std.test.fail_msg("step $step: shake ${o.shake.through()} for ${trail.real(SHAKEN, step)}") }
+    for i in 0..spouts { assert near(o.rules.gushes.each[i].water, trail.real(WATERS + i, step), FROTH) }
+    if (o.bun.underfoot() ?? o.lie.footing) != footing_of(trail.whole(3, step)) { std.test.fail_msg("step $step: other ground") }
+    let at = o.bun.stance.at
+    let was = math.Vec3 { x: trail.real(0, step), y: trail.real(1, step), z: trail.real(2, step) }
+    if !near(at.distance(was), 0.0, 0.5) { std.test.fail_msg("step $step: ${at.x} ${at.y} ${at.z} for ${was.x} ${was.y} ${was.z}") }
+    at.distance(was)
+}
+
+priv fn check_deed(step: u64, got: marrow.Deed, want: marrow.Deed) needs { std.test.Asserts } {
+    let same = got.what == want.what && got.footing == want.footing && got.flag == want.flag && got.id == want.id && got.chain == want.chain
+    let close = near(got.at.distance(want.at), 0.0, HAIR) && near(got.speed, want.speed, PUFF) && near(marrow.turn(got.heading, want.heading), 0.0, PUFF)
+    if !same || !close {
+        std.test.fail_msg("step $step: id ${got.id} for ${want.id}, chain ${got.chain} for ${want.chain}, x ${got.at.x} for ${want.at.x}, speed ${got.speed} for ${want.speed}")
+    }
+}
+
+priv fn check_end(mut vial: Vial, p: Pulse) needs { std.test.Asserts } {
+    assert p.run.phase == .Done
+    assert p.run.berries == vial.int()
+    assert p.run.golden == vial.int()
+    assert p.clock_steps == vial.int()
+    assert p.run.haven == vial.int()
+    for i in 0..vial.int().to_u64() { assert p.run.taken[i] == (vial.int() == 1) }
+    assert p.best.steps == vial.int()
+    assert p.best.berries == vial.int()
+    let found = vial.int()
+    let golden: u32 = 0
+    for i in 0..128 { if p.best.golden[i] { golden += 1 } }
+    assert golden == found
+    for _ in 0..found { assert p.best.golden[vial.int().to_u64()] }
+    assert vial.is_dry()
+}
+
+@tag("native")
+test "the whole forest, golden berries and all, home to Rahn" { provide { std.sys.Host } { replay(.Forest, "forest_whole")? } }
+
+@tag("native")
+test "a first try at the forest, with falls, second thoughts and a skipped ending" { provide { std.sys.Host } { replay(.Forest, "forest_new")? } }
+
+@tag("native")
+test "the whole coast, digging and riding all the way home to Rahn" { provide { std.sys.Host } { replay(.Coast, "coast_whole")? } }
+
+@tag("native")
+test "a first try at the coast, with berries still in the air when he turns back" { provide { std.sys.Host } { replay(.Coast, "coast_new")? } }
+
+@tag("native")
+test "the whole of the peaks, and the snow shaken off before he goes in" { provide { std.sys.Host } { replay(.Peaks, "peaks_whole")? } }
+
+@tag("native")
+test "a first try at the peaks, with falls and a detour into deep snow" { provide { std.sys.Host } { replay(.Peaks, "peaks_new")? } }
+
+@tag("native")
+test "the grey course from one end to the other, over drifters and springs" { provide { std.sys.Host } { replay_course(.Grey, "grey")? } }
+
+@tag("native")
+test "the ice course, down the ramp and over the big gap" { provide { std.sys.Host } { replay_course(.Ice, "ice")? } }
+
+@tag("native")
+test "a first try at the ice course" { provide { std.sys.Host } { replay_course(.Ice, "ice_new")? } }

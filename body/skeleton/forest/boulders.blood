@@ -1,0 +1,148 @@
+/// Boulders, 190 to 290 m. Five terraces, each climbed in its own way over rock or wood, with 8 to 15 m of flat ground between them, and
+/// then a short bank up toward the canopy.
+namespace skeleton
+
+priv fn build_boulders(mut b: Scaffold) {
+    b.haven(198.0)
+
+    // Off to the side stands the tallest boulder, with a golden berry on top and a blue one at its foot.
+    let tall = b.beside(197.0, -6.8)
+    b.soil.flatten(tall, 4.2, b.height(tall), 2.0)
+    let foot = b.ground(tall)
+    let yaw = b.heading(197.0) - 0.35
+    b.place("boulder-c", foot, Pose { yaw })
+    b.golden(tall.step(yaw, 1.07, -0.12).at(foot.y + 4.5 + 0.24))
+    b.berry(b.ground(tall.step(yaw, 0.1, 2.6)).up(BERRY_UP))
+
+    // The first terrace, -2.0 to -0.9: one boulder for a step.
+    let step = b.beside(203.25)
+    b.place("boulder-b", step.at(-2.0), Pose { yaw: b.heading(203.25), scale: 1.222 })
+    b.bridge(202.0, -0.9, 204.5, -0.9)
+    b.berry(step.at(-0.9 + 0.3))
+
+    // The second, -0.9 to 0.3: up a fallen log.
+    let pitch = std.f64.asin(1.2 / (2.0 * 3.3575))
+    b.place("log-fallen", b.beside(217.5).at(-1.221), Pose { yaw: b.heading(217.5), scale: 0.85, pitch: -pitch })
+    b.bridge(214.0, -0.9, 221.0, 0.3)
+    b.berry(b.beside(214.0 + 7.0 * 0.3).at(-0.9 + 1.2 * 0.3 + 0.36))
+    b.berry(b.beside(214.0 + 7.0 * 0.78).at(-0.9 + 1.2 * 0.78 + 0.36))
+
+    build_stone_gap(mut b)
+    build_gully(mut b)
+    build_stair(mut b)
+
+    b.berry_beside(195.0, -1.4)
+    b.berry_beside(207.0, 1.3)
+    b.berry_beside(226.0, 1.5)
+    b.berry_beside(241.0, 1.4)
+    b.berry_beside(263.0, -1.4)
+    b.berry_beside(284.0, -1.2)
+    plant_boulders(mut b)
+    plug_seams(mut b)
+}
+
+/// The third terrace, 0.3 to 1.6: a leap between two tall standing stones. A rock pool fills the gap, and a short jump keeps Bun dry.
+priv fn build_stone_gap(mut b: Scaffold) {
+    let middle = b.beside(234.8)
+    // Straight sides: flat to 1.2 m, untouched from 2.7 m on.
+    b.soil.work(middle, middle, 2.7) { x, z, h =>
+        let away = middle.to(Spot { x, z })
+        if away >= 2.7 { h } else { h + (-0.45 - h) * std.f64.min(1.0, (2.7 - away) / 1.5) }
+    }
+    b.waters.push(Pour { flow: .Pool, deep: true, speed: 0.04, line: [(middle.at(0.06), 2.75)] })
+
+    // A flat rock on the near rim gives the jump a clean start. The feet of the two stones stand in the pool, below its bed.
+    b.place("ledge-b", b.beside(232.9).at(0.3 - 0.96), Pose { yaw: b.heading(232.9), scale: 0.8 })
+    b.place("cliff-b", b.beside(235.6, -2.7).at(-1.2), Pose { yaw: b.heading(235.6) + 0.1 + std.f64.PI, scale: 0.55 })
+    b.place("cliff-b", b.beside(236.35, 2.7).at(-1.2), Pose { yaw: b.heading(236.35) - 0.12 + std.f64.PI, scale: 0.55 })
+    // A step of rock rises out of the water between them and carries the landing. The bank behind it is eased up to the shelf.
+    b.place("ledge-b", b.beside(236.95).at(1.2 - 1.56), Pose { yaw: b.heading(236.95), scale: 1.3 })
+    b.soil.flatten(Spot { x: -5.0, z: -211.0 }, 0.2, 1.35, 0.5)
+    b.soil.flatten(b.beside(237.45), 0.2, 1.4, 0.5)
+
+    b.berry(b.beside(237.2).at(1.2 + 0.34))
+    b.bridge(231.8, 0.3, 233.6, 0.3)
+    b.bridge(233.6, 0.3, 235.8, 1.2)
+    b.bridge(235.8, 1.2, 237.3, 1.2)
+    b.bridge(237.3, 1.2, 238.4, 1.6)
+}
+
+/// The fourth, 1.6 to 3.0: a hollow log over a gully 4 m deep.
+priv fn build_gully(mut b: Scaffold) {
+    let gully: [Spot; 2] = [b.beside(252.0, -8.0), b.beside(252.0, 8.0)]
+    b.soil.carve(gully, 2.4, 2.6, 4.5)
+    let tilt = std.f64.asin(1.4 / 7.0)
+    let (sin, cos) = sin_cos(tilt)
+    let middle = b.beside(252.0)
+    let y = 1.6 + 3.5 * sin - 0.27 * 1.25 * cos
+    b.place("log-hollow", middle.at(y), Pose { yaw: b.heading(252.0), scale: 1.25, pitch: -tilt })
+    b.bridge(246.9, 1.43, 256.25, 3.14)
+    // One berry inside the log and one on top of it.
+    b.berry(middle.step(b.heading(252.0), -1.5, 0.0).at(y + 0.27 * 1.25 * cos - 1.5 * sin + 0.34))
+    b.berry(middle.at(y + 1.9 * 1.25 * cos + 0.3))
+}
+
+/// The fifth, 3.0 to 4.4: a stair of three, with a gap to dash across beside it.
+priv fn build_stair(mut b: Scaffold) {
+    let steps: [(f64, f64, f64); 3] = [(267.3, 3.36, -0.12), (268.5, 3.72, 0.0), (269.7, 4.08, 0.12)]
+    for (s, top, twist) in steps {
+        b.place("stone-step-a", b.beside(s).at(top - 0.36), Pose { yaw: b.heading(s) + twist, scale: 0.6 })
+        b.bridge(s - 0.4, top, s + 0.4, top)
+    }
+    b.bridge(266.4, 3.0, 266.9, 3.0)
+    b.bridge(270.1, 4.08, 271.0, 4.4)
+    b.berry(b.beside(268.5).at(4.22))
+    b.place("boulder-a", b.beside(264.8, 4.05).at(3.0), Pose { yaw: b.heading(264.8) + 0.1 })
+    b.berry(b.beside(264.8, 4.05).at(4.4 + 0.3))
+    b.place("boulder-a", b.beside(274.3, 4.05).at(3.0), Pose { yaw: b.heading(274.3) - 0.15 })
+}
+
+priv fn plant_boulders(mut b: Scaffold) {
+    grove(mut b, 195.0, -1.0, 301, 6)
+    grove(mut b, 204.0, 1.0, 302, 6)
+    grove(mut b, 212.0, 1.0, 303, 7)
+    grove(mut b, 224.0, -1.0, 304, 7)
+    grove(mut b, 239.0, -1.0, 305, 6)
+    grove(mut b, 244.0, 1.0, 306, 7)
+    grove(mut b, 253.0, 1.0, 307, 6)
+    grove(mut b, 262.0, -1.0, 308, 7)
+    grove(mut b, 276.0, 1.0, 309, 6)
+    grove(mut b, 286.0, -1.0, 310, 7)
+    pines(mut b, 200.0, 1.0, 321, 2)
+    pines(mut b, 228.0, -1.0, 322, 2)
+    pines(mut b, 257.0, -1.0, 323, 2)
+    pines(mut b, 280.0, 1.0, 324, 2)
+    stones(mut b, 200.0, 1.0, 331)
+    stones(mut b, 222.0, 1.0, 332)
+    stones(mut b, 236.0, -1.0, 333)
+    stones(mut b, 259.0, 1.0, 334)
+    stones(mut b, 282.0, -1.0, 335)
+    accents(mut b, 198.0, 1.0, 341, 3, ["moss-tuft", "fern-b"])
+    accents(mut b, 210.0, -1.0, 342, 3, ["fern-a", "moss-tuft"])
+    accents(mut b, 228.0, 1.0, 343, 4, ["fern-a", "fern-b", "moss-tuft"])
+    accents(mut b, 246.0, -1.0, 344, 3, ["moss-tuft", "fern-a"])
+    accents(mut b, 274.0, 1.0, 345, 3, ["fern-b", "moss-tuft", "foxglove"])
+    slope_grove(mut b, 196.0, 1.0, 351, 5)
+    slope_grove(mut b, 225.0, -1.0, 352, 5)
+    mid_grove(mut b, 242.0, 1.0, 353, 4)
+    slope_grove(mut b, 270.0, -1.0, 354, 5)
+    slope_grove(mut b, 283.0, 1.0, 355, 5)
+    mid_grove(mut b, 208.0, 1.0, 356, 5)
+    mid_grove(mut b, 232.0, -1.0, 357, 5)
+    mid_grove(mut b, 255.0, 1.0, 358, 5)
+    slope_grove(mut b, 287.0, -1.0, 359, 4)
+    mid_grove(mut b, 218.0, -1.0, 360, 5)
+    mid_grove(mut b, 270.0, 1.0, 361, 5)
+}
+
+/// Where two shelves of the winding floor meet there is a steep seam. Outcrops are packed into each like gauze into a cut, so no bare
+/// bank beside the way is too steep to walk. Each is a place, its height and its size.
+priv fn plug_seams(mut b: Scaffold) {
+    let seams: [(f64, f64, f64, f64); 14] = [
+        (-4.0, 6.27, -261.5, 1.5), (2.5, 9.21, -262.5, 1.35), (8.5, 9.48, -262.5, 1.35), (14.5, 10.02, -262.5, 1.35)
+        (7.0, 3.95, -246.5, 1.5), (14.0, 3.95, -248.5, 1.5), (19.0, 3.95, -250.0, 0.6), (-36.0, 4.88, -240.5, 1.05)
+        (-23.0, 2.36, -226.0, 0.6), (-30.0, 2.23, -224.5, 1.5), (-27.0, 2.22, -225.0, 0.6)
+        (-30.0, -0.15, -217.5, 1.5), (-23.5, -0.05, -215.0, 1.35), (-20.0, 1.37, -215.0, 0.6)
+    ]
+    for (x, y, z, scale) in seams { b.place("boulder-c", Point { x, y, z }, Pose { scale }) }
+}

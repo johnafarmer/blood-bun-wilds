@@ -1,0 +1,69 @@
+namespace pulse
+
+priv fn wet_at(t: Table, x: f32, y: f32, z: f32) -> Wet { water_at(t.bones[0], math.Vec3 { x, y, z }) }
+
+priv fn about(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.000001 }
+
+test "water is measured from his feet, slows him as it deepens and is never less than nothing" {
+    let t = Table.new()
+    t.water(false, [math.Vec4 { y: 0.5, w: 2.0 }])
+    let mid = wet_at(t, 0.0, 0.35, 0.0)
+    assert about(mid.depth, 0.15) && about(mid.wade, 0.15) && about(mid.pace, 0.81)
+    let low = wet_at(t, 0.0, 0.0, 0.0)
+    assert about(low.depth, 0.5) && about(low.wade, 0.35) && low.pace == 0.62 && !low.deep
+    for dry in [wet_at(t, 0.0, 0.5, 0.0), wet_at(t, 0.0, 2.0, 0.0), wet_at(t, 2.1, 0.0, 0.0)] {
+        assert dry.depth == 0.0 && dry.wade == 0.0 && dry.pace == 1.0
+    }
+}
+
+test "deep water is only deep once it is past his chest" {
+    let t = Table.new()
+    t.water(true, [math.Vec4 { y: 0.5, w: 3.0 }])
+    assert wet_at(t, 0.0, 0.0, 0.0).deep
+    assert !wet_at(t, 0.0, 0.1501, 0.0).deep
+}
+
+test "a stream narrows and climbs evenly along its line, and the deeper of two waters counts" {
+    let t = Table.new()
+    t.water(false, [math.Vec4 { y: 0.2, w: 1.0 }, math.Vec4 { x: 10.0, y: 0.4, w: 2.0 }])
+    assert about(wet_at(t, 5.0, 0.0, 1.4).depth, 0.3)
+    assert wet_at(t, 5.0, 0.0, 1.6).depth == 0.0
+    t.water(true, [math.Vec4 { x: 5.0, y: 0.6, w: 1.0 }])
+    let both = wet_at(t, 5.0, 0.0, 0.0)
+    assert about(both.depth, 0.6) && both.deep
+}
+
+test "a stone in a deep pool, a branch over a creek and a jump across are all dry" {
+    let t = Table.new()
+    t.water(true, [math.Vec4 { w: 2.0 }])
+    t.start()
+    for height in [0.35f32, 0.1, 10.0] { assert t.go(0.0, height, 0.0).is_empty() }
+    t.fly(0.2)
+    assert t.go(0.0, 0.7, 0.0).is_empty()
+    assert t.run().phase == .Playing
+}
+
+test "wading in splashes once each time and lets him go on" {
+    let t = Table.new()
+    t.water(false, [math.Vec4 { y: 0.2, w: 1.5 }])
+    t.start()
+    t.stride.stance.velocity.x = 6.5
+    assert t.go(-1.6, 0.0, 0.0).is_empty()
+    let splash = only(t.go(0.0, 0.0, 0.0), .Splash)
+    assert splash.len() == 1 && splash[0].speed == 6.5
+    assert t.step().is_empty()
+    let _ = t.go(4.0, 0.0, 0.0)
+    assert has(t.go(0.0, 0.0, 0.0), .Splash)
+    assert t.run().phase == .Playing
+}
+
+test "falling into a deep pool is a splash and a soft way back, and nothing is picked up in between" {
+    let t = Table.new()
+    t.water(true, [math.Vec4 { x: 4.0, y: 0.5, w: 1.0 }])
+    t.start()
+    let fall = t.go(4.0, 0.0, 0.0)
+    assert has(fall, .Splash) && has(fall, .Fell)
+    t.berry(4.0, 0.0, 0.0, false)
+    assert t.step().is_empty()
+    assert t.run().phase == .Returning && t.run().berries == 0
+}

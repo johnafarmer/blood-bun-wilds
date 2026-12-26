@@ -1,0 +1,26 @@
+// The shadow of a piece.
+use caster
+use pose
+use slack
+use fringe
+
+choice GIVES = false
+choice BLADES = false
+variants {
+    stiff: GIVES = false
+    slack: GIVES = true
+    blades: BLADES = true
+}
+
+input {
+    at: vec4, normal: vec4, uv: vec2, tone: vec2
+    foot: vec4, turn: vec4, sheet: vec4, before: vec4, corner: vec4
+}
+
+fn vertex() -> vec4 {
+    let p = turned(input.turn.xyz, input.corner.xyz + input.at.xyz * input.turn.w)
+    let world = input.foot.xyz + squash(p, input.before.w)
+    if GIVES { world += give(world, frame.time, frame.gust) * (max(input.at.w, 0) * (1 - frame.reduced)) }
+    if BLADES { if input.at.w > 0 && frame.reduced < 0.5 { world += ruffle(world, input.at.w, frame.wind, frame.gust, frame.time) } }
+    frame.clip * vec4(world, 1)
+}

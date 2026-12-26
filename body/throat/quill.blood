@@ -1,0 +1,114 @@
+/// Writes music from a text with one mark for each step of the beat, so a song can be read and changed by eye. It is boiled down to plain
+/// notes while the world loads.
+///
+/// `round` begins a round, and `way sway` one more way to play the layer `sway` in it. A way with no lines under it is a rest. `finale` is
+/// what plays at the end. Each line is for one player: his name, how loud in hundredths, how many marks he holds a note for, or 0 to let it
+/// ring, and then his marks. `.` lets the last notes ring, `D3+A3` sounds two together from the lowest up, `!` after a note leans on it, and bar
+/// lines are for the reader.
+namespace throat
+
+/// Somebody in the band: where he sits, how much louder his recordings have to be, and the notes there are of him, by their pitch.
+priv struct Player { name: str, pan: f64, loud: f64 = 1.0, notes: Vec<(str, f64)> }
+
+priv struct Quill { menu: Menu, band: Vec<Player>, step: f64, loud: f64 }
+
+/// Semitones of a name such as `F#4`, 60 for C4.
+priv fn pitch_of(name: str) -> f64 {
+    let steps: f64 = match name.byte(0) { 'C' => 0.0, 'D' => 2.0, 'E' => 4.0, 'F' => 5.0, 'G' => 7.0, 'A' => 9.0, _ => 11.0 }
+    let sharp = if name.byte(1) == '#' { 1.0 } else { 0.0 }
+    let octave = (name.byte(name.len() - 1) - '0').to_f64()
+    steps + sharp + (octave + 1.0) * 12.0
+}
+
+/// Writes one line down. Hands are never exact, so each note strays a little, the same way every time.
+priv fn Quill.line(q: Quill, line: str, mut notes: Vec<Written>) fails { NotFound, std.Malformed, std.Overflow } {
+    let parts = line.split(": ")
+    let head = parts[0].split(" ")
+    let seat = q.band.find_index({ p => p.name == head[0] }) ?? 0
+    let loud = std.num.parse_u64(head[1])?.to_f64() / 100.0 * q.loud * q.band[seat].loud
+    let held = std.num.parse_u64(head[2])?.to_f64()
+    let hand = marrow.Seed.new((parts[1].len() * 7919 + std.f64.floor(loud * 1000.0 + 0.5).to_u64()).to_u32())
+    let beat = 0.0
+    for mark in parts[1].split(" ") {
+        if mark == "|" { continue }
+        if mark != "." {
+            let voice = 0.0
+            for name in mark.split("+") {
+                let leans = name.ends_with("!")
+                let plain: view str = name[0..if leans { name.len() - 1 } else { name.len() }]
+                let pitch = pitch_of(plain)
+                let at = std.f64.max(0.0, beat * q.step + voice * 0.035 + (hand.next() - 0.5) * 0.03)
+                let gain = loud * (0.9 + hand.next() * 0.2) * (if leans { 1.25 } else { 1.0 })
+                let pan = q.band[seat].pan + (hand.next() - 0.5) * 0.16
+                let (sound, rate) = q.voice(seat, pitch)
+                notes.push(Written { at, sound, rate, gain, pan, held: if held > 0.0 { held * q.step } else { -1.0 } })
+                voice += 1.0
+            }
+        }
+        beat += 1.0
+    }
+}
+
+/// The recorded note nearest to the one wanted, and how far it is bent.
+priv fn Quill.voice(q: Quill, seat: u64, pitch: f64) -> (u32, f64) {
+    let best: u64 = 0
+    for i in 0..q.band[seat].notes.len() {
+        if std.f64.abs(q.band[seat].notes[i].1 - pitch) < std.f64.abs(q.band[seat].notes[best].1 - pitch) { best = i }
+    }
+    let name = q.band[seat].name.clone()
+    let (key, own) = q.band[seat].notes[best].clone()
+    (number_of(q.menu.sounds, "note-$name-$key"), bent(pitch - own))
+}
+
+/// Binds the lines written since the last way into the book, in order of time.
+priv fn bind(mut book: Songbook, mut notes: Vec<Written>) -> Span {
+    let from = book.count
+    for note in notes {
+        // Most lie in order already, so each only moves back a little.
+        let i = book.count.to_u64()
+        while i > from.to_u64() && book.notes[i - 1].at > note.at {
+            book.notes[i] = book.notes[i - 1]
+            i -= 1
+        }
+        book.notes[i] = note
+        book.count += 1
+    }
+    notes.clear()
+    Span { from, to: book.count }
+}
+
+/// Writes a whole song into an empty book.
+priv fn Quill.write(q: Quill, song: str, mut book: Songbook) fails { NotFound, std.Malformed, std.Overflow } {
+    let notes: Vec<Written> = []
+    // Where the way being written goes, or -1 for none yet.
+    let slot: i64 = -1
+    for line in song.lines() {
+        let first = line.split(" ")[0]
+        if first != "round" && first != "way" && first != "finale" {
+            q.line(line, mut notes)?
+            continue
+        }
+        if slot >= 0 { close_way(mut book, slot.to_u64(), mut notes) }
+        slot = -1
+        if first == "round" { book.rounds += 1 }
+        if first == "way" {
+            let layer = q.menu.layers.find_index({ name => name == line[4..] }) ?? fail NotFound {}
+            slot = ((book.rounds - 1).to_u64() * LAYERS + layer).to_i64()
+        }
+    }
+    let finale = bind(mut book, mut notes)
+    book.finale = finale
+}
+
+priv fn close_way(mut book: Songbook, slot: u64, mut notes: Vec<Written>) {
+    let way = bind(mut book, mut notes)
+    book.ways[slot * WAYS + book.counts[slot].to_u64()] = way
+    book.counts[slot] += 1
+}
+
+/// A song with a slip of the pen in it stops the world from loading, so it never gets past a test.
+priv fn write_song(q: Quill, song: str, seconds: f64, mut book: Songbook) {
+    book.seconds = seconds
+    let written: Option<()> = try q.write(song, mut book)
+    assert written.is_some()
+}

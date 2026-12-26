@@ -1,0 +1,102 @@
+namespace bandage
+
+test "a bag opens under any prefix but never gives out a loose file" {
+    assert parcel("/deep/grove/") == .Some(("index.html", "text/html"))
+    assert parcel("/deep/grove/heart.wasm") == .Some(("heart.wasm", "application/wasm"))
+    assert parcel("/deep/grove/ui/paw.svg") == .Some(("ui/paw.svg", "image/svg+xml"))
+    assert parcel("/deep/grove/paw.svg").is_none()
+    assert parcel("/../body/heart/package.blood").is_none()
+    assert parcel("/old-heart.wasm").is_none()
+}
+
+test "only the arcade's pages say where they lie, before they ask for anything, and are allowed to" {
+    for (mouth, place) in [(Mouth.Lips, "/bun-wilds/"), (Mouth.Clam, "/bun-wilds/gills/")] {
+        let page = dish("Oh good, company.", place_of(mouth), "0123456789ab")
+        let base = page.find("<base href=\"$place\">")?
+        assert base < page.find("./golden-berry.svg")? && base < page.find("./needle.js")?
+        assert page.contains("base-uri 'self'") && page.contains("content=\"same-origin\"")
+    }
+    for mouth in [Mouth.Tongue, Mouth.Conch] {
+        let page = dish("Oh good, company.", place_of(mouth), "0123456789ab")
+        assert !page.contains("<base") && page.contains("base-uri 'none'")
+    }
+}
+
+test "what has to fit together is asked for by one mark, and another mark comes with any change to it" {
+    let page = dish("Oh good, company.", "", mark_of([1, 2, 3]))
+    let mark = mark_of([1, 2, 3])
+    assert mark.len() == 12 && mark != mark_of([1, 2, 4])
+    for name in ["field.css", "skin.css", "needle.js"] { assert page.contains("\"./$name?$mark\"") }
+}
+
+test "a page that no module comes to has words of its own and a way to try again, in every build" {
+    for mouth in [Mouth.Tongue, .Lips, .Conch, .Clam] {
+        let page = dish("Oh good, company.", place_of(mouth), "0123456789ab")
+        assert page.contains("<p>${skin.sorry_words(.Missing)}</p><a href=\"\">${skin.TRY_AGAIN}</a>")
+    }
+    // Hidden until then, by the page's own styles.
+    assert DRY.contains("visibility: hidden") && DRY.contains("#dry.now")
+}
+
+test "nothing goes into ui/ without a line in the credits, and no line outstays its picture" {
+    let row = "| `ui/paw.svg` | A paw | Bun Wilds | The game's own |"
+    let elsewhere = "| `rocks/rocks.glb` | Rocks | Bun Wilds | The game's own |"
+    check_finery("$row\n$elsewhere", ["ui/paw.svg"])?
+    assert (try check_finery(row, ["ui/paw.svg", "ui/sun.svg"])).is_err()
+    assert (try check_finery(row, [])).is_err()
+}
+
+test "a swab finds a loose word wherever it hides" {
+    assert has_word(std.bytes.of_str("a warp"), "warp")
+    assert has_word(std.bytes.of_str("warp"), "warp")
+    assert !has_word(std.bytes.of_str("a war, perhaps"), "warp")
+    assert !has_word(std.bytes.of_str("war"), "warp")
+    assert slip_in(std.bytes.of_str("location.search has tools")) == .Some("tools")
+    assert slip_in(std.bytes.of_str("a clean dish")).is_none()
+}
+
+/// Seals a page in a folder that is gone afterwards, and gives what the swab finds in it.
+priv fn swab_fresh(mouth: Mouth) -> Vec<(str, str)> needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Unfit } {
+    let dish = std.r#test.TempDir.with_prefix("bandage")?
+    let there = dish.path().clone()
+    dish.close()?
+    if !seal(mouth, there)? { fail Unfit { why: "It would not seal." } }
+    let found = swab(there)?
+    match mouth { .Tongue | .Conch => check_loose(there, mouth)?, .Lips | .Clam => check_sealed(there)? }
+    std.sys.Fs.remove_tree(there)?
+    [(path[there.len()..path.len()].clone(), word.clone()) for (path, word) in found]
+}
+
+/// Each of these four builds a whole module, which takes a busy machine longer than any other test here.
+@tag("native") @timeout(secs: 300)
+test "the arcade gets lips that are sealed" { provide { std.sys.Host } { assert swab_fresh(.Lips)?.is_empty() } }
+
+@tag("native") @timeout(secs: 300)
+test "everybody else gets a tongue" { provide { std.sys.Host } { assert swab_fresh(.Tongue)? == [("/heart.wasm", "tools")] } }
+
+@tag("native") @timeout(secs: 300)
+test "the arcade's wave lies in a shut shell" { provide { std.sys.Host } { assert swab_fresh(.Clam)?.is_empty() } }
+
+@tag("native") @timeout(secs: 300)
+test "everybody else can hold a conch to their ear, and the title keeps its pictures to itself" { provide { std.sys.Host } { assert swab_fresh(.Conch)? == [("/heart.wasm", "tools")] } }
+
+@tag("native")
+test "nobody reads of what nobody has found" {
+    provide { std.sys.Host } {
+        let dish = std.r#test.TempDir.with_prefix("quiet")?
+        let there = dish.path().clone()
+        dish.close()?
+        std.sys.Fs.make_dir_all("$there/gills")?
+        std.sys.write_text("$there/index.html", "<title>Bun Wilds</title>")?
+        std.sys.write_text("$there/gills/heart.wasm", "Blood Surf")?
+        check_quiet(there)?
+        std.sys.write_text("$there/gills/skin.css", ".surf{}")?
+        let heard = false
+        try { check_quiet(there)? } catch {
+            Unfit { why } => heard = why.contains("skin.css")
+            _ => ?
+        }
+        assert heard
+        std.sys.Fs.remove_tree(there)?
+    }
+}

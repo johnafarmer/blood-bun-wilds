@@ -1,0 +1,75 @@
+namespace flesh.growth
+
+test "snow waits for a passing run and settles again only out of sight" {
+    let b = marrow.Beat { time: 1.0 }
+    let s = marrow.Sprig { at: math.Vec3.new(2.8, 0.0, 0.0) }
+    let bowed = Plant { tree: true }
+    let small = Plant { tree: true }
+    load_bough(mut bowed, "fir-bowed")
+    load_bough(mut small, "fir-small")
+    let when = 0.0f32
+    shake(mut when, s, b, 5.0, bowed.shake)
+    assert when == 0.0
+    b.bun.speed = 3.0
+    shake(mut when, s, b, 5.0, small.shake)
+    assert when == 0.0
+    shake(mut when, s, b, 5.0, bowed.shake)
+    assert when > 0.0
+    s.yaw = std.f32.PI * 0.5
+    let spray = puff(s, true)
+    assert spray.count == 90 && spray.at.distance(math.Vec3.new(5.8, 2.1, 0.0)) < 0.0001
+    let first = when
+    b.time = 22.0
+    shake(mut when, s, b, 36.0, bowed.shake)
+    assert when == first
+    b.time = 45.0
+    shake(mut when, s, b, 5.0, bowed.shake)
+    assert when == first
+    shake(mut when, s, b, 36.0, bowed.shake)
+    assert when == 0.0
+}
+
+test "a juniper that carries snow keeps its own bend and resets on a new run" {
+    let g = Growth { mountain: true }
+    let b = marrow.Beat { time: 9.0 }
+    b.bun.speed = 1.6
+    b.bun.at.z = -1.0
+    let roots = [marrow.Sprig { at: math.Vec3.new(0.25, 0.0, -1.0) }]
+    let beds = [marrow.Bed { x: 8.0, z: -8.0, set: 1 }]
+    g.plants[0] = Plant { looks: 1, range: 1.0, radius: 0.5 }
+    load_bough(mut g.plants[0], "juniper")
+    g.batches[0] = Batch { room: 1, triangles: 2, last: true }
+    g.batch_count = 1
+    remember(mut g, b)
+    gather(mut g, b.lens, beds, roots, math.Vec3.Y)
+    fill(mut g, b, roots)
+    assert g.poses[8] > 0.0 && g.poses[11] == 0.0
+    assert g.puff_count == 1 && g.powder[0].count == 6 && g.powder[0].at.y == 0.35
+    b.time += 0.25
+    remember(mut g, b)
+    fill(mut g, b, roots)
+    assert g.poses[11] == 0.25 && g.puff_count == 0
+    b.time = 0.0
+    b.bun.speed = 0.0
+    remember(mut g, b)
+    fill(mut g, b, roots)
+    assert g.poses[11] < 0.0
+    roots[0].haven = 0
+    g.plants[0].bush = true
+    load_bough(mut g.plants[0], "berry-bush")
+    b.time = 1.0
+    b.bun.speed = 2.0
+    remember(mut g, b)
+    fill(mut g, b, roots)
+    assert g.poses[10] == 0.0 && g.poses[11] == 1.0
+    b.time += 0.25
+    remember(mut g, b)
+    fill(mut g, b, roots)
+    assert g.poses[10] == 0.25 && g.poses[11] == 1.0
+}
+
+test "snow leaves the forest's streams alone" {
+    assert crown.pour(.MovingFrost).inputs.len() == crown.pour(.Moving).inputs.len()
+    assert gaps.pour(.Frost).outputs.is_empty() && spire.pour().outputs.is_empty()
+    assert silhouette.pour(.Frost).cuts && grove.pour(.Still).outputs.len() == 1
+}

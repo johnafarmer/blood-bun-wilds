@@ -1,0 +1,151 @@
+/// Sea cave, 380 to about 470 m. Down inside the island, over a blue pool, and up from shelf to shelf on the sea's own breath.
+namespace skeleton
+
+const CAVE_POOL_TOP: f64 = 0.3
+const CAVE_STONE_TOP: f64 = 1.05
+/// Each ring is this far before the wall it lifts Bun over: so near that somebody who leans on the wall is still over the water.
+const TO_WALL: f64 = 1.1
+/// Where the shaft of sun falls: on the wide rock in the middle of the pool.
+const SKYLIGHT: f64 = 27.5
+
+/// A place in the hall at some height.
+pub fn Bay.put(bay: Bay, along: f64, left: f64, y: f64) -> Point { bay.hall.spot(along, left).at(y) }
+
+priv fn build_seacave(mut b: Scaffold, bay: Bay) {
+    let yaw = bay.hall.heading
+    // The way in: a cleft that closes over Bun's head, and then opens on the whole hall.
+    for (s, top) in [(379.5f64, 14.9f64), (384.6, 14.7), (389.6, 14.6), (394.2, 14.5), (398.0, 14.4)] {
+        for side in [1.0f64, -1.0] {
+            let p = b.beside(s, side * (GULLY_HALF + 1.05))
+            b.place("cave-wall-a", p.at(top - 6.0), Pose { yaw: b.heading(s) - side * QUARTER_TURN })
+            b.place("cave-wall-a", p.at(top - 12.0), Pose { yaw: b.heading(s) - side * QUARTER_TURN })
+        }
+    }
+    b.place("cave-mouth", bay.put(-1.2, 0.0, MOUTH_Y), Pose { yaw })
+    b.trail(383.0, 391.0, 2)
+    build_shell(mut b, bay)
+
+    // The sand by the pool, where the hall opens out.
+    b.haven_on_path(bay.hall_s(12.8))
+    build_cave_pool(mut b, bay)
+
+    // The dark passage beside the pool, dry all the way, with one opening to look out of.
+    for along in [17.6f64, 21.4, 29.8, 33.8] {
+        b.place("cave-wall-b", bay.put(along, -PASSAGE_INNER + 0.9, -0.9), Pose { yaw: yaw - QUARTER_TURN })
+    }
+    b.berry(b.ground(bay.hall.spot(21.0, -PASSAGE_INNER - 1.4)).up(BERRY_UP))
+    b.berry(b.ground(bay.hall.spot(31.0, -PASSAGE_INNER - 1.4)).up(BERRY_UP))
+
+    build_spouts(mut b, bay)
+    // Out into the light.
+    b.place("cave-mouth", bay.put(HALL_LENGTH - 1.0, 0.0, 10.9 - 0.02), Pose { yaw })
+    // The island's own cliffs, round the bend and then straight along the hall.
+    for side in [1.0f64, -1.0] {
+        cliffs(mut b, 369.0, 398.0) { b, s => b.brink(s, side, ISLAND_HALF) }
+        cliffs(mut b, 2.0, HALL_LENGTH - 1.0) { _, along =>
+            Brink { at: bay.hall.spot(along, side * ISLAND_HALF), out: yaw + side * QUARTER_TURN }
+        }
+    }
+}
+
+/// The blue pool. Rock rims it on both banks and under the opening beside the passage: a clean edge to leap from and to land on, and no
+/// sand at the water's line.
+priv fn build_cave_pool(mut b: Scaffold, bay: Bay) {
+    let yaw = bay.hall.heading
+    let from = bay.put(HALL_POOL_FROM + 6.4, 0.6, CAVE_POOL_TOP)
+    b.waters.push(Pour { flow: .Pool, deep: true, speed: 0.02, line: [(from, 7.6), (bay.put(HALL_POOL_TO - 6.4, 0.6, CAVE_POOL_TOP), 7.6)] })
+    for along in [16.8f64, 36.2] {
+        for left in [-3.9f64, -0.3, 3.3, 6.2] { b.place("cave-shelf-a", bay.put(along, left, SAND_Y - 1.18), Pose { yaw }) }
+    }
+    for along in [24.2f64, 27.0] {
+        b.place("cave-shelf-a", bay.put(along, -PASSAGE_INNER + 0.9, PASSAGE_Y - 1.1), Pose { yaw: yaw + QUARTER_TURN })
+    }
+    // Three rocks to cross on. The wide one in the middle is for the sun.
+    for (along, left, scale) in [(21.8f64, 0.6f64, 1.25f64), (27.0, -0.3, 1.35), (32.3, 0.6, 1.25)] {
+        let foot = CAVE_STONE_TOP - 1.2 * scale
+        b.place("cave-shelf-a", bay.put(along, left, foot), Pose { yaw, scale })
+        b.place("cave-shelf-a", bay.put(along, left, foot - 1.1), Pose { yaw: yaw + 0.3 })
+        b.berry(bay.put(along, left, CAVE_STONE_TOP + BERRY_UP))
+    }
+    b.bridge(bay.hall_s(HALL_POOL_FROM - 0.6), SAND_Y, bay.hall_s(18.4), SAND_Y)
+    b.bridge(bay.hall_s(18.5), CAVE_STONE_TOP, bay.hall_s(34.6), CAVE_STONE_TOP)
+    b.bridge(bay.hall_s(34.7), SAND_Y, bay.hall_s(37.6), SAND_Y)
+    b.berry(bay.put(24.3, 0.1, CAVE_STONE_TOP + 1.35))
+}
+
+/// Shelf to shelf. Rock faces each step, and a ring breathes in front of it. Neighbors are half a beat apart.
+priv fn build_spouts(mut b: Scaffold, bay: Bay) {
+    let yaw = bay.hall.heading
+    for (at, top) in CAVE_SHELVES {
+        for left in [-5.4f64, -1.8, 1.8, 5.4] {
+            b.place("cave-wall-b", bay.put(at + 1.0, left, top - 5.0), Pose { yaw: yaw + std.f64.PI })
+            // The ground comes up a little behind that wall. Flat rock lies over the seam.
+            b.place("cave-shelf-a", bay.put(at + 2.5, left, top - 1.2), Pose { yaw })
+        }
+    }
+    // Meters left of the hall's middle, the floor round the ring, and where in its beat it begins.
+    let rings: [(f64, f64, f64); 3] = [(1.4, SAND_Y, 0.0), (2.0, 4.5, 0.5), (-1.2, 7.7, 0.0)]
+    for i in 0..3 {
+        let (left, floor, phase) = rings[i]
+        let (at, top) = CAVE_SHELVES[i]
+        let ring = bay.put(at - TO_WALL, left, floor)
+        // The rock is sunk so that its rim is a low lip, and the hole is level with the floor round it.
+        b.place("spout-rock", ring.up(-0.36), Pose { yaw: i.to_f64() })
+        b.spouts.push(marrow.Spout { at: ring.to_vec3(), radius: 0.9, height: 4.0, period: 4.0, phase: phase.to_f32() })
+        // One berry at the top of each ride, and one on the shelf it leads to.
+        b.berry(ring.up(3.6))
+        b.berry(bay.put(at + 2.0, left, top + BERRY_UP))
+        let wall = bay.hall_s(at, left)
+        let wait = bay.hall_s(at - TO_WALL, left)
+        // While he waits the camera stands farther back and looks up, so the edge of the shelf shows where the ride goes.
+        let look = bay.put(at + 2.0, left, top + 0.6).to_vec3()
+        b.views.push(marrow.View { from: (wait - 2.4).to_f32(), to: wall.to_f32(), look, distance: 4.4, up: 1.05, holds_up: true })
+        b.bridge(wait, floor, wall - 0.3, floor)
+        b.bridge(wall - 0.27, top, wall + 3.8, top)
+    }
+    // A dry ledge beside the second spout: a ride, and a hop at the top of it. It lies level with the ring and runs on into the shelf
+    // behind, so its rock is not between Bun and the camera when he misses it.
+    let dry = 4.5 + 4.2
+    b.place("cave-shelf-a", bay.put(47.0, 5.6, dry - 1.2), Pose { yaw })
+    b.place("cave-shelf-a", bay.put(49.2, 5.7, dry - 1.22), Pose { yaw })
+    b.place("cave-shelf-b", bay.put(47.1, 6.3, dry - 2.1), Pose { yaw })
+    b.golden(bay.put(46.9, 5.3, dry + BERRY_UP))
+    b.berry(bay.put(47.0, 3.5, dry + 0.5))
+}
+
+/// The shell of the hall and its roof, one tile of it open to the sky.
+priv fn build_shell(mut b: Scaffold, bay: Bay) {
+    let hall = bay.hall
+    let yaw = hall.heading
+    let low = 14.9
+    let high = 17.0
+    let near = HALL_HALF + 1.0
+    let far = PASSAGE_OUTER + 1.0
+    cave_wall(mut b, hall, (-0.5, near), (40.5, near), -1.5, low)
+    cave_wall(mut b, hall, (40.0, near), (66.5, near), 1.0, high)
+    cave_wall(mut b, hall, (PASSAGE_FROM + 0.5, -near), (-0.5, -near), 0.0, low)
+    cave_wall(mut b, hall, (PASSAGE_TO + 0.8, -far), (PASSAGE_FROM - 0.8, -far), 0.0, low)
+    cave_wall(mut b, hall, (66.5, -near), (PASSAGE_TO - 0.5, -near), 1.0, high)
+    // The two ends of the dark passage, where the hall steps out and in again.
+    cave_wall(mut b, hall, (PASSAGE_FROM - 1.0, -PASSAGE_OUTER - 1.4), (PASSAGE_FROM - 1.0, -HALL_HALF + 0.2), 0.0, low, true)
+    cave_wall(mut b, hall, (PASSAGE_TO + 1.0, -HALL_HALF + 0.2), (PASSAGE_TO + 1.0, -PASSAGE_OUTER - 1.4), 0.0, low, true)
+    for side in [1.0f64, -1.0] {
+        // Beside the way in, and beside the way out.
+        b.place("cave-wall-b", bay.put(-0.6, side * 5.9, 5.4), Pose { yaw })
+        b.place("cave-wall-b", bay.put(-0.6, side * 5.9, 9.4), Pose { yaw })
+        b.place("cave-wall-b", bay.put(65.4, side * 5.9, 10.0), Pose { yaw: yaw + std.f64.PI })
+        b.place("cave-wall-b", bay.put(65.4, side * 5.9, 12.0), Pose { yaw: yaw + std.f64.PI })
+    }
+    // The underside of the roof along the hall, one row of tiles after another.
+    let rows: [(f64, f64); 9] = [
+        (3.8, 11.2), (11.7, 12.7), (19.6, 12.7), (27.5, 12.7), (35.4, 12.7), (43.3, 14.7), (51.2, 14.7), (59.1, 14.7), (66.0, 14.7)
+    ]
+    for (along, under) in rows {
+        // The skylight sits over the middle of the hall, so its row stands half a tile across from the rest.
+        let out = if along == SKYLIGHT { 7.9 } else { 4.0 }
+        b.place("cave-roof", bay.put(along, out, under), Pose { yaw })
+        b.place("cave-roof", bay.put(along, -out, under), Pose { yaw })
+        if along > 12.0 && along < 41.0 { b.place("cave-roof", bay.put(along, -11.9, under - 0.02), Pose { yaw }) }
+    }
+    b.place("cave-skylight", bay.put(SKYLIGHT, 0.0, 12.7), Pose { yaw })
+}

@@ -1,0 +1,187 @@
+/// The shape of the falls: the line Bun runs from 393 to 460 m, the edge of the cliff, the creek, the falling water and the pool. The
+/// land and the ledges are both cut from it, so they always meet.
+namespace skeleton
+
+/// The stretch between the canopy and the clearing. Both of its ends stay where they are.
+priv const FALLS_FROM: f64 = 393.0
+priv const FALLS_TO: f64 = 460.0
+priv const FALLS_START: Spot = Spot { x: -11.4797, z: -362.1719 }
+priv const FALLS_END: Spot = Spot { x: -22.0765, z: -389.3014 }
+
+/// The way he runs, in radians left of north. Left along the face with the water ahead, behind it, then right round the bowl, slowly
+/// enough for the camera to follow and find the water again.
+priv const FALLS_TURNS: [(f64, f64); 8] = [
+    (393.0, 0.4275), (402.701, 0.9516), (415.736, 2.0069), (433.0, -0.44), (442.3, -2.118), (443.5, -2.118), (459.69, 0.51), (460.0, 0.505)
+]
+
+priv const CLIFF_TOP: f64 = 17.0
+priv const VALLEY_FLOOR: f64 = 3.8
+priv const POOL_Y: f64 = 3.55
+priv const POOL_BED: f64 = 2.8
+/// Ground of the shallow shelf, 0.3 m under the water: a slow wade, never deep.
+priv const SHELF_Y: f64 = 3.25
+/// Where the path passes behind the water, and where the ground first drops away.
+priv const CURTAIN_S: f64 = 411.5
+priv const BROW_S: f64 = 395.6
+/// Half the width of the falling water.
+priv const FALL_HALF: f64 = 1.05
+priv const LIP_Y: f64 = 16.84
+priv const TICK_S: f64 = 0.25
+
+pub struct Falls {
+    /// The line, a point every quarter meter.
+    pub line: Vec<Spot>
+    /// Where the water leaves the cliff, and where it lands.
+    pub lip: Point
+    pub strike: Point
+    /// The creek on the cliff top. Its last point is the first of the fall.
+    pub creek: Vec<Spot>
+    /// Edge of the cliff top, out past both ends of the land. High ground lies south of it.
+    pub rim: Vec<Spot>
+    /// Middle of the pool and half its width. It lies under every ledge, then doubles back under the shallow shelf.
+    pub pool: Vec<(Spot, f64)>
+    pub brow: Spot
+}
+
+/// Eases in and out over the first and last tenth and turns evenly between, which the camera can follow.
+priv fn evenly(u: f64) -> f64 {
+    let e = 0.1
+    if u < e { return u * u / (2.0 * e * (1.0 - e)) }
+    if u > 1.0 - e { return 1.0 - (1.0 - u) * (1.0 - u) / (2.0 * e * (1.0 - e)) }
+    (u - e / 2.0) / (1.0 - e)
+}
+
+priv fn falls_turn(s: f64) -> f64 {
+    for i in 1..FALLS_TURNS.len() {
+        let (from, before) = FALLS_TURNS[i - 1]
+        let (to, after) = FALLS_TURNS[i]
+        if s <= to { return before + (after - before) * evenly((s - from) / (to - from)) }
+    }
+    FALLS_TURNS[7].1
+}
+
+priv fn trace_falls() -> Vec<Spot> {
+    let count = ((FALLS_TO - FALLS_FROM) / TICK_S).to_u64()
+    let at = FALLS_START
+    let line: Vec<Spot> = [at]
+    for i in 0..count {
+        let h = falls_turn(FALLS_FROM + (i.to_f64() + 0.5) * TICK_S)
+        at = Spot { x: at.x - sin(h) * TICK_S, z: at.z - cos(h) * TICK_S }
+        line.push(at)
+    }
+    // The turns end within centimeters of the clearing. What is left over is spread along the whole line.
+    let dx = FALLS_END.x - at.x
+    let dz = FALLS_END.z - at.z
+    for i in 0..line.len() {
+        let share = i.to_f64()
+        line[i] = Spot { x: line[i].x + dx * share / count.to_f64(), z: line[i].z + dz * share / count.to_f64() }
+    }
+    line
+}
+
+/// A place beside the line, `left` meters toward the rock on the way down.
+priv fn beside_falls(line: [Spot], s: f64, left: f64) -> Spot {
+    let i = clamp(std.f64.round((s - FALLS_FROM) / TICK_S), 0.0, (line.len() - 1).to_f64()).to_u64()
+    let h = falls_turn(s)
+    Spot { x: line[i].x - cos(h) * left, z: line[i].z + sin(h) * left }
+}
+
+pub fn Falls.new() -> Falls {
+    let line = trace_falls()
+    let lip = beside_falls(line, CURTAIN_S, 3.8)
+    let strike = beside_falls(line, CURTAIN_S, -3.9)
+
+    // The creek runs up to the lip along the way the water leaves it: meters back from the lip, and meters to the side.
+    let reach = lip.to(strike)
+    let ox = (strike.x - lip.x) / reach
+    let oz = (strike.z - lip.z) / reach
+    let bed: [(f64, f64); 9] = [
+        (14.4, -2.6), (12.8, -2.2), (11.2, -1.5), (9.6, -0.8), (8.0, -0.4), (6.6, -0.1), (5.2, 0.0), (3.9, 0.0), (2.7, 0.0)
+    ]
+    let creek: Vec<Spot> = []
+    for (back, side) in bed {
+        let far = back - 2.7
+        creek.push(Spot { x: lip.x - ox * far + oz * side, z: lip.z - oz * far - ox * side })
+    }
+
+    let rim: Vec<Spot> = [
+        Spot { x: 400.0, z: -374.0 }, Spot { x: 60.0, z: -374.0 }, Spot { x: 9.0, z: -371.0 }, Spot { x: 1.0, z: -369.4 }
+        Spot { x: -6.5, z: -367.7 }
+    ]
+    let edge: [(f64, f64); 11] = [
+        (395.6, -2.6), (395.6, 1.6), (396.8, 4.6), (401.0, 4.6), (405.0, 4.2), (408.6, 3.0), (410.2, 2.8), (413.0, 2.8), (414.4, 3.8)
+        (415.4, 4.8), (419.5, 5.2)
+    ]
+    for (s, left) in edge { rim.push(beside_falls(line, s, left)) }
+    let west: [Spot; 6] = [
+        Spot { x: -37.5, z: -366.0 }, Spot { x: -43.5, z: -366.6 }, Spot { x: -48.0, z: -369.6 }, Spot { x: -52.0, z: -373.0 }
+        Spot { x: -90.0, z: -376.0 }, Spot { x: -400.0, z: -376.0 }
+    ]
+    for p in west { rim.push(p) }
+
+    let basin: [(f64, f64, f64); 11] = [
+        (399.0, -3.4, 3.6), (404.0, -3.4, 4.0), (409.0, -3.3, 4.4), (413.6, -3.3, 4.6), (416.0, -3.4, 4.7), (422.0, -4.0, 4.9)
+        (430.0, -2.6, 4.4), (436.0, -2.6, 4.4), (441.0, -2.6, 4.2), (446.0, -2.6, 4.2), (449.5, -2.7, 4.2)
+    ]
+    let pool: Vec<(Spot, f64)> = []
+    for (s, left, half) in basin { pool.push((beside_falls(line, s, left), half)) }
+
+    let brow = beside_falls(line, BROW_S, 0.0)
+    Falls { line, lip: lip.at(LIP_Y), strike: strike.at(POOL_Y), creek, rim, pool, brow }
+}
+
+/// A place in the falling water: a straight throw outward and a steady pull down.
+pub fn Falls.water(falls: Falls, t: f64) -> Point {
+    let p = falls.lip.mix(falls.strike, t)
+    Point { x: p.x, y: falls.lip.y - (falls.lip.y - falls.strike.y) * t * t, z: p.z }
+}
+
+/// Meters back from the edge of the cliff. Below zero it is out over the valley.
+pub fn Falls.back(falls: Falls, p: Spot) -> f64 {
+    let high = false
+    for i in 1..falls.rim.len() {
+        let a = falls.rim[i - 1]
+        let b = falls.rim[i]
+        // Counts how often a line running south from here crosses the edge.
+        if (a.x > p.x) != (b.x > p.x) && p.z < a.z + (p.x - a.x) / (b.x - a.x) * (b.z - a.z) { high = !high }
+    }
+    let away = graze_line(p, falls.rim)
+    if high { -away } else { away }
+}
+
+/// Share of the cliff's height just outside its edge, where Bun first steps down. A sheer step in the ground there would hold the camera
+/// off even from well above it, so the drop spreads out under the first ledge.
+pub fn Falls.brow_share(falls: Falls, p: Spot, back: f64) -> f64 {
+    let width = 2.7 * (1.0 - smoothstep(2.5, 5.0, p.to(falls.brow)))
+    if width > 0.2 { clamp(1.0 + back / width, 0.0, 1.0) } else { 0.0 }
+}
+
+/// Meters from the pool's shore. Below zero it is in the water.
+pub fn Falls.shore(falls: Falls, p: Spot) -> f64 {
+    let best = std.f64.INFINITY
+    for i in 1..falls.pool.len() {
+        let (a, from) = falls.pool[i - 1]
+        let (b, to) = falls.pool[i]
+        let near = graze(p, a, b)
+        best = std.f64.min(best, near.away - (from + (to - from) * near.t))
+    }
+    best
+}
+
+/// Shapes the low ground: the pool, the shelf Bun wades along, and the rubble that carries the last steps.
+pub fn Falls.bowl(falls: Falls, height: f64, p: Spot, s: f64, left: f64) -> f64 {
+    let away = std.f64.abs(left)
+    let shore = falls.shore(p)
+    let h = height
+    // The bank stays just above the water, then falls away to the bed.
+    if shore < 2.0 { h += (std.f64.max(h, VALLEY_FLOOR) - h) * (1.0 - smoothstep(0.6, 2.0, shore)) }
+    h += (POOL_BED - h) * (1.0 - smoothstep(-1.5, 0.25, shore))
+    // Packed under the last steps to just below the next one, so no gap between them can hold Bun.
+    let pack = std.f64.min(8.8, 4.0 + 0.467 * (430.2 - s)) + 0.6 * smoothstep(1.7, 2.6, left)
+    let rubble = pack * smoothstep(-0.4, 1.3, left) * (1.0 - 0.5 * smoothstep(6.0, 11.0, left))
+    if s > 416.5 && s < 432.0 { h = std.f64.max(h, rubble) }
+    let shelf = smoothstep(430.0, 432.0, s) * (1.0 - smoothstep(449.5, 452.0, s)) * (1.0 - smoothstep(1.4, 2.6, away))
+    let dry = smoothstep(450.0, 452.5, s) * (1.0 - smoothstep(1.2, 2.8, away))
+    h += (SHELF_Y - h) * shelf
+    h + (std.f64.max(h, VALLEY_FLOOR) - h) * dry
+}

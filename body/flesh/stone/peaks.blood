@@ -1,0 +1,225 @@
+/// The mountains' stone, ice and timber: snowy boulders, the walls of the gorge, the frozen fall, logs under snow, and Rahn's cabin with
+/// everything in it.
+namespace flesh.stone
+
+/// In the order `Stone.add_peaks` takes them. All of it repeats.
+pub const PEAKS_PAINT: [flesh.ground.Daub; 8] = [
+    flesh.ground.Daub { name: "peaks-ground/slate", color: true }, flesh.ground.Daub { name: "peaks-ground/slate-n" }
+    flesh.ground.Daub { name: "peaks-ground/powder", color: true }, flesh.ground.Daub { name: "peaks-ground/powder-n" }
+    flesh.ground.Daub { name: "peaks-ground/packed", color: true }, flesh.ground.Daub { name: "peaks-ground/ice-marks" }
+    flesh.ground.Daub { name: "peaks-wood/timber", color: true }, flesh.ground.Daub { name: "peaks-wood/relief" }
+]
+
+/// What the mountains' pieces are. The ground draws its banks of snow itself, and plants are somebody else's.
+pub fn peaks_trait(name: str) -> Trait {
+    for start in ["crag-", "icefall", "ice-arch", "blue-room"] { if name.starts_with(start) { return Trait { stuff: .Wall, lipped: true } } }
+    for start in ["snow-boulder", "ledge-", "icicle-", "ice-stone", "ice-ridge", "island-"] {
+        if name.starts_with(start) { return Trait { stuff: .Rock, lipped: true } }
+    }
+    let wood = ["log-", "stump-lantern", "cabin", "hearth", "rug", "woodpile", "kettle", "lamp", "bench", "shelf", "basket"]
+    for start in wood { if name.starts_with(start) { return Trait { stuff: .Wood } } }
+    Trait { stuff: .None }
+}
+
+/// Over a hundred stones stand in view on the ledges. With less, even the one under Bun is drawn as if it were far off.
+pub fn peaks_thrift(tier: flesh.Tier) -> Thrift { thrift(tier, 0.45) }
+
+/// Walked from end to end on every tier, the mountains never fill more than 17, 15 and 19 draws of rock, walls and wood.
+const PEAKS_ROOM: [u32; 4] = [21, 19, 0, 23]
+
+/// The tiles of the timber's sheet: column, row and width in tiles.
+priv const GRAIN: [f32; 3] = [0.0, 0.0, 2.0]
+priv const BRAID: [f32; 3] = [0.0, 1.0, 2.0]
+priv const ENAMEL: [f32; 3] = [2.0, 2.0, 1.0]
+priv const GLASS: [f32; 3] = [3.0, 2.0, 1.0]
+/// Tile, tint, metal and glow, in the order the models number them.
+priv const FINISH: [([f32; 3], u32, f32, f32); 21] = [
+    // Bare wood, sawn ends, bark, rock, powder and braid.
+    (GRAIN, 0xffffff, 0.0, 0.0), ([2.0, 0.0, 1.0], 0xffffff, 0.0, 0.0), ([3.0, 0.0, 1.0], 0xffffff, 0.0, 0.0), ([2.0, 1.0, 1.0], 0xffffff, 0.0, 0.0)
+    ([3.0, 1.0, 1.0], 0xffffff, 0.0, 0.0), (BRAID, 0xffffff, 0.0, 0.0)
+    // Painted wood, then iron, brass, copper and enamel.
+    (GRAIN, 0xff5659, 0.0, 0.0), (GRAIN, 0xe8e4de, 0.0, 0.0), (ENAMEL, 0x41373a, 0.67, 0.0), (ENAMEL, 0xe2a04b, 0.78, 0.0)
+    (ENAMEL, 0xea814e, 0.79, 0.0), (ENAMEL, 0xecd0ab, 0.0, 0.0)
+    // Wicker, checked cloth, green enamel and blue paint.
+    ([0.0, 2.0, 1.0], 0xffffff, 0.0, 0.0), ([1.0, 2.0, 1.0], 0xffffff, 0.0, 0.0), (ENAMEL, 0x789445, 0.0, 0.0), (GRAIN, 0x49969b, 0.0, 0.0)
+    // What shines by itself: lit panes, lamp glass and embers. Then the fire screen and a trodden track.
+    (GLASS, 0xffffd2, 0.0, 3.65), (GLASS, 0xffffc3, 0.0, 4.7), ([0.0, 3.0, 1.0], 0xffffff, 0.0, 5.0), ([1.0, 3.0, 1.0], 0xffffff, 0.53, 0.0)
+    ([2.0, 3.0, 1.0], 0xffffff, 0.0, 0.0)
+]
+
+/// The finishes as the card takes them: 32 rows of tile and metal, then 32 of tint and glow.
+priv fn finishes() -> Vec<f32> {
+    let out: Vec<f32> = [0.0f32 for _ in 0..256]
+    for i in 0u64..21 {
+        let (tile, tint, metal, glow) = FINISH[i]
+        let c = flesh.light.color(tint)
+        let row = [tile[0], tile[1], tile[2], metal]
+        let look = [c.x, c.y, c.z, glow]
+        for k in 0u64..4 {
+            out[i * 4 + k] = row[k]
+            out[128 + i * 4 + k] = look[k]
+        }
+    }
+    out
+}
+
+/// A slope this upright, as the height of its normal, is a face.
+priv const FACE: f64 = 0.5
+/// Nearest to the path a piece may stand, so its shoulder never reaches a shelf, and the farthest worth drawing.
+priv const NEAREST: f64 = 4.8
+priv const FARTHEST: f64 = 48.0
+/// Room for each piece along the wall and up it, in meters. Less than its size, so they overlap and leave no lane.
+priv const ALONG: f64 = 5.2
+priv const UP: f64 = 5.4
+/// Steeper than Bun can stand on, as rise over run.
+priv const TOO_STEEP: f64 = 0.95
+
+/// Can Bun be here? Not on a face, and not on the floor of the gorge, from where he is carried back long before.
+priv fn walkable(bones: marrow.Bones, soil: skeleton.Soil, floor: skeleton.Floor, x: f64, z: f64) -> bool {
+    let slope = length(soil.height(x + 1.0, z) - soil.height(x - 1.0, z), soil.height(x, z + 1.0) - soil.height(x, z - 1.0)) / 2.0
+    if slope > TOO_STEEP { return false }
+    let last = bones.path_count - 1
+    let end = bones.zones[(bones.zone_count - 1).to_u64()].to.to_f64()
+    let i = std.num.min(last, std.f64.round(floor.beside(x, z).s / end * last.to_f64()).to_u32())
+    soil.height(x, z) > bones.path[i.to_u64()].y.to_f64() - 6.0
+}
+
+priv fn length(x: f64, z: f64) -> f64 { std.f64.sqrt(x * x + z * z) }
+
+/// A place on a face: where, which way it looks, how far it leans out, and its turn to be asked.
+@derive(Copy)
+priv struct Hold { x: f64, y: f64, z: f64, out_x: f64, out_z: f64, lean: f64, turn: u32 }
+
+/// The crags on their way: first every place on a face is found, row by row, and then each is asked in its turn.
+priv struct Dressing {
+    begun: bool = false
+    dice: marrow.Seed
+    /// The two crags' numbers in the bag.
+    crags: [u64; 2] = [0; 2]
+    row: u64 = 6
+    holds: Vec<Hold> = []
+    /// Where a crag stands already: the middle of each.
+    taken: Vec<(f64, f64, f64)> = []
+    at: u64 = 0
+    out: Vec<marrow.Placed> = []
+}
+
+/// Two grid lines of the ground.
+priv fn Dressing.find_row(mut d: Dressing, soil: skeleton.Soil, floor: skeleton.Floor) {
+    let i: u64 = 6
+    while i + 6 < soil.count_x {
+        let x = soil.origin.x + (i.to_f64() + d.dice.next()) * soil.cell
+        let z = soil.origin.z + (d.row.to_f64() + d.dice.next()) * soil.cell
+        let turn = (d.dice.next() * 4294967296.0).to_u32()
+        i += 2
+        let dx = (soil.height(x - 1.5, z) - soil.height(x + 1.5, z)) / 3.0
+        let dz = (soil.height(x, z - 1.5) - soil.height(x, z + 1.5)) / 3.0
+        let steep = length(dx, dz)
+        if 1.0 / length(steep, 1.0) > FACE { continue }
+        let away = floor.beside(x, z).away
+        if away > NEAREST && away < FARTHEST { d.holds.push(Hold { x, y: soil.height(x, z), z, out_x: dx / steep, out_z: dz / steep, lean: 1.0 / steep, turn }) }
+    }
+    d.row += 2
+}
+
+/// Broken rock on the gorge's bare walls. The level sets every stone Bun can touch. The great faces across the drop he only ever sees, and
+/// as plain ground they read as one smooth lump, so pieces of the same crag stand half buried in them. Does a little of it, and says
+/// whether that was the last.
+priv fn Dressing.step(mut d: Dressing, bones: marrow.Bones, bag: bank.Bag, soil: skeleton.Soil, floor: skeleton.Floor) -> bool {
+    if !d.begun {
+        let a = bag.piece_named("crag-a") ?? return true
+        let b = bag.piece_named("crag-b") ?? return true
+        d.begun = true
+        d.crags = [a, b]
+        d.dice = marrow.Seed.new(bones.seed ^ 881)
+        for p in bones.placed[0..bones.placed_count.to_u64()] {
+            let high = if p.piece.to_u64() == a { 10.0 } else if p.piece.to_u64() == b { 7.0 } else { continue }
+            d.taken.push((p.at.x.to_f64(), p.at.y.to_f64() + high * p.scale.to_f64() / 2.0, p.at.z.to_f64()))
+        }
+        return false
+    }
+    if d.row + 6 < soil.count_z {
+        d.find_row(soil, floor)
+        if d.row + 6 >= soil.count_z { d.holds.sort_by { a, b => a.turn.cmp(b.turn) } }
+        return false
+    }
+    if d.at == d.holds.len() { return true }
+    d.ask(d.holds[d.at], bones, soil, floor)
+    d.at += 1
+    false
+}
+
+/// Stands a crag at this place, if there is room for it.
+priv fn Dressing.ask(mut d: Dressing, h: Hold, bones: marrow.Bones, soil: skeleton.Soil, floor: skeleton.Floor) {
+    let first = d.dice.next() < 0.55
+    let scale = 0.9 + d.dice.next() * 0.55
+    let high = if first { 10.0 } else { 7.0 } * scale
+    let twist = (d.dice.next() - 0.5) * 0.36
+    // Its top stays under the ground just behind the face, so nothing that Bun would fall through ever stands where he can walk.
+    let behind = std.num.min(soil.height(h.x - h.out_x * 3.0, h.z - h.out_z * 3.0), soil.height(h.x - h.out_x * 5.0, h.z - h.out_z * 5.0))
+    let top = std.num.min(h.y + high * (0.3 + d.dice.next() * 0.3), behind - 0.35)
+    let middle = top - high / 2.0
+    // The face leans, so a lower piece stands farther out.
+    let shift = (h.y - middle) * h.lean + 0.15 * scale
+    let x = h.x + h.out_x * shift
+    let z = h.z + h.out_z * shift
+    if floor.beside(x, z).away < NEAREST { return }
+    for (tx, ty, tz) in d.taken { if length(tx - x, tz - z) < ALONG * scale && std.f64.abs(ty - middle) < UP * scale { return } }
+    if shows(bones, soil, floor, h, x, z, top, scale) { return }
+    d.taken.push((x, middle, z))
+    let at = math.Vec3.new(x.to_f32(), (top - high).to_f32(), z.to_f32())
+    let yaw = (std.f64.atan2(h.out_x, h.out_z) + twist).to_f32()
+    d.out.push(marrow.Placed { at, yaw, scale: scale.to_f32(), piece: (if first { d.crags[0] } else { d.crags[1] }).to_u32() })
+}
+
+/// Whether the piece or its shoulders would rise out of ground he can run on.
+priv fn shows(bones: marrow.Bones, soil: skeleton.Soil, floor: skeleton.Floor, h: Hold, x: f64, z: f64, top: f64, scale: f64) -> bool {
+    for a in -4i32..=4 {
+        for b in -2i32..=2 {
+            let px = x + (h.out_z * a.to_f64() + h.out_x * b.to_f64()) * scale
+            let pz = z + (h.out_z * b.to_f64() - h.out_x * a.to_f64()) * scale
+            if top > soil.height(px, pz) - 0.1 && walkable(bones, soil, floor, px, pz) { return true }
+        }
+    }
+    false
+}
+
+/// Every hard thing of the mountains on its way: the crags first, and then the pile.
+pub struct Cragging { dressing: Dressing, dressed: bool = false, piling: Piling }
+
+pub fn Cragging.new() -> Cragging { Cragging { dressing: Dressing { dice: marrow.Seed.new(0) }, piling: Piling.new() } }
+
+/// Every hard thing of the mountains, in one go. `floor` is `skeleton.World.Peaks.floor()`.
+pub fn peaks_pile(bones: marrow.Bones, bag: bank.Bag, soil: skeleton.Soil, floor: skeleton.Floor) -> Pile fails { bank.Spoiled } {
+    let c = Cragging.new()
+    while !c.step(bones, bag, soil, floor)? {}
+    c.take()
+}
+
+/// A little more of it. True once everything lies on the pile.
+pub fn Cragging.step(mut c: Cragging, bones: marrow.Bones, bag: bank.Bag, soil: skeleton.Soil, floor: skeleton.Floor) -> bool fails { bank.Spoiled } {
+    if c.dressed { return c.piling.step(bones, bag, c.dressing.out, { name, _ => peaks_trait(name) })? }
+    c.dressed = c.dressing.step(bones, bag, soil, floor)
+    false
+}
+
+/// The finished pile. After this it can begin anew.
+pub fn Cragging.take(mut c: Cragging) -> Pile { std.mem.replace(mut c, Cragging.new()).piling.pile }
+
+/// Offers the mountains' stone, ice and timber, and their shadows.
+pub fn Stone.add_peaks(
+    mut s: Stone, mut t: flesh.Tray, mut film: flesh.Film, pile: Pile, zones: [marrow.Zone], thrift: Thrift, paint: [arteries.Picture]
+) needs { veins.Page } {
+    s.settle(pile, thrift, t.budget, PEAKS_ROOM)
+    s.evening = flesh.Evening.over(zones)
+    let dusk = t.surface.buffer(.Uniform, 48)
+    t.surface.stream(mut film.tape, dusk, s.dusk)
+    let shelf = s.shelve(t, mut film, pile)
+    let moving = t.budget.motion
+    let frost = Guise { ink: frost.pour(if moving { .Moving } else { .Still }), paint: arteries.Paint { blocks: [dusk], images: paint[0..6].to_vec() }, settled: true }
+    s.offer(mut t, shelf, 0, frost)
+    s.offer(mut t, shelf, 1, frost)
+    let finish = t.surface.floats(.Uniform, finishes())
+    let timber = Guise { ink: timber.pour(if moving { .Moving } else { .Still }), paint: arteries.Paint { blocks: [finish], images: paint[6..8].to_vec() }, settled: true }
+    s.offer(mut t, shelf, 3, timber)
+}

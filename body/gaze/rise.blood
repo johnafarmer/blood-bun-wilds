@@ -1,0 +1,315 @@
+/// Something is between the lens and Bun: see over a low edge calmly, rise over the shoulder at once by a real wall, or swing round it.
+/// A good drip hangs high.
+namespace gaze
+
+priv const PREFER_DIST: f64 = 1.6
+priv const ASSIST_MAX_PITCH: f64 = 85.0 * DEG
+priv const ASSIST_SAMPLES: u32 = 10
+/// Spring rate of the rise over an edge and of coming down again, and round a wall that already hides him.
+priv const RISE_EASE: f64 = 6.0
+priv const WALL_EASE: f64 = 9.0
+/// Radians a second, the most a rise aims to reach.
+priv const RISE_FAST: f64 = 1.2
+/// Slower than this, in m/s, he is not about to run back into view. Then the camera rises this much more than it has to.
+priv const EDGE_STOPPED: f64 = 2.5
+priv const EDGE_OVER: f64 = 0.12
+/// Seconds after which a step he cannot be seen over is a wall or a roof, that he may be out of sight behind an edge before the camera
+/// rises, under a roof before it comes in, and while it goes round or over a wall.
+priv const EDGE_LONG: f64 = 0.35
+priv const EDGE_WAIT: f64 = 0.12
+priv const ROOF_WAIT: f64 = 0.18
+priv const ROUND_BLIND: f64 = 0.2
+/// Radians from one try to the side to the next.
+priv const SIDE_STEP: f64 = 0.18
+/// Meters a slide past something changes in a frame while there is room.
+priv const SLIDE_TURN: f64 = 0.08
+/// Radians the arm turns in a frame that count as a jump.
+priv const JUMP: f64 = 0.08
+/// Above this a full arm is over the top rather than over the shoulder.
+priv const FULL_PITCH: f64 = 0.8
+
+@repr(C)
+priv struct Rise {
+    extra: Spring = Spring {}
+    /// Turn of the arm to the side of a wall.
+    swing: Spring = Spring {}
+    side_latched: bool = false
+    walled: bool = false
+    /// Bun was out of sight already when the wall came, so there is time to go round it.
+    lost: bool = false
+    /// He has stopped behind a step the camera has to rise over.
+    stuck: bool = false
+    cut_for: f64 = 0.0
+    slid: Spot = Spot {}
+    /// What the wall was last found to need, and the length of the arm it cut. Infinite while there is room for all of it.
+    goal_rise: f64 = 0.0
+    goal_side: f64 = 0.0
+    goal_free: f64 = 0.0
+    /// The arm chosen, from the middle of Bun's body, how long it is and how much of it is free.
+    arm: Spot = Spot {}
+    len: f64 = 0.0
+    free: f64 = 0.0
+    /// Seconds he may be out of sight while the camera follows a jump of the arm, or -1 when it did not jump.
+    jumped: f64 = 0.0
+}
+
+/// The question of one frame.
+@derive(Copy)
+priv struct Ask {
+    bun: Spot = Spot {}
+    dist: f64 = 0.0
+    shoulder: f64 = 0.0
+    /// The height the arm turns about.
+    pivot: f64 = 0.0
+    pitch: f64 = 0.0
+    face: Face = Face {}
+}
+
+/// A heading as its sine and cosine.
+@derive(Copy)
+priv struct Face { s: f64 = 0.0, c: f64 = 1.0 }
+
+priv fn swung(f: Face, d: f64) -> Face {
+    Face { s: f.s * std.f64.cos(d) + f.c * std.f64.sin(d), c: f.c * std.f64.cos(d) - f.s * std.f64.sin(d) }
+}
+
+priv fn rise_reset(mut r: Rise) {
+    rest(mut r.extra, 0.0)
+    rest(mut r.swing, 0.0)
+    r.side_latched = false
+    r.cut_for = 0.0
+    r.walled = false
+    r.goal_rise = 0.0
+    r.goal_side = 0.0
+    r.goal_free = std.f64.INFINITY
+    r.lost = false
+    r.slid = Spot {}
+    r.stuck = false
+}
+
+/// The camera's place at an elevation behind a heading.
+priv fn aim_at<F: Feeler>(s: Sense<F>, a: Ask, e: f64, f: Face) -> Spot {
+    let flat = std.f64.cos(e) * a.dist
+    let x = a.bun.x - f.s * flat - f.c * a.shoulder
+    let z = a.bun.z - f.c * flat + f.s * a.shoulder
+    Spot { x, y: over_water(s, x, a.pivot + std.f64.sin(e) * a.dist, z), z }
+}
+
+/// Free length of the straight arm there.
+priv fn free_at<F: Feeler>(s: Sense<F>, a: Ask, e: f64, f: Face) -> f64 {
+    let body = above(a.bun, PIVOT_Y)
+    let arm = minus(aim_at(s, a, e, f), body)
+    trace_arm(s, body, arm, size(arm), TRACE_R)
+}
+
+priv fn is_full(a: Ask, free: f64, e: f64) -> bool {
+    let dy = a.pivot - a.bun.y - PIVOT_Y
+    let full = a.dist * a.dist + a.shoulder * a.shoulder + 2.0 * std.f64.sin(e) * a.dist * dy + dy * dy
+    free >= std.f64.sqrt(full) - 0.001
+}
+
+priv fn full_at<F: Feeler>(s: Sense<F>, a: Ask, e: f64, f: Face) -> bool { is_full(a, free_at(s, a, e, f), e) }
+
+/// Points the arm at a place.
+priv fn reach_for(mut r: Rise, a: Ask, to: Spot, free: f64) {
+    r.arm = Spot { x: to.x - a.bun.x, y: to.y - a.bun.y - PIVOT_Y, z: to.z - a.bun.z }
+    r.len = size(r.arm)
+    r.free = std.f64.min(free, r.len)
+}
+
+/// Whether the camera at an elevation sees Bun, with this much room round the line.
+priv fn sees<F: Feeler>(s: Sense<F>, a: Ask, e: f64, wide: f64) -> bool {
+    in_sight(s, above(a.bun, SIGHT_UP), aim_at(s, a, e, a.face), wide)
+}
+
+/// Puts the camera at an elevation, slid off anything it brushes. False when that place is taken.
+priv fn stand<F: Feeler>(mut r: Rise, s: Sense<F>, a: Ask, e: f64, f: Face) -> bool {
+    let from = aim_at(s, a, e, f)
+    let to = from
+    if !slide_clear(s, mut to, TRACE_R, SLIDE_MOST) {
+        // Squeezed from two sides: what cleared it in the last frame may still do.
+        to = plus(from, r.slid)
+        if room(s, to) < TRACE_R { return false }
+    } else {
+        // Round a corner the shortest way out turns quickly. Take part of the turn while that is clear too.
+        let turned = minus(minus(to, from), r.slid)
+        let far = size(turned)
+        if far > SLIDE_TURN {
+            let part = minus(to, times(turned, 1.0 - SLIDE_TURN / far))
+            if room(s, part) >= TRACE_R { to = part }
+        }
+    }
+    r.slid = minus(to, from)
+    reach_for(mut r, a, to, std.f64.INFINITY)
+    true
+}
+
+/// How much higher the camera has to be to see Bun, to the nearest step. None when no rise up to a top helps.
+priv fn rise_to_see<F: Feeler>(s: Sense<F>, a: Ask, top: f64) -> Option<f64> {
+    let step = (top - a.pitch) / ASSIST_SAMPLES.to_f64()
+    for i in 1..=ASSIST_SAMPLES {
+        if sees(s, a, a.pitch + step * i.to_f64(), SIGHT_R) { return .Some(step * i.to_f64()) }
+    }
+    .None
+}
+
+/// Lowest elevation between two that passes, once the higher one is known to. `want` is the free length asked for, 0 for all of it.
+priv fn lowest_that<F: Feeler>(s: Sense<F>, a: Ask, low: f64, high: f64, want: f64) -> f64 {
+    let lo = low
+    let hi = high
+    for _ in 0..5 {
+        let mid = (lo + hi) * 0.5
+        let free = free_at(s, a, mid, a.face)
+        if (if want > 0.0 { free >= want } else { is_full(a, free, mid) }) { hi = mid } else { lo = mid }
+    }
+    hi
+}
+
+/// Picks the elevation and the turn of the arm. `speed` is infinite while Bun rises. `passing` is on the way into or out of a tunnel,
+/// which cuts the line and has its own camera.
+priv fn rise_choose<F: Feeler>(mut r: Rise, s: Sense<F>, dt: f64, a: Ask, speed: f64, passing: bool) {
+    let base = free_at(s, a, a.pitch, a.face)
+    let clear = is_full(a, base, a.pitch)
+    r.stuck = false
+    r.jumped = -1.0
+    if clear {
+        r.walled = false
+        r.side_latched = false
+    }
+    if passing && dt > 0.0 {
+        fade_out(mut r, s, dt, a)
+        return
+    }
+    // What cuts the line this close to him is the step or ledge he is pressed against.
+    let pressed = base < EDGE_NEAR && room(s, above(a.bun, PIVOT_Y)) > 0.0
+    let seen = clear || sees(s, a, a.pitch, SIGHT_R)
+    if dt > 0.0 && a.pitch < FULL_PITCH && (seen || !r.walled) {
+        r.walled = false
+        // Bun is in sight, or only a step or an edge hides him that the camera sees over from a little higher.
+        // The camera itself stands free, so it keeps still, and eases up only if he stays hidden.
+        r.cut_for = if seen { 0.0 } else { r.cut_for + dt }
+        // Running on, he comes back into view by himself. Stopped at the foot of a step he does not.
+        let stopped = speed < EDGE_STOPPED
+        let found: Option<f64> = if seen { .Some(0.0) } else { rise_to_see(s, a, if stopped { ASSIST_MAX_PITCH } else { FULL_PITCH }) }
+        let low = seen || ((pressed || sees(s, a, FULL_PITCH, TRACE_R)) && (r.cut_for < EDGE_LONG || found.is_some()))
+        let need = found ?? (FULL_PITCH - a.pitch)
+        r.stuck = stopped && !seen && low
+        if !low || (!stopped && r.cut_for <= EDGE_WAIT) {
+            need = 0.0
+        } else if need > 0.0 && stopped {
+            need += EDGE_OVER
+        }
+        // A roof he has just run under is the same: seen from lower down, he is there.
+        if low || (r.cut_for <= ROOF_WAIT && sees(s, a, 0.0, SIGHT_R)) {
+            let rate = if stopped && need > 0.0 { WALL_EASE } else { RISE_EASE }
+            if ease_to(mut r, s, dt, a, need, 0.0, rate, true) {
+                r.lost = !seen
+                r.goal_free = std.f64.INFINITY
+                return
+            }
+        }
+    }
+    let was_walled = r.walled
+    let calm = r.goal_free == std.f64.INFINITY
+    r.walled = !clear
+    r.cut_for = 0.0
+    // That tells nothing about a wall behind him, so what was chosen last still holds.
+    let blind = was_walled && pressed && dt > 0.0
+    if !blind { find_way_round(mut r, s, dt, a, base) }
+    let may_hide = r.lost
+    let rise = r.goal_rise
+    let side = r.goal_side
+    if dt > 0.0 && ease_to(mut r, s, dt, a, rise, side, WALL_EASE, may_hide) {
+        r.goal_free = std.f64.INFINITY
+        return
+    }
+    if dt > 0.0 && (calm || std.f64.abs(rise - r.extra.value) + std.f64.abs(side - r.swing.value) > JUMP) {
+        r.jumped = if r.lost || rise > 0.0 || side != 0.0 { ROUND_BLIND } else { 0.0 }
+    }
+    r.lost = false
+    rest(mut r.extra, rise)
+    rest(mut r.swing, side)
+    let e = std.f64.min(ASSIST_MAX_PITCH, a.pitch + rise)
+    let f = swung(a.face, side)
+    if !blind { r.goal_free = free_at(s, a, e, f) }
+    let free = r.goal_free
+    reach_for(mut r, a, aim_at(s, a, e, f), free)
+}
+
+/// The tunnel's camera takes over and finds its own way past things. Only what is left of this one's detours fades.
+priv fn fade_out<F: Feeler>(mut r: Rise, s: Sense<F>, dt: f64, a: Ask) {
+    let e = a.pitch + pull(mut r.extra, 0.0, RISE_EASE, dt, 0.0)
+    let d = pull(mut r.swing, 0.0, RISE_EASE, dt, 0.0)
+    r.slid = times(r.slid, std.f64.exp(-RISE_EASE * dt))
+    let to = plus(aim_at(s, a, e, swung(a.face, d)), r.slid)
+    reach_for(mut r, a, to, std.f64.INFINITY)
+    r.walled = false
+    r.cut_for = 0.0
+    r.goal_free = std.f64.INFINITY
+}
+
+/// Eases the arm toward a rise and a turn to the side. False when there is no room on the way.
+priv fn ease_to<F: Feeler>(mut r: Rise, s: Sense<F>, dt: f64, a: Ask, rise: f64, side: f64, rate: f64, may_hide: bool) -> bool {
+    let rose = r.extra.value
+    let turned = r.swing.value
+    // A long way up starts more slowly, so the picture never whips.
+    let pace = std.f64.min(rate, (RISE_FAST * std.f64.E) / std.f64.max(0.001, std.f64.abs(rise - rose)))
+    let e = std.f64.min(ASSIST_MAX_PITCH, a.pitch + pull(mut r.extra, rise, pace, dt, 0.0))
+    let f = swung(a.face, pull(mut r.swing, side, rate, dt, 0.0))
+    if (may_hide || full_at(s, a, e, f)) && stand(mut r, s, a, e, f) { return true }
+    rest(mut r.extra, rose)
+    rest(mut r.swing, turned)
+    false
+}
+
+/// Prefers rising to look down over the shoulder, then swinging round, before coming nearer than it likes to be.
+priv fn find_way_round<F: Feeler>(mut r: Rise, s: Sense<F>, dt: f64, a: Ask, base: f64) {
+    let prefer = PREFER_DIST + 0.001
+    let was_side = r.goal_side
+    r.goal_rise = 0.0
+    r.goal_side = 0.0
+    let need_side = false
+    if base < prefer && a.pitch < ASSIST_MAX_PITCH {
+        if a.pitch < FULL_PITCH {
+            let step = (FULL_PITCH - a.pitch) / ASSIST_SAMPLES.to_f64()
+            for i in 1..=ASSIST_SAMPLES {
+                let e = a.pitch + step * i.to_f64()
+                if !full_at(s, a, e, a.face) { continue }
+                r.goal_rise = lowest_that(s, a, e - step, e, 0.0) - a.pitch
+                r.side_latched = false
+                return
+            }
+        }
+        let step = (ASSIST_MAX_PITCH - a.pitch) / ASSIST_SAMPLES.to_f64()
+        let best = a.pitch
+        let best_free = base
+        let i: u32 = 1
+        while i <= ASSIST_SAMPLES && best_free < prefer {
+            let e = a.pitch + step * i.to_f64()
+            let free = free_at(s, a, e, a.face)
+            if free > best_free {
+                best_free = free
+                best = if free < prefer { e } else { lowest_that(s, a, e - step, e, prefer) }
+            }
+            i += 1
+        }
+        if best_free > base + 0.02 { r.goal_rise = best - a.pitch }
+        need_side = best_free < prefer
+    }
+    if dt <= 0.0 || !(r.side_latched || need_side) { return }
+    // A partial straight arm would be cut short; swing round to a full sideways arm and hold it until straight clears.
+    r.side_latched = false
+    let first = if (if was_side != 0.0 { was_side } else { a.shoulder }) < 0.0 { -1.0 } else { 1.0 }
+    for k in 2..=21u32 {
+        let d = (if k % 2 == 0 { first } else { -first }) * (k / 2).to_f64() * SIDE_STEP
+        let f = swung(a.face, d)
+        for q in 0..3u32 {
+            let e = a.pitch + (ASSIST_MAX_PITCH - a.pitch) * 0.5 * q.to_f64()
+            if !full_at(s, a, e, f) { continue }
+            r.goal_rise = e - a.pitch
+            r.goal_side = d
+            r.side_latched = true
+            return
+        }
+    }
+}

@@ -1,0 +1,187 @@
+/// The film of a run: the first version of the game played it, its camera was written down frame by frame, and this one has to stand in the same place.
+namespace gaze
+
+priv const FLAG_SNAP: u32 = 1
+priv const FLAG_GROUNDED: u32 = 2
+priv const FLAG_DASHING: u32 = 4
+priv const FLAG_SLIDING: u32 = 8
+priv const FLAG_GLANCES: u32 = 16
+priv const FLAG_RECENTER: u32 = 32
+priv const FLAG_CALM: u32 = 64
+
+/// How far apart two eyes may stand: meters, radians, radians, and shares of the way into his coat.
+priv const EYE_APART: f64 = 0.001
+priv const LOOK_APART: f64 = 0.05 * DEG
+priv const FOV_APART: f64 = 0.01 * DEG
+priv const NEAR_APART: f64 = 0.002
+
+priv fn vec3_in(run: Vec<Vec<f32>>, k: u64, i: u64) -> math.Vec3 { math.Vec3 { x: run[k][i], y: run[k + 1][i], z: run[k + 2][i] } }
+
+/// Fills a beat from one frame of a run. True when the camera was set down afresh.
+priv fn read_frame(run: Vec<Vec<f32>>, i: u64, mut beat: marrow.Beat, mut land: Land) -> bool {
+    let flags = run[1][i].to_u32()
+    beat.dt = run[2][i]
+    beat.bun.at = vec3_in(run, 3, i)
+    beat.bun.velocity = vec3_in(run, 6, i)
+    beat.bun.speed = run[9][i]
+    beat.bun.heading = run[10][i]
+    beat.bun.glance = vec3_in(run, 11, i)
+    beat.along = run[14][i]
+    beat.wish.yaw = run[15][i]
+    beat.wish.pitch = run[16][i]
+    beat.bun.grounded = flags & FLAG_GROUNDED != 0
+    beat.bun.dashing = flags & FLAG_DASHING != 0
+    beat.bun.sliding = flags & FLAG_SLIDING != 0
+    beat.bun.glances = flags & FLAG_GLANCES != 0
+    beat.wish.recenter = flags & FLAG_RECENTER != 0
+    beat.calm = flags & FLAG_CALM != 0
+    beat.run.phase = match flags >> 8 { 0 => .Title, 1 => .Playing, 2 => .Returning, 3 => .Delivery, _ => .Done }
+    for k in 0..land.drifting.len() {
+        let center = spot_of(vec3_in(run, 17 + k * 3, i))
+        let moved = minus(center, land.drifting[k].center)
+        land.drifting[k].center = center
+        land.drifting[k].low = plus(land.drifting[k].low, moved)
+        land.drifting[k].high = plus(land.drifting[k].high, moved)
+    }
+    flags & FLAG_SNAP != 0
+}
+
+/// The turn between two looks, in radians.
+priv fn turn_between(a: math.Quat, b: math.Quat) -> f64 {
+    let cx = a.w.to_f64() * b.x.to_f64() - a.x.to_f64() * b.w.to_f64() - a.y.to_f64() * b.z.to_f64() + a.z.to_f64() * b.y.to_f64()
+    let cy = a.w.to_f64() * b.y.to_f64() + a.x.to_f64() * b.z.to_f64() - a.y.to_f64() * b.w.to_f64() - a.z.to_f64() * b.x.to_f64()
+    let cz = a.w.to_f64() * b.z.to_f64() - a.x.to_f64() * b.y.to_f64() + a.y.to_f64() * b.x.to_f64() - a.z.to_f64() * b.w.to_f64()
+    2.0 * std.f64.asin(std.f64.min(1.0, size(Spot { x: cx, y: cy, z: cz })))
+}
+
+/// The worst of a run.
+@derive(Copy)
+priv struct Worst {
+    eye: f64 = 0.0
+    look: f64 = 0.0
+    fov: f64 = 0.0
+    frames: u64 = 0
+    /// How many frames stand too far off, and the first of them.
+    off: u64 = 0
+    first: u64 = 0
+    /// Nanoseconds spent in the camera, all frames together, and in the slowest one.
+    spent: u64 = 0
+    slowest: u64 = 0
+}
+
+/// The nurse's note, shown with `--show-output`.
+priv fn report(name: str, w: Worst) needs { std.sys.Stdio } {
+    let each = w.spent.to_f64() / w.frames.to_f64() / 1000.0
+    let slowest = w.slowest.to_f64() / 1000.0
+    std.sys.Stdio.eprintln("$name: ${w.frames} frames, ${w.off} of them off, the first at ${w.first}")
+    std.sys.Stdio.eprintln("  eye ${w.eye * 1000.0} mm, look ${w.look / DEG} deg, fov ${w.fov / DEG} deg, $each us a frame, slowest $slowest us")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn follow_dry(mut g: Gaze, mut lens: marrow.Lens, beat: marrow.Beat, bones: marrow.Bones, land: Land, stage: Staging) {
+    g.follow(mut lens, beat, bones, land, stage)
+}
+
+/// Holds one picture to the one written down.
+priv fn compare(mut worst: Worst, run: Vec<Vec<f32>>, answers: u64, i: u64, lens: marrow.Lens, yaw: f64) {
+    let eye = size(minus(spot_of(lens.eye), spot_of(vec3_in(run, answers, i))))
+    let q = math.Quat { x: run[answers + 3][i], y: run[answers + 4][i], z: run[answers + 5][i], w: run[answers + 6][i] }
+    let look = turn_between(lens.look, q)
+    let fov = std.f64.abs(lens.fov.to_f64() - run[answers + 7][i].to_f64() * DEG)
+    // The heading steers the stick, so it is held as tight as the look.
+    let steer = std.f64.abs(turn_to(run[answers + 9][i].to_f64(), yaw))
+    let near = std.f64.abs(lens.closeness.to_f64() - run[answers + 8][i].to_f64())
+    if eye > EYE_APART || look > LOOK_APART || fov > FOV_APART || steer > LOOK_APART || near > NEAR_APART {
+        if worst.off == 0 { worst.first = i }
+        worst.off += 1
+    }
+    worst.eye = std.f64.max(worst.eye, eye)
+    worst.look = std.f64.max(worst.look, look)
+    worst.fov = std.f64.max(worst.fov, fov)
+}
+
+priv fn check_run(world: str, name: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.compress.deflate.Error } {
+    let bones = Vec.with_capacity<marrow.Bones>(1)
+    bones.push(marrow.Bones {})
+    let land = open_land("body/gaze/runs/$world.world", mut bones[0])?
+    let run = unpack("body/gaze/runs/$name.run")?
+    let frames = run[0][0].to_u64()
+    let answers = run[0][1].to_u64() - 9
+    let beat = marrow.Beat {}
+    let lens = marrow.Lens { aspect: run[0][2] }
+    let stage = Staging.forest()
+    let g = Gaze {}
+    g.start()
+    let worst = Worst { frames }
+    for i in 0..frames {
+        let fresh = read_frame(run, i, mut beat, mut land)
+        let before = std.perf.now_ns()
+        if fresh { g.snap(mut lens, beat, bones[0], land, stage) } else { follow_dry(mut g, mut lens, beat, bones[0], land, stage) }
+        let spent = std.perf.now_ns() - before
+        worst.spent += spent
+        worst.slowest = std.num.max(worst.slowest, spent)
+        compare(mut worst, run, answers, i, lens, g.yaw)
+    }
+    report(name, worst)
+    assert worst.off == 0
+}
+
+@tag("native")
+test "forest, a perfect player at 120 frames a second" {
+    provide { std.sys.Host } { check_run("forest", "forest-perfect-120")? }
+}
+
+@tag("native")
+test "forest, a good player at 60 frames a second" {
+    provide { std.sys.Host } { check_run("forest", "forest-good-60")? }
+}
+
+@tag("native")
+test "forest, a child at 60 frames a second" {
+    provide { std.sys.Host } { check_run("forest", "forest-child-60")? }
+}
+
+@tag("native")
+test "forest, somebody new who looks round on a tall screen, with an uneven heartbeat" {
+    provide { std.sys.Host } { check_run("forest", "forest-new-uneven")? }
+}
+
+@tag("native")
+test "forest, the eye set down afresh under the canopy" {
+    provide { std.sys.Host } { check_run("forest", "forest-canopy-60")? }
+}
+
+@tag("native")
+test "coast, a perfect player at 120 frames a second" {
+    provide { std.sys.Host } { check_run("coast", "coast-perfect-120")? }
+}
+
+@tag("native")
+test "coast, a good player who looks round at 60 frames a second" {
+    provide { std.sys.Host } { check_run("coast", "coast-good-60")? }
+}
+
+@tag("native")
+test "coast, a child who asked for less motion, with an uneven heartbeat" {
+    provide { std.sys.Host } { check_run("coast", "coast-child-uneven")? }
+}
+
+@tag("native")
+test "peaks, a perfect player at 120 frames a second" {
+    provide { std.sys.Host } { check_run("peaks", "peaks-perfect-120")? }
+}
+
+@tag("native")
+test "peaks, somebody new at 60 frames a second" {
+    provide { std.sys.Host } { check_run("peaks", "peaks-new-60")? }
+}
+
+@tag("native")
+test "peaks, a child who looks round on a tall screen, with an uneven heartbeat" {
+    provide { std.sys.Host } { check_run("peaks", "peaks-child-uneven")? }
+}
+
+@tag("native")
+test "a yard crammed with crooked boxes and bent tunnels, steered at random" {
+    provide { std.sys.Host } { check_run("yard", "yard")? }
+}

@@ -1,0 +1,67 @@
+// The old log: the coast's silver wood, warmed by many evenings. And the round stones that lie about on the sand.
+use light
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// `grain` is its place on the picture, how open it lies to the sky, and 1 for stone.
+input { at: vec3, normal: vec3, grain: vec4 }
+material { silver: texture, silver_relief: texture, noise: texture }
+varying { world: vec3, normal: vec3, grain: vec4, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    varying.world = input.at
+    varying.normal = input.normal
+    varying.grain = input.grain
+    if MOTION {
+        varying.now = frame.steady * vec4(input.at, 1)
+        varying.before = frame.clip_before * vec4(input.at, 1)
+    }
+    frame.clip * vec4(input.at, 1)
+}
+
+fn fragment() {
+    let p = varying.world
+    // The grain wanders, so no line runs straight from end to end.
+    let slow = material.noise.sample(varying.grain.xy * vec2(0.13, 0.11)).rg - 0.5
+    let uv = varying.grain.xy + vec2(slow.x * 0.34, slow.y * 0.1)
+    // Weathered: greyer and a little darker than the coast's.
+    let silver = material.silver.sample(uv).rgb
+    let ink = mix(silver, vec3(dot(silver, vec3(0.33))), 0.3) * 0.86
+    let detail = material.silver_relief.sample(uv).rgb
+    let broad = material.noise.sample(varying.grain.xy * vec2(0.37, 0.31) + 0.4).rg
+    let face = normalize(varying.normal)
+    // Raise the grain along the two directions of the picture.
+    let across = cross(-dpdy(p), face)
+    let along = cross(face, dpdx(p))
+    let warp = across * dpdx(uv).x - along * dpdy(uv).x
+    let weft = across * dpdx(uv).y - along * dpdy(uv).y
+    let scale = sqrt(max(max(dot(warp, warp), dot(weft, weft)), 0.0000000001))
+    let lean = (detail.rg * 2 - 1) * 2.1
+    let n = normalize(face + (warp * lean.x + weft * lean.y) / scale)
+    // Paler on top, where sun and salt have been at it, browner underneath.
+    let top = smoothstep(-0.3, 0.9, face.y)
+    // The picture is soft. Out here the dark lines of the grain are cut deep.
+    let deep = smoothstep(0.1, 0.42, dot(silver, vec3(0.33)))
+    let tint = ink * mix(0.42, 1.1, deep) * mix(vec3(1.02, 0.79, 0.65), vec3(1.51, 1.22, 1.01), top * 0.6 + broad.x * 0.45) * (0.85 + 0.35 * broad.y)
+    // Stones are speckled, warm grey, with a little gold where lichen grows.
+    let stony = varying.grain.w > 0.5
+    let speck = material.noise.sample(varying.grain.xy * 7.3).rg
+    let cloud = material.noise.sample(varying.grain.xy * 1.7 + 0.3).rg
+    let stone = mix(vec3(0.33, 0.26, 0.205), vec3(0.64, 0.505, 0.4), cloud.x) * (0.68 + 0.6 * speck.x)
+    stone = mix(stone, vec3(0.5, 0.33, 0.12), smoothstep(0.62, 0.74, cloud.y + (speck.y - 0.5) * 0.4) * smoothstep(0.1, 0.7, face.y) * 0.7)
+    // Its own weight keeps the light that comes up from the sand away from its underside.
+    let open = varying.grain.z * mix(if stony { 0.5 } else { 0.62 }, 1, smoothstep(-0.85, 0.2, face.y))
+    let color = shade(Surface {
+        world: p, normal: if stony { face } else { n }, tint: (if stony { stone } else { tint }) * mix(1, open, 0.55), rough: if stony { 0.82 } else { clamp(detail.b, 0.55, 0.97) }, metal: 0, shade: open, through: 0, coat: 0, coat_rough: 0
+    })
+    // The low sun creeps over its back and lights the edge.
+    let rim = pow(1 - saturate(dot(face, normalize(frame.eye - p))), 3) * smoothstep(0, 0.8, face.y) * saturate(dot(normalize(p - frame.eye), frame.sun))
+    output.color = vec4(fog(color + (if stony { stone } else { ink }) * frame.sun_color * (rim * 0.16), p), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

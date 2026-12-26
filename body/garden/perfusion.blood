@@ -1,0 +1,142 @@
+namespace garden
+
+priv struct Bed {
+    shade: arteries.Batch
+    lit: arteries.Batch
+    draw: arteries.Draw
+    cuts: bool
+}
+
+priv fn beds(s: arteries.Surface, opaque: arteries.Pipeline, lit: arteries.Pipeline,
+    pulse: arteries.Buffer, shadow: arteries.Texture, density: u32) -> Vec<Bed> needs { veins.Page } {
+    let edge = s.sampler(arteries.Filter { compare: true })
+    let empty = lit.group(0, move arteries.Paint {})
+    let sun = lit.group(1, move arteries.Paint { images: [arteries.Picture { texture: shadow, sampler: edge }] })
+    let moves = lit.group(2, move arteries.Paint { blocks: [pulse] })
+    let all = Vec.with_capacity<f32>((8000 * density + 8).to_u64())
+    for k in 0u32..7 { for value in placements(k, density) { all.push(value) } }
+    let poses = s.floats(.Vertex, all)
+    let offset: u32 = 0
+    let result = Vec.with_capacity<Bed>(7)
+    for k in 0u32..7 {
+        let p = plant(k)
+        let count = p.indices.len().to_u32()
+        let instances: u32 = if k < 5 { 400 * density } else { 1 }
+        let mesh = opaque.mesh(move [
+            arteries.Stream { buffer: s.floats(.Vertex, p.vertices) }
+            arteries.Stream { buffer: poses, offset }
+        ], .Some(s.indices(p.indices)))
+        let shade = arteries.Batch { mesh: mesh.clone(), groups: [empty.clone(), empty.clone(), moves.clone()] }
+        let color = arteries.Batch { mesh, groups: [empty.clone(), sun.clone(), moves.clone()] }
+        result.push(Bed { shade, lit: color, draw: arteries.Draw { count, instances }, cuts: k == 4 || k == 6 })
+        offset += instances * 16
+    }
+    result
+}
+
+priv fn depth_pass(mut frame: arteries.Frame, mut tape: veins.Tape, opaque: arteries.Pipeline,
+    cutout: arteries.Pipeline, plants: Vec<Bed>, slice: arteries.Slice, mode: u32) needs { veins.Page } {
+    frame.begin(mut tape, arteries.Pass { depth: .Some(slice) })
+    for bed in plants {
+        let draw = arteries.Draw { uniform_offset: mode * 256, ..bed.draw }
+        if bed.cuts { let _ = frame.draw(mut tape, cutout, bed.shade, draw) }
+        else { let _ = frame.draw(mut tape, opaque, bed.shade, draw) }
+    }
+    frame.end(mut tape)
+}
+
+priv fn wash(s: arteries.Surface, mut frame: arteries.Frame, mut tape: veins.Tape, mode: u32,
+    dest: arteries.Texture, src: arteries.Texture, other: arteries.Texture, filter: u32) needs { veins.Page } {
+    let style = arteries.Style {}
+    let pass = arteries.Pass { screen: mode == 2 }
+    if !pass.screen {
+        style.colors.push(dest.image.pigment)
+        pass.colors.push(arteries.Slice { texture: dest })
+    }
+    let ink = if mode == 0 { garden.stains.resolve.pour() } else if mode == 1 { garden.stains.bloom.pour() } else { garden.stains.display.pour() }
+    let p = s.pipeline(ink, move style, move [])
+    let step = s.floats(.Uniform, [1.0 / s.width.to_f32(), 1.0 / s.height.to_f32(), 0.0, 0.0])
+    let paint = arteries.Paint { blocks: [step], images: [arteries.Picture { texture: src, sampler: filter }] }
+    if mode != 1 { paint.images.push(arteries.Picture { texture: other, sampler: filter }) }
+    let batch = arteries.Batch { mesh: p.mesh(move [], .None), groups: [p.group(0, move paint)] }
+    frame.begin(mut tape, pass)
+    let _ = frame.draw(mut tape, p, batch, arteries.Draw { count: 3 })
+    frame.end(mut tape)
+}
+
+priv fn plant_beds(s: arteries.Surface, mut t: veins.Tape, data: [f32], density: u32, early: bool) needs { veins.Page } {
+    let pigment: arteries.Pigment = if s.half { .Half } else { .Color }
+    let full = arteries.Image { width: s.width, height: s.height, pigment }
+    let history = s.texture(full)
+    let resolved = s.texture(full)
+    let world = s.texture(full)
+    let depth = s.texture(arteries.Image { pigment: .Depth, ..full })
+    let z = arteries.Slice { texture: depth }
+    let bloom = s.texture(arteries.Image { width: std.num.max(1, s.width / 4), height: std.num.max(1, s.height / 4), pigment })
+    let shadow = s.texture(arteries.Image { width: 1024, height: 1024, pigment: .Depth, shape: .Layers, layers: 2 })
+    let pulse = s.buffer(.Uniform, data.len().to_u32() * 4)
+    let opaque = s.pipeline(garden.stains.trunk.pour(), move arteries.Style { depth: .Write }, move garden_layout())
+    let cutout = s.pipeline(garden.stains.cutout.pour(), move arteries.Style { depth: .Write }, move garden_layout())
+    let style = arteries.Style { colors: [pigment], depth: if early { .Equal } else { .Write } }
+    let lit = s.pipeline(garden.stains.lit.pour(), move style, move garden_layout())
+    let plants = beds(s, opaque, lit, pulse, shadow, density)
+    let frame = s.record(mut t)
+    s.stream(mut t, pulse, data)
+    for i in 0u32..2 {
+        let layer_view = arteries.Slice { texture: shadow, layer_index: i }
+        depth_pass(mut frame, mut t, opaque, cutout, plants, layer_view, i + 1)
+    }
+    if early { depth_pass(mut frame, mut t, opaque, cutout, plants, z, 0) }
+    frame.begin(mut t, arteries.Pass {
+        colors: [arteries.Slice { texture: world }], depth: .Some(z), load_depth: early, discard_depth: true
+    })
+    for bed in plants { let _ = frame.draw(mut t, lit, bed.lit, bed.draw) }
+    frame.end(mut t)
+    let filter = s.sampler(arteries.Filter {})
+    wash(s, mut frame, mut t, 0, resolved, world, history, filter)
+    frame.copy_layer(mut t, arteries.Slice { texture: resolved }, arteries.Slice { texture: history })
+    wash(s, mut frame, mut t, 1, bloom, resolved, resolved, filter)
+    wash(s, mut frame, mut t, 2, world, resolved, bloom, filter)
+    frame.finish(mut t)
+}
+
+/// Each 256-byte range has left and right joint rotations, projection
+/// selection, then a four-point subpixel jitter for the temporal pass.
+priv fn flutter(mut h: Body) {
+    let angle = 0.58 + 0.48 * std.f32.sin(h.time * 12.0)
+    h.time += 2.0 / 120.0
+    let c = std.f32.cos(angle)
+    let s = std.f32.sin(angle)
+    let dx: f32 = if h.phase % 2 == 0 { -0.5 } else { 0.5 }
+    let dy: f32 = if h.phase < 2 { -0.5 } else { 0.5 }
+    h.phase = (h.phase + 1) % 4
+    for i in 0u64..3 {
+        let a = i * 64
+        h.data[a] = c
+        h.data[a + 1] = -s
+        h.data[a + 2] = c
+        h.data[a + 3] = s
+        h.data[a + 4] = i.to_f32()
+        h.data[a + 5] = dx / h.surface.width.to_f32()
+        h.data[a + 6] = dy / h.surface.height.to_f32()
+    }
+}
+
+priv fn option(params: u32, key: str) -> bool needs { veins.Page } {
+    veins.Page.number(veins.call(params, "has", [veins.text(key)])) != 0.0
+}
+
+priv fn asked(key: str) -> bool needs { veins.Page } {
+    let search = veins.get(veins.get(1, "location"), "search")
+    option(veins.new("URLSearchParams", [veins.at(search)]), key)
+}
+
+priv fn record(mut h: Body) needs { veins.Page } {
+    let density: u32 = if asked("dense") { 10 } else { 1 }
+    let early = asked("depth")
+    plant_beds(h.surface, mut h.frame, h.data, density, early)
+}
+
+/// Sample on either side of a run of frames, after the tray has been filled.
+@export("heart_allocations")
+pub fn allocations() -> u32 { std.perf.heap_allocs().to_u32() }

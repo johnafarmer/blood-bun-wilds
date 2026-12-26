@@ -1,0 +1,21 @@
+use light
+
+// A blade in the shade still sees the sky on both faces. Only the part
+// facing open sunlight can carry the amber light of the vein.
+fn plant_light(world: vec3, n: vec3, tint: vec3, through: f32, rough: f32, thin: bool) -> vec3 {
+    let back = pow(max(dot(normalize(world - frame.eye), frame.sun), 0), 3)
+    if thin {
+        let angle = dot(n, frame.sun)
+        let wrap = saturate(angle * 0.74 + 0.26)
+        let vein = vec3(1.33, 1.14, 0.71) * through * (0.035 + saturate(-angle) * 0.24 + back * 0.36)
+        let sun = frame.sun_color * visibility(world, n) * (wrap / PI + vein)
+        let sky = blurred(n, 1)
+        let fill = frame.horizon * frame.sky_light
+        return tint * (sun + sky + fill * 0.12) + (0.014 + sqrt(tint) * 0.14) * fill
+    }
+    let color = shade(Surface {
+        world: world, normal: n, tint: tint, rough: rough
+        metal: 0, shade: 1, through: through * 0.19, coat: 0, coat_rough: 0
+    })
+    color + tint * through * frame.sun_color * (back * 0.38 + 0.018)
+}

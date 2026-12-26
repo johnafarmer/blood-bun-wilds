@@ -1,0 +1,67 @@
+// What grows and gathers on stone and wood: moss on top, soil at the foot, water stains down the sides.
+use light
+
+struct Skin { tint: vec3, normal: vec3, rough: f32, bare: f32 }
+
+// How wet and how grown over a spot is, with the noise that decided it.
+struct Weather {
+    patches: vec3, fine: vec3
+    tufts: vec3, pile: vec3
+    contact: f32, stain: f32, wet: f32, height: f32
+}
+
+// Which of the three flat projections a normal faces, sharper with a higher power.
+fn facing(n: vec3, power: f32) -> vec3 {
+    let axis = pow(abs(n), vec3(power))
+    axis / (axis.x + axis.y + axis.z)
+}
+
+// A tile laid on from three sides, so its grain stays short across an overhang.
+fn wrap(tile: texture, p: vec3, weights: vec3) -> vec3 {
+    tile.sample(p.xz).rgb * weights.y + tile.sample(p.zy).rgb * weights.x + tile.sample(p.xy).rgb * weights.z
+}
+
+fn near(x: f32, middle: f32, reach: f32) -> bool { abs(x - middle) < reach }
+
+// `level` holds the ground's height, the waterline, drifting spray and how near standing water is. `runs` is how much runoff wets.
+fn weather(p: vec3, n: vec3, open: f32, level: vec4, runs: f32, noise: texture, moss: texture, velvet: texture) -> Weather {
+    let weights = facing(n, 3)
+    let patches = wrap(noise, p * 0.145, weights)
+    let fine = wrap(noise, p * 0.84, weights)
+    // A second, wider mat runs across the grain of the small tufts. Its normal is turned back afterwards.
+    let across = vec2(p.x * 0.8 + p.z * 0.6, p.z * 0.8 - p.x * 0.6) * 0.91 + patches.rg * 0.13
+    let blend = weights.y * smoothstep(0.35, 0.82, patches.r)
+    let fibers = mix(wrap(moss, p * 2.19, weights), moss.sample(across).rgb, blend)
+    let nap = velvet.sample(across).rg - 0.5
+    let turned = vec2(nap.x * 0.8 - nap.y * 0.6, nap.x * 0.6 + nap.y * 0.8)
+    let matting = mix(wrap(velvet, p * 2.19, weights).xy - 0.5, turned, blend)
+
+    let contact = 1 - smoothstep(-0.02, 0.27, p.y - level.x + (fine.x - 0.5) * 0.17)
+    let water = max((1 - smoothstep(0.01, 0.49, p.y - level.y + (fine.y - 0.5) * 0.17)) * level.a, level.b)
+    // Runoff is long and narrow. The folded coordinate takes a stream round each corner and over an overhanging lip.
+    let channel = (p.x + p.z * 0.83) * 0.28 + patches.r * 0.19
+    let flow = noise.sample(vec2(channel, p.y * 0.078)).r
+    let stain = smoothstep(0.71, 1.02, flow + fine.b * 0.18 + patches.g * 0.26) * (1 - abs(n.y)) * (water * 0.91 + 0.09)
+    let wet = max(max(water, contact * 0.39), stain * runs)
+    // The highest tips catch yellow light. The short moss in the hollows stays cool.
+    let sun = open * smoothstep(0.24, 0.83, patches.g * 0.53 + fine.b * 0.58) * (1 - wet * 0.38)
+    Weather {
+        patches: patches, fine: fine
+        tufts: fibers * mix(vec3(0.41, 0.57, 0.68), vec3(1.48, 1.34, 0.55), sun) + vec3(0.014, 0.019, 0.004)
+        pile: normalize(n + vec3(matting.x, 0, matting.y) * 1.26)
+        contact: contact, stain: stain, wet: wet
+        height: patches.r * 0.78 + patches.g * 0.46 + fine.b * 0.42 + contact * 0.28 + (fibers.g - 0.18) * 0.63
+    }
+}
+
+// Where a surface curls away inside a pixel, its shine spreads.
+fn curl(n: vec3) -> f32 {
+    let bend = max(abs(dpdx(n)), abs(dpdy(n)))
+    max(max(bend.x, bend.y), bend.z)
+}
+
+// The flat face of the triangle, looking at the lens.
+fn facet(world: vec3) -> vec3 {
+    let n = normalize(cross(dpdx(world), dpdy(world)))
+    n * sign(dot(n, frame.eye - world))
+}

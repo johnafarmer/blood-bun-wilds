@@ -1,0 +1,100 @@
+/// The cuff goes round the page's arm before any of its own script runs. It takes over the browser's frames, so a pose can be held, time
+/// can move by exact steps, and each frame can be timed until the card is done with it. It works on any page that draws in a canvas and
+/// knows nothing about the game.
+namespace leeches
+
+/// `hold` stops the page's time. `pump` then gives it that many frames of `step` milliseconds and says how long each took: its script, and
+/// all of it. When `drained`, it waits for the card after every frame, so one frame never pays for another. `picture` draws the held
+/// frame once more and reads the canvas before the browser takes it away.
+priv const CUFF: str = r#"(() => {
+  // Canvases come and go with their worlds, and nobody lives longer for having been looked at.
+  const frame = window.requestAnimationFrame.bind(window), drawn = [], kinds = new WeakMap();
+  let queue = new Map(), due = new Map(), next = 1, asked = false, held = false, at = 0, skew = 0, before = 0, rhythm = [], device = null, card = null;
+  const pulse = now => {
+    at = now;
+    due = queue;
+    queue = new Map();
+    for (const [id, run] of due) {
+      due.delete(id);
+      try { run(now); } catch (error) { reportError(error); }
+    }
+  };
+  const ask = () => {
+    if (asked || held || !queue.size) return;
+    asked = true;
+    frame(now => {
+      asked = false;
+      if (held) return;
+      if (before) rhythm.push([now, now - before]);
+      before = now;
+      pulse(now - skew);
+      ask();
+    });
+  };
+  window.requestAnimationFrame = run => { queue.set(next, run); ask(); return next++; };
+  window.cancelAnimationFrame = id => { queue.delete(id); due.delete(id); };
+
+  const open = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+    const context = open.call(this, kind, ...rest);
+    if (context && (kind === 'webgpu' || kind === 'webgl2') && !drawn.some(d => d.deref() === this)) {
+      drawn.push(new WeakRef(this));
+      kinds.set(this, { kind, context });
+    }
+    return context;
+  };
+  if (window.GPUAdapter) {
+    const request = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = async function (...rest) {
+      const { vendor, architecture, description, isFallbackAdapter } = this.info;
+      device = await request.apply(this, rest);
+      card = { name: [vendor, architecture, description].filter(Boolean).join(' '), soft: !!isFallbackAdapter };
+      return device;
+    };
+  }
+  const view = () => {
+    const [canvas] = drawn.map(d => d.deref()).filter(c => c?.isConnected).sort((a, b) => b.width * b.height - a.width * a.height);
+    if (!canvas) throw new Error('nothing is drawn on this page');
+    return { canvas, ...kinds.get(canvas) };
+  };
+  const drain = async () => {
+    const { kind, context: gl } = view();
+    if (kind === 'webgpu') return device.queue.onSubmittedWorkDone();
+    const bound = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, bound);
+  };
+  window.cuff = {
+    // When each frame of a page that runs free came, and how long after the last one, in milliseconds, since somebody last asked.
+    rhythm() { before = 0; return rhythm.splice(0); },
+    hold() { held = true; before = 0; },
+    release() { held = false; skew = performance.now() - at; ask(); },
+    async pump(count, step, drained) {
+      const took = [];
+      if (drained) await drain();
+      for (let i = 0; i < count; i++) {
+        await new Promise(frame);
+        const from = performance.now();
+        pulse(at + step);
+        const script = performance.now() - from;
+        if (drained) await drain();
+        took.push([script, performance.now() - from]);
+      }
+      return took;
+    },
+    picture() { const { canvas } = view(); pulse(at); return canvas.toDataURL(); },
+    look() {
+      const { canvas, kind, context: gl } = view();
+      if (kind === 'webgl2') {
+        const names = gl.getExtension('WEBGL_debug_renderer_info');
+        card = { name: String(gl.getParameter(names ? names.UNMASKED_RENDERER_WEBGL : gl.RENDERER)), soft: false };
+      }
+      return { kind, width: canvas.width, height: canvas.height, card: card.name, soft: card.soft };
+    },
+  };
+})();
+"#
+
+/// A page asked for WebGL2 never hears that there is anything newer.
+priv const PINCH: str = "Object.defineProperty(Navigator.prototype, 'gpu', { configurable: true, get: () => undefined });\n"

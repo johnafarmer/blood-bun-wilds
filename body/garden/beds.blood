@@ -1,0 +1,127 @@
+/// A test garden. All five beds drink from the same vertex layout, even
+/// the petals that throw part of their shadow away.
+namespace garden
+
+priv struct Plant {
+    vertices: Vec<f32> = []
+    indices: Vec<u32> = []
+}
+
+priv fn vertex(mut p: Plant, pos: [f32; 3], normal: [f32; 3], color: [f32; 3], cut: [f32; 3], weight: f32) {
+    for v in pos { p.vertices.push(v) }
+    for v in normal { p.vertices.push(v) }
+    for v in color { p.vertices.push(v) }
+    for v in cut { p.vertices.push(v) }
+    p.vertices.push(weight)
+}
+
+priv fn ring(mut p: Plant, base: f32, top: f32, bottom: f32, crown: f32, color: [f32; 3], sides: u32) {
+    let first = p.vertices.len().to_u32() / 13
+    let rise = top - base
+    let slope = bottom - crown
+    let length = std.f32.sqrt(rise * rise + slope * slope)
+    for i in 0..sides {
+        let angle = i.to_f32() * 6.2831853 / sides.to_f32()
+        let x = std.f32.cos(angle)
+        let z = std.f32.sin(angle)
+        let n = [x * rise / length, slope / length, z * rise / length]
+        vertex(mut p, [x * bottom, base, z * bottom], n, color, [0.0, 0.0, 0.0], 0.0)
+        vertex(mut p, [x * crown, top, z * crown], n, color, [0.0, 0.0, 0.0], 0.0)
+        let a = first + i * 2
+        let b = first + (i + 1) % sides * 2
+        for index in [a, a + 1, b, b, a + 1, b + 1] { p.indices.push(index) }
+    }
+}
+
+priv fn quad(mut p: Plant, points: [[f32; 3]; 4], color: [f32; 3], cut: f32, weight: f32) {
+    let first = p.vertices.len().to_u32() / 13
+    for i in 0..4 {
+        let u: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
+        let v: f32 = if i < 2 { -1.0 } else { 1.0 }
+        let blend = if i % 2 == 0 { weight * 0.05 } else { weight }
+        vertex(mut p, points[i], [0.0, 1.0, 0.0], color, [u, v, cut], blend)
+    }
+    for index in [0u32, 1, 2, 2, 1, 3] { p.indices.push(first + index) }
+}
+
+priv fn plant(kind: u32) -> Plant {
+    let p = Plant {}
+    if kind <= 2 {
+        ring(mut p, 0.0, 0.85, 0.095, 0.07, [0.33, 0.15, 0.06], 8)
+    }
+    if kind == 0 {
+        ring(mut p, 0.34, 1.24, 0.46, 0.0, [0.045, 0.30, 0.18], 10)
+        ring(mut p, 0.73, 1.57, 0.39, 0.0, [0.06, 0.42, 0.24], 10)
+        ring(mut p, 1.07, 1.94, 0.3, 0.0, [0.13, 0.53, 0.29], 10)
+    } else if kind == 1 || kind == 2 {
+        let color: [f32; 3] = if kind == 1 { [0.38, 0.70, 0.085] } else { [1.0, 0.34, 0.22] }
+        for j in 0..6 {
+            let a = j.to_f32() * 0.5235988 - 1.5707963
+            let b = a + 0.5235988
+            ring(mut p, 1.0 + 0.55 * std.f32.sin(a), 1.0 + 0.55 * std.f32.sin(b),
+                0.45 * std.f32.cos(a), 0.45 * std.f32.cos(b), color, 12)
+        }
+    } else if kind == 3 {
+        ring(mut p, 0.0, 0.32, 0.41, 0.3, [0.38, 0.4, 0.47], 7)
+        ring(mut p, 0.32, 0.39, 0.3, 0.0, [0.52, 0.56, 0.61], 7)
+    } else if kind == 4 {
+        ring(mut p, 0.0, 0.49, 0.025, 0.025, [0.16, 0.4, 0.04], 5)
+        quad(mut p, [[-0.32,0.44,-0.27],[0.32,0.44,-0.27],[-0.32,0.56,0.27],[0.32,0.56,0.27]], [1.8,1.05,0.15], 1.0, 0.0)
+    } else if kind == 5 {
+        quad(mut p, [[-32.0,0.0,-32.0],[32.0,0.0,-32.0],[-32.0,0.0,32.0],[32.0,0.0,32.0]], [0.33,0.54,0.16], 0.0, 0.0)
+    } else {
+        for side in [-1.0f32, 1.0] {
+            quad(mut p, [[0.0,0.0,-0.28],[side,0.0,-0.63],[0.0,0.0,0.27],[side,0.0,0.92]], [2.4,1.17,0.16], 2.0, side)
+            quad(mut p, [[0.0,0.02,-0.1],[side*0.68,0.02,-0.92],[0.0,0.02,0.12],[side*0.63,0.02,-0.24]], [1.46,0.26,0.05], 2.0, side)
+        }
+        ring(mut p, -0.07, 0.09, 0.095, 0.052, [0.18,0.08,0.03], 8)
+    }
+    p
+}
+
+priv fn placements(kind: u32, density: u32) -> Vec<f32> {
+    if kind == 5 { return [0.0,0.0,0.0,1.0] }
+    if kind == 6 { return [0.0,2.4,-3.3,1.6] }
+    let out = Vec.with_capacity<f32>((1600 * density).to_u64())
+    for i in 0..(400 * density) {
+        let cell = ((i * 5 + kind) * 673) % 2000
+        let column = cell % 50
+        let row = cell / 50
+        let j = (((cell + i / 400) * 7919) % 127).to_f32() / 127.0
+        let k = (((cell + i / 400) * 6239) % 113).to_f32() / 113.0
+        let z = (row.to_f32() + j - 20.0) * 0.88
+        let x = (column.to_f32() + k - 25.0) * 0.84
+        let lane = 2.0 * std.f32.sin(z * 0.39)
+        let bank = if x < lane { -1.25 } else { 1.25 }
+        out.push(x + bank)
+        out.push(0.0)
+        out.push(z)
+        out.push(0.55 + j * 0.40 + k * 0.24)
+    }
+    out
+}
+
+priv fn garden_layout() -> Vec<arteries.Layout> {
+    [
+        arteries.Layout { stride: 52, lanes: [
+            arteries.Attribute { location: 0 }
+            arteries.Attribute { location: 1, offset: 12 }
+            arteries.Attribute { location: 2, offset: 24 }
+            arteries.Attribute { location: 3, offset: 36 }
+            arteries.Attribute { location: 4, offset: 48 }
+        ] }
+        arteries.Layout { stride: 16, instance: true, lanes: [arteries.Attribute { location: 5 }] }
+    ]
+}
+
+test "the same five beds fill both measures without a stray triangle" {
+    for k in 0u32..7 {
+        let p = plant(k)
+        assert p.vertices.len() % 13 == 0
+        assert p.indices.len() % 3 == 0
+        for i in p.indices { assert i.to_u64() < p.vertices.len() / 13 }
+        let count: u64 = if k < 5 { 400 } else { 1 }
+        assert placements(k, 1).len() == 4 * count
+        assert placements(k, 10).len() == if k < 5 { 16000 } else { 4 }
+    }
+}

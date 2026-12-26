@@ -1,0 +1,117 @@
+/// When Bun's paws touch the ground. The same beat his legs are drawn with, so every step is heard and printed as it is seen: his stride
+/// grows with his pace, each paw keeps its own time, and it falls only while he is up and running about.
+namespace marrow
+
+/// How high his hips stand, in meters.
+priv const HIPS: f64 = 0.337
+
+/// Keep one for each who listens. They all walk alike.
+@repr(C) @derive(Copy)
+pub struct Patter {
+    /// False until the first look, and after he has been carried back.
+    pub begun: bool = false
+    pub phase: f64 = 0.0
+    pub gait: f64 = 0.0
+    pub speed: f64 = 0.0
+    pub air: f64 = 0.0
+    pub dash: f64 = 0.0
+    pub weight: f64 = 0.0
+    /// 0 on firm ground to 1 bounding through the deepest snow.
+    pub snow: f64 = 0.0
+    pub heading: f64 = 0.0
+    pub x: f64 = 0.0
+    pub z: f64 = 0.0
+    /// How surely he is on his way, 0 to 1, and how much of a bound his gait is.
+    pub moving: f64 = 0.0
+    pub bound: f64 = 0.0
+    /// Meters in a stride, and the share of it a paw stands.
+    pub stride: f64 = 0.357
+    pub stance: f64 = 0.64
+    /// Each paw's place in the beat, or -1 before it has one. Right hind, left hind, right front, left front.
+    pub beats: [f64; 4] = [-1.0; 4]
+    pub down: [bool; 4] = [false; 4]
+    /// The paws that touched down in this frame, and how firmly.
+    pub count: u64 = 0
+    pub paws: [u32; 4] = [0; 4]
+    pub firmness: [f64; 4] = [0.0; 4]
+    /// All the steps he has ever taken.
+    pub steps: u64 = 0
+}
+
+priv fn easing(from: f64, to: f64, rate: f64, dt: f64) -> f64 { to + (from - to) * std.f64.exp(-rate * dt) }
+
+priv fn part(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+/// How far he turned since the last look, the short way round.
+priv fn turned_by(from: f64, to: f64) -> f64 {
+    let around = std.f64.PI * 2.0
+    let d = (to - from) % around
+    if d > std.f64.PI { d - around } else if d < -std.f64.PI { d + around } else { d }
+}
+
+/// Moves his legs on by a frame.
+pub fn Patter.trot(mut p: Patter, beat: Beat) {
+    let bun = beat.bun
+    let dt = std.f64.clamp(beat.dt.to_f64(), 0.0, 0.1)
+    for i in 0..beat.deed_count.to_u64() {
+        let what = beat.deeds[i].what
+        if what == .Land && p.air > 0.5 { p.phase = 0.5 }
+        if what == .Returned {
+            p.begun = false
+            p.beats = [-1.0; 4]
+            p.down = [false; 4]
+        }
+    }
+    let x = bun.at.x.to_f64()
+    let z = bun.at.z.to_f64()
+    let heading = bun.heading.to_f64()
+    let rate = if !p.begun || dt == 0.0 { 0.0 } else { turned_by(p.heading, heading) / dt }
+    let ran = if p.begun { std.f64.sqrt((x - p.x) * (x - p.x) + (z - p.z) * (z - p.z)) } else { 0.0 }
+    p.heading = heading
+    p.x = x
+    p.z = z
+
+    // Turning on the spot moves his paws too.
+    let pivot = std.f64.abs(rate) * HIPS * 0.63
+    let pace = if bun.dashing { 6.5 } else { std.f64.min(7.0, std.f64.abs(bun.speed.to_f64())) }
+    p.speed = if p.begun { easing(p.speed, pace, 18.0, dt) } else { pace }
+    p.air = if bun.grounded { 0.0 } else { easing(p.air, 1.0, 35.0, dt) }
+    p.dash = if bun.dashing { easing(p.dash, 1.0, 52.0, dt) } else { easing(p.dash, 0.0, 25.0, dt) }
+    let ground = (1.0 - p.air) * (1.0 - p.dash)
+    let weight = std.f64.smoothstep(0.0, 0.48, p.speed + pivot)
+    p.weight = if p.begun { easing(p.weight, weight, 30.0, dt) } else { weight }
+    let moving = p.weight * ground
+    p.gait = if p.begun { easing(p.gait, p.speed, 14.0, dt) } else { p.speed }
+    let trots = std.f64.smoothstep(1.0, 2.05, p.gait)
+    // In loose snow he bounds: longer, slower strides.
+    if bun.grounded { p.snow = easing(p.snow, std.f64.smoothstep(0.03, 0.24, bun.snow.to_f64()), 7.0, dt) }
+    if p.snow < 0.002 { p.snow = 0.0 }
+    let bound = std.f64.max(std.f64.smoothstep(3.0, 5.0, p.gait), p.snow * std.f64.smoothstep(1.7, 3.3, p.gait))
+    let stride = HIPS * (1.06 + 0.61 * p.gait) * (1.0 + 0.24 * p.snow)
+    let stance = part(part(0.64, 0.41, trots), 0.18, bound)
+    p.moving = moving
+    p.bound = bound
+    p.stride = stride
+    p.stance = stance
+    let advance = std.f64.min(0.49, std.f64.max(ran, pivot * dt) / stride) * ground
+    p.phase = (p.phase + advance) % 1.0
+    p.begun = true
+
+    let wanted: [f64; 4] = [0.0, part(0.5, 0.11, bound), part(0.25 + 0.25 * trots, 0.61, bound), part(0.75 + 0.25 * trots, 0.5, bound)]
+    let flying = std.f64.max(p.air, p.dash)
+    p.count = 0
+    for i in 0..4 {
+        let was = p.beats[i]
+        let now = wanted[i]
+        if was >= 0.0 && moving >= 0.05 { now = was + std.f64.clamp(wanted[i] - was, -0.54 * advance, 0.54 * advance) }
+        p.beats[i] = now
+        let down = (1.0 + p.phase - now) % 1.0 < stance && moving > 0.2 && flying < 0.18
+        if down && !p.down[i] {
+            p.paws[p.count] = i.to_u32()
+            p.firmness[p.count] = std.f64.clamp(moving, 0.0, 1.0)
+            p.steps += 1
+            p.count += 1
+        }
+        p.down[i] = down
+    }
+}

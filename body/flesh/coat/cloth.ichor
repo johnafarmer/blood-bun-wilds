@@ -1,0 +1,56 @@
+use light
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+material { leaves: texture, relief: texture }
+input { at: vec3, normal: vec3, pattern: vec3 }
+varying { world: vec3, normal: vec3, pattern: vec3, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let p = vec4(input.at, 1)
+    varying.world = input.at
+    varying.normal = input.normal
+    varying.pattern = input.pattern
+    if MOTION {
+        varying.now = frame.steady * p
+        varying.before = frame.clip_before * p
+    }
+    frame.clip * p
+}
+
+fn fragment() {
+    let uv = varying.pattern.xy
+    let world = varying.world
+    let ink = material.leaves.sample(uv)
+    let detail = material.relief.sample(uv)
+    // Lay the raised stitches along the two directions of the weave.
+    let sign_of_face = if pixel.front { 1.0 } else { -1.0 }
+    let face = normalize(varying.normal)
+    let across = cross(-dpdy(world), face)
+    let along = cross(face, dpdx(world))
+    let warp = across * dpdx(uv).x - along * dpdy(uv).x
+    let weft = across * dpdx(uv).y - along * dpdy(uv).y
+    let scale = sqrt(max(max(dot(warp, warp), dot(weft, weft)), 0.0000000001))
+    let stitch = (detail.rg * 2 - 1) * vec2(0.85, -0.85)
+    let n = normalize(face * sign_of_face + (warp * stitch.x + weft * stitch.y) / scale)
+    if MOTION {
+        if !dissolve(pixel.at, 0, (ink.a - 0.35) / 0.045 + 0.5) { discard }
+    } else {
+        if ink.a <= 0.35 { discard }
+    }
+    let tint = ink.rgb * vec3(0.975, 0.98, 0.925) * varying.pattern.z
+    let color = shade(Surface {
+        world: world, normal: n, tint: tint, rough: clamp(detail.a, 0.37, 0.97)
+        metal: 0, shade: 1, through: detail.b * 0.19, coat: 0, coat_rough: 0
+    })
+    let back = pow(saturate(dot(normalize(world - frame.eye), frame.sun)), 3)
+    let glow = tint * detail.b * frame.sun_color * (back * 0.38 + 0.018)
+    output.color = vec4(fog(color + glow, world), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

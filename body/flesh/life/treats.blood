@@ -1,0 +1,75 @@
+/// Blueberries that somebody else puts down, with the look they have on the path. This is how Rahn gets his.
+namespace flesh.life
+
+priv const MOST_TREATS: u64 = 8
+priv const TREAT_ROW: u64 = 24
+
+@repr(C)
+pub struct Treats {
+    priv rows: [f32; 192] = [0.0; 192]
+    /// Where each lay in the last picture, and whether it was there.
+    priv past: [math.Mat4; 8] = [math.Mat4 {}; 8]
+    priv shown: [bool; 8] = [false; 8]
+    priv flow: u32 = 0
+}
+
+/// Gives back the points of one berry at its full size, which `dogs.Rahn.lay_berries` asks for. `pieces`, `leaves` and `relief` are what
+/// `Berries.add` takes.
+pub fn Treats.add(mut b: Treats, mut t: flesh.Tray, mut tape: veins.Tape, pieces: bank.Bag, mut tray: bank.Tray, leaves: arteries.Picture, relief: arteries.Picture) -> Vec<math.Vec3> needs { veins.Page } fails { bank.Spoiled } {
+    let punnet = Punnet {}
+    pick(mut punnet, pieces, mut tray, 0, false)?
+    b.lay_out(mut t, mut tape, punnet, leaves, relief)
+}
+
+/// The same with two green leaves each, as `Berries.add_leafed` has them.
+pub fn Treats.add_leafed(mut b: Treats, mut t: flesh.Tray, mut tape: veins.Tape, pieces: bank.Bag, mut tray: bank.Tray, leaves: arteries.Picture, relief: arteries.Picture) needs { veins.Page } fails { bank.Spoiled } {
+    let punnet = Punnet {}
+    pick(mut punnet, pieces, mut tray, 0, false)?
+    leaf_out(mut punnet, 7, 1.0)
+    let _ = b.lay_out(mut t, mut tape, punnet, leaves, relief)
+}
+
+priv fn Treats.lay_out(mut b: Treats, mut t: flesh.Tray, mut tape: veins.Tape, punnet: Punnet, leaves: arteries.Picture, relief: arteries.Picture) -> Vec<math.Vec3> needs { veins.Page } {
+    b.shown = [false; 8]
+    let s = t.surface
+    let rows = s.buffer(.Vertex, b.rows.len().to_u32() * 4)
+    s.stream(mut tape, rows, b.rows)
+    let lanes = [arteries.Attribute { location: 3 + i, offset: i * 16 } for i in 0u32..6]
+    let style = arteries.Style { depth: .Write, colors: t.colors() }
+    let p = s.pipeline(treat.pour(if t.budget.motion { .Moving } else { .Still }), move style, move [
+        skin_layout(), arteries.Layout { stride: 96, instance: true, lanes }
+    ])
+    let mesh = p.mesh(move [arteries.Stream { buffer: s.floats(.Vertex, punnet.corners) }, arteries.Stream { buffer: rows }], .Some(s.indices(punnet.order)))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Solid), p.group(1, move arteries.Paint { images: [leaves, relief] })] }
+    b.flow = t.flow()
+    t.add(.Solid, move p, move [flesh.Drop { batch, draw: punnet.draws[0], chunk: flesh.Chunk { flow: b.flow } }])
+    [math.Vec3.new(punnet.corners[i * 10], punnet.corners[i * 10 + 1], punnet.corners[i * 10 + 2]) for i in 0..punnet.corners.len() / 10]
+}
+
+/// Before `Film.update`, every beat they may be seen. `within` is where the frame of their places lies in the world: Rahn's, for his. Give
+/// a berry the same number in `fruit` from beat to beat, shown or not. No more than eight.
+@budget(max_heap_allocs: 0)
+pub fn Treats.update(mut b: Treats, mut film: flesh.Film, within: math.Mat4, fruit: [dogs.Fruit]) {
+    assert fruit.len() <= MOST_TREATS
+    let there: u64 = 0
+    for i in 0..fruit.len() {
+        let was = b.shown[i]
+        b.shown[i] = fruit[i].shown
+        if !fruit[i].shown { continue }
+        let now = within.mul(fruit[i].place)
+        let before = if was { b.past[i] } else { now }
+        b.past[i] = now
+        let m = now.transpose()
+        let old = before.transpose()
+        let rows = [m.x_axis, m.y_axis, m.z_axis, old.x_axis, old.y_axis, old.z_axis]
+        for k in 0u64..6 {
+            let at = there * TREAT_ROW + k * 4
+            b.rows[at] = rows[k].x
+            b.rows[at + 1] = rows[k].y
+            b.rows[at + 2] = rows[k].z
+            b.rows[at + 3] = rows[k].w
+        }
+        there += 1
+    }
+    if b.flow > 0 { film.instances(b.flow, there.to_u32()) }
+}

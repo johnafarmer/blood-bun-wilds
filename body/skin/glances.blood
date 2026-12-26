@@ -1,0 +1,102 @@
+/// Puts the HUD's changes on the page. A berry is a number and a little jump, a note is a few words, a thumb is two numbers.
+namespace skin
+
+/// One lamp: an element, and the class that lights it.
+priv fn Skin.draw_lamp(s: Skin, lamp: u32) needs { veins.Page } {
+    let p = s.parts
+    let (element, class) = if lamp == BERRIES_LIT { (p.berry_row, "is-on") }
+        else if lamp == GOLDEN_LIT { (p.golden_row, "is-on") }
+        else if lamp == NOTE_LIT { (p.note, "is-on") }
+        else if lamp == NOTE_SAFE { (p.note, "is-safe") }
+        else if lamp == LESSON_LIT { (p.hint, "is-on") }
+        else if lamp == FIRST_PAW { (p.paw_1, "is-down") }
+        else if lamp == SECOND_PAW { (p.paw_2, "is-down") }
+        else if lamp == ONE_PAW { (p.hint, "is-once") }
+        else if lamp == SKIP_LIT { (s.handle(SKIP), "is-on") }
+        else if lamp == PAUSE_LIT { (s.handle(PAUSE_MARK), "is-on") }
+        else if lamp == THUMBS_LIT { (p.touch, "is-on") }
+        else if lamp == STICK_HELD { (p.stick, "is-held") }
+        else if lamp == DASH_DIGS { (p.dash, "is-dig") }
+        else if lamp == DASH_READY { (p.dash, "is-ready") }
+        else if lamp == JUMP_DOWN { (p.jump, "is-down") }
+        else if lamp == DASH_DOWN { (p.dash, "is-down") }
+        else if lamp == SPIN_DOWN { (p.spin, "is-down") }
+        else { (p.spin, "is-turning") }
+    flag(element, class, s.mind.hud.is_lit(lamp))
+}
+
+fn Skin.draw_lamps(s: Skin, changed: u32) needs { veins.Page } {
+    for i in 0..LAMPS { if changed & (1 << i) > 0 { s.draw_lamp(1 << i) } }
+}
+
+fn Skin.draw_hud(mut s: Skin, stains: u32) needs { veins.Page } {
+    if stains & BERRY_COUNT > 0 { s.draw_berries() }
+    if stains & GOLDEN_COUNT > 0 { s.draw_golden() }
+    if stains & NOTE_WORDS > 0 { veins.name(s.parts.note_words, "textContent", note_words(s.mind.hud)) }
+    if stains & LESSON_WORDS > 0 {
+        let h = s.mind.hud
+        fill(s.parts.hint_marks, lesson_marks(h.lesson, h.lesson_hand, h.lesson_maker))
+        veins.name(s.parts.hint_words, "textContent", lesson_words(h.lesson, h.lesson_hand, h.lesson_left))
+    }
+    if stains & SKIP_MARK > 0 {
+        // A thumb presses Skip itself, so it needs no mark.
+        fill(s.parts.skip_marks, if s.mind.hand == .Touch { "" } else { lesson_marks(.Jump, s.mind.hand, s.mind.maker) })
+    }
+    if stains & TELL > 0 { veins.name(s.parts.live, "textContent", told_words(s.mind.hud)) }
+    if stains & DUSK > 0 { let _ = veins.Page.run([s.parts.dusk_style.to_f64(), veins.at(s.parts.opacity_word), 0.0, -1.0, s.mind.hud.dusk]) }
+    if stains & STICK > 0 { s.draw_stick() }
+}
+
+priv fn Skin.draw_berries(s: Skin) needs { veins.Page } {
+    let berries = s.mind.hud.berries
+    veins.name(s.parts.count, "textContent", "$berries")
+    veins.name(s.parts.count_word, "textContent", " ${blueberries(berries)}")
+    if s.mind.hud.plump && !s.mind.is_still() { veins.send(s.parts.berry_mark, "animate", [veins.at(s.parts.plump), veins.at(s.parts.plump_time)]) }
+}
+
+priv fn Skin.draw_golden(mut s: Skin) needs { veins.Page } {
+    let h = s.mind.hud
+    if h.golden_total != s.slots_drawn {
+        s.slots_drawn = h.golden_total
+        fill(s.parts.slots, golden_slots(h.golden_total))
+    }
+    let slots = veins.get(s.parts.slots, "children")
+    for i in 0..h.golden_total { flag(veins.get(slots, "$i"), "is-found", i < h.golden) }
+    veins.name(s.parts.slot_words, "textContent", "${h.golden} of ${h.golden_total} golden berries")
+}
+
+fn Skin.draw_stick(s: Skin) needs { veins.Page } {
+    let at = s.mind.hud.stick
+    let word = veins.at(s.parts.move_word)
+    let _ = veins.Page.run([
+        s.parts.ring_at.to_f64(), word, 0.0, 2.0, at.ring_x, at.ring_y
+        s.parts.paw_at.to_f64(), word, 0.0, 2.0, at.paw_x, at.paw_y
+    ])
+}
+
+/// After the page changed its shape: where the stick rests, and where the three buttons are for `nerves` to hear.
+fn Skin.measure(mut s: Skin) needs { veins.Page } {
+    let rest = place_on_page(s.parts.stick_rest)
+    s.mind.hud.stick.rest_x = (rest.left + rest.right) / 2.0
+    s.mind.hud.stick.rest_y = (rest.top + rest.bottom) / 2.0
+    if !s.mind.hud.is_lit(STICK_HELD) && s.mind.hud.stick.follow(Thumb {}) { s.draw_stick() }
+    let layout = Layout { jump: place_on_page(s.parts.jump), dash: place_on_page(s.parts.dash), spin: place_on_page(s.parts.spin), stick_on_right: s.mind.settings.left_handed }
+    if layout == s.layout { return }
+    s.layout = layout
+    s.mind.ask(.Thumbs)
+}
+
+priv fn note_words(h: Hud) -> str {
+    if h.note == .Haven { HAVEN_NOTE } else if h.golden >= h.golden_total { LAST_GOLDEN_NOTE } else { GOLDEN_NOTE }
+}
+
+/// What the live region tells somebody who listens.
+priv fn told_words(h: Hud) -> str {
+    match h.told {
+        .Haven => "Checkpoint. Bun will come back here."
+        .Golden => "A golden berry. ${h.golden} of ${h.golden_total}."
+        .Arrive => "Bun reaches Rahn and tips out the berries."
+        .Noses => "Rahn eats one, and they touch noses."
+        .Lesson => lesson_spoken(h.lesson, h.lesson_hand, h.lesson_maker, h.lesson_left)
+    }
+}

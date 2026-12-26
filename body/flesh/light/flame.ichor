@@ -1,0 +1,91 @@
+// The flame and its screen stand along the z axis, facing into the room.
+use motion
+use hearth
+
+choice WIRE = false
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+    wire: WIRE = true
+    moving_wire: WIRE = true, MOTION = true
+}
+
+material { cloud: texture }
+input { foot: vec4, sheet: vec4 }
+varying { uv: vec2, seed: f32, spark: f32, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn lift(t: f32, seed: f32) -> f32 {
+    fract(t * (0.54 + 0.21 * fract(seed * 3.2)) + seed)
+}
+
+fn flick(age: f32, seed: f32) -> vec3 {
+    let up = age * (1.36 - 0.55 * age)
+    let side = 0.19 * sin(seed * 16) + 0.045 * sin(seed * 32 + age * 8)
+    vec3(0, up * 0.74, side)
+}
+
+fn vertex() -> vec4 {
+    let uv = vec2(f32(vertex.index & 1), f32(vertex.index >> 1))
+    varying.uv = uv
+    varying.seed = input.sheet.y
+    varying.spark = 0
+    let at = input.foot.xyz + vec3(0, input.sheet.x * uv.y, input.foot.w * (uv.x - 0.5))
+    let old = at
+    if input.sheet.z > 0 {
+        let age = lift(frame.turn.z, input.sheet.y)
+        let former = lift(frame.fire_color.w, input.sheet.y)
+        varying.spark = 1 + age
+        at += flick(age, input.sheet.y)
+        old += flick(min(former, age), input.sheet.y)
+    }
+    let world = frame.home.xyz + outdoors(at)
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(frame.home.xyz + outdoors(old), 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+@both fn tongue(side: f32, height: f32, wide: f32) -> f32 {
+    if height >= 1 { return 0 }
+    max(0, 1 - abs(side) / (sqrt(1 - height) * wide + 0.001))
+}
+
+fn fragment() {
+    let u = varying.uv.x
+    let v = varying.uv.y
+    let seed = varying.seed
+    let strength = frame.fire.w * frame.home.w
+    let opacity = 0.0
+    let color = vec3(0)
+    if WIRE {
+        let across = (u - 0.5) * 1.17
+        let up = v * 0.965
+        let strands = vec2(across + up, across - up) * 46
+        let fat = fwidth(strands) * 0.7 + 0.07
+        let off = abs(fract(strands) - 0.5)
+        let wires = smoothstep(vec2(0.5) - fat, vec2(0.5), off) * clamp(1 - fat * 4, 0.3, 1)
+        if up < 0.955 - across * across * 0.44 { opacity = max(wires.x, wires.y) * 0.72 * frame.home.w }
+        color = vec3(0.16, 0.07, 0.025) * frame.fire.w
+    } else {
+        let rise = frame.turn.z * (0.27 + seed * 0.09)
+        let slow = material.cloud.sample(vec2(u * 0.11 + seed, v * 0.1 - rise * 0.35)).r - 0.5
+        let quick = material.cloud.sample(vec2(u * 0.29 + seed * 3, v * 0.17 - rise)).g - 0.5
+        let lean = u - 0.5 + (slow * 1.15 + quick * 0.62) * (v * 0.85 + 0.06)
+        let tips = max(tongue(lean, v, 0.3), max(tongue(lean + 0.21, v / 0.68, 0.19), tongue(lean - 0.22, v / 0.76, 0.2)))
+        let edge = smoothstep(0, 0.12, u) * (1 - smoothstep(0.88, 1, u)) * smoothstep(0, 0.07, v) * (1 - smoothstep(0.86, 1, v))
+        let heat = max(tips + quick * 0.35, 0) * edge * (1 - v * 0.55)
+        color = mix(vec3(1.1, 0.13, 0.008), vec3(2, 0.62, 0.06), smoothstep(0.08, 0.5, heat))
+        color += vec3(1.1, 0.8, 0.2) * smoothstep(0.5, 1, heat)
+        opacity = smoothstep(0.02, 0.34, heat) * 0.62 * strength
+        if varying.spark > 0 {
+            let age = varying.spark - 1
+            color = vec3(2.1, 0.65, 0.07)
+            opacity = (1 - smoothstep(0, 0.5, length(varying.uv - 0.5))) * smoothstep(0, 0.1, age) * (1 - smoothstep(0.3, 0.8, age)) * strength
+        }
+    }
+    output.color = vec4(color, opacity)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, opacity) }
+}

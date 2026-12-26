@@ -1,0 +1,107 @@
+/// A dog's joints while he moves. The artist can roll any bone around its own axis, so the motion works in the dog's own axes at rest and
+/// each joint converts the change back to its parent's frame just once.
+namespace dogs
+
+/// One joint: what never changes, where the motion has it, and what it is to its parent.
+@repr(C) @derive(Copy)
+struct Knuckle {
+    /// Where it is at rest and how the artist turned it, in the dog's frame.
+    rest: Spot = Spot {}
+    bind: Turn = Turn {}
+    parent_back: Turn = Turn {}
+    /// From its parent at rest: the way, the same one meter long, and how far.
+    offset: Spot = Spot {}
+    axis: Spot = Spot {}
+    length: f64 = 0.0
+    /// Where the motion has it and how far it is turned from rest, in the dog's frame.
+    at: Spot = Spot {}
+    turn: Turn = Turn {}
+    /// The same as the model knows it, measured from its parent.
+    own_at: Spot = Spot {}
+    own_turn: Turn = Turn {}
+    /// From the model at rest into its own frame, and its number in the model.
+    inward: math.Mat4 = math.Mat4 {}
+    number: u32 = 0
+    there: bool = false
+}
+
+@repr(C)
+struct Rig { count: u32 = 0, joints: [Knuckle; 56] = [Knuckle {}; 56] }
+
+/// Stands him at rest.
+fn Rig.start(mut r: Rig, skeleton: Skeleton) {
+    r.count = skeleton.count
+    for i in 0..PARENTS.len() {
+        let hinge = skeleton.hinges[i]
+        let own_at = Spot.of(hinge.at)
+        let own_turn = Turn.of(hinge.turn)
+        let k = Knuckle { own_at, own_turn, inward: hinge.inward, number: hinge.number, there: hinge.there, ..Knuckle {} }
+        if i == ROOT {
+            k.rest = own_at
+            k.bind = own_turn
+            k.offset = own_at
+        } else {
+            let up = PARENTS[i]
+            let parent = r.joints[up].bind
+            k.rest = own_at.turned(parent).plus(r.joints[up].rest)
+            k.bind = parent.after(own_turn)
+            k.offset = k.rest.minus(r.joints[up].rest)
+            k.parent_back = parent.back()
+        }
+        k.length = k.offset.length()
+        k.axis = k.offset.unit()
+        k.at = k.rest
+        r.joints[i] = k
+    }
+}
+
+/// Goes where its parent carries it. The pelvis and the shoulder blades slide instead.
+fn Rig.follow(mut r: Rig, joint: u64) {
+    let up = PARENTS[joint]
+    r.joints[joint].at = r.joints[joint].offset.turned(r.joints[up].turn).plus(r.joints[up].at)
+}
+
+/// Slides to a spot in the dog's frame.
+fn Rig.place(mut r: Rig, joint: u64, at: Spot) {
+    let up = PARENTS[joint]
+    r.joints[joint].at = at
+    r.joints[joint].own_at = at.minus(r.joints[up].at).turned(r.joints[up].turn.back()).turned(r.joints[joint].parent_back)
+}
+
+/// Points at a spot, with its child on the way there.
+fn Rig.aim(mut r: Rig, joint: u64, child: u64, end: Spot) {
+    let way = end.minus(r.joints[joint].at).unit()
+    r.joints[joint].turn = Turn.between(r.joints[child].axis, way)
+    r.write(joint)
+    r.follow(child)
+}
+
+/// Turns from rest in the dog's own axes, whatever its parent does.
+fn Rig.hold(mut r: Rig, joint: u64, pitch: f64, yaw: f64, roll: f64) {
+    r.joints[joint].turn = Turn.from_angles(pitch, yaw, roll)
+    r.write(joint)
+}
+
+/// Turns on top of its parent's turn.
+fn Rig.bend(mut r: Rig, joint: u64, pitch: f64, yaw: f64, roll: f64) {
+    r.joints[joint].turn = r.joints[PARENTS[joint]].turn.after(Turn.from_angles(pitch, yaw, roll))
+    r.write(joint)
+}
+
+fn Rig.write(mut r: Rig, joint: u64) {
+    let k = r.joints[joint]
+    r.joints[joint].own_turn = k.parent_back.after(r.joints[PARENTS[joint]].turn.back()).after(k.turn).after(k.bind)
+}
+
+/// Where a joint really is in the dog's frame, down the chain from the root, and how it is turned.
+fn Rig.shape(r: Rig, mut at: [Spot; 56], mut turn: [Turn; 56]) {
+    at[ROOT] = r.joints[ROOT].own_at
+    turn[ROOT] = r.joints[ROOT].own_turn
+    for i in 1..PARENTS.len() {
+        if r.joints[i].there {
+            let up = PARENTS[i]
+            at[i] = r.joints[i].own_at.turned(turn[up]).plus(at[up])
+            turn[i] = turn[up].after(r.joints[i].own_turn)
+        }
+    }
+}

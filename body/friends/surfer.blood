@@ -1,0 +1,166 @@
+/// Friends at the seaside. They ride the long wave with four keys, each down or up, as well as they can: a child who is late and loves the
+/// jump key, somebody new, somebody good, and one who only wants to look and touches nothing.
+namespace friends
+
+@derive(Copy, Eq)
+pub enum Surfer { Dreamer, Child, New, Good }
+
+pub const SURFERS: [Surfer; 4] = [.Dreamer, .Child, .New, .Good]
+
+/// The surfer who goes by this name.
+pub fn surfer_called(name: str) -> Option<Surfer> {
+    for who in SURFERS { if who.name() == name { return .Some(who) } }
+    .None
+}
+
+pub fn Surfer.name(s: Surfer) -> str {
+    match s {
+        .Dreamer => "dreamer"
+        .Child => "child"
+        .New => "new"
+        .Good => "good"
+    }
+}
+
+@derive(Copy)
+priv struct Manners {
+    /// Steps from seeing something to a finger going down.
+    late: u64 = 0
+    /// Meters he misjudges a height by, at most, either way.
+    off: f64 = 0.0
+    /// The chance that he does not see a trail at all, and that he presses jump for the joy of it, each second.
+    misses: f64 = 0.0
+    hops: f64 = 0.0
+    /// How often a second he would like to dash.
+    dashes: f64 = 0.0
+    /// The chance that he turns in an air, and that he does not let go in time.
+    twirls: f64 = 0.0
+    holds: f64 = 0.0
+    /// The chance that he knows what to do when the foam is at his tail, and how often a second he spins for the joy of it.
+    minds: f64 = 0.0
+    spins: f64 = 0.0
+}
+
+priv fn Surfer.manners(s: Surfer) -> Manners {
+    match s {
+        .Dreamer => Manners {}
+        .Child => Manners { late: 34, off: 1.8, misses: 0.4, hops: 0.35, dashes: 0.15, twirls: 0.6, holds: 0.45, minds: 0.35, spins: 0.12 }
+        .New => Manners { late: 24, off: 1.1, misses: 0.2, hops: 0.04, dashes: 0.08, twirls: 0.35, holds: 0.2, minds: 0.7, spins: 0.03 }
+        .Good => Manners { late: 14, off: 0.3, misses: 0.02, hops: 0.0, dashes: 0.1, twirls: 0.7, holds: 0.02, minds: 0.98, spins: 0.03 }
+    }
+}
+
+@derive(Copy)
+priv struct Keys { left: bool = false, right: bool = false, jump: bool = false, dash: bool = false, spin: bool = false }
+
+/// What he wants, and what his fingers do a moment later.
+pub struct Paddler {
+    who: Surfer
+    /// Takes the trail that hugs the water where there are two.
+    low: bool = false
+    ways: Manners
+    seed: marrow.Seed
+    /// The keys of the last few steps, oldest first out.
+    queue: [Keys; 40] = [Keys {}; 40]
+    at: u64 = 0
+    /// The trail he looks at, by its place, how wrong he judges it, and whether he sees it.
+    looks: u32 = 4294967295
+    wrong: f64 = 0.0
+    sees: bool = true
+    /// Steps he has been in the air, and which way he turns in it: -1, 0 or 1, until so many seconds before the water.
+    flown: u32 = 0
+    turns: i32 = 0
+    until: f64 = 0.0
+    /// The foam is at his tail, and he knows what to do.
+    felt: bool = false
+    flees: bool = false
+}
+
+pub fn Paddler.new(who: Surfer, seed: u32, low: bool) -> Paddler { Paddler { who, low, ways: who.manners(), seed: marrow.Seed.new(seed * 7919 + 13) } }
+
+/// The next berry worth going for, at least this far ahead.
+priv fn next_of(c: rush.Course, along: f64, low: bool) -> Option<u32> {
+    for i in 0..c.count.to_u64() {
+        let far = c.berries[i].along.to_f64() - along
+        if far > 26.0 { return .None }
+        let b = c.berries[i]
+        if low && b.along > rush.FLY && b.along < rush.ARCH && (b.hangs == .Sky || b.up > 1.0) { continue }
+        if far > 1.5 && !c.taken[i] { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// Meters before the first berry of a string where a jump has to leave the lip, and how early the climb to it begins.
+priv const LEAVES: f64 = 1.8
+priv const CLIMB: f64 = 10.0
+
+/// What he can see of the ride: where he is, how high the wall is, which way the board points, and how soon the water comes.
+@derive(Copy)
+pub struct Glimpse { pub along: f64, pub up: f64, pub wall: f64, pub heading: f64, pub flying: bool, pub lands: f64, pub foam: bool }
+
+pub fn Glimpse.of(r: rush.Ride) -> Glimpse {
+    let wall = rush.wave.slice(r.along.to_f32(), r.tide()).wall.to_f64()
+    Glimpse { along: r.along, up: r.up, wall, heading: r.heading(), flying: r.on == .Air, lands: r.lands_in(), foam: r.feels_foam() }
+}
+
+priv fn Paddler.wants(mut p: Paddler, r: Glimpse, c: rush.Course) -> Keys {
+    let out = Keys {}
+    let tick = 1.0 / 120.0
+    if p.seed.next() < p.ways.hops * tick { out.jump = true }
+    if !r.flying && p.seed.next() < p.ways.dashes * tick { out.dash = true }
+    if p.seed.next() < p.ways.spins * tick && (!r.flying || r.lands > 1.1) { out.spin = true }
+    if r.foam && !p.felt { p.flees = p.seed.next() < p.ways.minds }
+    p.felt = r.foam
+    if p.felt && p.flees && !r.flying {
+        out.dash = p.at % 24 < 12
+        out.right = true
+        return out
+    }
+    if r.flying {
+        if p.flown == 0 {
+            p.turns = if p.seed.next() < p.ways.twirls { if p.seed.next() < 0.5 { 1 } else { -1 } } else { 0 }
+            p.until = if p.seed.next() < p.ways.holds { 0.0 } else { 0.75 + 0.3 * p.seed.next() }
+        }
+        p.flown += 1
+        if p.flown > 24 && r.lands > p.until {
+            out.left = p.turns < 0
+            out.right = p.turns > 0
+        }
+        return out
+    }
+    p.flown = 0
+    let .Some(i) = next_of(c, r.along, p.low) else { return out }
+    let b = c.berries[i.to_u64()]
+    // A trail is looked at once, and judged once.
+    if i / 4 != p.looks {
+        p.looks = i / 4
+        p.wrong = (p.seed.next() * 2.0 - 1.0) * p.ways.off
+        p.sees = p.seed.next() >= p.ways.misses
+    }
+    if !p.sees { return out }
+    let far = b.along.to_f64() - r.along
+    if b.hangs == .Sky {
+        if far - LEAVES > CLIMB || far < 1.0 { return out }
+        out.left = true
+        out.jump = r.up + p.wrong > 0.6 * r.wall
+        return out
+    }
+    // Where he comes by if he goes on like this.
+    let there = r.up + std.f64.tan(r.heading) * std.f64.min(far, 7.0)
+    let off = b.up.to_f64() + p.wrong - there
+    out.left = off > 0.45
+    out.right = off < -0.45
+    out
+}
+
+/// His fingers in this step, as the game hears them.
+pub fn Paddler.press(mut p: Paddler, t: rush.Trip) -> marrow.Wish { p.press_at(Glimpse.of(t.ride), t.course) }
+
+/// The same for whoever only sees the ride from outside.
+pub fn Paddler.press_at(mut p: Paddler, seen: Glimpse, c: rush.Course) -> marrow.Wish {
+    if p.who == .Dreamer { return marrow.Wish {} }
+    p.queue[p.at % 40] = p.wants(seen, c)
+    let k = if p.at >= p.ways.late { p.queue[(p.at - p.ways.late) % 40] } else { Keys {} }
+    p.at += 1
+    marrow.Wish { stick: math.Vec2 { x: (if k.right { 1.0 } else { 0.0 }) - (if k.left { 1.0 } else { 0.0 }) }, jump: k.jump, dash: k.dash, spin: k.spin }
+}

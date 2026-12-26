@@ -1,0 +1,81 @@
+/// At dune distance the little stones, tussocks and flowering spikes
+/// share the painting of the scrub. They need no rows of their own.
+namespace flesh.growth
+
+priv fn shingle(mut s: Shoot, center: math.Vec2, r: f32, tilt: f32) {
+    let reach = r.to_u64()+2
+    for j in 0..2*reach {
+        let y = center.y.to_u64() + j
+        if y < reach || y >= reach+s.side { continue }
+        let v = (j.to_f32()-reach.to_f32())/(0.61*r)
+        for i in 0..2*reach {
+            let x = center.x.to_u64() + i
+            if x < reach || x >= reach+s.side { continue }
+            let u = (i.to_f32()-reach.to_f32())/r
+            let h = v + tilt*u
+            if u*u + h*h > 1.0 || h < -0.78 || u + h > 1.21 { continue }
+            let facet = if h < -0.3 + 0.19*u { 1.36f32 } else if u < -0.28 + h*0.17 { 0.71f32 } else { 1.0f32 }
+            let light = facet * (0.84 + toss(mut s)*0.19)
+            let id = ((y-reach)*s.side+x-reach)*4
+            s.color[id] = (148.0*light).to_u8()
+            s.color[id+1] = (141.0*light).to_u8()
+            s.color[id+2] = (122.0*light).to_u8()
+            s.color[id+3] = 255
+        }
+    }
+}
+
+fn heath_detail(mut s: Shoot, which: u64) {
+    let side = s.side.to_f32()
+    let right = which % 2 == 0
+    if which < 2 {
+        let mid = math.Vec2.new(side*(if right { 0.70 } else { 0.24 }), side*0.43)
+        shingle(mut s, mid, side*0.158, if right { 0.19 } else { -0.11 })
+        shingle(mut s, mid.add(math.Vec2.new(side*0.14, side*0.068)), side*0.094, 0.15)
+    }
+    for clump in 0..7 {
+        let x = 0.1 + toss(mut s)*0.8
+        let y = 0.37 + toss(mut s)*0.36
+        let base = math.Vec2.new(side*x, side*y)
+        let tall = side*(0.14 + toss(mut s)*0.12)
+        s.green = if clump%2 == 0 { math.Vec3.new(183.0, 164.0, 85.0) } else { math.Vec3.new(120.0, 138.0, 48.0) }
+        for _ in 0..17 {
+            let angle = -0.49 + toss(mut s)*1.58
+            let end = tip(base, angle, tall*(0.47+toss(mut s)*0.79))
+            let light = 0.68 + toss(mut s)*0.5
+            blot(mut s, base, end, side*0.008, light, 0.34, false)
+        }
+    }
+    if which != 2 { return }
+    for i in 0..18 {
+        let spread = toss(mut s) - 0.5
+        let base = math.Vec2.new(side*(0.54 + spread*0.45), side*(0.54+toss(mut s)*0.18))
+        let angle = 0.19 + spread * 0.78
+        let end = tip(base, angle, side*(0.31+toss(mut s)*0.21-spread.abs()*0.32))
+        s.green = math.Vec3.new(100.0, 110.0, 51.0)
+        blot(mut s, base, end, side*0.012, 0.8, 0.02, false)
+        for j in 0..5 {
+            let start = end.lerp(base, (j.to_f32()+1.0)*0.07)
+            let bell = tip(start, angle + (if (i+j)%2 == 0 { -0.57 } else { 0.57 }), side*0.061)
+            s.green = if j < 2 { math.Vec3.new(197.0, 141.0, 186.0) } else { math.Vec3.new(145.0, 68.0, 129.0) }
+            blot(mut s, start, bell, side*0.016, 1.0, 0.05, false)
+        }
+    }
+}
+
+@tag("native")
+test "heather blooms on one painting and leaves daylight between the spikes" {
+    for tile in 0..4 {
+        let s = spray_tile(.Heath, tile.to_u32(), 128)
+        heath_detail(mut s, tile)
+        let bloom = 0u64
+        let gaps = 0u64
+        for i in 0..s.side*s.side {
+            let pixel = i*4
+            let a = s.color[pixel+3]
+            if a == 0 { gaps += 1 }
+            if a > 130 && s.color[pixel] > s.color[pixel+1] && s.color[pixel+2] > s.color[pixel+1] { bloom += 1 }
+        }
+        assert gaps > 1000 && (bloom > 80) == (tile == 2)
+    }
+}

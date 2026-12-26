@@ -1,0 +1,118 @@
+/// Drawing on the line: a request goes in, its answer comes out, and whatever else the browser says on the way is kept as news.
+namespace leeches
+
+/// What the page has let slip since it was opened.
+pub struct News {
+    /// Errors of the page, on its console, in its script or of its files.
+    pub clots: Vec<str> = []
+    /// Requests under way, by the browser's own number for them.
+    pub flowing: Set<str> = Set.new()
+    /// The pages that have opened all the way, by the browser's own number for them.
+    pub opened: Set<str> = Set.new()
+    /// What the page has written on its console and not as an error, the newest last.
+    pub murmurs: Vec<str> = []
+    /// When the last request came or went.
+    pub stirred: u64 = 0
+}
+
+/// Text as JSON wants it.
+pub fn quoted(text: str) -> str { std.json.encode(text) }
+
+priv fn Leech.push(mut l: Leech, method: str, params: str) -> u64 needs { Wet } fails { Clot } {
+    l.asked += 1
+    let session = if l.session.is_empty() { "" } else { ",\"sessionId\":${quoted(l.session)}" }
+    let ask = "{\"id\":${l.asked},\"method\":\"$method\"$session,\"params\":$params}"
+    l.line.send_text(ask, std.sys.Clock.now() + 10 * SECOND) catch { e => fail Clot { why: "$method would not go in: $e" } }
+    l.asked
+}
+
+/// The next thing the browser says, or nothing when it stays silent until then.
+pub fn Leech.sip(mut l: Leech, until: u64) -> str needs { Wet } fails { Clot } {
+    loop {
+        let event = l.line.next_event(until) catch { e => fail Clot { why: "The line ran dry: $e" } }
+        match move event {
+            .Some(.Message(.Text(text))) => return text
+            .Some(.Closed(_)) | .None => fail Clot { why: "The browser pulled away" }
+            _ => ()
+        }
+    }
+}
+
+priv fn cut(text: str, want: u64) -> Option<str> fails { Clot, std.json.Bad } {
+    let said = std.json.Cursor.new(text)
+    if (said.opt_u64("id")? ?? 0) != want { return .None }
+    if said.opt_field("error")? is .Some(error) { fail Clot { why: error.str_or("message", "no reason given")? } }
+    .Some(std.bytes.to_str(said.field("result")?.raw()?) ?? "")
+}
+
+/// Asks the browser for one thing and waits for the answer, which is JSON.
+pub fn Leech.draw(mut l: Leech, method: str, params: str, seconds: u64 = 30) -> str needs { Wet } fails { Clot } {
+    let want = l.push(method, params)?
+    let until = std.sys.Clock.now() + seconds * SECOND
+    loop {
+        let text = l.sip(until) catch { Clot { why } => fail Clot { why: "$method: $why" } }
+        let answer = cut(text, want) catch {
+            Clot { why } => fail Clot { why: "$method: $why" }
+            e => fail Clot { why: "$method came back curdled: $e" }
+        }
+        if move answer is .Some(answer) { return answer }
+        l.hear(text) ?? ()
+    }
+}
+
+/// The same for something that has no answer worth keeping.
+pub fn Leech.tell(mut l: Leech, method: str, params: str) needs { Wet } fails { Clot } { let _ = l.draw(method, params)? }
+
+/// Sends something off and does not wait. If the browser minds, that is news.
+pub fn Leech.send(mut l: Leech, method: str, params: str) needs { Wet } fails { Clot } { let _ = l.push(method, params)? }
+
+/// Ends the browser's own graphics process, as a driver that gives up would. The browser starts another, and every page has lost its card.
+pub fn Leech.lose_card(mut l: Leech) needs { Wet } fails { Clot } {
+    // This one is said to the browser and not to the page.
+    let page = l.session.clone()
+    l.session = ""
+    let sent = try l.push("Browser.crashGpuProcess", "{}")
+    l.session = page
+    let _ = sent?
+}
+
+pub fn Leech.hear(mut l: Leech, text: str) needs { std.sys.Clock } fails { std.json.Bad } {
+    let said = std.json.Cursor.new(text)
+    if said.opt_field("error")? is .Some(error) { l.news.clots.push("the browser minds: ${error.str_or("message", "")?}") }
+    let .Some(method) = said.opt_str("method")? else { return }
+    let news = said.field("params")?
+    match method {
+        "Runtime.exceptionThrown" => {
+            let thrown = news.field("exceptionDetails")?
+            let why = if thrown.opt_field("exception")? is .Some(e) { e.str_or("description", "")? } else { "" }
+            l.news.clots.push("${thrown.str_or("text", "")?} $why")
+        }
+        "Runtime.consoleAPICalled" => {
+            let bad = news.str_or("type", "")? == "error"
+            let line = if bad { "console:" } else { "" }
+            let args = news.field("args")?
+            loop {
+                let .Some(arg) = args.next_elem()? else { break }
+                line.push(" ${arg.str_or("description", std.bytes.to_str(arg.field("value")?.raw()?) ?? "")?}")
+            }
+            if bad { l.news.clots.push(line) } else { l.news.murmurs.push(line) }
+        }
+        "Page.lifecycleEvent" => {
+            if news.field("name")?.as_str()? == "load" { let _ = l.news.opened.insert(news.field("loaderId")?.as_str()?) }
+        }
+        "Network.requestWillBeSent" => {
+            l.news.flowing.insert(news.field("requestId")?.as_str()?)
+            l.news.stirred = std.sys.Clock.now()
+        }
+        "Network.responseReceived" => {
+            let answer = news.field("response")?
+            if answer.field("status")?.as_f64()? >= 400.0 { l.news.clots.push("${answer.field("status")?.as_u64()?} ${answer.field("url")?.as_str()?}") }
+        }
+        "Network.loadingFinished" | "Network.loadingFailed" => {
+            l.news.flowing.remove(news.field("requestId")?.as_str()?)
+            l.news.stirred = std.sys.Clock.now()
+            if method == "Network.loadingFailed" && !news.bool_or("canceled", false)? { l.news.clots.push("a file was lost: ${news.str_or("errorText", "")?}") }
+        }
+        _ => ()
+    }
+}

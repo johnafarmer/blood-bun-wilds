@@ -1,0 +1,101 @@
+/// Poured by ichor from `ring.ichor`. Change the source, never this file: it heals over.
+namespace flesh.water.ring
+
+// `frame` is filled by the struct poured from `frame.ichor`.
+
+@derive(Copy, Eq)
+pub enum Cut { Still, Moving }
+
+pub fn pour(cut: Cut) -> stain.Stain {
+    match cut {
+        .Still => pour_still(),
+        .Moving => pour_moving(),
+    }
+}
+
+priv fn pour_still() -> stain.Stain {
+    stain.Stain {
+        name: "ring.still"
+        wgsl: r#"struct F{a:mat4x4f,b:vec3f,c:f32,d:vec3f,e:f32,g:vec4f,h:vec3f,j:f32,k:mat4x4f,l:mat4x4f,n:mat4x4f,p:array<mat4x4f,4>,s:vec4f,t:vec3f,u:f32,w:vec3f,x:f32,y:vec3f,z:f32,aa:vec3f,ab:f32,ac:vec3f,ad:f32,ae:vec3f,af:f32,ag:f32,ah:f32,ai:f32,aj:f32,ak:vec2f,al:f32,am:f32,an:vec3f,ao:f32,ap:vec4f,aq:f32,ar:f32,at:f32,au:f32,av:vec4f,aw:vec4f,ax:vec4f,ay:vec4f,az:vec4f,ba:vec4f,bb:vec4f,bc:vec4f,bd:vec4f,be:vec4f,bf:vec4f,bg:array<vec4f,4>,bh:array<vec4f,7>,}@group(0) @binding(0) var<uniform> f:F;
+struct V{@builtin(position) p0:vec4f,@location(0) a:vec4f,}
+struct I{@location(0) a:vec4f,@location(1) b:vec3f,@location(2) c:vec2f,@builtin(vertex_index) n0:u32,@builtin(instance_index) n1:u32,}
+@vertex fn vs(i:I)->V{var v:V;let c=i.a.w;let d=i.b.x;let e=c*(.08+d*.86);let g=pow(max(1.-d,.0),1.14)*min(.68,c*1.12);let h=i.a.x*23.+i.a.z*41.-d*4.;let j=f32(i.n0>>1u)*2.*3.1415927/26.;let k=vec2f(sin(j),cos(j));let l=sin(3.*j+h);let n=e*(1.+.036*l+.018*sin(6.*j-h));let p=(i.n0&1u)==1u;let s=select(n,n+.004+c*.021,p);let t=g*(.65+.35*l)*clamp(1.-1.9*dot(i.b.yz,k),.0,1.);let u=select(.04,1.49,p);let w=dot(i.c,k)*s;let x=i.a.xyz+vec3f(k.x*s,w+select(.009,.005,p),k.y*s);v.a=vec4f(u*.78,u,u*1.04,t*select(.48,1.,p));v.p0=f.a*vec4f(x,1.);return v;}
+struct R{@location(0) a:vec4f,}
+@fragment fn fs(v:V,@builtin(front_facing) q:bool)->R{var r:R;r.a=v.a;return r;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;mat4 k;mat4 l;mat4 n;mat4[4] p;vec4 s;vec3 t;float u;vec3 w;float x;vec3 y;float z;vec3 aa;float ab;vec3 ac;float ad;vec3 ae;float af;float ag;float ah;float ai;float aj;vec2 ak;float al;float am;vec3 an;float ao;vec4 ap;float aq;float ar;float at;float au;vec4 av;vec4 aw;vec4 ax;vec4 ay;vec4 az;vec4 ba;vec4 bb;vec4 bc;vec4 bd;vec4 be;vec4 bf;vec4[4] bg;vec4[7] bh;}f;
+layout(location=0) in vec4 i0;layout(location=1) in vec3 i1;layout(location=2) in vec2 i2;out vec4 v0;
+void main(){float c=i0.w;float d=i1.x;float e=c*(.08+d*.86);float g=pow(max(1.-d,.0),1.14)*min(.68,c*1.12);float h=i0.x*23.+i0.z*41.-d*4.;float j=float(uint(gl_VertexID)>>1u)*2.*3.1415927/26.;vec2 k=vec2(sin(j),cos(j));float l=sin(3.*j+h);float n=e*(1.+.036*l+.018*sin(6.*j-h));bool p=(uint(gl_VertexID)&1u)==1u;float s=(p?n+.004+c*.021:n);float t=g*(.65+.35*l)*clamp(1.-1.9*dot(i1.yz,k),.0,1.);float u=(p?1.49:.04);float w=dot(i2,k)*s;vec3 x=i0.xyz+vec3(k.x*s,w+(p?.005:.009),k.y*s);v0=vec4(u*.78,u,u*1.04,t*(p?1.:.48));gl_Position=f.a*vec4(x,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+precision highp float;precision highp int;
+layout(location=0) out vec4 r0;in vec4 v0;
+void main(){r0=v0;}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 1120, stage: .Both }
+        ]
+        textures: [
+            stain.Texture { name: "t0", group: 0, binding: 1, sampler: .Some(2), shape: .Layers, sample: .Compare, stage: .Both }
+            stain.Texture { name: "t1", group: 0, binding: 3, sampler: .Some(4), shape: .Flat, sample: .Smooth, stage: .Both }
+            stain.Texture { name: "t2", group: 0, binding: 5, sampler: .Some(6), shape: .Flat, sample: .Smooth, stage: .Both }
+        ]
+        inputs: [
+            stain.Lane { name: "place", location: 0, kind: .Float, width: 4 }
+            stain.Lane { name: "wave", location: 1, kind: .Float, width: 3 }
+            stain.Lane { name: "lean", location: 2, kind: .Float, width: 2 }
+        ]
+        outputs: [
+            stain.Lane { name: "color", location: 0, kind: .Float, width: 4 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}
+
+priv fn pour_moving() -> stain.Stain {
+    stain.Stain {
+        name: "ring.moving"
+        wgsl: r#"struct F{a:mat4x4f,b:vec3f,c:f32,d:vec3f,e:f32,g:vec4f,h:vec3f,j:f32,k:mat4x4f,l:mat4x4f,n:mat4x4f,p:array<mat4x4f,4>,s:vec4f,t:vec3f,u:f32,w:vec3f,x:f32,y:vec3f,z:f32,aa:vec3f,ab:f32,ac:vec3f,ad:f32,ae:vec3f,af:f32,ag:f32,ah:f32,ai:f32,aj:f32,ak:vec2f,al:f32,am:f32,an:vec3f,ao:f32,ap:vec4f,aq:f32,ar:f32,at:f32,au:f32,av:vec4f,aw:vec4f,ax:vec4f,ay:vec4f,az:vec4f,ba:vec4f,bb:vec4f,bc:vec4f,bd:vec4f,be:vec4f,bf:vec4f,bg:array<vec4f,4>,bh:array<vec4f,7>,}@group(0) @binding(0) var<uniform> f:F;
+fn c(d:vec4f,e:vec4f)->vec2f{return d.xy/max(d.w,1e-5)-e.xy/max(e.w,1e-5);}
+struct V{@builtin(position) p0:vec4f,@location(0) a:vec4f,@location(1) b:vec4f,@location(2) c:vec4f,}
+struct I{@location(0) a:vec4f,@location(1) b:vec3f,@location(2) c:vec2f,@builtin(vertex_index) n0:u32,@builtin(instance_index) n1:u32,}
+@vertex fn vs(i:I)->V{var v:V;let d=i.a.w;let e=i.b.x;let g=d*(.08+e*.86);let h=pow(max(1.-e,.0),1.14)*min(.68,d*1.12);let j=i.a.x*23.+i.a.z*41.-e*4.;let k=f32(i.n0>>1u)*2.*3.1415927/26.;let l=vec2f(sin(k),cos(k));let n=sin(3.*k+j);let p=g*(1.+.036*n+.018*sin(6.*k-j));let s=(i.n0&1u)==1u;let t=select(p,p+.004+d*.021,s);let u=h*(.65+.35*n)*clamp(1.-1.9*dot(i.b.yz,l),.0,1.);let w=select(.04,1.49,s);let x=dot(i.c,l)*t;let y=i.a.xyz+vec3f(l.x*t,x+select(.009,.005,s),l.y*t);v.a=vec4f(w*.78,w,w*1.04,u*select(.48,1.,s));v.b=f.k*vec4f(y,1.);v.c=f.l*vec4f(y,1.);v.p0=f.a*vec4f(y,1.);return v;}
+struct R{@location(0) a:vec4f,@location(1) b:vec4f,}
+@fragment fn fs(v:V,@builtin(front_facing) q:bool)->R{var r:R;r.a=v.a;r.b=vec4f(c(v.b,v.c),.0,v.a.w);return r;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;mat4 k;mat4 l;mat4 n;mat4[4] p;vec4 s;vec3 t;float u;vec3 w;float x;vec3 y;float z;vec3 aa;float ab;vec3 ac;float ad;vec3 ae;float af;float ag;float ah;float ai;float aj;vec2 ak;float al;float am;vec3 an;float ao;vec4 ap;float aq;float ar;float at;float au;vec4 av;vec4 aw;vec4 ax;vec4 ay;vec4 az;vec4 ba;vec4 bb;vec4 bc;vec4 bd;vec4 be;vec4 bf;vec4[4] bg;vec4[7] bh;}f;
+layout(location=0) in vec4 i0;layout(location=1) in vec3 i1;layout(location=2) in vec2 i2;out vec4 v0;out vec4 v1;out vec4 v2;
+void main(){float d=i0.w;float e=i1.x;float g=d*(.08+e*.86);float h=pow(max(1.-e,.0),1.14)*min(.68,d*1.12);float j=i0.x*23.+i0.z*41.-e*4.;float k=float(uint(gl_VertexID)>>1u)*2.*3.1415927/26.;vec2 l=vec2(sin(k),cos(k));float n=sin(3.*k+j);float p=g*(1.+.036*n+.018*sin(6.*k-j));bool s=(uint(gl_VertexID)&1u)==1u;float t=(s?p+.004+d*.021:p);float u=h*(.65+.35*n)*clamp(1.-1.9*dot(i1.yz,l),.0,1.);float w=(s?1.49:.04);float x=dot(i2,l)*t;vec3 y=i0.xyz+vec3(l.x*t,x+(s?.005:.009),l.y*t);v0=vec4(w*.78,w,w*1.04,u*(s?1.:.48));v1=f.k*vec4(y,1.);v2=f.l*vec4(y,1.);gl_Position=f.a*vec4(y,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+precision highp float;precision highp int;
+layout(location=0) out vec4 r0;layout(location=1) out vec4 r1;in vec4 v0;in vec4 v1;in vec4 v2;
+vec2 c(vec4 d,vec4 e){return d.xy/max(d.w,1e-5)-e.xy/max(e.w,1e-5);}
+void main(){r0=v0;r1=vec4(c(v1,v2),.0,v0.w);}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 1120, stage: .Both }
+        ]
+        textures: [
+            stain.Texture { name: "t0", group: 0, binding: 1, sampler: .Some(2), shape: .Layers, sample: .Compare, stage: .Both }
+            stain.Texture { name: "t1", group: 0, binding: 3, sampler: .Some(4), shape: .Flat, sample: .Smooth, stage: .Both }
+            stain.Texture { name: "t2", group: 0, binding: 5, sampler: .Some(6), shape: .Flat, sample: .Smooth, stage: .Both }
+        ]
+        inputs: [
+            stain.Lane { name: "place", location: 0, kind: .Float, width: 4 }
+            stain.Lane { name: "wave", location: 1, kind: .Float, width: 3 }
+            stain.Lane { name: "lean", location: 2, kind: .Float, width: 2 }
+        ]
+        outputs: [
+            stain.Lane { name: "color", location: 0, kind: .Float, width: 4 }
+            stain.Lane { name: "velocity", location: 1, kind: .Float, width: 4 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}

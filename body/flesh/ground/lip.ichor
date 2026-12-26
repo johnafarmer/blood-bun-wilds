@@ -1,0 +1,40 @@
+// The lip of snow over the ice: rounded, bright on top and blue beneath. It gives way where Bun has been.
+use side
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+input { at: vec3, normal: vec3 }
+material { powder: texture, grain: texture, trail: texture }
+varying { world: vec3, normal: vec3, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let world = input.at - vec3(0, material.trail.sample_level(input.at.xz / 64, 0).r * 0.24, 0)
+    varying.world = world
+    varying.normal = input.normal
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(world, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let world = varying.world
+    let p = world.xz
+    let n = normalize(varying.normal)
+    let pile = material.grain.sample((p + world.y) / 1.38).rgb
+    // A soft scalloped cap with a blue hollow under it.
+    let cap = smoothstep(-0.33, 0.52, n.y + (pile.g - 0.5) * 1.1 + sin(dot(p, vec2(1.32, 2.64))) * 0.12)
+    let tint = material.powder.sample((p + world.y * vec2(0.4, -0.6)) / 1.38).rgb * mix(vec3(0.29, 0.46, 0.74), vec3(1), cap)
+    let color = shade(Surface {
+        world: world, normal: normalize(n + vec3(pile.x - 0.5, 0, pile.y - 0.5) * 0.4), tint: tint, rough: pile.z * 0.3 + 0.62 + curl(n)
+        metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    output.color = vec4(fog(color, world), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

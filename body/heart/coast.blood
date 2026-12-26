@@ -1,0 +1,71 @@
+/// What only the coast has: its water, its animals, its sky, the scrub on its hills, and everything they are worked out from.
+namespace heart
+
+/// Worked out once, while the world wakes.
+struct Beach {
+    strand: flesh.stone.Strand
+    bay: flesh.Soundings
+}
+
+@repr(C)
+struct Coast {
+    water: flesh.water.Coast
+    far: flesh.ground.Far
+    /// The chart of the bay, the net of light and the foam, which the water and the sand share.
+    lent: flesh.Shallows
+    /// What Bun's paws leave in the sand, and what they throw when he digs.
+    prints: flesh.ground.Prints
+    spray: flesh.ground.Spray
+    /// Everybody who lives there.
+    shore: flesh.life.Shore
+    sky: flesh.sky.CoastSky
+}
+
+const Coast.PARTS: u32 = 8
+const Coast.WET: u32 = 1
+
+/// One more piece of one part. True once that part is whole. The sea comes first of all that is clear, because the rest
+/// of that floats in it, and the ground after what stands on it.
+fn Coast.record(mut c: Coast, part: u32, mut land: Grounds, mut l: Loom, mut film: flesh.Film, yarn: Yarn, paint: Paints, bones: marrow.Bones, stock: Stock) -> bool
+    needs { veins.Page } fails { bank.Spoiled } {
+    let .Some(beach) = stock.beach else { return true }
+    match part {
+        0 => {
+            match l.knot {
+                0 => c.lent = stock.lap.hang(yarn.surface, beach.bay)
+                // The tide washes over them, so they come first.
+                1 => c.prints.add(mut l.tray[0], mut film, yarn.tier, beach.bay.words(), c.lent)
+                n => if c.water.step(n - 2, mut l.tray[0], mut film, bones, bank.open(yarn.from.shapes)?, stock.lap, beach.bay, c.lent) { return true }
+            }
+            return l.go_on()
+        }
+        1 => return land.growth.step(mut l.tray[0], mut film.tape, bank.open(yarn.from.shapes)?, paint.leaves, stock.sprigs, mut l.planting, .Coast)?
+        2 => flesh.growth.hills(mut l.tray[0], paint.leaves.color, stock.shrubs)
+        3 => return land.stone.step_coast(mut l.masonry, mut l.tray[0], mut film, beach.strand, flesh.stone.coast_thrift(yarn.tier), paint.covers, paint.stone)
+        4 => if stock.sand is .Some(sand) {
+            let spread = flesh.ground.SPREADS[place_of(yarn.tier)]
+            land.soil.add_coast(
+                mut c.far, mut l.tray[0], mut film, sand, spread, land.stone, beach.strand.cave, beach.bay.words(), c.lent, paint.covers, paint.stone
+            )
+        }
+        5 => c.spray.add(mut l.tray[0], mut film, bones.seed, land.stone.noise)
+        6 => return c.shore.step(l.knot == 0, mut l.tray[0], mut film.tape, bones, bank.open(yarn.from.shapes)?, stock.wings) || l.go_on()
+        _ => c.sky.add(mut l.tray[0], mut film.tape, stock.heaping, land.stone)
+    }
+    true
+}
+
+/// Once a frame, with the film in the middle of it.
+fn Coast.update(mut c: Coast, mut land: Grounds, mut film: flesh.Film, life: Life, stock: Stock) needs { veins.Page } {
+    let beat: view marrow.Beat = life.beat
+    land.growth.update(mut film, beat, stock.beds, stock.sprigs, sun_of(life))
+    c.water.update(mut film, beat, life.bones)
+    c.shore.update(mut film, beat, life.bones, c.water.tides)
+    c.prints.update(mut film, beat, life.bones)
+    c.spray.update(mut film, beat)
+    c.sky.update(beat)
+    film.update(beat, life.bones, life.plan)
+    land.stone.update(mut film, beat)
+    land.soil.update(mut film, beat.lens)
+    c.far.update(land.stone.hall, beat.lens)
+}

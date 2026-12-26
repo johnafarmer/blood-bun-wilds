@@ -1,0 +1,78 @@
+/// Small, wind-scoured pockets on the two dry sand sheets. A pixel covers six millimeters on the finer of the two repeats.
+namespace bank
+
+/// Local coordinates on a cockle. Its ribs meet at the hinge and scallop the lip. Just under it lies a narrow shadow.
+priv fn cockle(x: f64, y: f64) -> u8 {
+    if y < 0.0 || y > 17.0 || x.abs() > 11.0 { return 0 }
+    let ribs = std.f64.cos(std.f64.atan2(x, y + 1.0) * 34.0)
+    let rim = y * y + x * x * 1.4 - ribs * 6.0
+    if rim > 255.0 || x.abs() > 2.0 + y * 0.88 { return 0 }
+    if rim > 192.0 || x > 1.0 + y * 0.77 { return 3 }
+    if y < 3.0 { return 6 }
+    if x > 4.0 { if ribs > 0.0 { 11 } else { 8 } } else if ribs > -0.2 { 15 } else { 12 }
+}
+
+/// A twisting ribbon of seaweed, forked where it has dried.
+priv fn wrack(x: f64, y: f64) -> u8 {
+    if x.abs() > 22.0 { return 0 }
+    let stem = y - 2.5 * std.f64.sin(x * 0.28)
+    let fork = if x > 0.0 { std.num.min(stem.abs(), (stem - x * 0.37).abs()) } else { stem.abs() }
+    if fork < 0.9 { 2 } else if fork < 1.9 && x < 12.0 { 5 } else { 0 }
+}
+
+/// The spare channel in the relief holds the strength of the ripple. In the color it carries fine grit, a shell or a stray blade.
+/// At half way between that strength and white the color stays exactly as it is.
+fn wind_pockets(mut pixels: [u8], relief: bool) {
+    let seed = marrow.Seed.new(714)
+    // Center, half length and width, turn, and what caught in the lee. The tails all point down the beach.
+    for (cx, cy, a, b, turn, kind) in [
+        (141u64, 99u64, 93.0f64, 38.0f64, -0.34f64, 0u32), (506, 127, 125.0, 29.0, -0.12, 1)
+        (415, 344, 53.0, 26.0, -0.41, 2), (143, 523, 78.0, 31.0, -0.25, 1)
+        (618, 553, 99.0, 29.0, -0.43, 0), (393, 678, 58.0, 19.0, -0.08, 2)
+    ] {
+        let (s, c) = std.f64.sin_cos(turn)
+        let half = a.to_u64()
+        for row in cy - half..=cy + half {
+            for col in cx - half..=cx + half {
+                let u = col.to_f64() - cx.to_f64()
+                let v = row.to_f64() - cy.to_f64()
+                let x = u * c + v * s
+                let y = v * c - u * s
+                let across = (y + 3.5 * std.f64.sin(x * 0.056)) / b
+                let r = x * x / (a * a) + across * across
+                if r > 1.0 { continue }
+                let fleck = seed.next()
+                let soft = std.num.clamp((1.0 - r) * 1.6 + (fleck - 0.5) * 0.14, 0.0, 1.0)
+                let strength = 15u8 - 2 * (soft * 7.0).to_u8()
+                if strength == 15 { continue }
+                let shade = (15 + strength) / 2
+                if fleck < 0.026 { shade -= 3 } else if fleck > 0.96 { shade += 1 }
+                if r < 0.56 {
+                    let mark = match kind {
+                        0 => cockle(y + 1.0, x + 7.0)
+                        1 => wrack(x + 5.0, y)
+                        _ => cockle(-x * 1.4, 6.0 - y * 1.4)
+                    }
+                    if mark > 0 { shade = mark }
+                    if kind == 1 && x > 8.0 && (y + x * 0.12 - 1.5).abs() < 1.5 - x * 0.018 { shade = 6 }
+                }
+                pixels[4 * (row * 768 + col) + 3] = 17 * (if relief { strength } else { shade })
+            }
+        }
+    }
+}
+
+@tag("native")
+test "even where both directions of ripple show, more than three quarters of the beach keeps its ridges" {
+    let full = 768u64 * 768
+    let sand = [255u8 for _ in 0..full * 4]
+    wind_pockets(mut sand, true)
+    let changed = 0u64
+    for i in 0..full {
+        if sand[4 * i + 3] < 255 {
+            assert i % 768 > 0 && i % 768 < 767 && i / 768 > 0 && i / 768 < 767
+            changed += 1
+        }
+    }
+    assert changed > 0 && changed * 8 < full
+}

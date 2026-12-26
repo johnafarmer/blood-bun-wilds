@@ -1,0 +1,123 @@
+/// The scaffold a world stands in while it is put together, place by place: its spine, its ground, and everything set down so far. It
+/// knows no world. Each world shapes its own ground and hands it in.
+namespace skeleton
+
+/// The middle of a berry over the ground, so Bun takes it at a run.
+priv const BERRY_UP: f64 = 0.34
+
+pub struct Scaffold {
+    pub spine: Spine
+    pub soil: Soil
+    pub laid: Vec<Laid> = []
+    /// The same pieces where they first fell, when some have stood aside since. Wild plants are sown round these, so that one that moved
+    /// changes only what grows beside it.
+    pub fallen: Option<Vec<Laid>> = .None
+    pub drifters: Vec<Drift> = []
+    pub berries: Vec<Fruit> = []
+    /// So many of the last ones hang high and ask for a whirl. Nothing else in the level takes any notice of them.
+    high: u64 = 0
+    pub havens: Vec<Rest> = []
+    pub waters: Vec<Pour> = []
+    pub views: Vec<marrow.View> = []
+    pub mounds: Vec<Heap> = []
+    pub spouts: Vec<marrow.Spout> = []
+    /// How high each point of the path is, for a level that works that out itself. None when the path lies on the ground.
+    pub line: Option<Vec<f64>> = .None
+    /// Stretches where the path runs over pieces and not over the ground.
+    pub spans: Vec<Bridge> = []
+    /// How the pieces of one kind are turned, so that no two near each other look alike.
+    pub turns: Vec<Turned> = []
+}
+
+@derive(Copy)
+pub struct Fruit { pub at: Point, pub golden: bool }
+
+/// A spot to come back to, facing along `heading`.
+@derive(Copy)
+pub struct Rest { pub at: Point, pub heading: f64, pub radius: f64 }
+
+/// A piece that drifts from one place to another and back.
+/// It is `phase` of its trip on its way when the world begins, 0 to 1.
+pub struct Drift { pub laid: Laid, pub to: Point, pub period: f64, pub phase: f64 = 0.0 }
+
+/// Water along a line, `half` meters wide to each side.
+pub struct Pour { pub flow: marrow.Flow, pub deep: bool, pub speed: f64, pub line: Vec<(Point, f64)> }
+
+/// A soft mound to dig in, and the numbers of the berries under it.
+pub struct Heap { pub at: Point, pub berries: Vec<u32> }
+
+/// The path is `y1` high at `s1` and `y2` high at `s2`, and straight between them.
+@derive(Copy)
+pub struct Bridge { pub s1: f64, pub y1: f64, pub s2: f64, pub y2: f64 }
+
+pub struct Turned { pub piece: str, pub s: f64, pub yaw: f64 }
+
+pub fn Scaffold.new(move spine: Spine, move soil: Soil) -> Scaffold { Scaffold { spine, soil } }
+
+/// A place beside the path, `left` meters to Bun's left.
+pub fn Scaffold.beside(b: Scaffold, s: f64, left: f64 = 0.0) -> Spot { b.spine.beside(s, left) }
+
+pub fn Scaffold.heading(b: Scaffold, s: f64) -> f64 { b.spine.heading(s) }
+
+pub fn Scaffold.height(b: Scaffold, p: Spot) -> f64 { b.soil.height(p.x, p.z) }
+
+/// The place on the ground there.
+pub fn Scaffold.ground(b: Scaffold, p: Spot) -> Point { p.at(b.height(p)) }
+
+/// Meters from the path to a place.
+pub fn Scaffold.away(b: Scaffold, p: Spot) -> f64 { b.spine.along(p.x, p.z).away }
+
+pub fn Scaffold.place(mut b: Scaffold, piece: str, at: Point, pose: Pose = Pose {}) {
+    let s = b.spine.along(at.x, at.z).s
+    b.laid.push(Laid { piece: piece.clone(), at, pose })
+    b.turns.push(Turned { piece: piece.clone(), s, yaw: pose.yaw })
+}
+
+pub fn Scaffold.berry(mut b: Scaffold, at: Point) { b.berries.push(Fruit { at, golden: false }) }
+
+pub fn Scaffold.golden(mut b: Scaffold, at: Point) { b.berries.push(Fruit { at, golden: true }) }
+
+/// A berry on the ground beside the path.
+pub fn Scaffold.berry_beside(mut b: Scaffold, s: f64, left: f64) { b.berry(b.ground(b.beside(s, left)).up(BERRY_UP)) }
+
+/// Berries along a jump.
+pub fn Scaffold.berry_leap(mut b: Scaffold, from: Point, heading: f64, end: f64, spacing: f64, speed: f64 = JUMP_SPEED) {
+    for p in leap(from, heading, end, spacing, speed) { b.berry(p) }
+}
+
+/// The path runs over something here: from one height to another, between two marks along it.
+pub fn Scaffold.bridge(mut b: Scaffold, s1: f64, y1: f64, s2: f64, y2: f64) { b.spans.push(Bridge { s1, y1, s2, y2 }) }
+
+/// A berry bush to come back to, on the ground beside the path. Its bush is set down with the last pieces.
+pub fn Scaffold.haven(mut b: Scaffold, s: f64, left: f64 = 0.0) {
+    b.havens.push(Rest { at: b.ground(b.beside(s, left)), heading: b.heading(s), radius: 0.85 })
+}
+
+/// A berry bush to come back to, a step to the right of the path so that the way ahead stays open.
+pub fn Scaffold.haven_on_path(mut b: Scaffold, s: f64) {
+    b.havens.push(Rest { at: b.ground(b.beside(s)), heading: b.heading(s), radius: 1.7 })
+    b.place("berry-bush", b.ground(b.beside(s + 0.4, -1.3)), Pose { yaw: b.heading(s) })
+}
+
+/// Berries over the ground, evenly from one mark along the path to another.
+pub fn Scaffold.trail(mut b: Scaffold, from: f64, to: f64, count: u64, left: f64 = 0.0) {
+    for i in 0..count { b.berry_beside(if count == 1 { from } else { from + (to - from) * i.to_f64() / (count - 1).to_f64() }, left) }
+}
+
+/// A mound of sand with berries under it, all blue or all golden.
+pub fn Scaffold.mound(mut b: Scaffold, at: Point, count: u64, golden: bool = false) {
+    let under: Vec<u32> = []
+    for i in 0..count {
+        let turn = i.to_f64() / count.to_f64() * std.f64.PI * 2.0
+        let out = if count > 1 { 0.3 } else { 0.0 }
+        under.push(b.berries.len().to_u32())
+        b.berries.push(Fruit { at: Point { x: at.x + sin(turn) * out, y: at.y + 0.2, z: at.z + cos(turn) * out }, golden })
+    }
+    b.mounds.push(Heap { at, berries: under })
+    b.place("dig-mound", at)
+}
+
+/// How steeply the ground climbs along the path, in radians, for pieces that lie on it.
+pub fn Scaffold.slope(b: Scaffold, s: f64) -> f64 {
+    std.f64.atan2(b.height(b.beside(s + 1.5)) - b.height(b.beside(s - 1.5)), 3.0)
+}

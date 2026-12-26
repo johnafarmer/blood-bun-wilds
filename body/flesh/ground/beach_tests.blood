@@ -1,0 +1,74 @@
+namespace flesh.ground
+
+priv fn bay() -> Bay {
+    let ends: [f32; 7] = [0.0, 90.0, 190.0, 270.0, 380.0, 450.0, 520.0]
+    let zones: Vec<marrow.Zone> = [marrow.Zone { name: i.to_u32(), from: ends[i], to: ends[i + 1] } for i in 0u64..6]
+    Bay { zones, seed: 3, end: 520.0, roofs: [marrow.Placed { at: math.Vec3.new(10.0, 9.0, 0.0), yaw: 0.8 }] }
+}
+
+priv fn there(s: f64, away: f64) -> skeleton.Beside { skeleton.Beside { s, away } }
+
+test "turf covers the headland and the hills, and leaves the beach and the way through the dunes bare" {
+    let b = bay()
+    assert b.turf(1.0, there(300.0, 2.0)) == 1.0 && b.turf(2.0, there(40.0, 3.0)) == 0.0 && b.turf(1.0, there(510.0, 4.0)) == 0.0
+    assert b.turf(9.0, there(40.0, 30.0)) > 0.9 && b.turf(9.0, there(510.0, 30.0)) > 0.9
+    // Over the cave the island is green, and its floor is not.
+    assert b.turf(14.0, there(400.0, 2.0)) == 1.0 && b.turf(3.0, there(400.0, 2.0)) == 0.0
+}
+
+test "a place is inside the cave under a turned tile of its roof, and not beside or above it" {
+    let b = bay()
+    assert b.inside(10.0, 3.0, 0.0) && b.inside(17.0, 3.0, 0.0) && !b.inside(14.5, 3.0, 4.5)
+    assert !b.inside(10.0, 9.5, 0.0)
+}
+
+@tag("native")
+test "the ridge spans the roof, with no face across the way in or out" {
+    let rows = [(4.0f32, 0.0f32), (-4.0, 0.0), (4.0, 8.0), (-4.0, 8.0), (-12.0, 8.0), (0.0, 0.0)]
+    let roof = [marrow.Placed { at: math.Vec3.new(x, 12.0, z) } for (x, z) in rows]
+    let s = Sketch {}
+    let clouds = flesh.sky.Clouds.new(4127)
+    while !clouds.step() {}
+    s.cover(roof, clouds.pixels)
+    let area: f32 = 0.0
+    for i in 0..s.corners.len() / 3 {
+        let a = s.at[s.corners[3 * i].to_u64()]
+        let b = s.at[s.corners[3 * i + 1].to_u64()]
+        let c = s.at[s.corners[3 * i + 2].to_u64()]
+        for p in [a, b, c] {
+            if std.f32.abs(p.x) <= 8.0 { assert p.y >= 12.0 } else { assert p.y < 12.0 }
+        }
+        let up = (b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z)
+        assert up > 0.0
+        area += up * 0.5
+    }
+    assert area >= 16.0 * 12.0
+}
+
+/// A square 4 m wide, its corners as high as `heights` says.
+priv fn square(heights: [f32; 4]) -> Sketch {
+    Sketch {
+        at: [math.Vec3.new(0.0, heights[0], 0.0), math.Vec3.new(0.0, heights[1], 4.0), math.Vec3.new(4.0, heights[2], 4.0), math.Vec3.new(4.0, heights[3], 0.0)]
+        tone: [math.Vec4 {} for _ in 0..4]
+    }
+}
+
+test "the far land stands upright beside the hollow of the cave instead of sloping through it" {
+    let round: [u64; 4] = [0, 1, 2, 3]
+    let level = square([0.0, 0.5, 14.0, 14.0])
+    assert !level.cut(round, [false; 4]) && level.corners.is_empty()
+    // The hollow lies on one side: a floor and one wall.
+    let edge = square([0.0, 0.0, 14.0, 14.0])
+    assert edge.cut(round, [true, true, false, false]) && edge.corners.len() == 12
+    // It lies in one corner: a floor, a wall across, and the land that stays.
+    let corner = square([0.0, 14.0, 14.0, 14.0])
+    assert corner.cut(round, [true, false, false, false]) && corner.corners.len() == 15
+    for s in [edge, corner] { for k in s.corners { assert s.at[k.to_u64()].y == 0.0 || s.at[k.to_u64()].y == 14.0 } }
+}
+
+test "faces are rounded off by how large they are" {
+    let at = [math.Vec3 {}, math.Vec3.new(0.0, 0.0, 1.0), math.Vec3.new(1.0, 0.0, 0.0), math.Vec3.new(0.0, 3.0, 0.0)]
+    let looks = rounded(at, [0, 1, 2, 0, 3, 1])
+    assert looks[2] == math.Vec3.Y && looks[3] == math.Vec3.X
+    assert looks[0].x > looks[0].y * 2.9 && looks[0].z == 0.0
+}

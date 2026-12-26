@@ -1,0 +1,148 @@
+namespace arteries
+
+priv fn compile(gl: u32, kind: f64, source: str) -> u32 needs { veins.Page } {
+    let shader = veins.call(gl, "createShader", [kind])
+    veins.send(gl, "shaderSource", [veins.at(shader), veins.text(source)])
+    veins.send(gl, "compileShader", [veins.at(shader)])
+    shader
+}
+
+priv fn link(gl: u32, ink: stain.Stain) -> u32 needs { veins.Page } {
+    let p = veins.call(gl, "createProgram", [])
+    for shader in [compile(gl, 35633.0, ink.vert), compile(gl, 35632.0, ink.frag)] {
+        veins.send(gl, "attachShader", [veins.at(p), veins.at(shader)])
+        veins.send(gl, "deleteShader", [veins.at(shader)])
+    }
+    veins.send(gl, "linkProgram", [veins.at(p)])
+    p
+}
+
+/// Waits for the driver, unless it is done.
+priv fn is_linked(gl: u32, p: u32, ink: stain.Stain) -> bool needs { veins.Page } {
+    if veins.Page.number(veins.call(gl, "getProgramParameter", [veins.at(p), 35714.0])) != 0.0 { return true }
+    let log = veins.call(gl, "getProgramInfoLog", [veins.at(p)])
+    veins.send(veins.get(1, "console"), "error", [veins.text(ink.name), veins.at(log)])
+    false
+}
+
+pub fn program(gl: u32, ink: stain.Stain) -> u32 needs { veins.Page } {
+    let p = link(gl, ink)
+    if is_linked(gl, p, ink) { p } else { 0 }
+}
+
+pub fn stage(shader: u32, entry: str) -> u32 needs { veins.Page } {
+    let part = veins.object()
+    veins.put(part, "module", shader)
+    veins.name(part, "entryPoint", entry)
+    part
+}
+
+@derive(Copy, Eq)
+pub enum Depth { Off, Write, Read, Equal }
+
+@derive(Copy, Eq)
+pub enum Blend {
+    Solid, Over, Add
+    /// The larger of the two, lane by lane, so a mark over a mark is no deeper than the deeper one.
+    Most
+}
+
+pub struct Style {
+    pub depth: Depth = .Off
+    pub blend: Blend = .Solid
+    pub cull: bool = false
+    /// Empty with one output means the page. A depth stain has no outputs.
+    pub colors: Vec<Pigment> = []
+}
+
+pub struct Pipeline {
+    id: u32
+    surface: Surface
+    groups: Vec<u32> = []
+    style: Style
+    ink: stain.Stain
+    layout: Vec<Layout>
+    ready: bool = true
+}
+
+priv fn fragment_needed(ink: stain.Stain) -> bool { ink.cuts || !ink.outputs.is_empty() }
+
+priv fn blend_part(src: str, dst: str, most: bool) -> u32 needs { veins.Page } {
+    let part = veins.object()
+    veins.name(part, "operation", if most { "max" } else { "add" })
+    veins.name(part, "srcFactor", src)
+    veins.name(part, "dstFactor", dst)
+    part
+}
+
+priv fn outputs(s: Surface, style: Style, ink: stain.Stain) -> u32 needs { veins.Page } {
+    let targets = veins.list()
+    for i in 0..ink.outputs.len() {
+        let color = veins.object()
+        if style.colors.is_empty() { veins.put(color, "format", s.format) }
+        else { veins.name(color, "format", dye(style.colors[i]).name) }
+        if style.blend != .Solid {
+            let blend = veins.object()
+            let dst = if style.blend == .Over { "one-minus-src-alpha" } else { "one" }
+            let most = style.blend == .Most
+            veins.put(blend, "color", blend_part(if most { "one" } else { "src-alpha" }, dst, most))
+            veins.put(blend, "alpha", blend_part("one", dst, most))
+            veins.put(color, "blend", blend)
+        }
+        veins.send(targets, "push", [veins.at(color)])
+    }
+    targets
+}
+
+pub fn Surface.pipeline(s: Surface, ink: stain.Stain, move style: Style, move layout: Vec<Layout>) -> Pipeline needs { veins.Page } {
+    assert style.colors.len() == ink.outputs.len() || (style.colors.is_empty() && ink.outputs.len() == 1)
+    let p = Pipeline { id: 0, style, layout, surface: s, ink: ink.clone() }
+    p.ready = s.brew == 0
+    if s.device == 0 {
+        if s.brew != 0 {
+            p.id = link(s.context, ink)
+            return p
+        }
+        p.id = program(s.context, ink)
+        if p.id != 0 {
+            locations(s.context, p.id, ink)
+        }
+        return p
+    }
+    let source = veins.object()
+    veins.name(source, "code", ink.wgsl)
+    veins.name(source, "label", ink.name)
+    let shader = veins.call(s.device, "createShaderModule", [veins.at(source)])
+    let recipe = veins.object()
+    veins.name(recipe, "label", ink.name)
+    let bindings = groups(s.device, ink, mut p.groups)
+    veins.put(recipe, "layout", bindings)
+    let vertex = stage(shader, "vs")
+    veins.put(vertex, "buffers", layouts(ink, p.layout))
+    veins.put(recipe, "vertex", vertex)
+    if fragment_needed(ink) {
+        let frag = stage(shader, "fs")
+        veins.put(frag, "targets", outputs(s, p.style, ink))
+        veins.put(recipe, "fragment", frag)
+    }
+    if p.style.depth != .Off {
+        let depth = veins.object()
+        veins.name(depth, "format", "depth24plus")
+        veins.name(depth, "depthCompare", if p.style.depth == .Equal { "equal" } else { "less-equal" })
+        veins.set(depth, "depthWriteEnabled", if p.style.depth == .Write { 1.0 } else { 0.0 })
+        veins.put(recipe, "depthStencil", depth)
+    }
+    if p.style.cull {
+        let primitive = veins.object()
+        veins.name(primitive, "cullMode", "back")
+        veins.put(recipe, "primitive", primitive)
+    }
+    if s.brew != 0 {
+        p.id = veins.slot()
+        let coming = veins.call(s.device, "createRenderPipelineAsync", [veins.at(recipe)])
+        // One that fails is dealt with in `pour`, or nobody wants it any more. The browser must not take it for a mishap of the page.
+        veins.send(coming, "catch", [veins.at(veins.get(veins.WINDOW, "Object"))])
+        veins.send(s.brew, "push", [p.id.to_f64(), veins.at(coming)])
+    } else { p.id = veins.call(s.device, "createRenderPipeline", [veins.at(recipe)]) }
+    p
+}

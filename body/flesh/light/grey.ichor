@@ -1,0 +1,37 @@
+use light
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+input { at: vec4, normal: vec3 }
+material { shifts: [vec4; 16], previous: [vec4; 16] }
+varying { world: vec3, normal: vec3, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let world = input.at.xyz
+    if input.at.w > 0 { world += material.shifts[i32(input.at.w) - 1].xyz }
+    varying.world = world
+    varying.normal = input.normal
+    if MOTION {
+        let old = input.at.xyz
+        if input.at.w > 0 { old += material.previous[i32(input.at.w) - 1].xyz }
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(old, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let tint = pow((vec3(154, 160, 166) / 255 + 0.055) / 1.055, vec3(2.4))
+    let color = shade(Surface {
+        world: varying.world, normal: normalize(varying.normal), tint: tint
+        rough: 0.9, metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    output.color = vec4(fog(color, varying.world), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

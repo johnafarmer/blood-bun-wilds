@@ -1,0 +1,176 @@
+/// Every solid of a level, sorted into cubes of 2 m, so that what is near a place is found without asking all of them.
+namespace skeleton
+
+const CUBE: f64 = 2.0
+
+/// One solid, and the box it fits in.
+pub struct Rib { w: Weight, bounce: f64, footing: marrow.Footing, low: Point, high: Point }
+
+pub struct Chest {
+    ribs: Vec<Rib>
+    priv corner: (i64, i64, i64)
+    priv size: (i64, i64, i64)
+    /// Where each cube's list begins in `lists`, and one more for the end of the last.
+    priv starts: Vec<u32>
+    priv lists: Vec<u32>
+}
+
+pub fn Rib.of(solid: marrow.Solid) -> Rib {
+    let w = Weight.of(solid)
+    let x = std.f64.abs(w.x.x) * w.half.x + std.f64.abs(w.y.x) * w.half.y + std.f64.abs(w.z.x) * w.half.z + w.radius
+    let y = std.f64.abs(w.x.y) * w.half.x + std.f64.abs(w.y.y) * w.half.y + std.f64.abs(w.z.y) * w.half.z + w.radius
+    let z = std.f64.abs(w.x.z) * w.half.x + std.f64.abs(w.y.z) * w.half.y + std.f64.abs(w.z.z) * w.half.z + w.radius
+    let low = Point { x: w.middle.x - x, y: w.middle.y - y, z: w.middle.z - z }
+    let high = Point { x: w.middle.x + x, y: w.middle.y + y, z: w.middle.z + z }
+    Rib { w, bounce: solid.bounce.to_f64(), footing: solid.footing, low, high }
+}
+
+/// Meters from a place to the solid's skin. Below zero it is inside.
+pub fn Rib.distance(rib: Rib, p: Point) -> f64 {
+    let w = rib.w
+    let d = Point { x: p.x - w.middle.x, y: p.y - w.middle.y, z: p.z - w.middle.z }
+    let x = std.f64.abs(d.dot(w.x)) - w.half.x
+    let y = std.f64.abs(d.dot(w.y)) - w.half.y
+    let z = std.f64.abs(d.dot(w.z)) - w.half.z
+    let ox = std.f64.max(x, 0.0)
+    let oy = std.f64.max(y, 0.0)
+    let oz = std.f64.max(z, 0.0)
+    std.f64.sqrt(ox * ox + oy * oy + oz * oz) + std.f64.min(std.f64.max(x, std.f64.max(y, z)), 0.0) - w.radius
+}
+
+priv fn cube(x: f64) -> i64 { std.f64.floor(x / CUBE).to_i64() }
+
+pub fn Chest.new(solids: [marrow.Solid]) -> Chest {
+    let ribs: Vec<Rib> = [Rib.of(s) for s in solids]
+    let low = Point { x: std.f64.INFINITY, y: std.f64.INFINITY, z: std.f64.INFINITY }
+    let high = Point { x: std.f64.NEG_INFINITY, y: std.f64.NEG_INFINITY, z: std.f64.NEG_INFINITY }
+    for r in ribs {
+        low = Point { x: std.f64.min(low.x, r.low.x), y: std.f64.min(low.y, r.low.y), z: std.f64.min(low.z, r.low.z) }
+        high = Point { x: std.f64.max(high.x, r.high.x), y: std.f64.max(high.y, r.high.y), z: std.f64.max(high.z, r.high.z) }
+    }
+    if ribs.len() == 0 { return Chest { ribs, corner: (0, 0, 0), size: (0, 0, 0), starts: [0], lists: [] } }
+    let corner = (cube(low.x), cube(low.y), cube(low.z))
+    let size = (cube(high.x) - corner.0 + 1, cube(high.y) - corner.1 + 1, cube(high.z) - corner.2 + 1)
+    let chest = Chest { ribs, corner, size, starts: [0 for _ in 0..(size.0 * size.1 * size.2).to_u64() + 1], lists: [] }
+    // First how many ribs touch each cube, then which.
+    for i in 0..chest.ribs.len() { for c in chest.cubes(i) { chest.starts[c] += 1 } }
+    let sum: u32 = 0
+    for count in mut chest.starts {
+        sum += count
+        count = sum
+    }
+    chest.lists = [0 for _ in 0..sum]
+    for k in 0..chest.ribs.len() {
+        // From the last to the first, so that each list comes out in order.
+        let i = chest.ribs.len() - 1 - k
+        for c in chest.cubes(i) {
+            chest.starts[c] -= 1
+            chest.lists[chest.starts[c].to_u64()] = i.to_u32()
+        }
+    }
+    chest
+}
+
+/// The cubes one rib's box touches.
+priv fn Chest.cubes(chest: Chest, i: u64) -> Vec<u64> {
+    let r = chest.ribs[i]
+    let found: Vec<u64> = []
+    for z in cube(r.low.z)..cube(r.high.z) + 1 {
+        for y in cube(r.low.y)..cube(r.high.y) + 1 {
+            for x in cube(r.low.x)..cube(r.high.x) + 1 {
+                found.push((((z - chest.corner.2) * chest.size.1 + y - chest.corner.1) * chest.size.0 + x - chest.corner.0).to_u64())
+            }
+        }
+    }
+    found
+}
+
+/// The numbers of the ribs whose boxes touch the cube a place lies in.
+pub fn Chest.near(chest: Chest, p: Point) -> [u32] {
+    let x = cube(p.x) - chest.corner.0
+    let y = cube(p.y) - chest.corner.1
+    let z = cube(p.z) - chest.corner.2
+    if x < 0 || y < 0 || z < 0 || x >= chest.size.0 || y >= chest.size.1 || z >= chest.size.2 { return chest.lists[0..0] }
+    let c = ((z * chest.size.1 + y) * chest.size.0 + x).to_u64()
+    chest.lists[chest.starts[c].to_u64()..chest.starts[c + 1].to_u64()]
+}
+
+/// Is a place deeper than `slack` inside any solid?
+pub fn Chest.holds(chest: Chest, p: Point, slack: f64) -> bool {
+    for i in chest.near(p) { if chest.ribs[i.to_u64()].distance(p) < -slack { return true } }
+    false
+}
+
+/// Meters to the nearest skin among the solids near a place, or infinity where there are none.
+pub fn Chest.distance(chest: Chest, p: Point) -> f64 {
+    let best = std.f64.INFINITY
+    for i in chest.near(p) { best = std.f64.min(best, chest.ribs[i.to_u64()].distance(p)) }
+    best
+}
+
+/// Does a wall stand in the way here? A point of the path inside a low step or a pad is only the line crossing its edge. Something that
+/// rises well above it is a wall.
+pub fn Chest.walls_off(chest: Chest, p: Point, slack: f64) -> bool {
+    let shin = p.up(0.3)
+    let list = chest.near(shin)
+    if list.len() == 0 { list = chest.near(p) }
+    for i in list {
+        let r = chest.ribs[i.to_u64()]
+        if r.distance(shin) >= -slack && r.distance(p) >= -slack { continue }
+        if r.high.y - p.y > 0.5 { return true }
+    }
+    false
+}
+
+/// Something to stand on: how high it is, and how hard it throws Bun up.
+@derive(Copy)
+pub struct Footrest { y: f64, bounce: f64 = 0.0 }
+
+/// The top of a solid straight above or below a place, along one of its axes, or nothing where the place is past its edge.
+priv fn top_along(w: Weight, axis: Point, half: f64, a: Point, half_a: f64, b: Point, half_b: f64, x: f64, z: f64) -> Option<f64> {
+    if std.f64.abs(axis.y) < 0.2 { return .None }
+    let reach = if axis.y >= 0.0 { half + w.radius } else { -half - w.radius }
+    let y = w.middle.y + (reach - axis.x * (x - w.middle.x) - axis.z * (z - w.middle.z)) / axis.y
+    let d = Point { x: x - w.middle.x, y: y - w.middle.y, z: z - w.middle.z }
+    if std.f64.abs(d.dot(a)) > half_a + 0.02 || std.f64.abs(d.dot(b)) > half_b + 0.02 { .None } else { .Some(y) }
+}
+
+/// The top of a log that lies down, straight above a place, or nothing beside it.
+priv fn top_of_log(w: Weight, x: f64, z: f64) -> Option<f64> {
+    if w.half.z <= 0.0 || std.f64.abs(w.z.y) >= 0.95 { return .None }
+    let from = w.middle.z - w.half.z * w.z.z
+    let start = Point { x: w.middle.x - w.half.z * w.z.x, y: w.middle.y - w.half.z * w.z.y, z: from }
+    let end = Spot { x: start.x + 2.0 * w.half.z * w.z.x, z: start.z + 2.0 * w.half.z * w.z.z }
+    let near = graze(Spot { x, z }, start.spot(), end)
+    if near.away > w.radius { return .None }
+    .Some(start.y + 2.0 * w.half.z * w.z.y * near.t + std.f64.sqrt(std.f64.max(0.0, w.radius * w.radius - near.away * near.away)))
+}
+
+/// What Bun stands on nearest to a place, at most 0.45 m above or below it: the ground, or a solid's top.
+pub fn Chest.footrest(chest: Chest, soil: Soil, p: Point) -> Option<Footrest> {
+    let best: Option<Footrest> = .None
+    let nearest = 0.45
+    let ground = soil.height(p.x, p.z)
+    if std.f64.abs(ground - p.y) <= nearest {
+        nearest = std.f64.abs(ground - p.y)
+        best = .Some(Footrest { y: ground })
+    }
+    for i in chest.near(p) {
+        let r = chest.ribs[i.to_u64()]
+        let w = r.w
+        let tops: [Option<f64>; 3] = if w.half.x <= 0.0 && w.half.y <= 0.0 { [top_of_log(w, p.x, p.z), .None, .None] } else {
+            [
+                top_along(w, w.y, w.half.y, w.x, w.half.x, w.z, w.half.z, p.x, p.z)
+                top_along(w, w.x, w.half.x, w.y, w.half.y, w.z, w.half.z, p.x, p.z)
+                top_along(w, w.z, w.half.z, w.x, w.half.x, w.y, w.half.y, p.x, p.z)
+            ]
+        }
+        for top in tops {
+            let .Some(y) = top else { continue }
+            if std.f64.abs(y - p.y) > nearest { continue }
+            nearest = std.f64.abs(y - p.y)
+            best = .Some(Footrest { y, bounce: r.bounce })
+        }
+    }
+    best
+}

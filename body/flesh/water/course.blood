@@ -1,0 +1,156 @@
+/// The creek's way through the land, cut into rows of water from bank to bank. It follows the very lines Bun wades by, so what he feels
+/// round his legs is what he sees there.
+namespace flesh.water
+
+/// One end of a line: a place, and half the width of the water there.
+@derive(Copy)
+priv struct Bend { x: f64, y: f64, z: f64, half: f64 }
+
+priv fn bend(w: marrow.Water, i: u64) -> Bend {
+    let p = w.line[i]
+    Bend { x: p.x.to_f64(), y: p.y.to_f64(), z: p.z.to_f64(), half: p.w.to_f64() }
+}
+
+priv fn bends(w: marrow.Water) -> Vec<Bend> { [bend(w, i) for i in 0..w.bends.to_u64()] }
+
+priv fn joined(a: Bend, b: Bend) -> bool { long(long(a.x - b.x, a.y - b.y), a.z - b.z) < 0.05 }
+
+@derive(Copy)
+priv struct Way { x: f64, z: f64 }
+
+priv fn way(a: Bend, b: Bend) -> Way {
+    let d = long(b.x - a.x, b.z - a.z)
+    if d > 0.0 { Way { x: (b.x - a.x) / d, z: (b.z - a.z) / d } } else { Way { x: 0.0, z: 1.0 } }
+}
+
+/// How water goes over an edge: where from, where to, how fast it starts and how long it takes.
+@derive(Copy)
+priv struct Descent { lip: Bend, toe: Bend, speed: f64, seconds: f64, x: f64, z: f64, entry: Way, spread: f64, span: f64 }
+
+priv fn is_fall(w: marrow.Water) -> bool { w.flow == .Fall && w.bends > 1 }
+
+priv fn descent(w: marrow.Water, all: [marrow.Water]) -> Descent {
+    let start = bend(w, 0)
+    let toe = bend(w, w.bends.to_u64() - 1)
+    let lip = start
+    let entry: Option<Way> = .None
+    for s in all {
+        if s.flow != .Stream || s.bends < 2 { continue }
+        let end = bend(s, s.bends.to_u64() - 1)
+        if !joined(end, start) { continue }
+        lip = end
+        entry = .Some(way(bend(s, s.bends.to_u64() - 2), end))
+        break
+    }
+    let span = long(toe.x - lip.x, toe.z - lip.z)
+    let x = if span > 0.0 { (toe.x - lip.x) / span } else { 0.0 }
+    let z = if span > 0.0 { (toe.z - lip.z) / span } else { 1.0 }
+    // A creek leaves the rock almost level. How fast it came is not how fast it starts to fall.
+    let speed = if entry.is_some() { 0.04 } else { std.f64.max(0.65, std.f64.abs(w.speed.to_f64())) }
+    let drop = std.f64.max(0.01, lip.y - toe.y)
+    let seconds = (std.f64.sqrt(speed * speed + 19.62 * drop) - speed) / 9.81
+    Descent { lip, toe, speed, seconds, x, z, entry: entry ?? Way { x, z }, spread: std.f64.max(toe.half, lip.half * 1.18), span }
+}
+
+/// A row of water from one bank to the other.
+@derive(Copy)
+priv struct Row { x: f64, y: f64, z: f64, half: f64, dx: f64, dz: f64, slope: f64 }
+
+/// A free end is round, as it is for Bun's legs. Where a fall begins, the falling sheet takes over at once.
+priv fn cap(mut rows: Vec<Row>, end: Bend, dir: Way, first: bool, spacing: f64, lips: [Bend]) {
+    for p in lips { if joined(p, end) { return } }
+    let n = std.f64.max(4.0, std.f64.ceil(end.half / spacing))
+    for i in 0..n.to_u64() {
+        let t = if first { i.to_f64() / n - 1.0 } else { (i.to_f64() + 1.0) / n }
+        rows.push(Row {
+            x: end.x + dir.x * t * end.half, y: end.y, z: end.z + dir.z * t * end.half
+            half: end.half * std.f64.sqrt(1.0 - t * t), dx: dir.x, dz: dir.z, slope: 0.0
+        })
+    }
+}
+
+priv fn sections(path: [Bend], spacing: f64, lips: [Bend]) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let p = path[0]
+    if path.len() == 1 {
+        let n = std.f64.max(10.0, std.f64.ceil(p.half * 2.0 / spacing))
+        for i in 0..=n.to_u64() {
+            let t = i.to_f64() / n * 2.0 - 1.0
+            rows.push(Row { x: p.x, y: p.y, z: p.z + t * p.half, half: std.f64.sqrt(1.0 - t * t) * p.half, dx: 0.0, dz: 1.0, slope: 0.0 })
+        }
+        return rows
+    }
+    let joins: Vec<Way> = []
+    for i in 0..path.len() {
+        let a = if i > 0 { way(path[i - 1], path[i]) } else { way(path[0], path[1]) }
+        let c = if i + 1 < path.len() { way(path[i], path[i + 1]) } else { a }
+        let m = 1.0 / std.f64.max(0.7, 1.0 + a.x * c.x + a.z * c.z)
+        joins.push(Way { x: (a.x + c.x) * m, z: (a.z + c.z) * m })
+    }
+    cap(mut rows, p, joins[0], true, spacing, lips)
+    for i in 1..path.len() {
+        let a = path[i - 1]
+        let b = path[i]
+        let d = long(b.x - a.x, b.z - a.z)
+        let n = std.f64.max(1.0, std.f64.ceil(d / spacing))
+        let slope = (a.y - b.y) / std.f64.max(d, 0.01)
+        for j in (if i == 1 { 0u64 } else { 1u64 })..=n.to_u64() {
+            let t = j.to_f64() / n
+            rows.push(Row {
+                x: between(a.x, b.x, t), y: between(a.y, b.y, t), z: between(a.z, b.z, t), half: between(a.half, b.half, t), slope
+                dx: between(joins[i - 1].x, joins[i].x, t), dz: between(joins[i - 1].z, joins[i].z, t)
+            })
+        }
+    }
+    cap(mut rows, path[path.len() - 1], joins[joins.len() - 1], false, spacing, lips)
+    rows
+}
+
+/// A path that doubles back through one pool would cover it many times over. Such a pool is covered once, bank to bank.
+priv fn basin(flow: marrow.Flow, path: [Bend], spacing: f64) -> Option<Vec<Row>> {
+    if flow != .Pool || path.len() < 3 { return .None }
+    let first = way(path[0], path[1])
+    let returns = false
+    for i in 1..path.len() {
+        if path[i].y != path[0].y { return .None }
+        if (path[i].x - path[i - 1].x) * first.x + (path[i].z - path[i - 1].z) * first.z < 0.0 { returns = true }
+    }
+    if !returns { return .None }
+    let left = std.f64.INFINITY
+    let right = std.f64.NEG_INFINITY
+    let start = std.f64.INFINITY
+    let end = std.f64.NEG_INFINITY
+    for q in path {
+        left = std.f64.min(left, q.x - q.half)
+        right = std.f64.max(right, q.x + q.half)
+        start = std.f64.min(start, q.z - q.half)
+        end = std.f64.max(end, q.z + q.half)
+    }
+    let n = std.f64.ceil((end - start) / spacing)
+    .Some([Row {
+        x: (left + right) / 2.0, y: path[0].y, z: between(start, end, i.to_f64() / n), half: (right - left) / 2.0, dx: 0.0, dz: 1.0, slope: 0.0
+    } for i in 0..=n.to_u64()])
+}
+
+/// Meters inside the edge of the nearest reach, and below zero outside all of them.
+priv fn shore(path: [Bend], x: f64, z: f64) -> f64 {
+    let edge = std.f64.NEG_INFINITY
+    for i in 1..path.len() {
+        let a = path[i - 1]
+        let b = path[i]
+        let dx = b.x - a.x
+        let dz = b.z - a.z
+        let size = dx * dx + dz * dz
+        let t = clamped(((x - a.x) * dx + (z - a.z) * dz) / (if size > 0.0 { size } else { 1.0 }), 0.0, 1.0)
+        edge = std.f64.max(edge, between(a.half, b.half, t) - long(x - a.x - t * dx, z - a.z - t * dz))
+    }
+    edge
+}
+
+/// Meters a second along a row. Broad reaches are slow and steep ones quick.
+priv fn current(w: marrow.Water, width: f64, slope: f64) -> f64 {
+    let ratio = clamped(w.line[0].w.to_f64() / std.f64.max(0.1, width), 0.34, 2.5)
+    pace(w) * ratio * (1.0 + clamped(slope * 6.0, 0.0, 2.0))
+}
+
+priv fn pace(w: marrow.Water) -> f64 { w.speed.to_f64() * if w.flow == .Pool { 0.18 } else { 1.0 } }

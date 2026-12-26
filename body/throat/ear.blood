@@ -1,0 +1,57 @@
+/// The ear hangs where the camera does. From there everything has a side, a loudness and a brightness.
+namespace throat
+
+/// How something is heard: -1 left to 1 right, how loud, and the pitch in Hz above which it is muffled.
+@repr(C) @derive(Copy)
+priv struct Heard { pan: f64 = 0.0, gain: f64 = 1.0, cutoff: f64 = 18000.0 }
+
+@derive(Copy)
+priv struct Spot { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0 }
+
+priv fn spot_of(v: math.Vec3) -> Spot { Spot { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() } }
+
+/// Where the ear is, and which way is right.
+@derive(Copy)
+priv struct Ear { at: Spot, right: Spot }
+
+priv fn ear_of(lens: marrow.Lens) -> Ear {
+    let right = spot_of(lens.look.mul_vec3(math.Vec3 { x: 1.0 }))
+    let long = std.f64.sqrt(right.x * right.x + right.y * right.y + right.z * right.z)
+    let k = if long > 0.0 { 1.0 / long } else { 1.0 }
+    Ear { at: spot_of(lens.eye), right: Spot { x: right.x * k, y: right.y * k, z: right.z * k } }
+}
+
+/// Close things stay near full, far ones soften, and lose their top end first.
+priv fn heard_at(pan: f64, distance: f64) -> Heard {
+    Heard {
+        pan: std.f64.clamp(pan, -1.0, 1.0)
+        gain: 1.0 / (1.0 + std.f64.max(0.0, distance - 3.0) * 0.055)
+        cutoff: 750.0 + 16500.0 * std.f64.exp(-distance / 18.0)
+    }
+}
+
+priv fn away_from(ear: Ear, from: math.Vec3) -> f64 {
+    let x = from.x.to_f64() - ear.at.x
+    let y = from.y.to_f64() - ear.at.y
+    let z = from.z.to_f64() - ear.at.z
+    std.f64.sqrt(x * x + y * y + z * z)
+}
+
+/// Fades a sound out over the last half of its reach.
+priv fn within(reach: f64, distance: f64) -> f64 {
+    if reach > 0.0 { 1.0 - std.f64.smoothstep(reach * 0.5, reach, distance) } else { 1.0 }
+}
+
+priv fn hears(ear: Ear, from: math.Vec3) -> Heard {
+    let x = from.x.to_f64() - ear.at.x
+    let y = from.y.to_f64() - ear.at.y
+    let z = from.z.to_f64() - ear.at.z
+    let distance = away_from(ear, from)
+    let side = x * ear.right.x + y * ear.right.y + z * ear.right.z
+    heard_at(if distance > 0.00001 { side / distance * 0.82 } else { 0.0 }, distance)
+}
+
+/// Bleeds the difference away by the same share each second, in as many digits as a clock needs.
+priv fn ease(from: f64, to: f64, rate: f64, dt: f64) -> f64 { to + (from - to) * std.f64.exp(-rate * dt) }
+
+priv fn lerp(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }

@@ -1,0 +1,99 @@
+/// The three ways a browser can treat a mouse, on a page that asks for it with a click and adds up what it hears.
+namespace leeches
+
+priv fn screen(mouse: Mouse) -> Grip { Grip { artery: .WebGl2, width: 400, height: 300, mouse } }
+
+test "a loose mouse stops where the screen does, and nothing is heard until it is back" {
+    let p = Pointer.new(screen(.Claimed))
+    assert p.push(-150.0) == -150.0 && p.x == 50.0
+    // It leaves the page. What it did after that is lost.
+    assert p.push(-80.0) == 0.0 && p.x == -30.0 && !p.is_heard()
+    assert p.push(-500.0) == 0.0 && p.x == -BESIDE && p.at_edge(-1.0)
+    assert !p.at_edge(1.0)
+    assert p.push(BESIDE + 10.0) == 0.0 && p.x == 10.0
+    assert p.push(5.0) == 5.0
+}
+
+test "a mouse that is held goes on for ever, and is back where it was taken afterwards" {
+    let p = Pointer.new(screen(.Held))
+    p.catch()
+    for _ in 0..100 { assert p.push(-90.0) == -90.0 }
+    assert !p.at_edge(-1.0)
+    p.free()
+    assert p.x == 200.0
+}
+
+test "a mouse goes in whole pixels and owes the rest" {
+    let p = Pointer.new(screen(.Held))
+    let went = 0.0
+    for _ in 0..10 { went += p.push(0.25) }
+    assert std.f64.abs(went - 2.5) <= 0.5 && went == std.f64.round(went)
+}
+
+const LISTENER: str = r#"data:text/html,<body style="margin:0"><div id=d style="width:400px;height:300px"></div><script>
+let sum = 0, moves = 0, spots = new Set(), answers = [];
+d.onclick = () => d.requestPointerLock().then(() => answers.push('yes'), e => answers.push(e.name));
+document.addEventListener('pointerlockchange', () => answers.push(document.pointerLockElement === d ? 'mine' : 'gone'));
+document.addEventListener('mousemove', e => { moves++; sum += e.movementX; spots.add(e.clientX); });
+</script>"#
+
+/// Clicks, then pushes the mouse 1,000 pixels to the left and 50 back, in steps of 50. Says what the page made of it.
+priv fn push_far(mouse: Mouse) -> (str, f64, u64) needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Clot } {
+    let grip = screen(mouse)
+    let leech = latch(grip)?
+    defer leech.let_go()
+    leech.open(LISTENER, grip)?
+    let p = Pointer.new(grip)
+    leech.click(p.x, p.y)?
+    leech.wait_for("answers.length >= ${if mouse == .Refused { "1" } else { "2" }}")?
+    if mouse == .Held { p.catch() }
+    leech.ask("(sum = 0, moves = 0, spots.clear())")?
+    for i in 0..21 {
+        let _ = p.push(if i < 20 { -50.0 } else { 50.0 })
+        leech.move_mouse(p)?
+        // Everything that comes within one frame reaches the page as one movement, and that one may end beside it.
+        leech.frames(2)?
+    }
+    let answers = leech.ask("answers.toSorted().join()")?
+    let sum = std.num.parse_f64(leech.ask("sum")?) catch { _ => fail Clot { why: "The page cannot add" } }
+    let spots = std.num.parse_u64(leech.ask("spots.size")?) catch { _ => fail Clot { why: "The page cannot count" } }
+    (answers, sum, spots)
+}
+
+@tag("native")
+test "a browser holds the mouse, refuses it, or only says that it holds it" {
+    provide { std.sys.Host } {
+        if !here() { return }
+        let (held, all, still) = push_far(.Held)?
+        assert held == "\"mine,yes\"" && all == -950.0 && still == 1
+        let (refused, some, _) = push_far(.Refused)?
+        assert refused == "\"NotAllowedError\"" && some == -200.0
+        let (claimed, part, spots) = push_far(.Claimed)?
+        assert claimed == "\"mine,yes\"" && part == -200.0 && spots == 4
+    }
+}
+
+const COUNTER: str = r#"data:text/html,<body style="margin:0"><div id=d style="width:400px;height:300px"></div><script>
+let nothings = 0;
+document.addEventListener('pointermove', e => { if (!e.movementX && !e.movementY) nothings++; });
+</script>"#
+
+@tag("native")
+test "a push that moves nothing still reaches the page" {
+    provide { std.sys.Host } {
+        if !here() { return }
+        let grip = screen(.Claimed)
+        let leech = latch(grip)?
+        defer leech.let_go()
+        leech.open(COUNTER, grip)?
+        let p = Pointer.new(grip)
+        assert !p.near_edge()
+        let _ = p.push(-170.0)
+        assert p.near_edge()
+        leech.move_mouse(p)?
+        leech.frames(2)?
+        let before = std.num.parse_u64(leech.ask("nothings")?)?
+        leech.move_mouse(p)?
+        leech.wait_for("nothings === ${before + 1}", 20)?
+    }
+}

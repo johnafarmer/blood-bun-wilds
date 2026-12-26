@@ -1,0 +1,120 @@
+/// Where the open sea meets the land beside the path, so a wave is heard from where it is seen.
+namespace throat
+
+/// Meters along the path between two looks, how far a wave is still heard, how much open water makes a sea, and how much of it a wave wants
+/// on either side, so that none breaks in a channel or a pool.
+priv const EVERY: f64 = 2.0
+priv const EARSHOT: f64 = 96.0
+priv const OPEN: f64 = 16.0
+priv const WIDE: f64 = 6.0
+priv const COMPASS: u64 = 24
+priv const LOOKS: u64 = 320
+/// Farther than any sea.
+priv const NOWHERE: f64 = 1000000.0
+priv const NEVER: f64 = -1000000.0
+
+@repr(C)
+priv struct Shore {
+    count: u32 = 0
+    x: [f64; 320] = [0.0; 320]
+    z: [f64; 320] = [0.0; 320]
+    /// Meters from the path to the tide line, or `NOWHERE`.
+    away: [f64; 320] = [1000000.0; 320]
+    /// The last wave that was heard, or `NEVER` before the first.
+    heard: f64 = -1000000.0
+}
+
+/// One wave on its way up the sand: where, how many came before it, and how large it is, 1 for the largest.
+@derive(Copy)
+priv struct Wave { at: math.Vec3 = math.Vec3 {}, count: f64 = 0.0, size: f64 = 0.0 }
+
+/// Height of the ground, straight between the four corners of its cell.
+priv fn ground_at(g: marrow.Ground, x: f64, z: f64) -> f64 {
+    let wide = g.count_x.to_u64()
+    let deep = g.count_z.to_u64()
+    let fx = std.f64.clamp((x - g.origin_x.to_f64()) / g.cell.to_f64(), 0.0, (wide - 1).to_f64())
+    let fz = std.f64.clamp((z - g.origin_z.to_f64()) / g.cell.to_f64(), 0.0, (deep - 1).to_f64())
+    let ix = fx.to_u64()
+    let iz = fz.to_u64()
+    let jx = std.num.min(ix + 1, wide - 1)
+    let jz = std.num.min(iz + 1, deep - 1)
+    let near = lerp(g.heights[iz * wide + ix].to_f64(), g.heights[iz * wide + jx].to_f64(), fx - ix.to_f64())
+    let far = lerp(g.heights[jz * wide + ix].to_f64(), g.heights[jz * wide + jx].to_f64(), fx - ix.to_f64())
+    lerp(near, far, fz - iz.to_f64())
+}
+
+priv fn is_open(g: marrow.Ground, x: f64, z: f64, dx: f64, dz: f64) -> bool {
+    ground_at(g, x, z) < 0.0 && ground_at(g, x + dz * WIDE, z - dx * WIDE) < 0.0 && ground_at(g, x - dz * WIDE, z + dx * WIDE) < 0.0
+}
+
+/// Walks the path once, while a world with waves loads, and looks for the sea every other meter.
+priv fn walk_shore(mut s: Shore, bones: marrow.Bones, has_waves: bool) {
+    s.count = 0
+    s.heard = NEVER
+    if !has_waves || bones.path_count < 2 || bones.zone_count == 0 { return }
+    let count = std.f64.ceil(bones.zones[(bones.zone_count - 1).to_u64()].to.to_f64() / EVERY).to_u32() + 1
+    let gone = 0.0
+    for i in 1..bones.path_count.to_u64() {
+        let a = spot_of(bones.path[i - 1])
+        let b = spot_of(bones.path[i])
+        gone += std.f64.sqrt((b.x - a.x) * (b.x - a.x) + (b.z - a.z) * (b.z - a.z))
+        let last = i == bones.path_count.to_u64() - 1
+        while s.count < count && (last || s.count.to_f64() * EVERY <= gone) {
+            look_round(mut s, bones.ground, b)
+            s.count += 1
+        }
+    }
+}
+
+priv fn look_round(mut s: Shore, g: marrow.Ground, from: Spot) {
+    let n = s.count.to_u64()
+    s.away[n] = NOWHERE
+    for way in 0..COMPASS {
+        let turn = way.to_f64() * std.f64.PI * 2.0 / COMPASS.to_f64()
+        let dx = std.f64.sin(turn)
+        let dz = std.f64.cos(turn)
+        let since: f64 = 0.0
+        let r: f64 = 0.0
+        while r < std.f64.min(s.away[n], EARSHOT) + OPEN {
+            since = if is_open(g, from.x + dx * r, from.z + dz * r, dx, dz) { since + 1.0 } else { 0.0 }
+            if since == OPEN {
+                let edge = r - OPEN + 1.0
+                if edge < s.away[n] {
+                    s.away[n] = edge
+                    s.x[n] = from.x + dx * edge
+                    s.z[n] = from.z + dz * edge
+                }
+                break
+            }
+            r += 1.0
+        }
+    }
+}
+
+/// The look nearest to a point `s` meters along the path.
+priv fn look_at(s: Shore, along: f64) -> u64 { std.f64.clamp(std.f64.floor(along / EVERY + 0.5), 0.0, (s.count - 1).to_f64()).to_u64() }
+
+/// Seconds from one wave on the beach to the next.
+priv const SWASH: f64 = 6.5
+
+/// Counts the waves on this stretch: a whole number as the next one starts up the sand. A beach is never straight to the sea, so some
+/// stretches get theirs a little sooner. The sea is drawn by the same count.
+priv fn wave_count(x: f64, z: f64, time: f64) -> f64 {
+    time / SWASH + 0.15 * std.f64.sin(x * 0.071 + z * 0.053 + 1.3) + 0.1 * std.f64.sin(z * 0.097 - x * 0.061)
+}
+
+/// A new wave, as it starts up the sand nearest to Bun. One that was heard is never heard again, and after a jump back the count starts anew.
+priv fn next_wave(mut s: Shore, along: f64, time: f64) -> Option<Wave> {
+    if s.count == 0 { return .None }
+    let i = look_at(s, along)
+    let count = std.f64.floor(wave_count(s.x[i], s.z[i], time))
+    let new = s.heard != NEVER && count > s.heard && count - s.heard < 3.0
+    if new || s.heard == NEVER || std.f64.abs(count - s.heard) >= 3.0 { s.heard = count }
+    if !new || s.away[i] == NOWHERE { return .None }
+    // They come in sets, larger and smaller.
+    .Some(Wave { at: math.Vec3 { x: s.x[i].to_f32(), z: s.z[i].to_f32() }, count, size: 0.74 + 0.26 * std.f64.sin(count * 2.4) })
+}
+
+/// Sand lower than this near the sea is wet more often than not, and this far inland it is the floor of a hollow instead.
+priv const DAMP: f64 = 0.32
+priv const BEACH: f64 = 22.0

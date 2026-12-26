@@ -1,0 +1,430 @@
+/// The triage of values: names, parts, sums and choices.
+namespace ichor
+
+priv const UNEVEN: str = "Do it before the `if` and keep the result, or say how it changes: `.sample_level(..)`, `.sample_grad(..)`."
+
+/// Finds the type of a value, and turns every name in it into what it stands for.
+priv fn check_value(mut v: Vat, n: u32) -> Kind fails { Wound } {
+    let x = at_node(v, n)
+    match x.op {
+        .Number | .Truth => {},
+        .Name => check_name(mut v, n)?,
+        .Dot => {
+            if !check_dot(mut v, n)? {
+                let _ = check_value(mut v, x.a)?
+                check_part(mut v, n)?
+            }
+        },
+        .Index => {
+            let _ = check_value(mut v, x.a)?
+            check_index(mut v, n)?
+        },
+        .Neg => {
+            let kind = check_value(mut v, x.a)?
+            if !kind.is_lanes() || kind.base == .Uint {
+                fail wound(v, x.at, "`-` needs a number that can go below zero, and this is ${a_kind(v, kind)}.", "")
+            }
+            let a = at_node(v, x.a)
+            if kind.is_loose() && !a.known { set_firm(mut v, x.a)? }
+            let kept = at_node(v, x.a)
+            v.nodes[n.to_u64()] = Node { kind: kept.kind, known: kept.known, worth: -kept.worth, varies: kept.varies, heavy: kept.heavy, ..x }
+        },
+        .Not => {
+            let _ = check_value(mut v, x.a)?
+            fit(mut v, x.a, BOOL, "What follows `!`")?
+            let a = at_node(v, x.a)
+            v.nodes[n.to_u64()] = Node { kind: BOOL, known: a.known, worth: 1.0 - a.worth, varies: a.varies, heavy: a.heavy, ..x }
+        },
+        .Pair => check_pair(mut v, n)?,
+        .Call => check_call(mut v, n)?,
+        .Row | .Fill => check_row(mut v, n)?,
+        .Pack => check_pack(mut v, n)?,
+        .If => check_if(mut v, n)?,
+        _ => {},
+    }
+    at_node(v, n).kind
+}
+
+priv fn one_of(word: str, words: [str]) -> bool {
+    for w in words { if w == word { return true } }
+    false
+}
+
+priv fn find_local(v: Vat, word: str) -> Option<u32> {
+    let i = v.scope.len()
+    while i > 0 {
+        i -= 1
+        if word_at(v, v.locals[v.scope[i].to_u64()].at) == word { return .Some(v.scope[i]) }
+    }
+    .None
+}
+
+priv fn check_name(mut v: Vat, n: u32) fails { Wound } {
+    let x = at_node(v, n)
+    let word = word_at(v, x.at)
+    if find_local(v, word) is .Some(l) {
+        let local = v.locals[l.to_u64()]
+        v.nodes[n.to_u64()] = Node { op: .Local, a: l, kind: local.kind, varies: local.varies, ..x }
+        return
+    }
+    for c in 0..v.constants.len() {
+        if word_at(v, v.constants[c].at) != word { continue }
+        check_constant(mut v, c, x.at)?
+        let value = at_node(v, v.constants[c].value)
+        // A plain number moves in. Anything bigger is written down once and named.
+        v.nodes[n.to_u64()] = if value.known { Node { at: x.at, ..value } } else { Node { op: .Constant, a: c.to_u32(), kind: value.kind, ..x } }
+        return
+    }
+    if word == "PI" {
+        v.nodes[n.to_u64()] = Node { op: .Number, kind: Kind { base: .Real }, known: true, worth: std.f64.PI, ..x }
+        return
+    }
+    let cure = if group_named(word) is .Some(_) || one_of(word, ["input", "varying", "vertex", "pixel"]) {
+        "`$word` is a block. Name the field: `$word.something`."
+    } else if spell_named(word) is .Some(_) || kind_named(word) is .Some(_) {
+        "Call it: `$word(..)`."
+    } else { "" }
+    fail wound(v, x.at, "Nothing here is called `$word`.", cure)
+}
+
+/// A constant is worked out by itself, seeing nothing of the function that asked for it.
+priv fn check_constant(mut v: Vat, c: u64, at: u32) fails { Wound } {
+    let k = v.constants[c]
+    match k.seen {
+        .Yes => { return },
+        .Now => fail wound(v, at, "`${word_at(v, k.at)}` is made from itself.", ""),
+        .No => {},
+    }
+    v.constants[c].seen = .Now
+    let doing = std.mem.replace(mut v.doing, NONE)
+    let scope = std.mem.replace(mut v.scope, [])
+    // As deep as the first block of a function, for a choice in it to step back from.
+    let level = std.mem.replace(mut v.level, 1)
+    let _ = check_value(mut v, k.value)?
+    if k.choice { check_choice(mut v, c)? }
+    if k.spelled != NONE {
+        let want = kind_spelled(mut v, k.spelled)?
+        fit(mut v, k.value, want, "`${word_at(v, k.at)}`")?
+    } else if !at_node(v, k.value).known {
+        set_firm(mut v, k.value)?
+    }
+    let value = at_node(v, v.constants[c].value)
+    if value.varies || value.kind.base is .Nothing | .Texture || reaches_out(v, k.value) {
+        fail wound(v, value.at, "A constant is known before anything runs, and this is not.", "")
+    }
+    v.doing = doing
+    v.scope = scope
+    v.level = level
+    v.constants[c].seen = .Yes
+}
+
+/// A choice keeps the type it was written with, whatever a variant sets it to.
+priv fn check_choice(mut v: Vat, c: u64) fails { Wound } {
+    let k = v.constants[c]
+    let value = at_node(v, k.value)
+    if !value.known { fail wound(v, value.at, "A choice is a plain number, `true` or `false`.", "") }
+    if k.set == NONE { return }
+    let _ = check_value(mut v, k.set)?
+    let set = at_node(v, k.set)
+    let same = set.kind == value.kind || (set.kind.base == .Whole && value.kind.base == .Real)
+    if !set.known || !same { fail wound(v, set.at, "`${word_at(v, k.at)}` is ${a_kind(v, value.kind)}, and this is ${a_kind(v, set.kind)}.", "") }
+    v.nodes[k.set.to_u64()].kind = value.kind
+    v.constants[c].value = k.set
+}
+
+/// The value needs something from outside the source, or a branch.
+priv fn reaches_out(v: Vat, n: u32) -> bool {
+    let x = at_node(v, n)
+    match x.op {
+        .Number | .Truth | .Constant => false,
+        .Swizzle | .Member | .Splat | .Neg | .Not => reaches_out(v, x.a),
+        .Pair | .Index => reaches_out(v, x.a) || reaches_out(v, x.b),
+        .Make | .Spell => {
+            for i in 0..x.c { if reaches_out(v, v.list[(x.b + i).to_u64()]) { return true } }
+            false
+        },
+        // A choice that is made leaves one arm, and that has to be there already.
+        .Block => {
+            let b = v.blocks[x.a.to_u64()]
+            !x.known && (b.count > 0 || reaches_out(v, b.tail))
+        },
+        _ => !x.known,
+    }
+}
+
+/// `block.field`, where `block` is one of the words every shader knows. False when it is something else.
+priv fn check_dot(mut v: Vat, n: u32) -> bool fails { Wound } {
+    let x = at_node(v, n)
+    let under = at_node(v, x.a)
+    if under.op != .Name { return false }
+    let word = word_at(v, under.at)
+    if find_local(v, word) is .Some(_) { return false }
+    let field = word_at(v, x.b)
+    let out = x
+    if group_named(word) is .Some(g) {
+        let f = find_field(v, v.groups[g].fields, x.b, word)?
+        touch(mut v, .Outside, x.at)
+        out.kind = v.groups[g].fields[f.to_u64()].kind
+        out.op = .Uniform
+        out.a = g.to_u32()
+        out.b = f
+        for t in 0..v.textures.len() {
+            if v.textures[t].group == g.to_u32() && v.textures[t].field == f {
+                out.op = .Texture
+                out.a = t.to_u32()
+            }
+        }
+    } else if word == "input" || word == "varying" {
+        let fields = if word == "input" { v.inputs.clone() } else { v.varyings.clone() }
+        out.a = find_field(v, fields, x.b, word)?
+        out.kind = fields[out.a.to_u64()].kind
+        out.op = if word == "input" { .Input } else { .Varying }
+        touch(mut v, if word == "input" { .Input } else { .Varying }, x.at)
+        out.varies = true
+    } else if word == "output" {
+        fail wound(v, under.at, "`output` can only be written.", "Keep the value in a `let` and use that.")
+    } else if word == "vertex" || word == "pixel" {
+        out.op = .Given
+        match "$word.$field" {
+            "vertex.index" => {
+                out.given = .VertexIndex
+                out.kind = UINT
+            },
+            "vertex.instance" => {
+                out.given = .InstanceIndex
+                out.kind = UINT
+            },
+            "pixel.at" => {
+                out.given = .PixelAt
+                out.kind = vector(.Float, 2)
+            },
+            "pixel.depth" => {
+                out.given = .PixelDepth
+                out.kind = FLOAT
+            },
+            "pixel.front" => {
+                out.given = .PixelFront
+                out.kind = BOOL
+            },
+            _ => fail wound(v, x.b, "`$word` has no `$field`.", if word == "vertex" { "It has `index` and `instance`." } else { "It has `at`, `depth` and `front`." }),
+        }
+        if v.canvas && out.given == .PixelAt {
+            fail wound(v, x.at, "On the canvas, pixels count from the top with one kind of graphics and from the bottom with the other.", "Bring the place over in `varying`, from 0 to 1, and multiply it by the size of the picture.")
+        }
+        touch(mut v, if word == "vertex" { .VertexGiven } else { .PixelGiven }, x.at)
+        out.varies = true
+    } else {
+        return false
+    }
+    if out.varies { touch(mut v, .Varied, x.at) }
+    if v.doing == NONE { fail wound(v, x.at, "A constant is known before anything runs, and this is not.", "") }
+    v.nodes[n.to_u64()] = out
+    true
+}
+
+priv fn find_field(v: Vat, fields: Vec<Field>, at: u32, owner: str) -> u32 fails { Wound } {
+    for i in 0..fields.len() { if word_at(v, fields[i].at) == word_at(v, at) { return i.to_u32() } }
+    let names = [word_at(v, f.at) for f in fields]
+    fail wound(v, at, "`$owner` has no `${word_at(v, at)}`.", if names.is_empty() { "It has no fields at all." } else { "It has ${std.text.join(names, ", ")}." })
+}
+
+/// `a.word` once `a` is known: lanes of a vector, or a field.
+priv fn check_part(mut v: Vat, n: u32) fails { Wound } {
+    let x = at_node(v, n)
+    let under = at_node(v, x.a)
+    let word = word_at(v, x.b)
+    let out = Node { kind: under.kind, varies: under.varies, heavy: under.heavy, ..x }
+    if under.kind.base == .Record && under.kind.count == 0 {
+        let r = under.kind.record.to_u64()
+        out.op = .Member
+        out.b = find_field(v, v.records[r].fields, x.b, kind_words(v, under.kind))?
+        out.kind = v.records[r].fields[out.b.to_u64()].kind
+    } else if under.kind.is_vector() {
+        let .Some(lanes) = lanes_named(word, under.kind.width) else {
+            fail wound(v, x.b, "A ${kind_words(v, under.kind)} has no `.$word`.", "Lanes are x, y, z, w or r, g, b, a, and up to four of them.")
+        }
+        out.op = .Swizzle
+        out.b = lanes
+        out.c = word.len().to_u32()
+        out.kind = Kind { width: out.c, ..under.kind }
+    } else {
+        fail wound(v, x.b, "A ${kind_words(v, under.kind)} has no `.$word`.", if under.kind.base == .Texture { "Read it: `.sample(at)`." } else { "" })
+    }
+    v.nodes[n.to_u64()] = out
+}
+
+/// Two bits for each lane, the first one lowest.
+priv fn lanes_named(word: str, width: u32) -> Option<u32> {
+    if word.len() > 4 { return .None }
+    for names in ["xyzw", "rgba"] {
+        let out: u32 = 0
+        let good = for i in 0..word.len() {
+            let lane: u32 = 9
+            for k in 0u32..width { if names.byte(k.to_u64()) == word.byte(i) { lane = k } }
+            if lane == 9 { break false }
+            out = out | (lane << (i.to_u32() * 2))
+        } else { true }
+        if good { return .Some(out) }
+    }
+    .None
+}
+
+priv fn check_index(mut v: Vat, n: u32) fails { Wound } {
+    let x = at_node(v, n)
+    let under = at_node(v, x.a)
+    let kind = if under.kind.count > 0 || under.kind.is_vector() { under.kind.one() }
+        else if under.kind.base == .Matrix { vector(.Float, under.kind.width) }
+        else { fail wound(v, x.at, "A ${kind_words(v, under.kind)} has nothing to count through.", "") }
+    let _ = check_value(mut v, x.b)?
+    set_firm(mut v, x.b)?
+    let at = at_node(v, x.b)
+    if !at.kind.is_whole() { fail wound(v, at.at, "An index is a whole number, and this is ${a_kind(v, at.kind)}.", "Say `i32(..)`.") }
+    let many = if under.kind.count > 0 { under.kind.count } else { under.kind.width }
+    if at.known && (at.worth < 0.0 || at.worth >= many.to_f64()) {
+        fail wound(v, at.at, "There are only $many of these, counted from 0.", "")
+    }
+    v.nodes[n.to_u64()] = Node { kind, varies: under.varies || at.varies, heavy: under.heavy || at.heavy, ..x }
+}
+
+priv fn refuse_zero(v: Vat, n: u32) fails { Wound } {
+    let x = at_node(v, n)
+    if x.known && x.worth == 0.0 { fail wound(v, x.at, "Dividing by zero drains everything.", "") }
+}
+
+priv fn check_pair(mut v: Vat, n: u32) fails { Wound } {
+    let x = at_node(v, n)
+    let _ = check_value(mut v, x.a)?
+    let sign = word_at(v, x.at)
+    if x.join is .And | .Or {
+        fit(mut v, x.a, BOOL, "What stands before `$sign`")?
+        let split = v.split
+        // The right side only runs for the pixels the left one lets through.
+        v.split = split || at_node(v, x.a).varies
+        let _ = check_value(mut v, x.b)?
+        v.split = split
+        fit(mut v, x.b, BOOL, "What stands after `$sign`")?
+    } else {
+        let _ = check_value(mut v, x.b)?
+        meet(mut v, x.a, x.b)?
+    }
+    let a = at_node(v, x.a)
+    let b = at_node(v, x.b)
+    let kind = match x.join {
+        .And | .Or => BOOL,
+        .Lt | .Le | .Gt | .Ge | .Eq | .Ne => {
+            let truths = (x.join is .Eq | .Ne) && a.kind == BOOL
+            if a.kind != b.kind || !(a.kind.is_number() || truths) {
+                fail wound(v, x.at, "`$sign` compares two single numbers, and these are ${a_kind(v, a.kind)} and ${a_kind(v, b.kind)}.", "")
+            }
+            BOOL
+        },
+        .Shl | .Shr => {
+            if b.kind.base == .Int && b.known && b.worth >= 0.0 { v.nodes[x.b.to_u64()].kind = UINT }
+            let by = at_node(v, x.b).kind
+            if !a.kind.is_whole() || !(by.base is .Uint | .Whole) { fail wound(v, x.at, "`$sign` moves a whole number by a `u32`.", "") }
+            a.kind
+        },
+        .BitAnd | .BitXor | .BitOr => {
+            if !a.kind.is_whole() || a.kind != b.kind { fail wound(v, x.at, "`$sign` works on two whole numbers of one type, and these are ${a_kind(v, a.kind)} and ${a_kind(v, b.kind)}.", "") }
+            a.kind
+        },
+        _ => sum_kind(v, x, a.kind, b.kind)?,
+    }
+    if x.join is .Div | .Rem { refuse_zero(v, x.b)? }
+    let out = Node { kind, varies: a.varies || b.varies, heavy: a.heavy || b.heavy, ..x }
+    if a.known && b.known {
+        if fold(v, x.at, x.join, a, b)? is .Some(worth) {
+            out.known = true
+            out.worth = worth
+        }
+    } else if (x.join is .And | .Or) && (a.known || b.known) {
+        // One side is settled: either it settles the whole, or only the other side matters.
+        let sure = if a.known { a } else { b }
+        out = if (sure.worth == 1.0) == (x.join == .Or) { Node { at: x.at, ..sure } } else if a.known { b } else { a }
+    }
+    v.nodes[n.to_u64()] = out
+}
+
+/// The type of `+ - * / %`.
+priv fn sum_kind(v: Vat, x: Node, a: Kind, b: Kind) -> Kind fails { Wound } {
+    let sign = word_at(v, x.at)
+    if x.join == .Rem && a.is_number() && a == b { return a }
+    if a.is_lanes() && b.is_lanes() && a.base == b.base && x.join != .Rem {
+        if a.width == b.width || b.width == 1 { return a }
+        if a.width == 1 { return b }
+    }
+    if x.join == .Mul && a.count == 0 && b.count == 0 && a.width == b.width {
+        if a.base == .Matrix && b.base == .Matrix { return a }
+        if a.base == .Matrix && b.is_floats() { return b }
+        if b.base == .Matrix && a.is_floats() { return a }
+    }
+    let cure = if x.join == .Rem { "`%` takes two single numbers of one type." }
+        else if a.is_lanes() && b.is_lanes() && a.width == b.width { "Turn one into the other: `${kind_words(v, a)}(..)`." }
+        else if a.is_vector() && b.is_vector() { "Take as many lanes of the longer one: `.${"xyzw"[0..std.num.min(a.width, b.width).to_u64()]}`." }
+        else if a.base == .Matrix && b.base == .Float && b.width == 3 { "Say whether it is a point or a direction: `vec4(p, 1.0)` or `vec4(d, 0.0)`." }
+        else { "" }
+    fail wound(v, x.at, "`$sign` cannot join ${a_kind(v, a)} and ${a_kind(v, b)}.", cure)
+}
+
+/// An `if` used as a value does nothing but answer. Whatever stands beside it may be worked out before or after it.
+priv fn check_if(mut v: Vat, n: u32) fails { Wound } {
+    let mine = v.locals.len().to_u32()
+    let wrote = std.mem.replace(mut v.wrote, NONE)
+    check_arms(mut v, n)?
+    if v.wrote < mine && at_node(v, n).kind != NOTHING {
+        fail wound(v, at_node(v, n).at, "This `if` has a value and also changes `${word_at(v, v.locals[v.wrote.to_u64()].at)}` on the side.", "Do one or the other.")
+    }
+    v.wrote = std.num.min(v.wrote, wrote)
+}
+
+priv fn check_arms(mut v: Vat, n: u32) fails { Wound } {
+    let x = at_node(v, n)
+    let _ = check_value(mut v, x.a)?
+    fit(mut v, x.a, BOOL, "What `if` asks")?
+    let asks = at_node(v, x.a)
+    if asks.known {
+        // The branch that can never run is tied off here, unread.
+        let live = if asks.worth == 1.0 { x.b } else { x.c }
+        let out = Node { op: .Block, a: live, b: NONE, c: NONE, ..x }
+        if live != NONE {
+            v.level -= 1
+            out.kind = check_block(mut v, live)?
+            v.level += 1
+            let b = v.blocks[live.to_u64()]
+            if out.kind != NOTHING {
+                let tail = at_node(v, b.tail)
+                out.known = tail.known && b.count == 0
+                out.worth = tail.worth
+                out.varies = tail.varies
+                out.heavy = tail.heavy || b.count > 0
+            }
+        }
+        v.nodes[n.to_u64()] = out
+        return
+    }
+    let split = v.split
+    v.split = split || asks.varies
+    let kind = check_block(mut v, x.b)?
+    let other = if x.c == NONE { NOTHING } else { check_block(mut v, x.c)? }
+    v.split = split || v.parted
+    let out = Node { varies: asks.varies, heavy: true, ..x }
+    if kind != NOTHING && other != NOTHING {
+        let b = v.blocks[x.b.to_u64()]
+        let c = v.blocks[x.c.to_u64()]
+        meet(mut v, b.tail, c.tail)?
+        let one = at_node(v, b.tail)
+        if one.kind.base == .Texture {
+            fail wound(v, x.at, "A texture is chosen before anything runs, and this asks while drawing.", "Read both arms: `if ask { a.sample(at) } else { b.sample(at) }`.")
+        }
+        fit(mut v, c.tail, one.kind, "The other arm of this `if`")?
+        let two = at_node(v, c.tail)
+        out.kind = one.kind
+        out.varies = asks.varies || one.varies || two.varies
+        // Two plain values and a choice between them need no branch.
+        out.heavy = b.count + c.count > 0 || asks.heavy || one.heavy || two.heavy || one.kind.count > 0 || (one.kind.base is .Matrix | .Record)
+    } else if kind != NOTHING || other != NOTHING {
+        let tail = v.blocks[(if kind != NOTHING { x.b } else { x.c }).to_u64()].tail
+        fail wound(v, at_node(v, tail).at, "Only one arm of this `if` has a value.", if x.c == NONE { "Add an `else`, or keep the value with `let`." } else { "Give the other one a value too, or neither." })
+    }
+    v.nodes[n.to_u64()] = out
+}

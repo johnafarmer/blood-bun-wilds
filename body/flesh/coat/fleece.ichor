@@ -1,0 +1,27 @@
+
+fn luma(c: vec3) -> f32 { dot(c, vec3(0.2126, 0.7152, 0.0722)) }
+
+fn pigment() -> vec3 {
+    let p = varying.rest.xyz / size()
+    let under = smoothstep(0.12, 0.19, p.y) * (1 - smoothstep(0.19, 0.31, p.y)) * (1 - smoothstep(0.03, 0.12, abs(p.x)))
+    varying.pigment * (1 - under * 0.42)
+}
+
+fn edge_of(n: vec3, v: vec3) -> f32 { saturate(1 - abs(dot(n, v))) }
+
+fn warmth(n: vec3, fur: vec3, rim: f32) -> vec3 {
+    let sun = dot(n, frame.sun)
+    let scattered = fur * mix(frame.sun_color, vec3(luma(frame.sun_color)), 0.65) * ((1 - saturate(sun)) * 0.075)
+    let outline = pow(rim, 2.4) * (sun * 0.4 + 0.6)
+    let lantern = vec3(0.21, 0.165, 0.115) * (n.y * 0.22 + 0.78) + vec3(0.5, 0.56, 0.68) * (outline * 0.62)
+    scattered + fur * lantern * (if on_quilt() { 0.0 } else { frame.coat })
+}
+
+// The low tier has one steady contour. Finer pictures keep partial coverage across frames.
+fn covered(alpha: f32, cutoff: f32, softness: f32, height: f32) -> bool {
+    let distance_in_view = (frame.steady * vec4(varying.world, 1)).w
+    let thin = (1 - smoothstep(0.08, 0.48, distance_in_view)) * thinning()
+    let opacity = alpha * (1 - thin * height)
+    if MOTION { return dissolve(pixel.at, 0, (opacity - cutoff) / softness + 0.5) }
+    opacity > cutoff
+}

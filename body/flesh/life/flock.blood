@@ -1,0 +1,215 @@
+/// The birds, butterflies and dragonflies of a forest. Only the nearest few live and are drawn, and the very nearest have every feather.
+namespace flesh.life
+
+priv const MOST_ANIMALS: u64 = 256
+priv const FLIER_ROW: u64 = 20
+/// Rows for the three birds from afar, the three close up, butterflies from afar and close up, and dragonflies.
+priv const PERCHES: [u64; 10] = [0, 18, 36, 54, 60, 66, 72, 91, 97, 108]
+priv const FAR_BUTTERFLY: u64 = 6
+priv const DRAGONFLY: u64 = 8
+/// How many of each kind are drawn at most in the forest, and how many of them close up, for low, medium, high and ultra.
+priv const CROWDS: [[u64; 3]; 4] = [[4, 4, 3], [8, 8, 5], [12, 14, 8], [18, 19, 11]]
+priv const CLOSE: [u64; 4] = [0, 1, 3, 6]
+
+@repr(C)
+pub struct Flock {
+    priv animals: [Animal; 256] = [Animal {}; 256]
+    priv count: u32 = 0
+    priv tier: u32 = 0
+    /// How many birds, butterflies and dragonflies are drawn at most.
+    priv crowd: [u32; 3] = [0; 3]
+    priv rows: [f32; 2160] = [0.0; 2160]
+    priv flows: [u32; 9] = [0; 9]
+    priv shadows: [u32; 3] = [0; 3]
+    /// The snail and the frog.
+    priv bank: Waterside = Waterside {}
+}
+
+/// The nearest of one kind, nearest first.
+priv struct Nearest { who: [u64; 19] = [0; 19], away: [f64; 19] = [0.0; 19], count: u64 = 0 }
+
+priv fn range_of(a: Animal) -> f64 { if a.crossing { 60.0 } else if a.kind == .Bird { 23.0 } else { 12.0 } }
+
+priv fn between_points(a: [f64; 3], eye: math.Vec3) -> f64 {
+    let x = eye.x.to_f64() - a[0]
+    let y = eye.y.to_f64() - a[1]
+    let z = eye.z.to_f64() - a[2]
+    x * x + y * y + z * z
+}
+
+/// Lets everybody of a kind who is near enough live for a beat, and finds the nearest.
+priv fn wake_kind(mut f: Flock, kind: Kind, most: u64, beat: marrow.Beat, ground: marrow.Ground) -> Nearest {
+    let near = Nearest {}
+    let eye = beat.lens.eye
+    for i in 0..f.count.to_u64() {
+        if f.animals[i].kind != kind { continue }
+        let reach = range_of(f.animals[i])
+        let home = f.animals[i].home
+        if flat(eye.x.to_f64() - home[0], eye.z.to_f64() - home[2]) > reach + 8.0 { continue }
+        live(mut f.animals[i], beat, ground)
+        let d = between_points(f.animals[i].at, eye)
+        if d >= reach * reach { continue }
+        let rank = near.count
+        while rank > 0 && near.away[rank - 1] > d {
+            if rank < most {
+                near.away[rank] = near.away[rank - 1]
+                near.who[rank] = near.who[rank - 1]
+            }
+            rank -= 1
+        }
+        if rank >= most { continue }
+        near.who[rank] = i
+        near.away[rank] = d
+        near.count = std.num.min(near.count + 1, most)
+    }
+    near
+}
+
+/// Before `Film.update`.
+@budget(max_heap_allocs: 0)
+pub fn Flock.update(mut f: Flock, mut film: flesh.Film, beat: marrow.Beat, bones: marrow.Bones) {
+    let tier = f.tier.to_u64()
+    let there: [u64; 9] = [0; 9]
+    let cast: [u32; 3] = [0; 3]
+    let kinds = [Kind.Bird, Kind.Butterfly, Kind.Dragonfly]
+    for k in 0u64..3 {
+        let kind = kinds[k]
+        let near = wake_kind(mut f, kind, f.crowd[k].to_u64(), beat, bones.ground)
+        for slot in 0..near.count {
+            let i = near.who[slot]
+            let a = f.animals[i]
+            let away = std.f64.sqrt(near.away[slot])
+            let at = math.Vec3.new(a.at[0].to_f32(), a.at[1].to_f32(), a.at[2].to_f32())
+            let shown = std.f64.min(1.0, (range_of(a) - away) * 0.64) * lens_share(beat, at).to_f64()
+            if shown <= 0.0 { continue }
+            let close = kind != .Dragonfly && slot < CLOSE[tier] && away < (if kind == .Bird { 5.0 } else { 2.4 })
+            let coat = if kind == .Bird && tier > 0 { a.variety.to_u64() } else { 0 }
+            let perch = match kind {
+                .Bird => coat + if close { 3 } else { 0 }
+                .Butterfly => FAR_BUTTERFLY + if close { 1 } else { 0 }
+                .Dragonfly => DRAGONFLY
+            }
+            if PERCHES[perch] + there[perch] >= PERCHES[perch + 1] { continue }
+            if kind == .Bird && close && slot == 0 && away < 3.0 { cast[coat] = 1 }
+            let size = a.size * shown * (if kind != .Dragonfly && a.variety == 2 { 0.75 } else { 1.0 }) * (if a.crossing { 1.5 } else { 1.0 })
+            let last = if a.seen && !beat.paused { a.last } else { a.at }
+            let row = [
+                a.at[0], a.at[1], a.at[2], size, std.f64.cos(a.yaw), std.f64.sin(a.yaw), a.roll, a.pitch
+                a.flap, if kind == .Bird { a.flight } else { 1.0 }, a.glance, a.variety.to_f64(), a.tilt, a.nod, a.tail, 0.0
+                last[0], last[1], last[2], 1.0
+            ]
+            let start = (PERCHES[perch] + there[perch]) * FLIER_ROW
+            for n in 0..FLIER_ROW { f.rows[start + n] = row[n].to_f32() }
+            there[perch] += 1
+        }
+        for i in 0..f.count.to_u64() {
+            if f.animals[i].kind != kind { continue }
+            f.animals[i].seen = false
+        }
+        for slot in 0..near.count {
+            f.animals[near.who[slot]].seen = true
+            f.animals[near.who[slot]].last = f.animals[near.who[slot]].at
+        }
+    }
+    for perch in 0u64..9 { if f.flows[perch] > 0 { film.instances(f.flows[perch], there[perch].to_u32()) } }
+    update_waterside(mut f.bank, mut film, beat, tier == 0)
+    // Two birds of one coat close by would need two shadows. Then neither has one.
+    for coat in 0u64..3 { if f.shadows[coat] > 0 { film.instances(f.shadows[coat], if there[coat + 3] == 1 { cast[coat] } else { 0 }) } }
+}
+
+/// The forest's. `pieces` is the bag the world is put together from. It knows the flowers by name. `wings` have to be dry.
+pub fn Flock.add(mut f: Flock, mut t: flesh.Tray, mut tape: veins.Tape, bones: marrow.Bones, pieces: bank.Bag, wings: Wings) needs { veins.Page } {
+    let steps: Vec<(u32, f64)> = []
+    for (name, spring) in STEPPING_STONES { if pieces.piece_named(name) is .Some(i) { steps.push((i.to_u32(), spring)) } }
+    add_waterside(mut f.bank, mut t, mut tape, bones, steps)
+    let blossoms: Vec<Blossom> = []
+    for (name, at) in FOREST_BLOSSOMS { if pieces.piece_named(name) is .Some(i) { blossoms.push(Blossom { piece: i.to_u32(), at }) } }
+    let tier = step_of(t.budget)
+    release(mut f, mut t, mut tape, habitat(bones, blossoms), CROWDS[tier], wings)
+}
+
+/// Low, medium, high or ultra, by how far a tier lets anybody see.
+priv fn step_of(b: flesh.Budget) -> u64 { if b.reach < 50.0 { 0 } else if b.reach < 75.0 { 1 } else if b.reach < 115.0 { 2 } else { 3 } }
+
+/// Lets these animals out, so many of each kind in sight at most. A kind that nobody belongs to costs nothing.
+priv fn release(mut f: Flock, mut t: flesh.Tray, mut tape: veins.Tape, animals: [Animal], crowd: [u64; 3], wings: Wings) needs { veins.Page } {
+    f.count = std.num.min(animals.len(), MOST_ANIMALS).to_u32()
+    for i in 0..f.count.to_u64() { f.animals[i] = animals[i] }
+    f.tier = step_of(t.budget).to_u32()
+    for k in 0u64..3 { f.crowd[k] = crowd[k].to_u32() }
+    f.flows = [0; 9]
+    f.shadows = [0; 3]
+    let s = t.surface
+    let rows = s.buffer(.Vertex, f.rows.len().to_u32() * 4)
+    s.stream(mut tape, rows, f.rows)
+    let moving = t.budget.motion
+    if crowd[0] > 0 {
+        let coats: u64 = if f.tier == 0 { 1 } else { 3 }
+        let birds: Vec<Egg> = [lay_egg(s, songbird(coat, false), coat) for coat in 0..coats]
+        if f.tier > 0 { for coat in 0u64..3 { birds.push(lay_egg(s, songbird(coat, true), coat + 3)) } }
+        let grain = flesh.painted(s, 128, 128, barbs(), arteries.Filter { repeat: true, mipmaps: true })
+        f.offer(mut t, rows, birds, grain, if moving { .BirdMoving } else { .Bird })
+        if f.tier > 0 { f.offer_shadows(mut t, rows, birds) }
+    }
+    let scales = wings.sheet.hang(s, false)
+    let flies: Vec<Egg> = [lay_egg(s, insect(false, false), FAR_BUTTERFLY)]
+    if f.tier > 0 { flies.push(lay_egg(s, insect(false, true), FAR_BUTTERFLY + 1)) }
+    f.offer(mut t, rows, flies, scales, if moving { .ButterflyMoving } else { .Butterfly })
+    if crowd[2] == 0 { return }
+    let dragons = [lay_egg(s, insect(true, false), DRAGONFLY)]
+    f.offer(mut t, rows, dragons, scales, if moving { .DragonflyMoving } else { .Dragonfly })
+}
+
+/// A shape on the card, and the first row of those who wear it.
+@derive(Copy)
+priv struct Egg { shape: arteries.Buffer, order: arteries.Buffer, corners: u32, perch: u64 }
+
+priv fn lay_egg(s: arteries.Surface, form: Form, perch: u64) -> Egg needs { veins.Page } {
+    Egg { shape: s.floats(.Vertex, form.points), order: s.indices(form.order), corners: form.order.len().to_u32(), perch }
+}
+
+priv fn hatch(p: arteries.Pipeline, egg: Egg, rows: arteries.Buffer) -> arteries.Mesh needs { veins.Page } {
+    p.mesh(move [arteries.Stream { buffer: egg.shape }, arteries.Stream { buffer: rows, offset: (PERCHES[egg.perch] * FLIER_ROW * 4).to_u32() }], .Some(egg.order))
+}
+
+priv fn Flock.offer(mut f: Flock, mut t: flesh.Tray, rows: arteries.Buffer, eggs: [Egg], skin: arteries.Picture, cut: flier.Cut) needs { veins.Page } {
+    let clear = cut is .Dragonfly | .DragonflyMoving
+    let style = arteries.Style { depth: .Write, blend: if clear { .Over } else { .Solid }, colors: t.colors() }
+    let own = [arteries.Attribute { location: 6 + i, offset: i * 16 } for i in 0u32..5]
+    let p = t.surface.pipeline(flier.pour(cut), move style, move [
+        arteries.Layout { stride: 76, lanes: [
+            arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 12 }, arteries.Attribute { location: 2, offset: 24 }
+            arteries.Attribute { location: 3, offset: 40 }, arteries.Attribute { location: 4, offset: 56 }, arteries.Attribute { location: 5, offset: 68 }
+        ] }
+        arteries.Layout { stride: 80, instance: true, lanes: own }
+    ])
+    let pass = if clear { flesh.Pass.Clear } else { flesh.Pass.Solid }
+    let world = t.group(p, pass)
+    let paint = p.group(1, move arteries.Paint { images: [skin] })
+    let drops: Vec<flesh.Drop> = []
+    for egg in eggs {
+        f.flows[egg.perch] = t.flow()
+        let batch = arteries.Batch { mesh: hatch(p, egg, rows), groups: [world.clone(), paint.clone()] }
+        drops.push(flesh.Drop { batch, draw: arteries.Draw { count: egg.corners }, chunk: flesh.Chunk { flow: f.flows[egg.perch] } })
+    }
+    t.add(pass, move p, move drops)
+}
+
+priv fn Flock.offer_shadows(mut f: Flock, mut t: flesh.Tray, rows: arteries.Buffer, birds: [Egg]) needs { veins.Page } {
+    let p = t.surface.pipeline(flier_shadow.pour(.Bird), move arteries.Style { depth: .Write }, move [
+        arteries.Layout { stride: 76, lanes: [
+            arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 40 }, arteries.Attribute { location: 2, offset: 56 }
+        ] }
+        arteries.Layout { stride: 80, instance: true, lanes: [arteries.Attribute { location: 3 + i, offset: i * 16 } for i in 0u32..4] }
+    ])
+    let world = t.group(p, .Shadow)
+    let drops: Vec<flesh.Drop> = []
+    for egg in birds {
+        if egg.perch < 3 { continue }
+        let flow = t.flow()
+        f.shadows[egg.perch - 3] = flow
+        let batch = arteries.Batch { mesh: hatch(p, egg, rows), groups: [world.clone()] }
+        drops.push(flesh.Drop { batch, draw: arteries.Draw { count: egg.corners }, chunk: flesh.Chunk { flow } })
+    }
+    t.add(.Shadow, move p, move drops)
+}

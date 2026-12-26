@@ -1,0 +1,62 @@
+namespace flesh.growth
+
+@tag("native")
+test "the floor sheet has four different plants with open air and veins" {
+    let bed = Twigs.new(.Floor)
+    while bed.count < 4 { bed.paint() }
+    let area = [0u32; 4]
+    for y in 0..bed.side*2 {
+        for x in 0..bed.side*2 {
+            let at = (y*bed.side*2+x)*4
+            if bed.color[at+3] < 96 || bed.relief[at+2] == 0 { continue }
+            area[y/bed.side*2+x/bed.side] += 1
+        }
+    }
+    for i in 0..4 {
+        assert area[i] > 300 && area[i] < 12000
+        for j in 0..i { assert area[i] != area[j] }
+    }
+}
+
+test "a second flush keeps the stem and gets its own painting and wind" {
+    let tray = bank.Tray.new()
+    let fan = [bank.Scab { at: [0, 0, 0, 1319] }; 4]
+    for i in 0..2 {
+        fan[i].at[1] = 900
+        fan[i].tone[1] = 60000
+    }
+    let crown = Spread { shoots: [fan, fan, fan, fan, fan, fan] }
+    second_flush(mut tray, crown, false)
+    let sparse = tray.scabs.len()
+    let added = bank.Tray.new()
+    second_flush(mut added, crown, true)
+    assert sparse > 0 && sparse < added.scabs.len()
+    for i in 0..added.scabs.len() {
+        let p = added.scabs[i]
+        assert p.uv[0] >= 32768 && p.uv[1] >= 32768
+        assert p.at[3] > 0 && p.at[3] != 1319
+        if i%4 >= 2 { assert p.at[1] == 0 } else { assert p.at[1] > 0 }
+    }
+    for j in added.wide_corners { assert j.to_u64() < added.scabs.len() }
+}
+
+test "the narrow twigs keep a whole strip and the large limb stays round" {
+    let tray = bank.Tray.new()
+    for i in 0u32..4 {
+        for j in 0u32..4 {
+            tray.scabs.push(bank.Scab { uv: [(j*1000).to_u16(), (i*1000).to_u16()] })
+            if i == 0 || j == 0 { continue }
+            let a = i*4+j-5
+            for k in [0u32, 1, 4, 4, 1, 5] { tray.wide_corners.push(a+k) }
+        }
+    }
+    for _ in 0..3 { tray.scabs.push(bank.Scab {}) }
+    for k in [16u32, 17, 18] { tray.wide_corners.push(k) }
+    let roots = stems_of(tray.scabs.len(), tray.wide_corners)
+    taper(mut tray, roots, false)
+    assert tray.wide_corners.len() == 21
+    for v in tray.wide_corners {
+        if v < 16 { assert v%4 == 1 || v%4 == 2 }
+    }
+    assert tray.wide_corners[18] == 16 && tray.wide_corners[20] == 18
+}

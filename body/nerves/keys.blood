@@ -1,0 +1,105 @@
+/// The keyboard. A tap shorter than a frame still counts for one.
+namespace nerves
+
+@derive(Copy, Eq)
+priv enum Act { Up, Down, Left, Right, Jump, Dash, Spin, Pause, Recenter }
+
+/// Physical keys, so the hand lies the same on every keyboard.
+priv const CODES: [str; 18] = [
+    "KeyW", "ArrowUp", "KeyS", "ArrowDown", "KeyA", "ArrowLeft", "KeyD", "ArrowRight"
+    "Space", "KeyZ", "ShiftLeft", "ShiftRight", "KeyK", "KeyQ", "KeyX", "Escape", "KeyP", "KeyR"
+]
+priv const ACTS: [Act; 18] = [
+    .Up, .Up, .Down, .Down, .Left, .Left, .Right, .Right
+    .Jump, .Jump, .Dash, .Dash, .Dash, .Spin, .Spin, .Pause, .Pause, .Recenter
+]
+
+@repr(C) @derive(Copy)
+priv struct Keys {
+    /// For each bound key, the how-manieth press it was. 0 while it is up.
+    order: [u32; 18] = [0; 18]
+    presses: u32 = 0
+    /// Nobody knows whether these are down, because the page was away.
+    unheard: [bool; 18] = [false; 18]
+    jump: bool = false
+    dash: bool = false
+    spin: bool = false
+    pause: bool = false
+    recenter: bool = false
+    used: bool = false
+}
+
+priv fn key_of(code: str) -> Option<u64> {
+    for i in 0..18 { if CODES[i] == code { return .Some(i) } }
+    .None
+}
+
+/// True when the key is one of the game's.
+priv fn press_key(mut k: Keys, code: str, repeat: bool) -> bool {
+    let .Some(i) = key_of(code) else { return false }
+    if k.order[i] > 0 { return true }
+    // After the page was away, a repeat says that a finger is still down, and he runs on. Whatever is done once needs a press of its own.
+    if repeat && !(k.unheard[i] && ACTS[i] is .Up | .Down | .Left | .Right) { return true }
+    k.unheard[i] = false
+    k.presses += 1
+    k.order[i] = k.presses
+    k.used = true
+    match ACTS[i] {
+        .Jump => { k.jump = true }
+        .Dash => { k.dash = true }
+        .Spin => { k.spin = true }
+        .Pause => { k.pause = true }
+        .Recenter => { k.recenter = true }
+        .Up | .Down | .Left | .Right => {}
+    }
+    true
+}
+
+priv fn lift_key(mut k: Keys, code: str) -> bool {
+    let .Some(i) = key_of(code) else { return false }
+    k.order[i] = 0
+    k.unheard[i] = false
+    true
+}
+
+priv fn release_keys(mut k: Keys) { k = Keys { presses: k.presses } }
+
+/// The page is back, and heard nothing meanwhile. All of them count as up until one says otherwise.
+priv fn doubt_keys(mut k: Keys) {
+    release_keys(mut k)
+    k.unheard = [true; 18]
+}
+
+/// The latest press of an action still held down, or 0.
+priv fn latest(k: Keys, act: Act) -> u32 {
+    let last: u32 = 0
+    for i in 0..18 { if ACTS[i] == act && k.order[i] > last { last = k.order[i] } }
+    last
+}
+
+/// Of two opposite keys the later one counts, and the other again once that is up.
+priv fn between(k: Keys, low: Act, high: Act) -> f64 {
+    let a = latest(k, low)
+    let b = latest(k, high)
+    if a == 0 && b == 0 { 0.0 } else if b > a { 1.0 } else { -1.0 }
+}
+
+priv fn read_keys(mut k: Keys) -> Signal {
+    let out = Signal {
+        x: between(k, .Left, .Right)
+        y: between(k, .Down, .Up)
+        jump: k.jump || latest(k, .Jump) > 0
+        dash: k.dash || latest(k, .Dash) > 0
+        spin: k.spin || latest(k, .Spin) > 0
+        pause: k.pause
+        recenter: k.recenter
+        used: k.used
+    }
+    k.jump = false
+    k.dash = false
+    k.spin = false
+    k.pause = false
+    k.recenter = false
+    k.used = false
+    out
+}

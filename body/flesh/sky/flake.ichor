@@ -1,0 +1,80 @@
+// Falling snow round the lens: a box of flakes that goes with it and wraps, so there is always snow ahead and never more of it than can be
+// seen.
+use frame
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// The box, in meters.
+const BOX = vec3(20, 9, 20)
+
+// How far the snow has fallen and drifted, and its own clock, now and a beat ago.
+material { fallen: vec4, last: vec4 }
+input { spot: vec3, own: vec3 }
+varying { corner: vec2, color: vec4, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+// None in the cabin, under its eaves or in its doorway. Rahn is always dry.
+fn dry(at: vec3) -> f32 {
+    let p = at - frame.home.xyz
+    let x = p.x * frame.turn.x - p.z * frame.turn.y
+    let z = p.x * frame.turn.y + p.z * frame.turn.x
+    smoothstep(0, 0.25, max(max(abs(x + 0.75) - 4.75, abs(z) - 3.33), p.y - 4.9))
+}
+
+// White by day and blue at night, gold where a lantern is near.
+fn flake_color(at: vec3) -> vec3 {
+    let warm = 0.0
+    for i in 0..4 {
+        let way = frame.lanterns[i].xyz - at
+        warm += frame.lanterns[i].w / (dot(way, way) + 0.5) * 0.34
+    }
+    let horizon = frame.dusk_low.xyz
+    let day = mix(horizon, vec3(1), 0.7) * 1.15 + frame.sun_color * 0.09
+    let night = mix(horizon, frame.dusk_top.xyz, 0.3) * 4 + vec3(0.3, 0.36, 0.46)
+    mix(day, night, frame.dusk_top.w) + frame.snow_gold.xyz * warm
+}
+
+// Large flakes fall a little faster, and each sways in its own time.
+fn on_its_way(own: vec3, fallen: vec4) -> vec3 {
+    let sway = vec3(sin(fallen.w * (own.y + 0.5) + own.z * 40), 0, cos(fallen.w * (own.z + 0.45) + own.y * 40)) * 0.22
+    fallen.xyz * vec3(1, own.x * 0.5 + 0.75, 1) + sway
+}
+
+fn vertex() -> vec4 {
+    let own = input.own
+    let way = on_its_way(own, material.fallen)
+    let free = input.spot * BOX + way
+    // Wrapped round the eye, a little ahead of the middle in height so that more of it is above.
+    let edge = frame.eye - BOX * vec3(0.5, 0.42, 0.5)
+    let at = edge + fract((free - edge) / BOX) * BOX
+    // It thins out before the box ends, and none comes against the lens.
+    let away = distance(at, frame.eye)
+    let seen = (1 - smoothstep(BOX.x * 0.34, BOX.x * 0.5, away)) * smoothstep(0.7, 1.6, away)
+    // Never smaller than a pixel, or it would flicker. It gets fainter instead.
+    let radius = own.x * own.x * own.x * 0.024 + 0.01
+    let up = vec3(frame.steady[0].y, frame.steady[1].y, frame.steady[2].y)
+    let right = vec3(frame.steady[0].x, frame.steady[1].x, frame.steady[2].x)
+    let pixel = max((frame.steady * vec4(at, 1)).w, 0.1) / (length(up) * frame.size.y) * 1.5
+    let size = max(radius, pixel)
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 2 - 1
+    let world = at + (normalize(right) * corner.x + normalize(up) * corner.y) * size
+    varying.corner = corner
+    varying.color = vec4(flake_color(at), seen * dry(at) * max(radius / size, 0.4))
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        // From the way alone, so one that was wrapped to the other side did not fly across.
+        varying.before = frame.clip_before * vec4(world - way + on_its_way(own, material.last), 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let opacity = (1 - smoothstep(0.15, 1, length(varying.corner))) * varying.color.a * 0.95
+    output.color = vec4(varying.color.rgb, opacity)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, opacity) }
+}

@@ -1,0 +1,123 @@
+/// The lab report: one line for each page and place, a file with every frame, and all the pictures side by side.
+namespace leeches
+
+priv fn ms(x: f64) -> str { std.text.fmt_f64_fixed(x, 2) }
+
+/// The smears of one page in one place, a round after another.
+priv fn rounds_of(smears: [Smear], page: str, place: Place) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..smears.len() {
+        if smears[i].page == page && smears[i].place.world == place.world && smears[i].place.name == place.name { out.push(i) }
+    }
+    out
+}
+
+/// A row of the chart. All rounds count as one for the times, and `rounds` shows how far their medians lay apart.
+priv fn row(smears: [Smear], rounds: [u64]) -> Vec<str> {
+    let all: Vec<Pulse> = []
+    let medians: Vec<f64> = []
+    for i in rounds {
+        for pulse in smears[i].pulses { all.push(pulse) }
+        medians.push(pressure(smears[i].pulses).median)
+    }
+    medians.sort()
+    let p = pressure(all)
+    let s = smears[rounds[0]]
+    [
+        s.page.clone(), s.place.world.clone(), s.place.name.clone(), "${std.text.fmt_f64_fixed(s.place.meters, 0)} m", s.sight.kind.clone(), s.tier.clone(),
+        "${s.sight.width}x${s.sight.height}", "${p.frames}", ms(p.median), ms(p.p95), ms(p.slowest), ms(p.script), "${ms(medians[0])} to ${ms(medians[medians.len() - 1])}",
+    ]
+}
+
+priv const HEAD: [str; 13] = ["page", "world", "place", "along", "backend", "tier", "size", "frames", "median ms", "p95 ms", "slowest ms", "script ms", "rounds"]
+
+/// Every page and place once, the pages of one place under each other so they can be held together.
+pub fn rows(smears: [Smear], pages: [Page], places: [Place]) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for place in places {
+        for page in pages {
+            let rounds = rounds_of(smears, page.name, place)
+            if !rounds.is_empty() { out.push(row(smears, rounds)) }
+        }
+    }
+    out
+}
+
+/// Lines up columns under their names.
+pub fn table(head: [str], rows: [Vec<str>]) -> str {
+    let widths = head.to_vec().map { name => name.len() }
+    for row in rows { for i in 0..row.len() { widths[i] = std.num.max(widths[i], row[i].len()) } }
+    let lines: Vec<str> = [aligned(head, widths)]
+    for row in rows { lines.push(aligned(row, widths)) }
+    std.text.join(lines, "\n")
+}
+
+priv fn aligned(cells: [str], widths: [u64]) -> str {
+    let line = ""
+    for i in 0..cells.len() {
+        line.push(cells[i])
+        if i + 1 < cells.len() { for _ in cells[i].len()..widths[i] + 2 { line.push(" ") } }
+    }
+    line
+}
+
+/// Every frame of every round, for whoever wants to look closer.
+priv fn frames_csv(smears: [Smear]) -> str {
+    let out = "page,world,place,frame,script_ms,all_ms\n"
+    for s in smears {
+        for i in 0..s.pulses.len() { out.push("${s.page},${s.place.world},${s.place.name},$i,${ms(s.pulses[i].script)},${ms(s.pulses[i].all)}\n") }
+    }
+    out
+}
+
+priv fn file_of(s: Smear) -> str { "${s.place.world}-${s.place.name}-${s.page}.png" }
+
+priv fn escaped(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;") }
+
+/// The pictures of each place in one row, a column for each page.
+priv fn sheet(smears: [Smear], pages: [Page], places: [Place], notes: str) -> str {
+    let out = r#"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smears</title>
+<style>
+body { margin: 1.5rem; background: #1c0b0e; color: #f6e7e3; font: 15px/1.5 system-ui, sans-serif; }
+section { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 0.75rem; margin-bottom: 2rem; }
+h2 { grid-column: 1 / -1; margin: 0; font-size: 1.1rem; }
+figure { margin: 0; }
+img { display: block; width: 100%; border-radius: 4px; }
+pre { white-space: pre-wrap; }
+</style>
+"#
+    out.push("<pre>${escaped(notes)}</pre>\n")
+    for place in places {
+        out.push("<section><h2>${escaped(place.world)}, ${escaped(place.name)}</h2>\n")
+        for page in pages {
+            let rounds = rounds_of(smears, page.name, place)
+            if rounds.is_empty() { continue }
+            let s = smears[rounds[0]]
+            let cells = row(smears, rounds)
+            out.push("<figure><img src=\"${escaped(file_of(s))}\" alt=\"\"><figcaption>${escaped(page.name)}: median ${cells[8]} ms, p95 ${cells[9]} ms</figcaption></figure>\n")
+        }
+        out.push("</section>\n")
+    }
+    out.push("</html>\n")
+    out
+}
+
+/// Writes it all to a folder and gives back what is worth reading aloud.
+pub fn hang(out: str, smears: [Smear], pages: [Page], places: [Place], notes: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = "$notes\n\n${table(HEAD, rows(smears, pages, places))}\n"
+    std.sys.Fs.make_dir_all(out)?
+    for place in places {
+        for page in pages {
+            let rounds = rounds_of(smears, page.name, place)
+            if !rounds.is_empty() { std.sys.Fs.write("$out/${file_of(smears[rounds[0]])}", smears[rounds[0]].picture)? }
+        }
+    }
+    std.sys.write_text("$out/chart.txt", text)?
+    std.sys.write_text("$out/frames.csv", frames_csv(smears))?
+    std.sys.write_text("$out/index.html", sheet(smears, pages, places, text))?
+    text
+}

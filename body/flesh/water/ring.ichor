@@ -1,0 +1,45 @@
+// A ring on the water. Its light comes in short arcs, so a paw leaves a ripple and not a hoop.
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+const SIDES = 26
+
+// `place` is where it began and how strong it is, `wave` its age from 0 to 1 and the way it leaves out, where Bun has overtaken it.
+// `lean` is how the water under it slopes along x and z.
+input { place: vec4, wave: vec3, lean: vec2 }
+varying { light: vec4, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn vertex() -> vec4 {
+    let strength = input.place.w
+    let age = input.wave.x
+    let radius = strength * (0.08 + age * 0.86)
+    let faint = pow(max(1 - age, 0), 1.14) * min(0.68, strength * 1.12)
+    let phase = input.place.x * 23 + input.place.z * 41 - age * 4
+    let a = f32(vertex.index >> 1) * 2 * PI / f32(SIDES)
+    let way = vec2(sin(a), cos(a))
+    let crest = sin(3 * a + phase)
+    let inner = radius * (1 + 0.036 * crest + 0.018 * sin(6 * a - phase))
+    let outside = (vertex.index & 1) == 1
+    let reach = if outside { inner + 0.004 + strength * 0.021 } else { inner }
+    let shown = faint * (0.65 + 0.35 * crest) * clamp(1 - 1.9 * dot(input.wave.yz, way), 0, 1)
+    let light = if outside { 1.49 } else { 0.04 }
+    let rise = dot(input.lean, way) * reach
+    let world = input.place.xyz + vec3(way.x * reach, rise + if outside { 0.005 } else { 0.009 }, way.y * reach)
+    varying.light = vec4(light * 0.78, light, light * 1.04, shown * if outside { 1.0 } else { 0.48 })
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(world, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    output.color = varying.light
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, varying.light.a) }
+}

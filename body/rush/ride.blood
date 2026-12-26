@@ -1,0 +1,211 @@
+/// Bun on his board, 120 fixed steps a second. The wave carries him, and he can ask for more: up, down, a jump, a dash. There is no way to
+/// do it wrong. The clumsiest landing is a splash, a shake and a grin, and he stays on his board through all of it.
+///
+///     ride.start(seed)
+///     each frame: ride.wish(wish)
+///                 ride.step() as often as time allows
+///                 ride.seat(left)
+namespace rush
+
+@repr(u8) @derive(Copy, Eq)
+pub enum On { Water, Air, Sand }
+
+/// Something that happened in a step, for the ears and the eyes. `Warned` is the foam at his tail, `Washed` the foam that has him, and `Popped`
+/// is Bun on his board again.
+@repr(u8) @derive(Copy, Eq, Ord)
+pub enum Did { Nothing, Hopped, Dashed, Spun, Launched, Landed, Warned, Splashed, Washed, Popped, Ashore }
+
+/// A button between a hand and a fixed step. A tap between two steps is not lost, and a held one is one press.
+@repr(C) @derive(Copy)
+struct Button { down: bool = false, waiting: bool = false }
+
+fn Button.take(mut b: Button, down: bool) {
+    if down && !b.down { b.waiting = true }
+    b.down = down
+}
+
+fn Button.press(mut b: Button) -> bool {
+    let was = b.waiting
+    b.waiting = false
+    was
+}
+
+@repr(C)
+pub struct Ride {
+    pub on: On = .Water
+    pub steps: u32 = 0
+    pub seed: f32 = 0.0
+    /// Where on the wave he is, how fast he goes, and how far the board points up the wall.
+    pub along: f64 = 0.0
+    pub up: f64 = 0.0
+    pub speed: f64 = 0.0
+    turn: Drawn = Drawn {}
+    /// 1 leans all the way up the wall, -1 all the way down.
+    lean: Drawn = Drawn {}
+    steer: f64 = 0.0
+    jump: Button = Button {}
+    dash: Button = Button {}
+    round: Button = Button {}
+    /// Seconds since anybody steered.
+    still: f64 = 0.0
+    /// The barrel's mouth, and how fast it runs along the wave.
+    front: Drawn = Drawn {}
+    /// Where the tunnel behind it falls in, how hard the lip throws, and what the foam is to him.
+    foam: f64 = 0.0
+    surge: f64 = 0.0
+    wash: Foam = Foam {}
+    /// The curl has closed over him once. Until then it tries harder, so nobody misses it.
+    met: bool = false
+    /// Seconds in which a dash out of the tunnel still holds the wave back.
+    shot: f64 = 0.0
+    whirl: Whirl = Whirl {}
+    /// How often he had a bath in the foam, and how often he spun.
+    pub washes: u32 = 0
+    pub spins: u32 = 0
+    /// The step in which that last happened, or 0.
+    washed_at: u32 = 0
+    popped_at: u32 = 0
+    spun_at: u32 = 0
+    /// How far the lip lies back above him.
+    opens: Drawn = Drawn {}
+    /// A small jump on the face: how high over the water, and how fast.
+    hop: f64 = 0.0
+    hopping: f64 = 0.0
+    /// Seconds left in which a jump that came early still counts, and whether it waits for the lip.
+    wants: f64 = 0.0
+    poised: bool = false
+    /// 0 fresh, 1 when the wall has held him up high for long enough.
+    tired: f64 = 0.0
+    /// Seconds left of the dash, and until the next.
+    dashing: f64 = 0.0
+    resting: f64 = 0.0
+    /// Seconds left of a splash, and of the shake after a bath.
+    dunked: f64 = 0.0
+    shakes: f64 = 0.0
+    fly: Fly = Fly {}
+    /// How far the board is turned on top of where it goes. In the air this is the trick.
+    spin: Drawn = Drawn {}
+    /// How low he crouches and how deep the board sits, as a spring.
+    bend: f64 = 0.0
+    bending: f64 = 0.0
+    /// How deep a landing pushes the board into the water, in meters. It goes in as fast as it fell, so nothing stops short.
+    sink: Drawn = Drawn {}
+    /// How hard the sand holds the board.
+    brakes: f64 = 0.0
+    /// The board lies still on the sand.
+    pub home: bool = false
+    pub did: Did = .Nothing
+    /// How hard he came down, in meters a second into the water.
+    pub thump: f64 = 0.0
+    bank: Drawn = Drawn {}
+    bridge: Drawn = Drawn {}
+    nose: math.Vec3 = math.Vec3 {}
+    crown: math.Vec3 = math.Vec3 {}
+    before: Seat = Seat {}
+    now: Seat = Seat {}
+}
+
+/// One that has not begun. Zeroed memory is the same.
+pub fn Ride.new() -> Ride { Ride { nose: math.Vec3 {}, crown: math.Vec3 {} } }
+
+pub fn Ride.start(mut r: Ride, seed: f32) { r.start_at(seed, 0.0) }
+
+/// Sets him on the wave somewhere along it, already going.
+pub fn Ride.start_at(mut r: Ride, seed: f32, along: f64) {
+    r = Ride { seed, along, up: 1.6, speed: ADRIFT + 1.0, front: Drawn { now: along + rest_at(along), going: ADRIFT } }
+    r.foam = r.front.now - TUNNEL
+    let p = r.perch()
+    r.nose = p.along
+    r.crown = p.out
+    r.now = r.seat_now()
+    r.before = r.now
+}
+
+/// Once a frame, before its steps.
+pub fn Ride.wish(mut r: Ride, wish: marrow.Wish) {
+    // The wall is on his left.
+    r.steer = std.f64.clamp(-wish.stick.x.to_f64(), -1.0, 1.0)
+    r.jump.take(wish.jump)
+    r.dash.take(wish.dash)
+    r.round.take(wish.spin)
+}
+
+/// A press on dash would do something.
+pub fn Ride.can_dash(r: Ride) -> bool { r.on == .Water && r.resting <= 0.0 && r.dunked <= 0.0 && !r.is_washed() }
+
+/// Seconds since the foam last had him, since he was last up again, and since he last spun. -1 for never.
+pub fn Ride.since_washed(r: Ride) -> f32 { r.since(r.washed_at) }
+pub fn Ride.since_popped(r: Ride) -> f32 { r.since(r.popped_at) }
+pub fn Ride.since_spun(r: Ride) -> f32 { r.since(r.spun_at) }
+
+priv fn Ride.since(r: Ride, step: u32) -> f32 { if step == 0 { -1.0 } else { ((r.steps - step).to_f64() * STEP).to_f32() } }
+
+/// How far the board points up the wall, in radians.
+pub fn Ride.heading(r: Ride) -> f64 { r.turn.now }
+
+/// The sea as it is now.
+pub fn Ride.tide(r: Ride) -> wave.Tide {
+    wave.Tide {
+        time: (r.steps.to_f64() * STEP).to_f32(), front: r.front.now.to_f32(), foam: r.foam.to_f32(), seed: r.seed, surge: r.surge.to_f32()
+        parts: r.along.to_f32(), opens: r.opens.now.to_f32()
+    }
+}
+
+fn Ride.perch(r: Ride) -> Perch { perch(r.along.to_f32(), r.up.to_f32(), r.tide()) }
+
+/// One fixed step.
+pub fn Ride.step(mut r: Ride) {
+    r.steps += 1
+    r.did = .Nothing
+    if !r.is_washed() {
+        r.run_front()
+        r.mind_the_foam()
+    }
+    let felt = r.did
+    r.part_lip()
+    if r.jump.press() { r.wants = PATIENT }
+    let hand = if r.dunked > DUNKED - HELD - 0.3 || r.is_washed() { 0.0 } else if r.whirl.time > 0.0 { r.steer * LOOSELY } else { r.steer }
+    r.lean.to(hand, LEANS, STEP)
+    r.still = if std.f64.abs(r.steer) > 0.02 { 0.0 } else { r.still + STEP }
+    r.start_dash()
+    r.start_spin()
+    match r.on { .Water => if r.is_washed() { r.bathe() } else { r.glide() }, .Air => r.soar(), .Sand => r.slide_home() }
+    // Whatever his hands did in the same step, nobody misses the foam.
+    if felt > r.did { r.did = felt }
+    r.dunked = std.f64.max(0.0, r.dunked - STEP)
+    r.shakes = std.f64.max(0.0, r.shakes - STEP)
+    r.settle()
+    r.before = r.now
+    r.now = r.seat_now()
+}
+
+/// Nobody ever has to look for a gap in the lip. He climbs, and there is one, and it closes behind him.
+priv fn Ride.part_lip(mut r: Ride) {
+    let long = wave.slice(r.along.to_f32(), r.tide()).wall.to_f64()
+    let rise = std.f64.max(0.0, r.speed * std.f64.sin(r.turn.now))
+    let soon = r.on == .Air || r.poised || r.hop > 0.0 || r.up + 0.35 * rise > 0.6 * long
+    let _ = r.opens.to(if soon { 1.0 } else { 0.0 }, if soon { 9.0 } else { 3.0 }, STEP)
+}
+
+priv fn Ride.start_dash(mut r: Ride) {
+    r.resting = std.f64.max(0.0, r.resting - STEP)
+    r.dashing = std.f64.max(0.0, r.dashing - STEP)
+    r.shot = std.f64.max(0.0, r.shot - STEP)
+    if r.dash.press() && r.resting <= 0.0 && r.dunked <= 0.0 && !r.is_washed() {
+        r.dashing = DASHES
+        // Under the lip it is the way out.
+        if r.on == .Water && r.met && r.front.now - r.along > 2.0 { r.shot = SHOT }
+        r.resting = DASHES + RESTS
+        r.did = .Dashed
+    }
+}
+
+/// The crouch that takes every landing, and gives it back.
+priv fn Ride.settle(mut r: Ride) {
+    // Before a landing the legs reach for the board, so there is something left to give.
+    let reach = if r.on == .Air { 0.035 * (1.0 - soft(0.1, 0.35, r.fly.left)) } else { 0.0 }
+    let low = 0.055 * std.f64.min(1.0, std.f64.abs(r.turn.going) * 0.45) + (if r.poised { 0.09 } else { 0.0 }) + 0.05 * soft(0.0, 0.1, r.dashing) - reach
+    let _ = r.sink.to(0.0, 32.0, STEP)
+    r.bending += ((low - r.bend) * 120.0 - r.bending * 17.0) * STEP
+    r.bend += r.bending * STEP
+}

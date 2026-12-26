@@ -1,0 +1,188 @@
+/// The corpus is opened up again on every run. Whether a browser can stomach it is for `ichor --taste` to say.
+namespace ichor
+
+@tag("native")
+test "every shader in the corpus pours into all three texts" {
+    provide { std.sys.Host } {
+        let shelf = read_shelf("body/ichor/corpus")?
+        let count: u64 = 0
+        for source in read_folder("body/ichor/corpus")? {
+            for cut in compile(source, shelf)?.cuts {
+                assert cut.stain.wgsl.contains("@vertex") && cut.stain.vert.contains("main") && cut.stain.frag.contains("main")
+                count += 1
+            }
+        }
+        assert count > 0
+    }
+}
+
+@tag("native")
+test "a poured file is fresh, and Blood lays its bytes the way the cards read them" {
+    provide { std.sys.Host } {
+        let shelf = read_shelf("body/ichor/corpus")?
+        for source in read_folder("body/ichor/corpus")? {
+            let name = plain_name(source.file)
+            let poured = "body/ichor/corpus/${name}_ink.blood"
+            if std.sys.Fs.exists(poured)? { assert compile(source, shelf)?.to_blood("ichor.corpus.$name") == std.sys.Fs.read_text(poured)? }
+        }
+    }
+    let stain = ichor.corpus.rows.pour()
+    assert stain.blocks[0].size.to_u64() == std.mem.size_of<ichor.corpus.rows.Frame>()
+}
+
+test "every variant is poured, and brings only what it asks for" {
+    let whole = ichor.corpus.shade.pour(.Whole)
+    let holes = ichor.corpus.shade.pour(.WithHoles)
+    assert !whole.cuts && whole.textures.is_empty() && whole.inputs.len() == 1
+    assert holes.cuts && holes.textures.len() == 1 && holes.inputs.len() == 2
+    assert holes.wgsl.contains("@invariant @builtin(position)") && holes.vert.contains("invariant gl_Position;")
+    assert !whole.wgsl.contains("@invariant") && !whole.vert.contains("invariant") && !holes.frag.contains("invariant")
+    // One struct fills either, and the shared one is poured from the shared file.
+    assert whole.blocks[1].size == holes.blocks[1].size
+    assert whole.blocks[0].size.to_u64() == std.mem.size_of<ichor.corpus.lens.Frame>()
+}
+
+test "the sea in Blood leans the way it rises" {
+    let step: f32 = 0.01
+    for i in 0u64..50 {
+        let at = math.Vec2 { x: i.to_f32() * 0.31 - 7.0, y: i.to_f32() * -0.17 + 3.0 }
+        let here = ichor.corpus.swell.swell(at, 1.5)
+        let on = ichor.corpus.swell.swell(math.Vec2 { x: at.x + step, y: at.y }, 1.5).height
+        let back = ichor.corpus.swell.swell(math.Vec2 { x: at.x - step, y: at.y }, 1.5).height
+        assert std.f32.abs((on - back) / (step * 2.0) - here.slope.x) < 0.001
+    }
+}
+
+test "a shared binding stays where it is, whether or not a shader looks at it" {
+    let decls = "frame { night: f32, sky: texture, depth: texture<depth>, raw: texture<raw>, last: texture }\n"
+    let idle = only("idle.ichor", "${decls}fn vertex() -> vec4 { vec4(1) }")?
+    let busy = only("busy.ichor", "${decls}fn vertex() -> vec4 { frame.last.sample_level(vec2(0), frame.night) }")?
+    assert idle.textures.len() == 4 && idle.blocks.len() == 1
+    for i in 0..4 { assert idle.textures[i].binding == busy.textures[i].binding && idle.textures[i].sampler == busy.textures[i].sampler }
+    assert idle.textures[3].binding == 6
+}
+
+test "a depth pass knows whether it needs its pixels" {
+    let holes = "varying { a: f32 }\nfn vertex() -> vec4 {\nvarying.a = 1\nvec4(1)\n}\nfn cut() { if varying.a < 0.5 { discard } }\nfn fragment() { cut() }"
+    assert only("holes.ichor", holes)?.cuts
+    assert !only("solid.ichor", "fn vertex() -> vec4 { vec4(1) }")?.cuts
+}
+
+priv fn only(file: str, text: str) -> stain.Stain fails { Wound } { compile(Source { file: file.clone(), text: text.clone() }, Shelf {})?.cuts[0].stain.clone() }
+
+@tag("native")
+test "a shared file is found beside the shader first, then above it, and never outside the package" {
+    provide { std.sys.MemFs } {
+        for (file, text) in [
+            ("w/frame.ichor", "const FAR = 1"), ("w/flesh/package.blood", ""), ("w/flesh/frame.ichor", "const FAR = 2")
+            ("w/flesh/fog.ichor", "use frame"), ("w/flesh/ground/fog.ichor", "const FAR = 3"), ("w/flesh/ground/deep/x.ichor", "")
+        ] {
+            std.sys.Fs.make_dir_all(std.path.parent(file)?)?
+            std.sys.write_text(file, text)?
+        }
+        // How long the row is tells which file it came from.
+        let body = "object { row: [vec4; FAR] }\nfn vertex() -> vec4 { vec4(1) }"
+        assert reached("w/flesh/ground/deep", "use frame\n$body")? == 32
+        assert reached("w/flesh/ground/deep", "use fog\n$body")? == 48
+        assert reached("w/flesh", "use fog\n$body")? == 32
+        assert reached("w", "use frame\n$body")? == 16
+        assert reached("w/flesh/ground/deep", "use sky\n$body")? == 0
+    }
+}
+
+@tag("native")
+test "the ride lends its wave only to its picture, and a change travels the whole way" {
+    provide { std.sys.MemFs } {
+        let here = "body/flesh/swell"
+        for (file, text) in [
+            ("body/flesh/package.blood", "Package { name: \"flesh\" }"), ("body/rush/package.blood", "")
+            ("body/rush/wave.ichor", "use height\nfn crest() -> f32 { high() }"), ("body/rush/height.ichor", "fn high() -> f32 { 1 }")
+            ("$here/wave.ichor", "const FAR = 2"), ("$here/height.ichor", "const OTHER = 3"), ("$here/sheet.ichor", "use rush.wave")
+            ("$here/sea.ichor", "use sheet\nuse rush.wave\nuse wave\nfn vertex() -> vec4 { vec4(crest() * FAR) }")
+        ] {
+            std.sys.Fs.make_dir_all(std.path.parent(file)?)?
+            std.sys.write_text(file, text)?
+        }
+        let first = look_through("body/flesh")?
+        assert first.wounds.is_empty() && first.spills.len() == 1
+        first.pour()?
+        assert look_through(here)?.spills.is_empty()
+        std.sys.write_text("body/rush/height.ichor", "fn high() -> f32 { 2 }")?
+        let again = look_through("body/flesh")?
+        assert again.spills.len() == 1 && again.spills[0].path == "$here/sea_ink.blood"
+        again.pour()?
+        std.sys.write_text("body/rush/wave.ichor", "use height\n\nfn crest() -> f32 { high() }")?
+        assert look_through(here)?.spills.len() == 1
+        let shape = "object { row: [vec4; FAR] }\nfn vertex() -> vec4 { vec4(1) }"
+        assert reached(here, "use wave\n$shape")? == 32
+        assert reached("body/flesh", "use rush.wave\nobject { row: vec4 }")? == 0
+        assert reached(here, "use rush..wave\n$shape")? == 0
+        std.sys.Fs.remove("body/rush/wave.ichor")?
+        std.sys.write_text("wave.ichor", "const FAR = 8")?
+        std.sys.Fs.symlink("../../wave.ichor", "body/rush/wave.ichor")?
+        assert reached(here, "use rush.wave\n$shape")? == 0
+    }
+}
+
+/// The size of the object block of a shader lying in this folder, or 0 when it does not pour.
+priv fn reached(folder: str, text: str) -> u32 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let shelf = read_shelf(folder)?
+    match move (try compile(Source { file: "$folder/leaf.ichor", text: text.clone() }, shelf)) { .Ok(f) => f.cups[0].size, .Err(_) => 0 }
+}
+
+@tag("native")
+test "every poured file beside its source, anywhere in the body, is what that source says" {
+    provide { std.sys.Host } {
+        for organ in std.sys.Fs.list("body")? {
+            // The corpus is here to be tasted. Only a few of it are poured, and those have a test of their own.
+            if organ.name == "ichor" || !(organ.kind is .Dir) { continue }
+            let pail = look_through("body/${organ.name}")?
+            // To mend it: blood run ichor.main -- body/ORGAN
+            for w in pail.wounds { assert w.text() == "" }
+            // Ink that is missing or lies elsewhere breaks nothing by itself. `ichor --check` still names it.
+            for s in pail.spills { if s.text is .Some(_) && std.sys.Fs.exists(s.path)? { assert s.path == "" } }
+        }
+    }
+}
+
+@tag("native")
+test "a pail pours what changed, wipes what lost its source, and leaves the rest alone" {
+    provide { std.sys.MemFs } {
+        for (file, text) in [
+            ("w/package.blood", "Package {\n    name: \"skin\"\n}"), ("w/frame.ichor", "frame { eye: vec3 }"), ("w/fog.ichor", "fn fog() -> f32 { 1 }")
+            ("w/ground/leaf.ichor", "use frame\nuse fog\nfn vertex() -> vec4 { vec4(frame.eye * fog(), 1) }")
+            ("w/ground/old_ink.blood", "/// Poured by ichor from `old.ichor`."), ("w/ground/pen_ink.blood", "/// By hand."), ("w/ground/cut.ichor", "fn vertex() -> vec4 { 1 }")
+        ] {
+            std.sys.Fs.make_dir_all(std.path.parent(file)?)?
+            std.sys.write_text(file, text)?
+        }
+        let first = look_through("w")?
+        assert first.sources == 4 && first.wounds.len() == 1 && first.wounds[0].file == "w/ground/cut.ichor"
+        first.pour()?
+        assert std.sys.Fs.read_text("w/ground/leaf_ink.blood")?.contains("namespace skin.ground.leaf\n")
+        assert std.sys.Fs.exists("w/frame_ink.blood")? && !std.sys.Fs.exists("w/fog_ink.blood")?
+        assert !std.sys.Fs.exists("w/ground/old_ink.blood")? && std.sys.Fs.exists("w/ground/pen_ink.blood")?
+        assert look_through("w")?.spills.is_empty()
+        // A shared file changes, and so does everything that uses it.
+        std.sys.write_text("w/fog.ichor", "fn fog() -> f32 { 2 }")?
+        let again = look_through("w")?
+        assert again.spills.len() == 1 && again.spills[0].path == "w/ground/leaf_ink.blood"
+    }
+}
+
+// Every test above goes in behind the tap. A checker that is content still leaves room for a tap that cannot be built.
+@tag("native") @timeout(secs: 300)
+test "the tap can be built, and finds nothing stale in an empty bowl" {
+    provide { std.sys.Host } {
+        let bowl = std.r#test.TempDir.with_prefix("ichor-tap")?
+        let there = bowl.path().clone()
+        bowl.close()?
+        std.sys.Fs.make_dir_all(there)?
+        let build = std.sys.command("env")
+        build.args = ["-u", "BLOOD_TOOLCHAIN_ACTIVE", "blood", "build", "ichor.main", "-o", "$there/ichor"]
+        let _ = std.sys.Process.run(build)?
+        let ask = std.sys.command("$there/ichor")
+        ask.args = ["--check", there]
+        let _ = std.sys.Process.run(ask)?
+    }
+}

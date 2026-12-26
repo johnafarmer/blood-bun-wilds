@@ -1,0 +1,88 @@
+/// Clouds that wrap on both axes, so they and their shadows can drift for as long as anybody watches.
+namespace flesh.sky
+
+pub const CLOUD_SIDE: u32 = 512
+
+/// Clouds on their way. One octave after the other is laid over the last, row by row.
+pub struct Clouds {
+    /// Four bytes to a pixel, once `step` says so.
+    pub pixels: Vec<u8> = []
+    dice: marrow.Seed
+    sum: Vec<f32> = []
+    /// Points along one side of this octave's grid.
+    n: u64 = 8
+    row: u64 = 0
+    grid: Vec<f32> = []
+    /// Where each column falls between the points of the grid is the same in every row.
+    columns: Vec<(u64, u64, f64)> = []
+}
+
+pub fn Clouds.new(seed: u32) -> Clouds { Clouds { dice: marrow.Seed.new(seed) } }
+
+pub fn clouds(seed: u32) -> Vec<u8> {
+    let c = Clouds.new(seed)
+    while !c.step() {}
+    std.mem.take(mut c.pixels)
+}
+
+/// One more row of one octave, or of the finished picture. True after the last.
+pub fn Clouds.step(mut c: Clouds) -> bool {
+    let size = CLOUD_SIDE.to_u64()
+    if c.pixels.len() == size * size * 4 { return true }
+    if c.sum.is_empty() { c.sum = [0.0 for _ in 0..size * size] }
+    if c.n > size { return c.dry() }
+    if c.row == 0 {
+        c.grid = [c.dice.next().to_f32() for _ in 0..c.n * c.n]
+        c.columns.clear()
+        for i in 0..size {
+            let column = (i * c.n).to_f64() / size.to_f64()
+            let left = std.f64.floor(column)
+            c.columns.push((left.to_u64(), (left.to_u64() + 1) % c.n, eased(column - left)))
+        }
+    }
+    let strength = std.f64.pow(8.0 / c.n.to_f64(), 0.76)
+    let down = (c.row * c.n).to_f64() / size.to_f64()
+    let a = std.f64.floor(down).to_u64() * c.n
+    let b = (a + c.n) % (c.n * c.n)
+    let t = eased(down - std.f64.floor(down))
+    for i in 0..size {
+        let (left, right, r) = c.columns[i]
+        let v = between(
+            between(c.grid[a + left].to_f64(), c.grid[a + right].to_f64(), r)
+            between(c.grid[b + left].to_f64(), c.grid[b + right].to_f64(), r)
+            t
+        )
+        c.sum[c.row * size + i] = (c.sum[c.row * size + i].to_f64() + (v - 0.5) * strength).to_f32()
+    }
+    c.row += 1
+    if c.row == size {
+        c.row = 0
+        c.n *= 2
+    }
+    false
+}
+
+/// Red is the cloud, green the same cloud a little further on, to light it by.
+priv fn Clouds.dry(mut c: Clouds) -> bool {
+    let size = CLOUD_SIDE.to_u64()
+    if c.pixels.is_empty() { c.pixels.reserve(size * size * 4) }
+    for i in c.row * size..(c.row + 1) * size {
+        c.pixels.push(tone(128.0 + 155.0 * c.sum[i].to_f64()))
+        c.pixels.push(tone(128.0 + 155.0 * c.sum[(i + 13 * size) % c.sum.len()].to_f64()))
+        c.pixels.push((c.dice.next() * 255.0).to_u8())
+        c.pixels.push(255)
+    }
+    c.row += 1
+    if c.row < size { return false }
+    c.sum = []
+    true
+}
+
+priv fn eased(t: f64) -> f64 { t * t * (3.0 - 2.0 * t) }
+
+priv fn between(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+/// Cut off to a whole byte, never rounded, as the first painter did it.
+priv fn tone(x: f64) -> u8 { std.f64.min(std.f64.max(x, 0.0), 255.0).to_u8() }
+
+priv fn ramp(low: f64, high: f64, x: f64) -> f64 { eased(std.f64.min(std.f64.max((x - low) / (high - low), 0.0), 1.0)) }

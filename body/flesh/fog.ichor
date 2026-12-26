@@ -1,0 +1,26 @@
+use frame
+
+fn air_light(ray: vec3) -> vec3 {
+    // The bright core spreads into a broad veil the color of the sun.
+    let toward = saturate(dot(ray, frame.sun))
+    let half = toward * toward
+    let glow = half * half
+    frame.haze + frame.sun_color * (glow * (0.034 + glow * 0.044))
+}
+
+fn air_opacity(meters: f32, altitude: f32) -> f32 {
+    // The low layer fills hollows while the tops of the trees stay clear.
+    let height = altitude - frame.mist
+    let low = 1 - smoothstep(-1, 4, height)
+    let thickness = exp(clamp(height * -0.082, -0.84, 0.42) + low * 0.31) * frame.density
+    let d = max(meters - 32, 0)
+    (1 - exp(-d * d * thickness / max(frame.most, 0.00001))) * frame.most
+}
+
+fn fog(color: vec3, world: vec3) -> vec3 {
+    let line = world - frame.eye
+    let far = dot(line, line)
+    if far <= 1024 { return color }
+    let meters = sqrt(far)
+    mix(color, air_light(line / meters), air_opacity(meters, (world.y + frame.eye.y) * 0.5))
+}

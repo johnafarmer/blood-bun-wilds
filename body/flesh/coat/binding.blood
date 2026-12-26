@@ -1,0 +1,67 @@
+/// The soft shade under the quilt follows the rolled binding, down to its last fold.
+namespace flesh.coat
+
+struct Binding { points: Vec<f32> = [], order: Vec<u32> = [] }
+
+/// The pattern goes from edge to edge. Two corners on the same outside thread make one length of the hem.
+priv fn border(a: math.Vec3, b: math.Vec3, low: math.Vec3, high: math.Vec3) -> bool {
+    (a.x == b.x && (a.x == low.x || a.x == high.x)) || (a.y == b.y && (a.y == low.y || a.y == high.y))
+}
+
+fn binding(at: math.Vec3, positions: [math.Vec3], patterns: [math.Vec3], corners: [u32], floor: (f32, f32) -> f32) -> Binding {
+    let low = patterns[0]
+    let high = low
+    for p in patterns {
+        low = low.min(p)
+        high = high.max(p)
+    }
+    let band = Binding {}
+    // Lay a narrow strip on the ground at the foot of the binding, a little way under the cloth.
+    // The braided rug rises two millimeters above the resting height.
+    let lift = at.y - floor(at.x, at.z) + 0.003
+    for i in 0..corners.len() {
+        let a = corners[i].to_u64()
+        let b = corners[if i % 3 == 2 { i - 2 } else { i + 1 }].to_u64()
+        if !border(patterns[a], patterns[b], low, high) { continue }
+        let first = (band.points.len() / 4).to_u32()
+        for k in [a, b] {
+            let p = positions[k]
+            let away = math.Vec3.new(p.x - at.x, 0.0, p.z - at.z).normalize_or_zero()
+            for (distance, weight) in [(-0.036f32, 1.0f32), (0.138, 0.0)] {
+                let q = p.add(away.scale(distance))
+                for w in [q.x, floor(q.x, q.z) + lift, q.z, weight] { band.points.push(w) }
+            }
+        }
+        for j in [0u32, 1, 2, 1, 3, 2] { band.order.push(first + j) }
+    }
+    band
+}
+
+fn Binding.draw(b: Binding, mut t: flesh.Tray, quilt: flesh.Chunk) needs { veins.Page } {
+    if b.order.is_empty() { return }
+    let style = arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }
+    let ink = hem.pour(if t.budget.motion { .Moving } else { .Still })
+    let pipe = t.surface.pipeline(ink, move style, move [arteries.Layout { stride: 16, lanes: [arteries.Attribute { location: 0 }] }])
+    let mesh = pipe.mesh(move [arteries.Stream { buffer: t.surface.floats(.Vertex, b.points) }], .Some(t.surface.indices(b.order)))
+    let batch = arteries.Batch { mesh, groups: [t.group(pipe, .Clear)] }
+    // The shade can only be there when the quilt is.
+    t.add_under(.Clear, move pipe, move [flesh.Drop { batch, chunk: quilt, draw: arteries.Draw { count: b.order.len().to_u32() } }])
+}
+
+test "the shade follows the sloping ground along the hem and leaves the diagonal alone" {
+    let at = math.Vec3.new(0.0, 2.01, 0.0)
+    let corners = [
+        math.Vec3.new(-1.0, 0.0, -1.0), math.Vec3.new(1.0, 0.0, -1.0)
+        math.Vec3.new(-1.0, 0.0, 1.0), math.Vec3.new(1.0, 0.0, 1.0)
+    ]
+    let cloth = [math.Vec3.new(p.x, p.z, 1.0) for p in corners]
+    let band = binding(at, corners, cloth, [0, 2, 1, 1, 2, 3]) { x, z => 2.0 + x * 0.2 - z * 0.1 }
+    assert band.order.len() == 4 * 6
+    for i in 0..band.points.len() / 4 {
+        let k = i * 4
+        let x = band.points[k]
+        let z = band.points[k + 2]
+        assert (band.points[k + 1] - (2.013 + x * 0.2 - z * 0.1)).abs() < 0.00001
+        assert (band.points[k + 3] > 0.0) == (x.abs() < 1.0 && z.abs() < 1.0)
+    }
+}

@@ -1,0 +1,141 @@
+/// Holds what grows in every world against what grew there before: `fixtures/<world>.planting`, every bed and stand, and one plant and one
+/// card in forty.
+namespace skeleton
+
+/// Everything that grows in a world.
+struct Planting { beds: Vec<marrow.Bed>, sprigs: Vec<marrow.Sprig>, stands: Vec<marrow.Stand>, cards: Vec<marrow.Card> }
+
+/// Sows a whole field, the last bed first, because the page starts wherever Bun is and the order may not matter.
+priv fn sow_all(field: Field) -> Planting {
+    let sprigs: Vec<marrow.Sprig> = [marrow.Sprig {} for _ in 0..field.bag.sprigs()]
+    let cards: Vec<marrow.Card> = [marrow.Card {} for _ in 0..field.bag.cards()]
+    let tray = Tray.new()
+    let beds = field.bag.beds.len()
+    for i in 0..beds { tray.sow(field, beds - 1 - i, mut sprigs) }
+    let clumps = field.bag.clumps.len()
+    for i in 0..clumps { tray.grow(field, clumps - 1 - i, mut cards) }
+    Planting { beds: field.bag.beds.clone(), sprigs, stands: [c.stand() for c in field.bag.clumps], cards }
+}
+
+/// The three places and turns of a sprig, its size and its two dice, as the fixture lists them.
+priv fn hold_sprig(mut a: Checkup, i: u64, got: marrow.Sprig, words: [str]) fails { std.Malformed } {
+    let n = numbers(words, 2)?
+    a.hold_same("sprig", i, got.piece.to_f64() == n[0])
+    a.hold_place("sprig", i, got.at, n[1..4])
+    a.hold("yaw of sprig", i, got.yaw, n[4], HAIR)
+    a.hold("pitch of sprig", i, got.pitch, n[5], HAIR)
+    a.hold("roll of sprig", i, got.roll, n[6], HAIR)
+    a.hold("size of sprig", i, got.size, n[7], HAIR)
+    a.hold("tint of sprig", i, got.tint, n[8], HAIR)
+    a.hold("density of sprig", i, got.density, n[9], HAIR)
+    a.hold_same("sprig", i, got.berry.to_f64() == n[10] && got.haven.to_f64() == n[11] && got.mound.to_f64() == n[12])
+}
+
+@overflow(wrap)
+priv fn chain_on(chain: u32, piece: u32) -> u32 { chain * 31 + piece }
+
+priv fn hold_bed(mut a: Checkup, i: u64, planting: Planting, words: [str]) fails { std.Malformed } {
+    let n = numbers(words, 1)?
+    let got = planting.beds[i]
+    a.hold("bed", i, got.x, n[0], MM)
+    a.hold("bed", i, got.z, n[1], MM)
+    a.hold("low of bed", i, got.low, n[2], MM)
+    a.hold("high of bed", i, got.high, n[3], MM)
+    a.hold_same("bed", i, got.set.to_f64() == n[4] && got.wild.to_f64() == n[5])
+    let chain: u32 = 0
+    let sum = 0.0
+    let from = got.from.to_u64()
+    let count = (got.set + got.wild).to_u64()
+    for s in planting.sprigs[from..from + count] {
+        chain = chain_on(chain, s.piece)
+        for part in [s.at.x, s.at.y, s.at.z, s.yaw, s.pitch, s.roll, s.size, s.tint, s.density] { sum += part.to_f64() }
+    }
+    a.hold_same("order of bed", i, chain.to_f64() == n[6])
+    a.hold("sum of bed", i, (sum - n[7]).to_f32(), 0.0, count.to_f32() * HAIR)
+}
+
+priv fn hold_card(mut a: Checkup, i: u64, got: marrow.Card, words: [str]) fails { std.Malformed } {
+    let n = numbers(words, 2)?
+    a.hold_place("foot of card", i, got.foot, n[0..3])
+    a.hold("tile of card", i, got.tile, n[3], 0.0)
+    a.hold_place("side of card", i, got.side, n[4..7])
+    a.hold("light of card", i, got.light, n[7], HAIR)
+    a.hold_place("rise of card", i, got.rise, n[8..11])
+    a.hold("aspect of card", i, got.aspect, n[11], HAIR)
+}
+
+priv fn check_planting(world: World)
+    needs { std.sys.Fs, std.test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, UnknownFooting, Fracture, bind.TooLarge, std.compress.gzip.Error } {
+    // The bag goes through its own packing on the way, as it does on the way to the page.
+    let kit = read_kit(world)?
+    let bag = world.seeds(kit)?
+    let packed = bag.to_bytes()
+    let bones: Vec<marrow.Bones> = [marrow.Bones {}]
+    world.raise(kit, mut bones[0])?
+    let planting = sow_all(Field.unpack(packed, bones[0].ground)?)
+    let name = world.id()
+    let a = Checkup { seen: [] }
+    let text = std.text.from_utf8(std.compress.gzip.decompress(std.sys.Fs.read("body/skeleton/fixtures/$name.planting")?, 100_000_000)?)?
+    for line in text.lines() {
+        let words = line.split(" ")
+        let i = a.count(words[0])
+        let what: view str = words[0]
+        if what == "bed" { hold_bed(mut a, i, planting, words)? }
+        else if what == "sprig" || what == "card" {
+            let number = std.num.parse_u64(words[1])?
+            if what == "sprig" { hold_sprig(mut a, number, planting.sprigs[number], words)? }
+            else { hold_card(mut a, number, planting.cards[number], words)? }
+        } else if what == "shrub" {
+            let n = numbers(words, 1)?
+            let got = bag.shrubs[i].shrub()
+            a.hold_place(what, i, got.at, n)
+            a.hold("yaw of shrub", i, got.yaw, n[3], HAIR)
+            a.hold("size of shrub", i, got.size, n[4], HAIR)
+            a.hold("shade of shrub", i, got.shade, n[5], HAIR)
+            a.hold("place of shrub", i, got.along, n[6], MM)
+            a.hold_same(what, i, got.tree == (n[7] == 1.0))
+        } else if what == "grove" {
+            let n = numbers(words, 1)?
+            let got = bag.groves[i].card()
+            a.hold_place(what, i, got.foot, n)
+            a.hold("height of grove", i, got.rise.y, n[3], MM)
+            a.hold("tile of grove", i, got.tile, n[4], 0.0)
+            a.hold("light of grove", i, got.light, n[5], HAIR)
+        } else if what == "dressing" {
+            let n = numbers(words, 1)?
+            let got = bag.dressing[i].sprig()
+            a.hold_same(what, i, got.piece.to_f64() == n[0])
+            a.hold_place(what, i, got.at, n[1..4])
+            a.hold("yaw of dressing", i, got.yaw, n[4], HAIR)
+            a.hold("size of dressing", i, got.size, n[5], HAIR)
+        } else if what == "stand" {
+            let n = numbers(words, 1)?
+            let got = planting.stands[i]
+            a.hold_place("stand", i, got.middle, n[0..3])
+            a.hold("reach of stand", i, got.radius, n[3], MM)
+            a.hold_same("stand", i, got.near == (n[4] == 1.0) && got.count.to_f64() == n[5])
+        }
+    }
+    a.read_out()
+    assert (a.seen.get_cloned("bed") ?? 0) == planting.beds.len()
+    assert (a.seen.get_cloned("stand") ?? 0) == planting.stands.len()
+    assert (a.seen.get_cloned("shrub") ?? 0) == bag.shrubs.len()
+    assert (a.seen.get_cloned("dressing") ?? 0) == bag.dressing.len()
+    assert (a.seen.get_cloned("grove") ?? 0) == bag.groves.len()
+}
+
+@tag("native")
+test "everything in the forest comes up where it always has" {
+    provide { std.sys.Host } { check_planting(.Forest)? }
+}
+
+@tag("native")
+test "everything on the coast comes up where it always has" {
+    provide { std.sys.Host } { check_planting(.Coast)? }
+}
+
+@tag("native")
+test "everything on the peaks comes up where it always has" {
+    provide { std.sys.Host } { check_planting(.Peaks)? }
+}

@@ -1,0 +1,102 @@
+/// The needle owns the browser objects. A handle is just a place in its tray.
+/// Zero is null. The visitor at EVENT goes home when heart_event returns.
+namespace veins
+
+pub const WINDOW: u32 = 1
+pub const EVENT: u32 = 2
+pub const MEMORY: u32 = 3
+
+pub extern service Page {
+    fn open(op: u32, target: u32, key: [u8], args: [f64]) -> u32 = "vein_open"
+    fn number(handle: u32) -> f64 = "vein_number"
+    fn run(tape: [f64]) -> bool = "vein_run"
+    fn bytes(data: [u8]) -> u32 = "vein_address"
+    fn floats(data: [f32]) -> u32 = "vein_address"
+    fn indices(data: [u32]) -> u32 = "vein_address"
+    fn shorts(data: [u16]) -> u32 = "vein_address"
+    fn signed(data: [i16]) -> u32 = "vein_address"
+    fn mark() -> u32 = "vein_mark"
+    fn drain(first: u32) = "vein_drain"
+    /// Goes on from another place on the tray, and leaves everything where it lies.
+    fn seek(to: u32) = "vein_seek"
+}
+
+/// Numbers travel as themselves. Reserve a strip of exact integers below -2^52 for handles.
+pub fn at(handle: u32) -> f64 { -4503599627370496.0 - handle.to_f64() }
+
+/// Names enter the tray only during setup and recording. Replay uses their handles.
+pub fn text(value: str) -> f64 needs { Page } {
+    at(Page.open(0, 0, std.bytes.of_str(value), []))
+}
+
+pub fn get(target: u32, key: str) -> u32 needs { Page } {
+    Page.open(1, target, std.bytes.of_str(key), [])
+}
+
+pub fn set(target: u32, key: str, value: f64) needs { Page } {
+    let _ = Page.open(2, target, std.bytes.of_str(key), [value])
+}
+
+pub fn call(target: u32, key: str, args: [f64]) -> u32 needs { Page } {
+    Page.open(3, target, std.bytes.of_str(key), args)
+}
+
+pub fn send(target: u32, key: str, args: [f64]) needs { Page } {
+    let _ = call(target, key, args)
+}
+
+pub fn new(key: str, args: [f64]) -> u32 needs { Page } {
+    Page.open(4, WINDOW, std.bytes.of_str(key), args)
+}
+
+pub fn callback(code: u32) -> u32 needs { Page } { Page.open(5, code, [], []) }
+
+pub fn listen(target: u32, name: str, code: u32) needs { Page } {
+    send(target, "addEventListener", [text(name), at(callback(code))])
+}
+
+/// A rejection comes back under the opposite sign.
+pub fn wait(promise: u32, code: u32) needs { Page } {
+    let _ = Page.open(6, promise, [], [code.to_f64()])
+}
+
+pub fn slot() -> u32 needs { Page } { Page.open(7, 0, [], []) }
+
+/// Puts whatever a handle holds into a place that `slot` kept free, so calls already on a tape find it there.
+pub fn place(seat: u32, handle: u32) needs { Page } {
+    let mark = Page.mark()
+    let _ = Page.run([WINDOW.to_f64(), text("Object"), seat.to_f64(), 1.0, at(handle)])
+    Page.drain(mark)
+}
+
+/// Whether anything but a number of zero is there.
+pub fn is_filled(handle: u32) -> bool needs { Page } { Page.number(handle) != 0.0 }
+
+/// Event results need a permanent address if they are to stay for tea.
+pub fn keep() -> u32 needs { Page } { Page.open(8, EVENT, [], []) }
+
+/// The browser's clock, in milliseconds.
+pub fn now() -> f64 needs { Page } {
+    let mark = Page.mark()
+    let t = Page.number(call(get(WINDOW, "performance"), "now", []))
+    Page.drain(mark)
+    t
+}
+
+pub fn object() -> u32 needs { Page } { new("Object", []) }
+
+pub fn list() -> u32 needs { Page } { new("Array", []) }
+
+pub fn single(value: u32) -> u32 needs { Page } {
+    let a = list()
+    set(a, "0", at(value))
+    a
+}
+
+pub fn put(target: u32, key: str, handle: u32) needs { Page } { set(target, key, at(handle)) }
+
+pub fn name(target: u32, key: str, value: str) needs { Page } { set(target, key, text(value)) }
+
+pub fn try_send(target: u32, key: str, args: [f64]) -> bool needs { Page } {
+    Page.open(9, target, std.bytes.of_str(key), args) != 0
+}

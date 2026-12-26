@@ -1,0 +1,112 @@
+/// The mountains' animals. None of them stands in Bun's way, frightens him, or comes near the cabin.
+namespace flesh.life
+
+priv const HARES: u64 = 0
+priv const BUNTINGS: u64 = 1
+priv const PTARMIGAN: u64 = 2
+priv const OWL: u64 = 3
+priv const DEER: u64 = 4
+
+/// Everybody as they are when a run begins.
+@repr(C) @derive(Copy)
+priv struct Pack { hares: Hares = Hares {}, buntings: Buntings = Buntings {}, coveys: Coveys = Coveys {}, owl: Owl = Owl {}, deer: Reindeer = Reindeer {} }
+
+/// How far they have settled down: who is looking for a place, and which one.
+@repr(C) @derive(Copy)
+priv struct Settling { stage: u32 = 0, part: u32 = 0, dice: marrow.Seed = marrow.Seed.new(0), side: f64 = 0.0, flock: Snowflock = Snowflock {} }
+
+@repr(C)
+pub struct Wild {
+    priv land: Highland = Highland {}
+    priv herd: Herd = Herd {}
+    priv settling: Settling = Settling {}
+    priv first: Pack = Pack {}
+    priv now: Pack = Pack {}
+    /// The snow they threw up in this beat.
+    pub puffs: Puffs = Puffs {}
+    priv tier: u32 = 0
+    priv last: f64 = 0.0
+}
+
+/// Every animal looks for the best of many places, and each look goes down his way and past every tree. So they settle down a little at a
+/// time, once in a world and before the first `add`. True once all have. `pieces` is the bag the world is put together from, `trees` all
+/// that grows there.
+pub fn Wild.settle(mut w: Wild, bones: marrow.Bones, floor: skeleton.Floor, pieces: bank.Bag, trees: [marrow.Sprig]) -> bool {
+    if w.settling.stage > 0 { return settle_one(mut w, bones, floor) }
+    let names: Vec<str> = [(std.bytes.to_str(pieces.piece_name(i)) ?? "").clone() for i in 0..pieces.count(.Pieces)]
+    survey(mut w.land, bones, names, trees)
+    w.settling.stage = 1
+    false
+}
+
+/// The stages: hares, buntings, ptarmigan, the place for the reindeer, the reindeer, and all done.
+priv fn settle_one(mut w: Wild, bones: marrow.Bones, floor: skeleton.Floor) -> bool {
+    let wilds = Wilds { h: w.land, bones, floor }
+    let part = w.settling.part
+    let more = false
+    if w.settling.stage == 1 {
+        if part == 0 { w.settling.dice = marrow.Seed.new(bones.seed ^ 0x4a5e) }
+        settle_hare(mut w.first.hares, mut w.settling.dice, part.to_u64(), wilds)
+        more = part < 3
+    } else if w.settling.stage == 2 {
+        if part == 0 { w.settling.dice = marrow.Seed.new(bones.seed ^ 0xb117) }
+        let stop = part % 5
+        if stop == 0 {
+            w.settling.flock = Snowflock {}
+            w.settling.side = 0.0
+        }
+        let start = FLOCK_MARKS[(part / 5).to_u64()]
+        if stop < 4 { find_perch(mut w.settling.flock, mut w.settling.side, mut w.settling.dice, start + stop.to_f64() * APART, wilds) } else {
+            land_flock(mut w.first.buntings, mut w.settling.flock, w.settling.side, mut w.settling.dice, wilds)
+        }
+        more = part < 29
+    } else if w.settling.stage == 3 {
+        if part == 0 { w.settling.dice = marrow.Seed.new(bones.seed ^ 0x97a3) }
+        settle_covey(mut w.first.coveys, mut w.settling.dice, part.to_u64(), wilds)
+        more = part < 2
+    } else if w.settling.stage == 4 {
+        look_for_deer(mut w.first.deer, part, wilds)
+        more = part + 1 < LOOKS
+    } else if w.settling.stage == 5 {
+        if part == 0 { w.settling.dice = marrow.Seed.new(bones.seed ^ 0x4e1d) }
+        more = settle_deer(mut w.first.deer, mut w.settling.dice, wilds) && part < 199
+    } else if w.settling.stage == 6 {
+        settle_owl(mut w.first.owl, bones)
+        w.now = w.first
+        w.last = 0.0
+    } else { return true }
+    w.settling.part = if more { part + 1 } else { 0 }
+    if !more { w.settling.stage += 1 }
+    false
+}
+
+/// Before `Film.update`. `floor` is what the world is made of underfoot, the same that Bun runs on.
+@budget(max_heap_allocs: 0)
+pub fn Wild.update(mut w: Wild, mut film: flesh.Film, beat: marrow.Beat, bones: marrow.Bones, floor: skeleton.Floor) {
+    // Time only goes back when the run starts over.
+    if beat.time < w.last { w.now = w.first }
+    w.last = beat.time
+    w.puffs.count = 0
+    clear_stalls(mut w.herd)
+    let wilds = Wilds { h: w.land, bones, floor }
+    update_hares(mut w.now.hares, mut w.herd, HARES, mut w.puffs, wilds, beat)
+    update_buntings(mut w.now.buntings, mut w.herd, BUNTINGS, [4u32, 8, 12, 12][w.tier.to_u64()], wilds, beat)
+    update_coveys(mut w.now.coveys, mut w.herd, PTARMIGAN, mut w.puffs, wilds, beat)
+    update_owl(mut w.now.owl, mut w.herd, OWL, wilds, beat)
+    update_deer(mut w.now.deer, mut w.herd, DEER, wilds, beat)
+    drive(w.herd, mut film)
+}
+
+/// Once everybody has settled. They stay where they are when the picture is recorded again.
+pub fn Wild.add(mut w: Wild, mut t: flesh.Tray, mut tape: veins.Tape) needs { veins.Page } {
+    w.tier = if t.budget.reach < 50.0 { 0 } else if t.budget.reach < 75.0 { 1 } else if t.budget.reach < 115.0 { 2 } else { 3 }
+    // The lowest tier draws simpler bodies, and has no shadows to give.
+    let fine = w.tier > 0
+    stable(mut w.herd, mut t, mut tape, [
+        Breed { form: hare_shape(fine), room: 5, still: .Hare, moving: .HareMoving, shadow: if fine { .Some(.Hare) } else { .None }, shade: 20.0 }
+        Breed { form: snowbird(fine, false), room: 12, still: .Bunting, moving: .BuntingMoving, shadow: if fine { .Some(.Piper) } else { .None }, shade: 9.0 }
+        Breed { form: snowbird(fine, true), room: 12, still: .Ptarmigan, moving: .PtarmiganMoving, shadow: if fine { .Some(.Piper) } else { .None }, shade: 12.0 }
+        Breed { form: owl_shape(fine), room: 1, still: .Owl, moving: .OwlMoving }
+        Breed { form: reindeer_shape(), room: 6, still: .Reindeer, moving: .ReindeerMoving }
+    ])
+}

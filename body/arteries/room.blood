@@ -1,0 +1,36 @@
+/// Whether the card has room for all that was asked of it. It never says so by itself: WebGPU goes on with things that are not there, and
+/// WebGL2 only remembers that something went wrong.
+namespace arteries
+
+/// More than there are kinds of errors in WebGL2.
+priv const KINDS: u32 = 8
+
+/// WebGPU: from here on somebody watches how full the card gets. Each `brace` needs one `ask_room`.
+pub fn Surface.brace(s: Surface) needs { veins.Page } {
+    if s.device == 0 { return }
+    let mark = veins.Page.mark()
+    veins.send(s.device, "pushErrorScope", [veins.text("out-of-memory")])
+    veins.Page.drain(mark)
+}
+
+/// Asks. WebGPU answers with a `ROOM`, and `has_room` says what is in it. WebGL2 knows at once, so ask when its shaders are ready and it
+/// has nothing else to do. Then this gives the answer, and None otherwise.
+pub fn Surface.ask_room(s: Surface) -> Option<bool> needs { veins.Page } {
+    let mark = veins.Page.mark()
+    defer veins.Page.drain(mark)
+    if s.device == 0 {
+        // It remembers one of each kind and hands them out one by one, in no order anybody can count on.
+        let room = true
+        for _ in 0..KINDS {
+            let what = veins.Page.number(veins.call(s.context, "getError", []))
+            if what == 0.0 { break }
+            if what == 1285.0 { room = false }
+        }
+        return .Some(room)
+    }
+    veins.wait(veins.call(s.device, "popErrorScope", []), ROOM.to_u32())
+    .None
+}
+
+/// What a `ROOM` says. A device that is gone holds nothing.
+pub fn has_room(code: i32) -> bool needs { veins.Page } { code > 0 && veins.Page.number(veins.EVENT) == 0.0 }

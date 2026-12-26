@@ -1,0 +1,76 @@
+/// A fan of sunlight where the tail of the board has just passed.
+namespace flesh.swell
+
+/// The change of heading across the deck, in radians a second for small turns. Lean into the new turn over a few pictures.
+priv fn carve(s: Sea, dt: f32) -> f32 {
+    let swing: f32 = 0.0
+    for i in 0..3 { swing += (s.words[12 + i] - s.words[36 + i]) * s.words[4 + i] }
+    let want = std.f32.clamp(swing / (1.85 * dt), -1.0, 1.0)
+    marrow.lerp(s.trail[6], want, 1.0 - std.f32.exp(-17.0 * dt))
+}
+
+/// After update, give the place on the sheet, whether the board touches water and, on landing, how fast it came down. `room` is how much
+/// of the spray there is place for: 1 in the open, less where it would fill the picture.
+@budget(max_heap_allocs: 0)
+pub fn Sea.wake(mut sea: Sea, along: f32, up: f32, wet: bool, thump: f32, room: f32) {
+    let now = sea.words[0]
+    let dt = now - sea.trail[8]
+    let was = sea.trail[11]
+    if dt <= 0.0 && was != 0.0 && thump <= 0.0 { return }
+    for i in 0..4 { sea.trail[i] = sea.words[i] }
+    // The leading point stays under the tail, leaving a new mark thirty times a second and at each change of footing.
+    if dt > 0.0 && (std.f32.floor(now * 30.0) > std.f32.floor(sea.trail[8] * 30.0) || (was > 0.0) != wet) {
+        for i in 0..124 { sea.trail[135 - i] = sea.trail[131 - i] }
+    }
+    let follows = wet && was > 0.0 && dt > 0.0 && dt < 0.1
+    let turn = if follows { carve(sea, dt) } else { 0.0 }
+    let line = if follows { math.Vec2.new(along - sea.trail[4], up - sea.trail[5]).normalize_or_zero() } else { math.Vec2.X }
+    let tail = math.Vec2.new(along, up).sub(line.scale(0.7))
+    flesh.put(mut sea.trail, 4, math.Vec4.new(along, up, turn, 0.0))
+    flesh.put(mut sea.trail, 8, math.Vec4.new(now, tail.x, tail.y, if wet { 2.0 + turn * room } else { -1.0 }))
+    if wet && thump > 0.0 {
+        flesh.put(mut sea.trail, 136, math.Vec4.new(now, along, up, std.f32.clamp(thump * 0.1, 0.0, 1.0) * room))
+    }
+    // Keep the newest turns close together, then follow the foam for a second. A leap between marks still breaks the wake.
+    let marks: [u64; 16] = [0, 1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18, 21, 24, 27, 30]
+    let first: u64 = 0
+    for i in 0..16 {
+        let last = marks[i]
+        for j in 0..4 { sea.words[48 + i * 4 + j] = sea.trail[8 + last * 4 + j] }
+        for k in first..last {
+            if sea.trail[11 + k * 4] <= 0.0 { sea.words[51 + i * 4] = -1.0 }
+        }
+        first = last + 1
+    }
+    for i in 0..4 { sea.words[112 + i] = sea.trail[136 + i] }
+}
+
+/// After the wake, how close the white water is, and the seconds since each turn of the ride. A turn still to come has age -1.
+@budget(max_heap_allocs: 0)
+pub fn Sea.breakers(mut sea: Sea, danger: f32, washed: f32, popped: f32, spun: f32) {
+    // A single ring about the place he came up. Its center stays there when he moves on.
+    let before = sea.words[118]
+    if popped >= 0.0 && popped < 1.32 && (before < 0.0 || popped < before) {
+        let splash = math.Vec4.new(sea.words[0] - popped, sea.trail[4], sea.trail[5], 1.0)
+        flesh.put(mut sea.trail, 136, splash)
+        flesh.put(mut sea.words, 112, splash)
+    }
+    flesh.put(mut sea.words, 116, math.Vec4.new(danger, washed, popped, spun))
+}
+
+fn spray_style() -> arteries.Style { arteries.Style { depth: .Read, blend: .Add } }
+
+fn Sea.spray(mut sea: Sea, mut t: flesh.Tray, mut tape: veins.Tape, eddies: arteries.Picture) needs { veins.Page } {
+    let s = t.surface
+    let block = s.buffer(.Uniform, 576)
+    s.stream(mut tape, block, sea.trail)
+    // The water keeps its own color and motion. The spray only adds light.
+    let style = spray_style()
+    style.colors = t.colors()
+    let p = s.pipeline(skips.pour(if t.budget.motion { .Moving } else { .Still }), move style, move [])
+    let paint = arteries.Paint { blocks: [block], images: [eddies] }
+    let batch = arteries.Batch { mesh: p.mesh(move [], .None), groups: [t.group(p, .Clear), p.group(1, move paint)] }
+    // Six folds across the fan, twenty drops per mark and three rings of drops for the crown.
+    let draw = arteries.Draw { count: 6, instances: 31 * 29 + 238 }
+    t.add(.Clear, move p, move [flesh.Drop { batch, draw }])
+}

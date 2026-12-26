@@ -1,0 +1,31 @@
+/// What the ride tells the ear. It reads the ride and the wave and changes neither.
+namespace gills
+
+/// How far the lip has to have rolled over him, in radians, before he is under a roof at all, and until it is all over him.
+priv const ROOFED: (f32, f32) = (1.9, 3.5)
+/// Meters before and behind the arch within which it is heard.
+priv const UNDER_STONE: f32 = 9.0
+
+/// 1 where the edge of the lip hangs farther out than he is, wherever on the water below it he rides, and 0 where he is out beyond it.
+priv fn sheltered(up: f32, cut: rush.wave.Slice) -> f32 {
+    let edge = std.f32.min(rush.wave.face(cut.wall, cut).x, rush.wave.face(cut.long, cut).x)
+    std.f32.smoothstep(-0.6, 0.8, rush.wave.face(std.f32.min(up, cut.wall), cut).x - edge)
+}
+
+fn surge_of(trip: rush.Trip) -> throat.Surge {
+    let ride: view rush.Ride = trip.ride
+    let seat = trip.seat
+    let cut = rush.wave.slice(seat.along, ride.tide())
+    let height = std.f32.clamp(seat.up / std.f32.max(cut.wall, 0.1), 0.0, 1.0)
+    let came_down = trip.did == .Landed || trip.did == .Splashed
+    throat.Surge {
+        // It stands all the way out, and how high it is there goes up and down.
+        rears: std.f32.smoothstep(0.15, 1.2, cut.roll) * (0.5 + 0.5 * std.f32.smoothstep(6.6, 8.0, cut.wall)), height
+        inside: std.f32.smoothstep(ROOFED.0, ROOFED.1, cut.roll) * sheltered(seat.up, cut)
+        arch: 1.0 - std.f32.smoothstep(2.0, UNDER_STONE, std.f32.abs(seat.along - rush.ARCH))
+        speed: seat.speed, turning: seat.turning, afloat: ride.on == .Water && seat.over <= 0.03, aloft: ride.on == .Air, ashore: ride.on == .Sand
+        lands: if came_down { trip.thump.to_f32() } else { 0.0 }, dunks: trip.did == .Splashed, nap: rush.QUILT
+        danger: ride.danger(), warned: trip.did == .Warned, washed: trip.did == .Washed, popped: trip.did == .Popped, spun: trip.did == .Spun
+        reach: if seat.along < rush.FLY { .Carving } else if seat.along < rush.HOMEWARD { .Flying } else { .Homeward }
+    }
+}

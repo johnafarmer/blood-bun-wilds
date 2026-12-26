@@ -1,0 +1,146 @@
+/// Dolphins, far out, once on the cliff and once on the beach. They wait until the lens looks over open sea and then leap where it looks, so
+/// nobody has to be told to turn round.
+namespace flesh.life
+
+priv const POD: u64 = 3
+/// Meters from the eye, and the depth of sea they need under them along their way.
+priv const NEAREST: f64 = 34.0
+priv const FARTHEST: f64 = 74.0
+priv const DEEP: f64 = -1.1
+priv const PACE: f64 = 5.4
+priv const LEAPS: f64 = 3.0
+/// Seconds in the air, seconds in the air and under water together, and how high the middle of the back goes.
+priv const AIR: f64 = 1.05
+priv const TURN: f64 = 2.3
+priv const HIGH: f64 = 1.5
+/// Ways to go, in radians from the line of sight.
+priv const WAYS: [f64; 6] = [1.25, -1.25, 0.85, -0.85, 0.5, -0.5]
+
+@repr(C) @derive(Copy)
+priv struct Show {
+    /// Where they are seen, along the path, and whether they have been.
+    from: [f64; 2] = [0.0; 2]
+    to: [f64; 2] = [0.0; 2]
+    shown: [bool; 2] = [false; 2]
+    /// Seconds into the show, or below zero while there is none. Not before this time do they look again.
+    start: f64 = -1.0
+    look: f64 = 0.0
+    at: [f64; 2] = [0.0; 2]
+    way: [f64; 2] = [0.0; 2]
+}
+
+priv fn settle_dolphins(mut s: Show, bones: marrow.Bones) {
+    s = Show {}
+    // From a little way in, so he has time to look up, until there is no longer time to watch.
+    let places = [stretch(bones, 3), stretch(bones, 5)]
+    for i in 0u64..2 {
+        if places[i] is .Some((from, to)) {
+            s.from[i] = from + 1.0
+            s.to[i] = to - (to - from) * 0.15
+        }
+    }
+}
+
+/// Nothing in the way: a cliff or a dune between here and there would hide them.
+priv fn clear_view(bones: marrow.Bones, eye: math.Vec3, a: f64, far: f64) -> bool {
+    let r: f64 = 4.0
+    while r < far {
+        let line = mixed(eye.y.to_f64(), 0.6, r / far) - 0.1
+        if land_at(bones, eye.x.to_f64() + std.f64.sin(a) * r, eye.z.to_f64() + std.f64.cos(a) * r) > line { return false }
+        r += 3.0
+    }
+    true
+}
+
+/// Open and deep all the way, never near, and the first two leaps in the picture as it is now.
+priv fn clear_lane(bones: marrow.Bones, eye: math.Vec3, ahead: f64, half: f64, at: [f64; 2], way: [f64; 2]) -> bool {
+    let r: f64 = -4.0
+    while r < PACE * TURN * LEAPS {
+        let x = at[0] + way[0] * r
+        let z = at[1] + way[1] * r
+        let dx = x - eye.x.to_f64()
+        let dz = z - eye.z.to_f64()
+        if land_at(bones, x, z) >= DEEP || flat(dx, dz) <= NEAREST { return false }
+        if r < PACE * TURN * 2.0 && std.f64.abs(round_to(ahead, std.f64.atan2(dx, dz))) >= half * 0.86 { return false }
+        r += 4.0
+    }
+    true
+}
+
+/// Finds a lane of open sea across the picture, a little off its middle, and starts there.
+priv fn find_lane(mut s: Show, bones: marrow.Bones, lens: marrow.Lens) -> bool {
+    let nose = lens.look.mul_vec3(math.Vec3.NEG_Z)
+    let ahead = std.f64.atan2(nose.x.to_f64(), nose.z.to_f64())
+    let half = std.f64.atan(std.f64.tan(lens.fov.to_f64() / 2.0) * lens.aspect.to_f64())
+    for k in 0..14 {
+        let off = (if k % 2 == 1 { 1.0 } else { -1.0 }) * (0.12 + 0.045 * k.to_f64())
+        if std.f64.abs(off) > half * 0.72 { continue }
+        let a = ahead + off
+        let far: f64 = 48.0
+        while far < FARTHEST {
+            let at = [lens.eye.x.to_f64() + std.f64.sin(a) * far, lens.eye.z.to_f64() + std.f64.cos(a) * far]
+            // Across the view if there is room, or slantwise out to sea. Nearly head on would hide the leap.
+            for turn in WAYS {
+                let way = [std.f64.sin(a + turn), std.f64.cos(a + turn)]
+                if !clear_lane(bones, lens.eye, ahead, half, at, way) || !clear_view(bones, lens.eye, a, far) { continue }
+                s.at = at
+                s.way = way
+                return true
+            }
+            far += 9.0
+        }
+    }
+    false
+}
+
+priv fn update_dolphins(mut s: Show, mut spray: Splash, mut h: Herd, kind: u64, bones: marrow.Bones, beat: marrow.Beat) {
+    let dt = beat.dt.to_f64()
+    if !beat.paused {
+        let along = beat.along.to_f64()
+        for i in 0u64..2 {
+            if s.shown[i] || along < s.from[i] || along > s.to[i] { continue }
+            if s.start < 0.0 && beat.run.phase == .Playing && beat.time > s.look {
+                s.look = beat.time + 0.25
+                if find_lane(mut s, bones, beat.lens) {
+                    s.shown[i] = true
+                    s.start = 0.0
+                }
+            }
+            break
+        }
+        if s.start >= 0.0 { s.start += dt }
+    }
+    if s.start < 0.0 { return }
+    let busy = false
+    for i in 0..POD {
+        let n = i.to_f64()
+        let t = s.start - n * 0.62
+        if t < 0.0 {
+            busy = true
+            continue
+        }
+        let leap = std.f64.floor(t / TURN)
+        let u = (t - leap * TURN) / AIR
+        let was = (t - dt - leap * TURN) / AIR
+        if leap >= LEAPS { continue }
+        busy = true
+        let side = (n - 1.0) * 2.1
+        let along = t * PACE - n * 1.4
+        let x = s.at[0] + s.way[0] * along + s.way[1] * side
+        let z = s.at[1] + s.way[1] * along - s.way[0] * side
+        if !beat.paused && ((was < 0.06 && u >= 0.06) || (was < 0.9 && u >= 0.9)) {
+            let ahead = if u > 0.5 { 1.0 } else { -0.6 }
+            throw_up(mut spray, [x + s.way[0] * ahead, 0.05, z + s.way[1] * ahead], if u > 0.5 { 1.25 } else { 0.8 }, s.way)
+        }
+        if u > 1.25 { continue }
+        // Out nose first, over, and in nose first, its back following the curve.
+        let high = HIGH * (0.85 + 0.15 * std.f64.sin(n * 2.0 + leap))
+        stand(mut h, kind, Stance {
+            who: i.to_u32()
+            at: [x, high * 4.0 * u * (1.0 - u) - 0.45, z], size: 1.05, yaw: std.f64.atan2(s.way[0], s.way[1])
+            pitch: std.f64.atan(high * 4.0 * (1.0 - 2.0 * u) / (AIR * PACE))
+            own: [held(0.55 + 0.35 * std.f64.sin(std.f64.PI * held(u, 0.0, 1.0)), 0.0, 1.0), std.f64.sin(u * 7.0) * 0.35, 0.0, 0.0]
+        })
+    }
+    if !busy { s.start = -1.0 }
+}

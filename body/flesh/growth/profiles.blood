@@ -1,0 +1,165 @@
+/// Take eight views of the middle tree as the world opens. The pictures
+/// keep the light inside the crown. The sun and haze still follow the eye.
+namespace flesh.growth
+
+struct Profiles {
+    side: u64 = 0
+    radius: f32 = 0.0
+    high: f32 = 0.0
+    low: f32 = 0.0
+    pixels: Vec<u8> = []
+}
+
+@derive(Copy)
+priv struct Sample {
+    x: f32, y: f32, z: f32
+    u: f32, v: f32, light: f32
+    tip: bool
+}
+
+// Two samples each way. A small hole and a twig can share a pixel.
+priv struct Print {
+    front: Vec<f32>
+    color: Vec<math.Vec3>
+    wood: math.Vec3
+}
+
+priv fn bounds(a: f32, b: f32, c: f32, limit: u64) -> (u64, u64) {
+    let l = std.num.min(a, std.num.min(b, c))
+    let r = std.num.max(a, std.num.max(b, c))
+    (std.num.clamp(l, 0.0, limit.to_f32()).to_u64(), std.num.clamp(r+1.0, 0.0, limit.to_f32()).to_u64())
+}
+
+priv fn Print.face(mut p: Print, a: Sample, b: Sample, c: Sample, paint: [u8]) {
+    let det = (b.y-c.y)*(a.x-c.x) + (c.x-b.x)*(a.y-c.y)
+    if det.abs() < 0.0001 { return }
+    let (left, right) = bounds(a.x, b.x, c.x, 256)
+    let (top, bottom) = bounds(a.y, b.y, c.y, 512)
+    let scale = 1.0 / det
+    for y in top..bottom {
+        let v = y.to_f32()+0.5-c.y
+        for x in left..right {
+            let u = x.to_f32()+0.5-c.x
+            let i = ((b.y-c.y)*u + (c.x-b.x)*v)*scale
+            let j = ((c.y-a.y)*u + (a.x-c.x)*v)*scale
+            let k = 1.0-i-j
+            if i < 0.0 || j < 0.0 || k < 0.0 { continue }
+            let at = y*256+x
+            let z = a.z*i + b.z*j + c.z*k
+            if z <= p.front[at] { continue }
+            let ink = p.wood
+            if a.tip {
+                let s = std.num.clamp(a.u*i + b.u*j + c.u*k, 0.0, 511.0).to_u64()
+                let t = std.num.clamp(a.v*i + b.v*j + c.v*k, 0.0, 511.0).to_u64()
+                let pos = (t*512+s)*4
+                if paint[pos+3] < 90 { continue }
+                ink = math.Vec3.new(paint[pos].to_f32(), paint[pos+1].to_f32(), paint[pos+2].to_f32())
+            }
+            p.front[at] = z
+            p.color[at] = ink.scale(i*a.light + j*b.light + k*c.light)
+        }
+    }
+}
+
+priv fn Profiles.finish(mut q: Profiles, p: Print) {
+    let start = (q.side / 4)*256*512 + (q.side % 4)*128
+    for y in 0..256 {
+        for x in 0..128 {
+            let sum = math.Vec3.ZERO
+            let n = 0u32
+            let pos = y*512 + x*2
+            for i in [pos, pos+1, pos+256, pos+257] {
+                if p.front[i] > -100.0 { n += 1; sum = sum.add(p.color[i]) }
+            }
+            let rgb = if n > 0 { sum.scale(1.0/n.to_f32()) } else { math.Vec3.new(77.0, 103.0, 45.0) }
+            let index = (start + y*512 + x)*4
+            q.pixels[index] = std.num.min(255.0f32, rgb.x).to_u8()
+            q.pixels[index+1] = std.num.min(255.0f32, rgb.y).to_u8()
+            q.pixels[index+2] = std.num.min(255.0f32, rgb.z).to_u8()
+            q.pixels[index+3] = ((n*255+2)/4).to_u8()
+        }
+    }
+    q.side += 1
+}
+
+fn Profiles.turn(mut q: Profiles, tray: bank.Tray, shape: bank.Shape, kind: Leaf, paint: [u8]) {
+    let center = math.Vec3.new(shape.from[0], shape.from[1], shape.from[2])
+    let places = [center.add(math.Vec3.new(p.at[0].to_f32(), p.at[1].to_f32(), p.at[2].to_f32()).scale(shape.span/32767.0)) for p in tray.scabs]
+    if q.side == 0 {
+        q.pixels = [0u8 for _ in 0..1048576]
+        for p in places {
+            q.radius = std.num.max(q.radius, (p.x*p.x + p.z*p.z).sqrt())
+            q.high = std.num.max(q.high, p.y)
+            q.low = std.num.min(q.low, p.y)
+        }
+        q.radius *= 1.04
+        q.high += 0.18
+        q.low -= 0.18
+    }
+    let angle = q.side.to_f32()*0.78539816
+    let s = std.f32.sin(angle)
+    let c = std.f32.cos(angle)
+    let points: Vec<Sample> = []
+    for i in 0..places.len() {
+        let v = tray.scabs[i]
+        let p = places[i]
+        let rise = (p.y-q.low)/(q.high-q.low)
+        let reach = (p.x*p.x + p.z*p.z).sqrt()/q.radius
+        let sky = 0.68 + rise*0.49 + reach*0.34
+        points.push(Sample {
+            x: 128.0 + (c*p.x-s*p.z)*(128.0/q.radius), y: (1.0-rise)*512.0, z: s*p.x+c*p.z
+            u: v.uv[0].to_f32()*(512.0/65535.0), v: v.uv[1].to_f32()*(512.0/65535.0)
+            light: (sky*v.tone[0].to_f32()/65535.0).sqrt(), tip: v.at[3] > 0
+        })
+    }
+    let print = Print {
+        front: [-100.0f32 for _ in 0..131072], color: [math.Vec3.ZERO for _ in 0..131072]
+        wood: if kind == .Birch { math.Vec3.new(192.0, 181.0, 157.0) } else { math.Vec3.new(100.0, 84.0, 65.0) }
+    }
+    for i in 0..tray.wide_corners.len()/3 {
+        let a = tray.wide_corners[i*3].to_u64()
+        let b = tray.wide_corners[i*3+1].to_u64()
+        let c = tray.wide_corners[i*3+2].to_u64()
+        print.face(points[a], points[b], points[c], paint)
+    }
+    q.finish(print)
+}
+
+fn Profiles.card(q: Profiles, mut tray: bank.Tray, shape: bank.Shape) {
+    let scale = 32767.0/shape.span
+    let width = std.f32.round(q.radius*scale).to_i16()
+    tray.scabs.clear()
+    tray.wide_corners = [0, 1, 2, 2, 1, 3]
+    for v in [0u16, 65535] {
+        let height = if v == 0 { q.high } else { q.low }
+        let y = std.f32.round((height-shape.from[1])*scale).to_i16()
+        for u in [0u16, 65535] {
+            tray.scabs.push(bank.Scab {
+                at: [if u == 0 { -width } else { width }, y, 0, 0]
+                uv: [u, v], normal: [0, 0, 127, 0], tone: [65535, if v == 0 { 35000 } else { 0 }]
+            })
+        }
+    }
+}
+
+test "light reaches the bark through a gap in the nearest shoot" {
+    let p = Print {
+        front: [-100.0f32 for _ in 0..512], color: [math.Vec3.ZERO for _ in 0..512]
+        wood: math.Vec3.new(72.0, 56.0, 43.0)
+    }
+    let paint = [12u8, 92, 0, 0, 12, 92, 0, 255]
+    let a = Sample { x: 0.0, y: 0.0, z: 1.0, u: 0.0, v: 0.0, light: 1.0, tip: true }
+    let b = a
+    b.x = 2.0
+    b.u = 2.0
+    let c = a
+    c.y = 2.0
+    p.face(a, b, c, paint)
+    assert p.front[0] < 0.0 && p.color[1].y == 92.0
+    a.tip = false
+    a.z = 0.0
+    b.z = 0.0
+    c.z = 0.0
+    p.face(a, b, c, paint)
+    assert p.color[0] == p.wood && p.color[1].y == 92.0
+}

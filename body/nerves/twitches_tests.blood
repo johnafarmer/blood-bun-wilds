@@ -1,0 +1,141 @@
+/// Thousands of random twitches, answered as the first version of the game answered them.
+namespace nerves
+
+priv const NAMES: [str; 7] = [
+    "Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)", "DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)"
+    "Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)", "USB Gamepad (STANDARD GAMEPAD Vendor: 0079 Product: 0006)", "Joy-Con (L)", "PS4 Controller", "xinput"
+]
+priv const HANDS: [marrow.Hand; 3] = [.Keys, .Pad, .Touch]
+priv const MAKERS: [marrow.Maker; 4] = [.Other, .Xbox, .PlayStation, .Nintendo]
+
+/// One line of the recording, word by word.
+priv struct Line { words: Vec<str>, at: u64 = 0 }
+
+priv fn next(mut l: Line) -> str {
+    l.at += 1
+    l.words[l.at - 1].clone()
+}
+
+priv fn real(mut l: Line) -> f64 { number(next(mut l)) }
+
+priv fn number(word: str) -> f64 { std.num.parse_f64(word) ?? std.f64.NAN }
+
+/// In the recordings Q is the key that means nothing. Here it means something, so another one stands in for it.
+priv fn key_in(mut l: Line) -> str {
+    let code = next(mut l)
+    if code == "KeyQ" { "KeyT" } else { code }
+}
+
+priv fn yes(mut l: Line) -> bool { real(mut l) == 1.0 }
+
+priv fn whole(mut l: Line) -> u32 { real(mut l).to_u32() }
+
+priv fn button_at(mut l: Line) -> Region {
+    let left = real(mut l)
+    let top = real(mut l)
+    let right = real(mut l)
+    Region { left, top, right, bottom: real(mut l) }
+}
+
+priv fn pad_from(word: str) -> Pad {
+    if word == "-" { return Pad {} }
+    let parts = word.split(",")
+    let pad = Pad { here: true, maker: maker_of_name(NAMES[number(parts[0]).to_u64()]) }
+    for i in 0..4 { pad.axes[i] = number(parts[1 + i]) }
+    for i in 5..parts.len() {
+        let button = parts[i].split(":")
+        pad.press(number(button[0]).to_u32(), button[1] == "1", number(button[2]))
+    }
+    pad
+}
+
+priv fn close(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= 0.000001 * std.f64.max(1.0, std.f64.abs(b)) }
+
+priv fn check_read(mut n: Nerves, mut l: Line) -> bool {
+    let dt = real(mut l)
+    let pads: Vec<Pad> = []
+    for _ in 0..4 { pads.push(pad_from(next(mut l))) }
+    let wish = n.read(pads, dt)
+    let same = true
+    for got in [wish.stick.x, wish.stick.y, wish.yaw, wish.pitch] { if !close(got.to_f64(), real(mut l)) { same = false } }
+    for got in [wish.jump, wish.dash, wish.pause, wish.recenter] { if got != yes(mut l) { same = false } }
+    if wish.hand != HANDS[whole(mut l).to_u64()] || wish.maker != MAKERS[whole(mut l).to_u64()] { same = false }
+    let thumb = n.thumb()
+    if thumb.active != yes(mut l) { same = false }
+    for got in [thumb.origin_x, thumb.origin_y, thumb.x, thumb.y] { if !close(got, real(mut l)) { same = false } }
+    same
+}
+
+/// Plays one line. True when the answer is the one written down.
+priv fn feel(mut n: Nerves, mut l: Line) -> bool {
+    let what = next(mut l)
+    let answer = Answer {}
+    let want = Answer {}
+    if what == "read" { return check_read(mut n, mut l) }
+    if what == "key_down" {
+        let code = key_in(mut l)
+        let repeat = yes(mut l)
+        answer = n.key_down(code, repeat, yes(mut l))
+        want.hold_back = yes(mut l)
+    } else if what == "key_up" {
+        let code = key_in(mut l)
+        answer = n.key_up(code, code, yes(mut l))
+        want.hold_back = yes(mut l)
+    } else if what == "mouse_down" {
+        let button = real(mut l).to_i32()
+        let x = real(mut l)
+        answer = n.mouse_down(button, x, real(mut l))
+        want.hold_back = yes(mut l)
+        want.catch_mouse = yes(mut l)
+    } else if what == "mouse_move" {
+        let x = real(mut l)
+        let y = real(mut l)
+        let dx = real(mut l)
+        n.mouse_move(x, y, dx, real(mut l))
+    } else if what == "mouse_up" { n.mouse_up(real(mut l).to_i32()) } else if what == "mouse_caught" {
+        answer = n.mouse_caught(yes(mut l))
+        want.let_go = yes(mut l)
+    } else if what == "finger_down" {
+        let id = real(mut l).to_i32()
+        let x = real(mut l)
+        let y = real(mut l)
+        answer = n.finger_down(id, x, y, real(mut l))
+        want.hold_back = yes(mut l)
+    } else if what == "finger_move" {
+        let id = real(mut l).to_i32()
+        let x = real(mut l)
+        n.finger_move(id, x, real(mut l))
+    } else if what == "finger_up" { n.finger_up(real(mut l).to_i32()) } else if what == "look_away" { n.look_away() } else if what == "set_playing" {
+        answer = n.set_playing(yes(mut l))
+        want.let_go = yes(mut l)
+    } else if what == "pad_came" {
+        let index = whole(mut l)
+        n.pad_came(index, maker_of_name(NAMES[whole(mut l).to_u64()]))
+    } else if what == "pad_left" { n.pad_left(whole(mut l)) } else if what == "lay_out" {
+        let jump = button_at(mut l)
+        let dash = button_at(mut l)
+        n.lay_out(jump, dash, Region {}, yes(mut l))
+    } else if what == "tune" {
+        let speed = real(mut l)
+        n.tune(speed, yes(mut l))
+    } else { return false }
+    answer == want
+}
+
+priv fn replay(name: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let n = Nerves {}
+    n.wake()
+    let count: u64 = 0
+    for text in std.sys.Fs.read_text("body/nerves/samples/$name.twitch")?.lines() {
+        let line = Line { words: text.split(" ") }
+        count += 1
+        if !feel(mut n, mut line) || line.at != line.words.len() { std.test.fail_msg("event $count: $text") }
+    }
+    assert count == 6000
+}
+
+@tag("native")
+test "six thousand fidgets on keys, mouse, thumbs and gamepads" { provide { std.sys.Host } { replay("fidgets")? } }
+
+@tag("native")
+test "and six thousand jitters more" { provide { std.sys.Host } { replay("jitters")? } }

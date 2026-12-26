@@ -1,0 +1,62 @@
+/// What a player does around a run: looking away, and what is kept of it.
+namespace heart
+
+@tag("native")
+test "a page that was out of sight in play comes back paused, and once more is once more" {
+    provide { std.sys.Host } {
+        let lives = Vec.with_capacity<Life>(1)
+        raise(.Forest, mut lives)?
+        let floor = skeleton.World.floor(.Forest)
+        lives[0].open(floor)
+        lives[0].play(floor)
+        let hands = nerves.Nerves.new()
+        hands.wake()
+        let clock: f64 = 1.0
+        for _ in 0..2 {
+            let _ = hands.set_playing(lives[0].is_playing())
+            // It loses the focus first, and is told so again once it is hidden.
+            hands.look_away()
+            lives[0].set_hidden(true)
+            let _ = hands.read([], 0.0)
+            let _ = hands.set_playing(lives[0].is_playing())
+            hands.look_away()
+            lives[0].set_hidden(false)
+            clock += 5.0
+            let dt = lives[0].tick(clock)
+            lives[0].live(floor, hands.read([], dt))
+            assert lives[0].beat.paused
+            // Nothing went on while nobody looked.
+            assert lives[0].outing.steps == 0
+            lives[0].set_paused(false)
+        }
+    }
+}
+
+priv const SAVED: str = r#"{"version":1,"bestTime":312.5,"mostBerries":61,"goldenFound":[7,20],"promptsLearned":[],"worlds":{"coast":{"bestTime":455,"mostBerries":81,"goldenFound":[1,2,3,4,5,6]},"peaks":{"bestTime":null,"mostBerries":12,"goldenFound":[]}}}"#
+
+test "the title tells of every world what the save has of it" {
+    let cards = cards_of(pulse.Save.read(SAVED))
+    assert cards[0].berries == 61 && cards[0].golden == 2 && cards[0].seconds == 312.5
+    // A save may know of more golden berries than there are.
+    assert cards[1].world == 1 && cards[1].golden == GOLDEN[1] && cards[1].seconds == 455.0
+    assert cards[2].berries == 12 && cards[2].seconds < 0.0
+    assert skin.worlds()[skin.RIDE.to_u64()].id == RIDE_ID && cards[3].world == skin.RIDE && cards[3].seconds < 0.0
+}
+
+test "somebody has been everywhere once Bun was home in the last of the three, whichever that is" {
+    let save = pulse.Save.read(SAVED)
+    assert !has_been_everywhere(save)
+    save.pour("peaks", pulse.Best { berries: 90 })
+    assert !has_been_everywhere(save)
+    save.pour("peaks", pulse.Best { steps: 60000 })
+    assert has_been_everywhere(save)
+    for last in 0..WORLDS {
+        let other = pulse.Save.read("")
+        for i in 0..WORLDS { if i != last { other.pour(id_of(i), pulse.Best { steps: 60000 }) } }
+        // Having found the hidden one is no trip home in another.
+        let _ = other.open(RIDE_ID)
+        assert !has_been_everywhere(other)
+        other.pour(id_of(last), pulse.Best { steps: 60000 })
+        assert has_been_everywhere(pulse.Save.read(other.write()))
+    }
+}

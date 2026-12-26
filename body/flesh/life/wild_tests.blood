@@ -1,0 +1,159 @@
+/// Holds the mountains' animals against the ones that lived there before.
+namespace flesh.life
+
+priv fn peaks_lines() -> Vec<Vec<str>> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    [line.split(" ") for line in std.sys.Fs.read_text("body/flesh/life/fixtures/peaks.animals")?.lines()]
+}
+
+priv fn peaks_shape(name: str) -> Form {
+    let near = name.ends_with("near")
+    if name.starts_with("hare") { return hare_shape(near) }
+    if name.starts_with("bunting") { return snowbird(near, false) }
+    if name.starts_with("ptarmigan") { return snowbird(near, true) }
+    if name.starts_with("owl") { owl_shape(near) } else { reindeer_shape() }
+}
+
+@tag("native")
+test "every hare, bunting, ptarmigan, owl and reindeer is built as before" {
+    provide { std.sys.SystemFs } {
+        let shapes: u64 = 0
+        for words in peaks_lines()? {
+            if words[0] != "shape" { continue }
+            let f = peaks_shape(words[1])
+            let count = std.num.parse_u64(words[2])?
+            assert f.points.len() == count * FORM_ROW && f.order.len() == std.num.parse_u64(words[3])?
+            for k in 0..FORM_ROW {
+                let sum = 0.0
+                for i in 0..count { sum += f.points[i * FORM_ROW + k].to_f64() }
+                // A reindeer is measured in meters where a bird is in centimeters.
+                assert std.f64.abs(sum - number(words[4 + k])?) < 0.0001 * count.to_f64()
+            }
+            shapes += 1
+        }
+        assert shapes == 9
+    }
+}
+
+/// Bun trotting from one point of the path to the next, sixteen a second, with the lens behind him.
+priv fn trot_up(bones: marrow.Bones, i: u32) -> marrow.Beat {
+    let last = bones.path_count - 1
+    let here = bones.path[i.to_u64()]
+    let next = bones.path[i.to_u64() + 1]
+    let heading = std.f64.atan2(next.x.to_f64() - here.x.to_f64(), next.z.to_f64() - here.z.to_f64())
+    let long = bones.zones[bones.zone_count.to_u64() - 1].to.to_f64()
+    let beat = marrow.Beat { time: i.to_f64() / 16.0, dt: 0.0625, along: (i.to_f64() / last.to_f64() * long).to_f32() }
+    beat.run.phase = .Playing
+    beat.bun.speed = 4.0
+    beat.bun.heading = heading.to_f32()
+    beat.bun.at = here
+    beat.lens.eye = math.Vec3.new((here.x.to_f64() - std.f64.sin(heading) * 3.0).to_f32(), (here.y.to_f64() + 1.5).to_f32(), (here.z.to_f64() - std.f64.cos(heading) * 3.0).to_f32())
+    beat
+}
+
+priv struct Heights { world: Vec<marrow.Bones>, wild: Vec<Wild>, floor: skeleton.Floor }
+
+priv fn heights() -> Heights needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad, skeleton.UnknownFooting, skeleton.Fracture } {
+    let kit = skeleton.Kit {}
+    let names: Vec<str> = []
+    for family in skeleton.World.Peaks.kits() { kit.add(std.sys.Fs.read_text("assets/$family/kit.json")?)? }
+    for p in kit.pieces { names.push(p.name.clone()) }
+    let world: Vec<marrow.Bones> = [marrow.Bones {}]
+    skeleton.World.Peaks.raise(kit, mut world[0])?
+    let packed = skeleton.World.Peaks.seeds(kit)?.to_bytes()
+    let field = try { skeleton.Field.unpack(packed, world[0].ground)? } catch { _ => fail skeleton.Fracture.MissingPiece("the seeds") }
+    let trees: Vec<marrow.Sprig> = [marrow.Sprig {} for _ in 0..field.bag.sprigs()]
+    let tray = skeleton.Tray.new()
+    for i in 0..field.bag.beds.len() { tray.sow(field, i, mut trees) }
+    let floor = skeleton.World.Peaks.floor()
+    let wild: Vec<Wild> = [Wild { tier: 2 }]
+    survey(mut wild[0].land, world[0], names, trees)
+    wild[0].settling.stage = 1
+    while !settle_one(mut wild[0], world[0], floor) {}
+    let first: u32 = 0
+    for (kind, room) in [(HARES, 5u32), (BUNTINGS, 12u32), (PTARMIGAN, 12u32), (OWL, 1u32), (DEER, 6u32)] {
+        wild[0].herd.stalls[kind] = Stall { first, room }
+        first += room
+    }
+    Heights { world, wild, floor }
+}
+
+priv fn hold_row(words: [str], row: [f64], slack: f64) needs { std.test.Asserts } fails { std.Malformed } {
+    for k in 0..row.len() { assert std.f64.abs(row[k] - number(words[1 + k])?) < slack }
+}
+
+/// Everybody starts where they started.
+priv fn hold_den(words: [str], p: Pack, n: u64) needs { std.test.Asserts } fails { std.Malformed } {
+    if words[0] == "hare" {
+        let a = p.hares.each[n]
+        hold_row(words, [a.at[0], a.at[1], a.at[2], a.yaw, a.phase, a.size], 0.001)?
+    } else if words[0] == "flock" {
+        let f = p.buntings.flocks[n]
+        let sums = [0.0f64; 7]
+        for perch in f.perches[0..f.count.to_u64()] { for k in 0u64..3 { sums[k] += perch[k] } }
+        for b in f.birds {
+            let row = [b.yaw, b.dx, b.dz, b.phase]
+            for k in 0u64..4 { sums[3 + k] += row[k] }
+        }
+        hold_row(words, [f.count.to_f64(), sums[0], sums[1], sums[2], sums[3], sums[4], sums[5], sums[6]], 0.002)?
+    } else if words[0] == "covey" {
+        let c = p.coveys.each[n]
+        let sums = [0.0f64; 6]
+        for b in c.birds {
+            let row = [b.x, b.z, b.a, b.late, b.pace, b.phase]
+            for k in 0u64..6 { sums[k] += row[k] }
+        }
+        hold_row(words, [c.x, c.z, c.way_x, c.way_z, sums[0], sums[1], sums[2], sums[3], sums[4], sums[5]], 0.002)?
+    } else {
+        let d = p.deer.each[n]
+        hold_row(words, [d.x, d.z, d.yaw, d.phase, d.size], 0.001)?
+    }
+}
+
+@tag("native")
+test "the mountains' animals live where they lived, and do what they did while Bun trots by" {
+    provide { std.sys.SystemFs } {
+        let h = heights()?
+        let film = flesh.Film.new()
+        let i: u32 = 0
+        let homes: [u64; 4] = [0; 4]
+        let kind: u64 = 0
+        let row: u64 = 0
+        let compared: [u64; 5] = [0; 5]
+        let blown: u32 = 0
+        for words in peaks_lines()? {
+            let home = if words[0] == "hare" { 0u64 } else if words[0] == "flock" { 1 } else if words[0] == "covey" { 2 } else if words[0] == "deer" { 3 } else { 9 }
+            if home < 9 {
+                hold_den(words, h.wild[0].first, homes[home])?
+                homes[home] += 1
+            } else if words[0] == "now" {
+                kind = if words[1] == "hares" { HARES } else if words[1] == "buntings" { BUNTINGS } else if words[1] == "ptarmigan" { PTARMIGAN } else if words[1] == "owl" { OWL } else { DEER }
+                while i < std.num.parse_u64(words[2])?.to_u32() {
+                    i += 1
+                    h.wild[0].update(mut film, trot_up(h.world[0], i), h.world[0], h.floor)
+                    blown += h.wild[0].puffs.count
+                }
+                assert h.wild[0].herd.stalls[kind].there.to_u64() == std.num.parse_u64(words[3])?
+                row = 0
+            } else if words[0] == "row" {
+                let at = (h.wild[0].herd.stalls[kind].first.to_u64() + row) * HERD_ROW
+                for k in 0u64..11 {
+                    // The rows leave a place free after the way it faces.
+                    let is = h.wild[0].herd.rows[at + if k < 7 { k } else { k + 1 }].to_f64()
+                    let was = number(words[1 + k])?
+                    let off = if k == 4 { std.f64.abs(round_to(is, was)) } else { std.f64.abs(is - was) }
+                    assert off < 0.02
+                }
+                row += 1
+                compared[kind] += 1
+            }
+        }
+        let first = h.wild[0].first
+        assert homes[0] == first.hares.count.to_u64() && homes[1] == first.buntings.count.to_u64()
+        assert homes[2] == first.coveys.count.to_u64() && homes[3] == first.deer.count.to_u64()
+        for n in compared { assert n >= 10 }
+        // Twelve ptarmigan burst out of the snow, and every bound of a hare throws a little up.
+        assert blown > 20
+        h.wild[0].update(mut film, trot_up(h.world[0], 1), h.world[0], h.floor)
+        assert !h.wild[0].now.owl.seen && h.wild[0].now.hares.each[0].all == 0.0
+    }
+}

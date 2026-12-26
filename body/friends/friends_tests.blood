@@ -1,0 +1,80 @@
+namespace friends
+
+/// A flat field 24 m by 48 m with a straight path down the middle, and Rahn napping in the sun at the end of it.
+priv fn field(wall: Option<marrow.Solid>) -> Land fails { NoWay } {
+    let bones: Vec<marrow.Bones> = [marrow.Bones {}]
+    bones[0].floor = -5.0
+    bones[0].ground.origin_x = -12.0
+    bones[0].ground.origin_z = -8.0
+    bones[0].ground.count_x = 25
+    bones[0].ground.count_z = 49
+    bones[0].path_count = 121
+    for i in 0..121 { bones[0].path[i] = math.Vec3 { z: i.to_f32() * 0.25 } }
+    bones[0].zone_count = 1
+    bones[0].zones[0] = marrow.Zone { to: 30.0 }
+    bones[0].goal = marrow.Haven { at: math.Vec3 { z: 29.0 }, radius: 1.5 }
+    if wall is .Some(solid) {
+        bones[0].solids[0] = solid
+        bones[0].solid_count = 1
+    }
+    Land.of(move bones, skeleton.World.Forest.floor(), [])?
+}
+
+/// Too high to walk up, low enough to jump.
+priv fn log_across(z: f32) -> marrow.Solid {
+    marrow.Solid { center: math.Vec3 { y: 0.4, z }, half: math.Vec3 { x: 11.0, y: 0.35, z: 0.35 }, radius: 0.05 }
+}
+
+@tag("native")
+test "a friend strolls down a straight path and comes home" {
+    let visit = go_out(field(.None)?, Guest {})
+    assert visit.finished && visit.falls.is_empty() && visit.places[0].jump == 0
+}
+
+@tag("native")
+test "a log across the path takes one leap, whoever plays" {
+    let land = field(.Some(log_across(12.0)))?
+    for skill in SKILLS {
+        let visit = go_out(land, Guest { skill, seed: 3 })
+        assert visit.finished && visit.falls.is_empty()
+        assert visit.places[0].jump + visit.places[0].ledge >= 1
+    }
+}
+
+@tag("native")
+test "the same friend comes home the same way twice, and another one does not" {
+    let land = field(.Some(log_across(12.0)))?
+    let first = go_out(land, Guest { skill: .Child, seed: 5 })
+    assert go_out(land, Guest { skill: .Child, seed: 5 }).digest == first.digest
+    assert go_out(land, Guest { skill: .Child, seed: 6 }).digest != first.digest
+}
+
+@tag("native")
+test "nobody gets over a cliff, and it is not forever before they say so" {
+    let cliff = log_across(12.0)
+    cliff.half.y = 6.0
+    let visit = go_out(field(.Some(cliff))?, Guest { skill: .New, most: 30.0 })
+    assert !visit.finished && visit.stuck >= 1
+}
+
+test "a shaky hand lets go of some jumps early, a steady one of none" {
+    let jump = Press { jump: true }
+    let steady: Vec<Press> = [jump, jump, jump, Press {}, jump, jump]
+    let shaky = steady.clone()
+    let seed = marrow.Seed.new(1)
+    let_go_early(mut steady, 0.0, mut seed)
+    let_go_early(mut shaky, 1.0, mut seed)
+    let held = [0u64, 0]
+    for i in 0..6 {
+        if steady[i].jump { held[0] += 1 }
+        if shaky[i].jump { held[1] += 1 }
+    }
+    assert held[0] == 5 && held[1] == 2
+    assert shaky[0].jump && shaky[4].jump
+}
+
+test "the hardest stretch comes first, whether for falls or for tries" {
+    let easy = Shared { from: 0.0, falls: 0.0, tries: 1.0, time: 2.0, near_misses: 0.0, stuck: 0.0 }
+    let steep = Shared { from: 10.0, falls: 0.5, tries: 1.5, time: 3.0, near_misses: 0.0, stuck: 0.0 }
+    assert harder(steep, easy) == .Less && harder(easy, steep) == .Greater
+}

@@ -1,0 +1,186 @@
+/// What the peaks sound like: snow hushes everything, ice carries every sound a long way, and indoors there is a fire.
+namespace throat
+
+priv fn peaks_menu() -> Menu {
+    let s = shared_sounds(["snow", "snow-deep", "ice", "rock", "wood", "water", "quilt"])
+    for name in ["harp-a2", "harp-e3", "harp-b3", "harp-f4", "harp-c5", "harp-g5"] { add_once(mut s, "note-$name") }
+    for name in ["piano-g3", "piano-c4", "piano-g4", "piano-c5", "piano-g5"] { add_once(mut s, "note-$name") }
+    for name in ["glock-g5", "glock-c6", "glock-g6", "cello-e2", "cello-b2", "cello-f3", "cello-c4"] { add_once(mut s, "note-$name") }
+    add_wide_bed(mut s, "bed-snow-wind", 27.0)
+    for name in ["coaltit", "willowtit"] { add_bird(mut s, name) }
+    for name in ["shake-ear-1", "shake-ear-2", "shake-coat-1", "shake-coat-2", "shake-snow"] { add_once(mut s, name) }
+    add_loop(mut s, "slide-ice", 9.0)
+    add_once(mut s, "slide-spray")
+    add_wide_bed(mut s, "bed-under-ice", 25.0)
+    add_loop(mut s, "stream", 17.0)
+    add_wide_bed(mut s, "bed-wood-hush", 24.0)
+    add_wide_bed(mut s, "bed-ledge-wind", 29.0)
+    add_wide_bed(mut s, "bed-lake-night", 31.0)
+    add_loop(mut s, "fire", 23.0)
+    for name in ["icicle-1", "icicle-2", "icicle-run", "snow-slip-1", "snow-slip-2", "lantern-creak"] { add_once(mut s, name) }
+    for name in ["ptarmigan", "snowowl", "ice"] { add_bird(mut s, name) }
+    Menu { sounds: move s, layers: ["frost", "bells", "glide", "climb", "wide", "hearth"] }
+}
+
+priv fn peaks_quill() -> Quill {
+    let band: Vec<Player> = [
+        Player { name: "harp", pan: -0.24, notes: [("a2", 45.0), ("e3", 52.0), ("b3", 59.0), ("f4", 65.0), ("c5", 72.0), ("g5", 79.0)] }
+        Player { name: "piano", pan: 0.1, notes: [("g3", 55.0), ("c4", 60.0), ("g4", 67.0), ("c5", 72.0), ("g5", 79.0)] }
+        Player { name: "glock", pan: 0.28, notes: [("g5", 79.0), ("c6", 84.0), ("g6", 91.0)] }
+        Player { name: "cello", pan: -0.04, notes: [("e2", 40.0), ("b2", 47.0), ("f3", 53.0), ("c4", 60.0)] }
+    ]
+    Quill { menu: peaks_menu(), band: move band, step: 0.4, loud: 2.1 }
+}
+
+/// The places, by their numbers in the world's own list. The ear tells one more apart: the room itself, inside the cabin's.
+priv const POWDER: u64 = 0
+priv const ICERUN: u64 = 1
+priv const PINEWOOD: u64 = 2
+priv const LEDGES: u64 = 3
+priv const HIGHLAKE: u64 = 4
+priv const CABIN: u64 = 5
+priv const INDOORS: u64 = 6
+
+priv fn plan_peaks(mut p: Plan) {
+    let m = peaks_menu()
+    know(mut p, m, "snow-deep")
+    lay(mut p, m, "")
+    p.snowy = true
+    p.known.ears = [number_of(m.sounds, "shake-ear-1"), number_of(m.sounds, "shake-ear-2")]
+    p.known.coats = [number_of(m.sounds, "shake-coat-1"), number_of(m.sounds, "shake-coat-2")]
+    p.known.shed = number_of(m.sounds, "shake-snow")
+    p.known.slide = number_of(m.sounds, "slide-ice")
+    p.known.spray = number_of(m.sounds, "slide-spray")
+    p.gusty[bed_of(p, m, "bed-snow-wind").to_u64()] = 0.5
+    p.gusty[bed_of(p, m, "bed-ledge-wind").to_u64()] = 0.45
+
+    let poured: [(u64, str, f64); 26] = [
+        (POWDER, "bed-snow-wind", 0.62), (POWDER, "frost", 0.8), (POWDER, "bells", 0.95)
+        (ICERUN, "bed-snow-wind", 0.3), (ICERUN, "bed-under-ice", 0.62), (ICERUN, "frost", 0.3), (ICERUN, "glide", 0.95), (ICERUN, "bells", 0.25)
+        (PINEWOOD, "bed-wood-hush", 0.72), (PINEWOOD, "bed-under-ice", 0.16)
+        (PINEWOOD, "frost", 0.7), (PINEWOOD, "bells", 0.6), (PINEWOOD, "glide", 0.2)
+        (LEDGES, "bed-ledge-wind", 0.72), (LEDGES, "bed-snow-wind", 0.12), (LEDGES, "frost", 0.22), (LEDGES, "climb", 0.95)
+        // Very wide and very still.
+        (HIGHLAKE, "bed-lake-night", 0.7), (HIGHLAKE, "bed-ledge-wind", 0.1), (HIGHLAKE, "wide", 1.0)
+        (CABIN, "bed-lake-night", 0.3), (CABIN, "bed-snow-wind", 0.42), (CABIN, "frost", 0.3), (CABIN, "hearth", 0.45)
+        // The door is wide open, and still the wind stays outside.
+        (INDOORS, "bed-snow-wind", 0.05), (INDOORS, "hearth", 0.85)
+    ]
+    for (place, name, gain) in poured { pour(mut p, m, place, name, gain) }
+    p.places[INDOORS].room = 0.22
+
+    p.places[POWDER].chorus = Chorus { min_gap: 7.0, max_gap: 15.0, answered: 0.35, answer_min: 0.9, answer_max: 2.4 }
+    seat_tits(mut p, m, POWDER, 0.75, 0.85)
+    seat(mut p, m, POWDER, "ptarmigan", Singer { weight: 0.25, near: 16.0, far: 34.0, gain: 0.8, alone: true })
+
+    p.places[ICERUN].chorus = Chorus { min_gap: 12.0, max_gap: 24.0, answered: 0.2, answer_min: 1.0, answer_max: 2.4 }
+    seat_tits(mut p, m, ICERUN, 1.0, 0.7)
+
+    p.places[PINEWOOD].chorus = Chorus { min_gap: 3.5, max_gap: 8.0, answered: 0.55, answer_min: 0.8, answer_max: 2.2 }
+    seat_tits(mut p, m, PINEWOOD, 1.0, 1.0)
+
+    p.places[LEDGES].chorus = Chorus { min_gap: 16.0, max_gap: 32.0, answered: 0.2, answer_min: 1.2, answer_max: 2.6 }
+    seat(mut p, m, LEDGES, "ptarmigan", Singer { near: 18.0, far: 40.0, gain: 0.8 })
+
+    // The ice booms far off, and an owl calls once in a while.
+    let owl = Singer { weight: 0.4, near: 34.0, far: 70.0, gain: 1.1, alone: true }
+    p.places[HIGHLAKE].chorus = Chorus { min_gap: 7.0, max_gap: 16.0, answered: 0.35, answer_min: 1.4, answer_max: 4.0 }
+    seat(mut p, m, HIGHLAKE, "ice", Singer { weight: 0.72, near: 40.0, far: 110.0, gain: 1.5 })
+    seat(mut p, m, HIGHLAKE, "snowowl", owl)
+
+    p.places[CABIN].chorus = Chorus { min_gap: 18.0, max_gap: 34.0, answer_min: 1.0, answer_max: 2.0 }
+    seat(mut p, m, CABIN, "snowowl", owl)
+}
+
+/// Two kinds of tit that always go about together.
+priv fn seat_tits(mut p: Plan, m: Menu, place: u64, weight: f64, gain: f64) {
+    seat(mut p, m, place, "coaltit", Singer { weight: weight * 0.55, near: 7.0, far: 20.0, gain })
+    seat(mut p, m, place, "willowtit", Singer { weight: weight * 0.45, near: 9.0, far: 26.0, gain })
+}
+
+// ---------------------------------------------------------------- what sounds where
+
+/// The cabin, found again from the quilt Rahn naps on: its middle, its floor and the way it faces.
+@repr(C) @derive(Copy)
+priv struct Cabin { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, cos: f64 = 1.0, sin: f64 = 0.0 }
+
+priv fn cabin_of(bones: marrow.Bones) -> Cabin {
+    let nap = spot_of(bones.goal.at)
+    let yaw = bones.goal.heading.to_f64() - 1.65
+    let cos = std.f64.cos(yaw)
+    let sin = std.f64.sin(yaw)
+    Cabin { x: nap.x + 0.77 * cos, y: nap.y - 0.037, z: nap.z - 0.77 * sin, cos, sin }
+}
+
+/// On the room's own floor.
+priv fn is_indoors(c: Cabin, at: math.Vec3) -> bool {
+    let dx = at.x.to_f64() - c.x
+    let dz = at.z.to_f64() - c.z
+    std.f64.abs(dx * c.cos - dz * c.sin + 0.75) < 4.25 && std.f64.abs(dx * c.sin + dz * c.cos) < 2.75
+}
+
+/// The point on the path so many meters along it, and a little over or under it.
+priv fn on_path(bones: marrow.Bones, s: f64, up: f64) -> math.Vec3 {
+    let last = (bones.path_count - 1).to_f64()
+    let long = bones.zones[(bones.zone_count - 1).to_u64()].to.to_f64()
+    let at = bones.path[std.f64.min(last, std.f64.floor(s / long * last + 0.5)).to_u64()]
+    math.Vec3 { x: at.x, y: (at.y.to_f64() + up).to_f32(), z: at.z }
+}
+
+/// Meters along the path to the point on it nearest to this one, and how far away that is.
+priv fn beside_path(bones: marrow.Bones, at: math.Vec3) -> (f64, f64) {
+    let here = spot_of(at)
+    let gone = 0.0
+    let best = (0.0, 1000000.0)
+    for i in 1..bones.path_count.to_u64() {
+        let a = spot_of(bones.path[i - 1])
+        let b = spot_of(bones.path[i])
+        let x = b.x - a.x
+        let z = b.z - a.z
+        let long = std.f64.sqrt(x * x + z * z)
+        let t = if long > 0.0 { std.f64.clamp(((here.x - a.x) * x + (here.z - a.z) * z) / (long * long), 0.0, 1.0) } else { 0.0 }
+        let dx = a.x + x * t - here.x
+        let dz = a.z + z * t - here.z
+        let away = std.f64.sqrt(dx * dx + dz * dz)
+        if away < best.1 { best = (gone + long * t, away) }
+        gone += long
+    }
+    best
+}
+
+priv fn raised(at: math.Vec3, up: f64) -> math.Vec3 { math.Vec3 { x: at.x, y: (at.y.to_f64() + up).to_f32(), z: at.z } }
+
+/// Finds everything on the peaks that makes a sound of its own. `pieces` are the names `Placed.piece` counts.
+priv fn haunt_peaks(mut h: Haunts, bones: marrow.Bones, pieces: [str]) {
+    let s = peaks_menu().sounds
+    let c = cabin_of(bones)
+    // From the bend before the door it is a promise, and inside it is right beside him.
+    let hearth = math.Vec3 { x: (c.x + 2.5 * c.cos - 0.87 * c.sin).to_f32(), y: (c.y + 0.4).to_f32(), z: (c.z - 2.5 * c.sin - 0.87 * c.cos).to_f32() }
+    add_haunt(mut h, Haunt { sound: number_of(s, "fire"), at: hearth, gain: 1.25, reach: 17.0 })
+    let stream = number_of(s, "stream")
+    add_haunt(mut h, Haunt { sound: stream, at: on_path(bones, 177.6, -0.8), gain: 0.8, reach: 24.0 })
+    add_haunt(mut h, Haunt { sound: stream, at: on_path(bones, 248.0, -0.4), gain: 0.85, reach: 26.0 })
+    let boughs: u64 = 0
+    for i in 0..bones.placed_count.to_u64() {
+        let at = bones.placed[i].at
+        let piece = bones.placed[i].piece.to_u64()
+        if piece >= pieces.len() { continue }
+        let name: view str = pieces[piece]
+        if name == "stump-lantern" {
+            add_haunt(mut h, Haunt { sound: number_of(s, "lantern-creak"), at, gain: 0.34, reach: 10.0, least: 6.0, most: 15.0 })
+        } else if name == "icicle-curtain" {
+            add_haunt(mut h, Haunt { sound: number_of(s, "icicle-run"), at: raised(at, 0.4), gain: 0.8, reach: 22.0, passing: 1.1 })
+            add_haunt(mut h, Haunt { sound: number_of(s, "icicle-1"), at, gain: 0.5, reach: 20.0, least: 3.0, most: 9.0 })
+        } else if name == "icefall" {
+            add_haunt(mut h, Haunt { sound: number_of(s, "icicle-2"), at, gain: 0.5, reach: 22.0, least: 4.0, most: 11.0 })
+        } else if name.starts_with("fir") {
+            // A bough lets go of its snow, here and there in the wood.
+            let (along, away) = beside_path(bones, at)
+            if along <= 185.0 || along >= 285.0 || away <= 2.5 || away >= 9.0 { continue }
+            boughs += 1
+            if boughs % 4 != 1 { continue }
+            let sound = number_of(s, if boughs % 8 < 4 { "snow-slip-1" } else { "snow-slip-2" })
+            add_haunt(mut h, Haunt { sound, at: raised(at, 2.0), gain: 0.62, reach: 19.0, least: 14.0, most: 44.0 })
+        }
+    }
+}

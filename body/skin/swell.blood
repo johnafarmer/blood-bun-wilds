@@ -1,0 +1,55 @@
+/// The picture in the last gap: one out of the running game, and under it one painted by hand for as long as that is on its way. A wave as
+/// warm as the evening, a low sun, three berries to follow, and a board that waits for somebody.
+namespace skin
+
+priv fn push_swell(mut out: str, at: u32) {
+    out.push(r##"<defs><linearGradient id="warm-dusk-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5f9fd2"/><stop offset=".62" stop-color="#f6d49a"/><stop offset="1" stop-color="#ffe9b0"/></linearGradient><linearGradient id="warm-dusk-sea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a8404a"/><stop offset="1" stop-color="#4f1022"/></linearGradient><linearGradient id="warm-dusk-wall" x1=".75" y1="0" x2=".2" y2="1"><stop offset="0" stop-color="#ef4a3e"/><stop offset=".45" stop-color="#b41f30"/><stop offset="1" stop-color="#5a0f22"/></linearGradient></defs>"##)
+    out.push("<g clip-path=\"url(#warm-clip-$at)\"><g class=\"warm-swell\">")
+    out.push(r##"<path fill="url(#warm-dusk-sky)" d="M0 0H300V150H0Z"/><circle cx="222" cy="122" r="44" fill="#ffe29a" opacity=".45"/><circle cx="222" cy="122" r="17" fill="#fffbe6"/><path fill="url(#warm-dusk-sea)" d="M0 138H300V250H0Z"/>"##)
+    out.push(r##"<path fill="none" stroke="#ffd27a" stroke-width="3" stroke-linecap="round" opacity=".85" d="M206 143H240M212 151H233M203 160H243M214 170H236M207 182H246"/>"##)
+    out.push(r##"<path fill="#7d1629" d="M0 0H120C150 26 126 40 112 56C84 82 88 124 120 146C160 172 220 184 300 196V250H0Z"/>"##)
+    out.push(r##"<path fill="url(#warm-dusk-wall)" d="M0 0H92C146 2 182 38 184 84C184 97 173 98 167 87C158 66 138 56 118 64C92 76 90 114 112 138C146 172 214 190 300 204V250H0Z"/>"##)
+    out.push(r##"<path fill="none" stroke="#ff9a6a" stroke-width="3" stroke-linecap="round" opacity=".8" d="M20 14C64 8 128 18 156 52M8 58C40 40 82 40 104 50M10 104C34 84 62 78 84 86M16 152C44 134 70 130 92 136M44 200C78 180 118 176 152 184"/>"##)
+    out.push(r##"<path fill="none" stroke="#fff0d2" stroke-width="4" stroke-linecap="round" d="M150 24C172 42 184 64 183 86"/><path fill="#ff6a55" d="M190 100a5 5 0 1 0 .1 0zM198 84a3 3 0 1 0 .1 0zM182 112a3 3 0 1 0 .1 0z"/>"##)
+    for (x, y, size) in [(252.0f64, 176.0f64, 0.75f64), (218.0, 189.0, 0.95), (176.0, 206.0, 1.25)] {
+        out.push("<g transform=\"translate(")
+        push_point(mut out, x, y)
+        out.push(") scale($size)\"><circle r=\"9\" fill=\"#33408c\"/><circle cx=\"-3\" cy=\"-3\" r=\"3\" fill=\"#8fa0e6\"/><path fill=\"#8fc04a\" d=\"M0-8C-3-15-10-16-13-13C-10-8-5-7 0-8C3-15 10-16 13-13C10-8 5-7 0-8Z\"/></g>")
+    }
+    out.push(r##"<g transform="translate(92 212) rotate(-22)"><ellipse rx="56" ry="14" fill="#e0a95f"/><path fill="#fdf3c4" d="M-55-3.6H55V3.6H-55Z"/><path fill="#2f9f9f" d="M-55-1.8H55V1.8H-55Z"/><ellipse rx="56" ry="14" fill="none" stroke="#7a4a20" stroke-width="2.5"/></g>"##)
+    out.push("<image href=\"./ui/7b.webp\" width=\"300\" height=\"250\"/></g></g>")
+}
+
+/// Leaves that burst from the gap when it opens for the first time, and are never seen again.
+priv const FLYING: u64 = 12
+
+priv fn turn_of(leaf: u64) -> f64 { (leaf.to_f64() + 0.35) / FLYING.to_f64() * std.f64.PI * 2.0 }
+
+priv fn push_flurry(mut out: str, mut seed: marrow.Seed) {
+    out.push("<g class=\"warm-flurry\">")
+    for i in 0..FLYING {
+        let turn = turn_of(i)
+        let (x, y) = rim(turn, 0.8)
+        let leaf = ""
+        push_leaf(mut leaf, Leaf { x: 0.0, y: 0.0, size: 36.0 + seed.next() * 22.0, angle: turn, wide: 0.34 })
+        out.push("<g transform=\"translate(")
+        push_point(mut out, x, y)
+        out.push(")\"><path d=\"$leaf\"/></g>")
+    }
+    out.push("</g>")
+}
+
+/// How far each of them flies. The page takes no styles from its markup, so this stands in the sheet.
+priv fn sheet_flurry() -> str {
+    let seed = marrow.Seed.new(41)
+    let out = "/* Where each leaf flies when a world comes out. */\n"
+    for i in 0..FLYING {
+        let turn = turn_of(i)
+        out.push(".warm-flurry > :nth-child(${i + 1}) { --x: ")
+        push_tenth(mut out, std.f64.cos(turn) * (110.0 + seed.next() * 60.0))
+        out.push("px; --y: ")
+        push_tenth(mut out, std.f64.sin(turn) * (80.0 + seed.next() * 50.0) - 30.0)
+        out.push("px; }\n")
+    }
+    out
+}

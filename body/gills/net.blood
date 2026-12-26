@@ -1,0 +1,121 @@
+/// The net: what the page fetches for a ride. All of it lies beside the title. The dogs' baskets are the worlds' own, so whoever comes from
+/// there mostly has them already. First the ledger, which says what each is called today, then all of them at once.
+namespace gills
+
+/// Each takes two event codes, the answer and all of it: the ledger first, then the bags.
+priv const FIRST_CATCH: i32 = 300
+priv const TRIES: u32 = 3
+priv const FOLDER: str = "../bags/"
+
+/// What is in the net: the dogs' two baskets, and the shore with its shapes and its pictures.
+const BUN: u64 = 0
+const RAHN: u64 = 1
+const SHORE: u64 = 2
+priv const CATCH: u64 = 3
+priv const NAMES_IN_LEDGER: [str; 3] = ["bun", "rahn", "shore"]
+
+@repr(C) @derive(Copy)
+priv struct Catch {
+    /// Where it is kept, once all of it is here.
+    key: u64 = 0
+    bytes: f64 = 0.0
+    asked: u32 = 0
+}
+
+@repr(C)
+struct Net {
+    ledger: Catch = Catch {}
+    bags: [Catch; 3] = [Catch {}; 3]
+    /// Something would not come, however often it was asked for.
+    torn: bool = false
+}
+
+priv fn size_of(code: i32) -> i32 { if code < 0 { -code } else { code } }
+
+fn is_catch(code: i32) -> bool { size_of(code) >= FIRST_CATCH && size_of(code) < FIRST_CATCH + 2 * (CATCH.to_i32() + 1) }
+
+fn Net.cast(mut n: Net) needs { veins.Page } {
+    n.ledger.asked += 1
+    // The bags are kept for good. Only the ledger has to be fresh each time.
+    let fresh = veins.object()
+    veins.name(fresh, "cache", "no-cache")
+    veins.wait(veins.call(veins.WINDOW, "fetch", [veins.text("${FOLDER}ledger.txt"), veins.at(fresh)]), FIRST_CATCH.to_u32())
+}
+
+/// Asks for one bag, or for all of them. One that the ledger does not name will never come.
+priv fn Net.haul(mut n: Net, only: Option<u64>) needs { veins.Page } {
+    let text = n.ledger.key
+    let all = std.hot.with_box<Vec<u8>, bool>(text) { bytes => n.ask(bytes, only) catch { e => turn_away(e) } }
+    if !all { n.torn = true }
+}
+
+priv fn Net.ask(mut n: Net, text: [u8], only: Option<u64>) -> bool needs { veins.Page } fails { bank.Spoiled } {
+    let ledger = bank.open_ledger(text)?
+    let (at, found) = (0u64, 0u64)
+    while ledger.next(mut at) is .Some(e) {
+        for i in 0..CATCH {
+            if !std.slice.eq(e.name, NAMES_IN_LEDGER[i]) || (only ?? i) != i { continue }
+            found += 1
+            n.bags[i].asked += 1
+            n.bags[i].bytes = e.bytes.to_f64()
+            ask_for(e, FIRST_CATCH + 2 * (i.to_i32() + 1), n.bags[i].asked)
+        }
+    }
+    found == (if only.is_none() { CATCH } else { 1 })
+}
+
+/// Asks for the `nth` time for a bag that the ride does not wait for, by its name in the ledger, which has to be here.
+fn Net.fetch(n: Net, name: str, code: i32, nth: u32) needs { veins.Page } {
+    let text = n.ledger.key
+    let _ = std.hot.with_box<Vec<u8>, bool>(text) { bytes => find(bytes, name, code, nth) catch { e => turn_away(e) } }
+}
+
+priv fn find(text: [u8], name: str, code: i32, nth: u32) -> bool needs { veins.Page } fails { bank.Spoiled } {
+    let ledger = bank.open_ledger(text)?
+    let at: u64 = 0
+    while ledger.next(mut at) is .Some(e) { if std.slice.eq(e.name, name) { ask_for(e, code, nth) } }
+    true
+}
+
+/// The browser holds the bag against its seal and turns away any other.
+priv fn ask_for(e: bank.Entry, code: i32, nth: u32) needs { veins.Page } {
+    let sealed = veins.object()
+    veins.name(sealed, "integrity", std.text.from_utf8_lossy(e.seal))
+    veins.name(sealed, "cache", bank.cache_for(nth))
+    veins.wait(veins.call(veins.WINDOW, "fetch", [veins.text("$FOLDER${std.text.from_utf8_lossy(e.file)}"), veins.at(sealed)]), code.to_u32())
+}
+
+/// One event of something on its way. What did not come is asked for again, and again.
+fn Net.hear(mut n: Net, code: i32) needs { veins.Page } {
+    let which = ((size_of(code) - FIRST_CATCH) / 2).to_u64()
+    let begun = (size_of(code) - FIRST_CATCH) % 2 == 0
+    if code < 0 || (begun && number(veins.EVENT, "ok") == 0.0) {
+        let asked = if which == 0 { n.ledger.asked } else { n.bags[which - 1].asked }
+        if asked >= TRIES { n.torn = true } else if which == 0 { n.cast() } else { n.haul(.Some(which - 1)) }
+        return
+    }
+    if begun { return veins.wait(veins.call(veins.EVENT, "arrayBuffer", []), (code + 1).to_u32()) }
+    let bytes = veins.new("Uint8Array", [veins.at(veins.EVENT)])
+    let bag = Vec.zeroed_u8(number(bytes, "length").to_u64())
+    veins.send(veins.MEMORY, "set", [veins.at(bytes), veins.Page.bytes(bag).to_f64()])
+    let key = std.hot.box_new(move bag)
+    if which > 0 { n.bags[which - 1].key = key } else {
+        n.ledger.key = key
+        n.haul(.None)
+    }
+}
+
+fn Net.is_full(n: Net) -> bool {
+    for b in n.bags { if b.key == 0 { return false } }
+    true
+}
+
+/// The share of all bytes that is here, 0 to 1. A bag counts once all of it has come.
+fn Net.part(n: Net) -> f64 {
+    let (here, all) = (0.0f64, 0.0f64)
+    for b in n.bags {
+        all += b.bytes
+        if b.key != 0 { here += b.bytes }
+    }
+    if all > 0.0 { here / all } else { 0.0 }
+}

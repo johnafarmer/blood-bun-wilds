@@ -1,0 +1,176 @@
+/// The triage, line by line.
+namespace ichor
+
+/// What the block is worth. Its names end with it.
+priv fn check_block(mut v: Vat, block: u32) -> Kind fails { Wound } {
+    let b = v.blocks[block.to_u64()]
+    let mark = v.scope.len()
+    v.level += 1
+    for i in 0..b.count { check_line(mut v, v.list[(b.from + i).to_u64()])? }
+    let out = if b.tail == NONE { NOTHING } else { check_value(mut v, b.tail)? }
+    v.scope.truncate(mark)
+    v.level -= 1
+    out
+}
+
+priv fn check_line(mut v: Vat, line: u32) fails { Wound } {
+    let i = line.to_u64()
+    let x = v.lines[i]
+    match x.act {
+        .Let => {
+            let kind = check_value(mut v, x.b)?
+            if x.c != NONE {
+                let want = kind_spelled(mut v, x.c)?
+                fit(mut v, x.b, want, "`${word_at(v, x.at)}`")?
+            } else {
+                set_firm(mut v, x.b)?
+            }
+            if kind.base is .Nothing | .Texture { fail wound(v, x.at, "`${word_at(v, x.at)}` would hold ${kind_words(v, kind)}.", "") }
+            let value = at_node(v, x.b)
+            v.lines[i].a = add_local(mut v, Local { at: x.at, kind: value.kind, varies: value.varies || v.split })
+        },
+        .Set => check_set(mut v, x)?,
+        .For => {
+            let _ = check_value(mut v, x.b)?
+            let _ = check_value(mut v, x.c)?
+            meet(mut v, x.b, x.c)?
+            set_firm(mut v, x.b)?
+            set_firm(mut v, x.c)?
+            let from = at_node(v, x.b)
+            if !from.kind.is_whole() || at_node(v, x.c).kind != from.kind {
+                fail wound(v, from.at, "A `for` counts from one whole number to another of the same type.", "")
+            }
+            let varies = from.varies || at_node(v, x.c).varies
+            blur_written(mut v, x.d)
+            let mark = v.scope.len()
+            let split = v.split
+            let parted = v.parted
+            let even = std.mem.replace(mut v.even, NONE)
+            v.split = split || varies
+            v.lines[i].a = add_local(mut v, Local { at: x.at, kind: from.kind, varies: varies || split, fixed: true })
+            let got = check_block(mut v, x.d)?
+            if got != NOTHING { fail wound(v, v.blocks[x.d.to_u64()].end, "A `for` has no value, so the last one in it goes nowhere.", "") }
+            if v.parted && !parted && v.even != NONE {
+                fail wound(v, v.even, "The next time around, some pixels have already returned, and this has to compare all of them.", UNEVEN.clone())
+            }
+            if v.even == NONE { v.even = even }
+            v.scope.truncate(mark)
+            v.split = split || v.parted
+        },
+        .Return => {
+            if v.doing == NONE { fail wound(v, x.at, "There is no function here to leave.", "") }
+            let want = v.fns[v.doing.to_u64()].kind
+            if x.a != NONE && want == NOTHING {
+                fail wound(v, at_node(v, x.a).at, "`${word_at(v, v.fns[v.doing.to_u64()].at)}` gives nothing back, and this gives it something.", "Say what it returns: `-> f32`.")
+            } else if x.a != NONE {
+                let _ = check_value(mut v, x.a)?
+                fit(mut v, x.a, want, "What `${word_at(v, v.fns[v.doing.to_u64()].at)}` gives back")?
+            } else if want != NOTHING {
+                fail wound(v, x.at, "This has to give back ${a_kind(v, want)}.", "")
+            }
+            if v.split { v.parted = true }
+            if v.doing == v.vertex || v.doing == v.fragment { refuse_early(v, x.at)? }
+        },
+        .Discard => touch(mut v, .Discard, x.at),
+        .Just => {
+            if check_value(mut v, x.a)? != NOTHING { fail wound(v, at_node(v, x.a).at, "This value goes nowhere.", "Keep it with `let`, or leave it out.") }
+        },
+    }
+}
+
+/// Leaving a stage early is fine once everything is filled.
+priv fn refuse_early(v: Vat, at: u32) fails { Wound } {
+    let which: u64 = if v.doing == v.vertex { 0 } else { 1 }
+    for x in 0..v.filled[which].len() {
+        if !v.filled[which][x] {
+            let field = if which == 0 { v.varyings[x].at } else { v.outputs[x].at }
+            fail wound(v, at, "This leaves before `${word_at(v, field)}` is filled.", "Fill it above, or turn the rest into an `else`.")
+        }
+    }
+}
+
+priv fn check_set(mut v: Vat, x: Line) fails { Wound } {
+    let whole = check_place(mut v, x.a)?
+    let _ = check_value(mut v, x.b)?
+    let place = at_node(v, x.a)
+    if x.joins {
+        if !place.kind.is_lanes() { fail wound(v, x.at, "`${word_at(v, x.at)}` works on numbers and vectors, and this is ${a_kind(v, place.kind)}.", "") }
+        let value = at_node(v, x.b)
+        let one = Kind { width: 1, ..place.kind }
+        if value.kind != place.kind { fit(mut v, x.b, if value.kind.is_number() { one } else { place.kind }, "What goes in here")? }
+        if x.join == .Div { refuse_zero(v, x.b)? }
+    } else {
+        fit(mut v, x.b, place.kind, "What goes in here")?
+    }
+    let base = base_of(v, x.a)
+    let value = at_node(v, x.b)
+    if base.op == .Local {
+        let l = base.a.to_u64()
+        v.locals[l].changes = true
+        v.wrote = std.num.min(v.wrote, base.a)
+        v.locals[l].varies = v.locals[l].varies || value.varies || v.split
+    } else if whole && !x.joins && v.level == 1 {
+        let which: u64 = if base.op == .Varying { 0 } else { 1 }
+        v.filled[which][base.a.to_u64()] = true
+    }
+}
+
+/// The variable a place is part of.
+priv fn base_of(v: Vat, n: u32) -> Node {
+    let x = at_node(v, n)
+    if x.op is .Swizzle | .Member | .Index { base_of(v, x.a) } else { x }
+}
+
+/// Something that can be written to. True when it is a whole variable, false for a part of one.
+priv fn check_place(mut v: Vat, n: u32) -> bool fails { Wound } {
+    let x = at_node(v, n)
+    match x.op {
+        .Name => {
+            let word = word_at(v, x.at)
+            let .Some(l) = find_local(v, word) else {
+                fail wound(v, x.at, "There is no `$word` to write to.", "Make it first: `let $word = ..`.")
+            }
+            if v.locals[l.to_u64()].fixed { fail wound(v, x.at, "`$word` stays as it came.", "Take a copy: `let mine = $word`.") }
+            let local = v.locals[l.to_u64()]
+            v.nodes[n.to_u64()] = Node { op: .Local, a: l, kind: local.kind, varies: local.varies, ..x }
+            true
+        },
+        .Dot => {
+            let under = at_node(v, x.a)
+            if under.op == .Name && find_local(v, word_at(v, under.at)) is .None {
+                let word = word_at(v, under.at)
+                if word == "varying" || word == "output" {
+                    let mine = if word == "varying" { v.vertex } else { v.fragment }
+                    if v.doing != mine { fail wound(v, under.at, "Only `fn ${if word == "varying" { "vertex" } else { "fragment" }}` itself fills `$word`.", "Give the value back and write it there.") }
+                    let fields = if word == "varying" { v.varyings.clone() } else { v.outputs.clone() }
+                    let i = find_field(v, fields, x.b, word)?
+                    v.nodes[n.to_u64()] = Node { op: if word == "varying" { .Varying } else { .Output }, a: i, kind: fields[i.to_u64()].kind, ..x }
+                    return true
+                }
+                if group_named(word) is .Some(_) || word == "input" { fail wound(v, under.at, "`$word` can only be read in here.", "") }
+            }
+            let _ = check_place(mut v, x.a)?
+            let _ = check_part(mut v, n)?
+            let got = at_node(v, n)
+            if got.op == .Swizzle && got.c > 1 { fail wound(v, x.b, "Only one lane can be written at a time.", "Build the whole vector anew: `p = vec3(xz.x, p.y, xz.y)`.") }
+            false
+        },
+        .Index => {
+            let _ = check_place(mut v, x.a)?
+            let _ = check_index(mut v, n)?
+            false
+        },
+        _ => fail wound(v, x.at, "Nothing can be written here.", ""),
+    }
+}
+
+/// Before a loop runs, everything written in it may already hold what an earlier round left there.
+priv fn blur_written(mut v: Vat, block: u32) {
+    let b = v.blocks[block.to_u64()]
+    for at in b.at..b.end {
+        if !one_of(word_at(v, at), ["=", "+=", "-=", "*=", "/="]) { continue }
+        let i = at.to_u64()
+        while !v.toks[i].first && !sees_at(v, i - 1, "{") && !sees_at(v, i - 1, ";") { i -= 1 }
+        if find_local(v, word_at(v, i.to_u32())) is .Some(l) { v.locals[l.to_u64()].varies = true }
+    }
+}

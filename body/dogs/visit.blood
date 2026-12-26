@@ -1,0 +1,108 @@
+/// A written-down visit: what Rahn was told in every frame, how he lay, and where the berries went. The other half of an outing, and like
+/// it only there to hold the motion against the first version's.
+namespace dogs
+
+const HEARD: u64 = 5
+const LAID: u64 = 65
+
+pub struct Visit {
+    pub frames: u64
+    pub every: u64
+    pub goal: marrow.Haven
+    pub along: f32
+    pub score: [f32; 9]
+    joints: u64
+    lifted: f32
+    /// Where he lies in the world.
+    place: math.Mat4
+    resting: Vec<Resting>
+    fruit: Vec<math.Vec3>
+    cloth: Vec<math.Vec3>
+    corners: Vec<u32>
+    told: Vec<u32>
+    shapes: Vec<u32>
+}
+
+fn next_vec3(mut r: std.bytes.Reader) -> math.Vec3 fails { Torn } {
+    math.Vec3 { x: next_f32(mut r)?, y: next_f32(mut r)?, z: next_f32(mut r)? }
+}
+
+pub fn Visit.read(file: [u8]) -> Visit fails { Torn } {
+    let raw = unpack(file)?
+    let r = std.bytes.Reader.new(raw)
+    let frames = next_u32(mut r)?.to_u64()
+    let every = next_u32(mut r)?.to_u64()
+    let kept = next_u32(mut r)?.to_u64()
+    let joints = next_u32(mut r)?.to_u64()
+    let goal = marrow.Haven { at: next_vec3(mut r)?, heading: next_f32(mut r)?, ..marrow.Haven {} }
+    let along = next_f32(mut r)?
+    let score: [f32; 9] = [0.0; 9]
+    for i in 0..9 { score[i] = next_f32(mut r)? }
+    let lifted = next_f32(mut r)?
+    let at = Spot.of(next_vec3(mut r)?)
+    let turn = Turn.of(math.Quat { x: next_f32(mut r)?, y: next_f32(mut r)?, z: next_f32(mut r)?, w: next_f32(mut r)? })
+    let resting: Vec<Resting> = []
+    for _ in 0..next_u32(mut r)? {
+        resting.push(Resting { x: next_f32(mut r)?, z: next_f32(mut r)?, from: next_f32(mut r)?, turn: next_f32(mut r)? })
+    }
+    let fruits = next_u32(mut r)?
+    let points = next_u32(mut r)?
+    let folds = next_u32(mut r)?
+    let fruit: Vec<math.Vec3> = []
+    for _ in 0..fruits { fruit.push(next_vec3(mut r)?) }
+    let cloth: Vec<math.Vec3> = []
+    for _ in 0..points { cloth.push(next_vec3(mut r)?) }
+    let corners: Vec<u32> = []
+    for _ in 0..folds { corners.push(next_u32(mut r)?) }
+    let told = next_rows(mut r, frames, HEARD)?
+    let shapes = next_rows(mut r, kept, LAID + joints * SHAPE)?
+    Visit {
+        frames, every, goal, along, score, joints, lifted, place: matrix(at, turn), resting, fruit, cloth, corners, told, shapes
+    }
+}
+
+/// Lays him down, presses the quilt under him and lays the berries out, as when a world is loaded.
+pub fn Visit.prepare(v: Visit, mut rahn: Rahn, skeleton: Skeleton) {
+    rahn.start(skeleton, v.goal, v.along, v.score)
+    let cloth = v.cloth.clone()
+    for p in mut cloth { p.y *= hollow_at(p.x, p.z).height }
+    rahn.lay_berries(v.fruit, cloth, v.corners, v.lifted, v.resting)
+}
+
+pub fn Visit.tell(v: Visit, frame: u64, mut beat: marrow.Beat) {
+    let row = frame * HEARD
+    beat.run.phase = PHASES[(v.told[row] & 255).to_u64()]
+    beat.run.berries = v.told[row] >> 8
+    beat.time = f64_of(v.told[row + 1], v.told[row + 2])
+    beat.run.phase_time = std.f32.from_bits(v.told[row + 3])
+    beat.along = std.f32.from_bits(v.told[row + 4])
+}
+
+pub fn Visit.has_bones(v: Visit, frame: u64) -> bool { frame % v.every == 0 }
+
+fn Visit.matrix_at(v: Visit, at: u64) -> math.Mat4 {
+    let m: [f32; 16] = [0.0; 16]
+    for i in 0..16 { m[i] = std.f32.from_bits(v.shapes[at + i]) }
+    mat4_of(m)
+}
+
+/// How far he is from the pose written down for a frame, or nothing at all when he is seen another way or another berry is out.
+pub fn Visit.stray(v: Visit, frame: u64, rahn: Rahn, skeleton: Skeleton) -> Option<Stray> {
+    let row = frame / v.every * (LAID + v.joints * SHAPE)
+    let seen = v.shapes[row]
+    let sight: Sight = match seen & 255 { 0 => .Away, 1 => .Far, 2 => .Near, _ => .Beside }
+    if rahn.sight != sight { return .None }
+    let out = Stray {}
+    if sight != .Away {
+        out.see(ROOT, rahn.pose.place, v.place)
+        out.see_bones(rahn.pose, skeleton, v.shapes, row + LAID)
+        if rahn.treat.shown != ((seen >> 8) & 255 == 1) { return .None }
+        if rahn.treat.shown { out.see(HEAD, rahn.treat.place, v.matrix_at(row + 1)) }
+    }
+    let spares = (seen >> 16).to_u64()
+    for i in 0..3 {
+        if rahn.spares[i].shown != (i < spares) { return .None }
+        if i < spares { out.see(HEAD, rahn.spares[i].place, v.matrix_at(row + 17 + i * 16)) }
+    }
+    .Some(out)
+}

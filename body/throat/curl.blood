@@ -1,0 +1,133 @@
+/// The curl that breaks behind him and comes along, for the ear. It is heard before it is seen: dull and far at first, then bright and close,
+/// and never louder than the wave was before, because all the rest makes room for it. When it takes him with it, he tumbles in bubbles for a
+/// moment, comes up with a pop, shakes himself and huffs. It is a bath and nothing else.
+namespace throat
+
+/// The sounds of it that no other world has.
+@repr(C) @derive(Copy)
+priv struct Waters { slap: u32 = HUSH, swish: u32 = HUSH, tumble: u32 = HUSH, pop: u32 = HUSH }
+
+/// Everything about the curl that goes on from one frame to the next.
+@repr(C) @derive(Copy)
+priv struct Curl {
+    /// How close it is, softly.
+    near: f64 = 0.0
+    /// How far his ears are under water, whether he is still down there, and for how long.
+    under: f64 = 0.0
+    sunk: bool = false
+    down: f64 = 0.0
+    /// Seconds since he dashed.
+    dashed: f64 = 9.0
+    /// Seconds until the water slaps the board again.
+    slaps: f64 = 0.5
+}
+
+/// Nobody stays under for longer than this, whatever happens.
+priv const LONGEST_DOWN: f64 = 2.6
+/// What is still heard under water, in Hz.
+priv const DROWNED: f64 = 480.0
+/// A dash counts for this long on the way out.
+priv const FRESHLY: f64 = 1.8
+/// The part of the music that only the curl brings.
+priv const LEAN: u64 = 5
+
+priv fn add_waters(mut s: Vec<Sound>) {
+    s.push(Sound { name: "roar", to: 9.3, brew: .Roar })
+    s.push(Sound { name: "trickle", to: 7.7, wide: true, brew: .Trickle })
+    s.push(Sound { name: "slap", to: 0.22, brew: .Slap })
+    s.push(Sound { name: "swish", to: 0.62, brew: .Swish })
+    s.push(Sound { name: "tumble", to: 1.7, brew: .Tumble })
+    s.push(Sound { name: "pop", to: 0.3, brew: .Pop })
+}
+
+priv fn know_waters(sounds: Vec<Sound>) -> Waters {
+    Waters { slap: number_of(sounds, "slap"), swish: number_of(sounds, "swish"), tumble: number_of(sounds, "tumble"), pop: number_of(sounds, "pop") }
+}
+
+/// Moves it on by a frame, and lets out what happened in it.
+priv fn curl_along(mut t: Throat, beat: marrow.Beat, here: Heard, dt: f64, now: f64) {
+    let s = t.surge
+    let behind = Heard { pan: -0.35 * (1.0 - t.curl.near), cutoff: 1500.0 }
+    let danger = if s.ashore { 0.0 } else { std.f64.clamp(s.danger.to_f64(), 0.0, 1.0) }
+    // It comes on at once and lets go slowly.
+    t.curl.near = ease(t.curl.near, danger, if danger > t.curl.near { 4.0 } else { 1.8 }, dt)
+    t.curl.dashed += dt
+    for i in 0..beat.deed_count.to_u64() {
+        if beat.deeds[i].what != .Dash { continue }
+        t.curl.dashed = 0.0
+        // With water over him there is water to throw.
+        if t.curl.near > 0.35 || t.swell.inside > 0.3 { say(mut t, t.plan.known.spray, 0.42 * here.gain, 1.05, here, now) }
+    }
+    if s.warned { say(mut t, t.plan.known.waves[2], 0.5, 0.82, behind, now, true) }
+    if s.spun {
+        let wet = if s.aloft { 0.4 } else { 0.7 }
+        say(mut t, t.plan.waters.swish, wet * here.gain, 1.0 + (t.stray.next() - 0.5) * 0.12, here, now)
+    }
+    if s.washed && !t.curl.sunk {
+        t.curl.sunk = true
+        t.curl.down = 0.0
+        t.swell.breath = 0.0
+        say(mut t, t.plan.waters.tumble, 0.8, 1.0, Heard { pan: here.pan * 0.5 }, now)
+        say(mut t, t.plan.known.waves[1], 0.35, 0.8, Heard { cutoff: 1100.0 }, now, true)
+    }
+    if t.curl.sunk {
+        t.curl.down += dt
+        if s.popped || s.ashore || t.curl.down > LONGEST_DOWN { come_up(mut t, here, now) }
+    }
+    t.curl.under = ease(t.curl.under, if t.curl.sunk { 1.0 } else { 0.0 }, 9.0, dt)
+    slap_along(mut t, here, dt, now)
+}
+
+/// Up again: a pop, drops all around, and when he has shaken himself, a happy breath.
+priv fn come_up(mut t: Throat, here: Heard, now: f64) {
+    t.curl.sunk = false
+    t.curl.under *= 0.3
+    say(mut t, t.plan.waters.pop, 0.8 * here.gain, 1.0, here, now)
+    say(mut t, t.plan.known.splash, 0.3 * here.gain, 1.3, here, now)
+    t.swell.breath = 1.0
+}
+
+/// He shoots out of the mouth into the open air. With a dash the water flies.
+priv fn burst_out(mut t: Throat, here: Heard, now: f64) {
+    if t.curl.dashed > FRESHLY { return }
+    t.curl.dashed = FRESHLY
+    say(mut t, t.plan.known.spray, 0.5 * here.gain, 0.88, here, now)
+    say(mut t, t.plan.known.splash, 0.28 * here.gain, 1.2, here, now)
+}
+
+/// Small water under the board, never quite in time: the faster he goes, the sooner the next one.
+priv fn slap_along(mut t: Throat, here: Heard, dt: f64, now: f64) {
+    if !t.surge.afloat || t.curl.sunk { return }
+    let fast = std.f64.clamp(t.swell.speed / RACES, 0.0, 1.0)
+    t.curl.slaps -= dt * (0.35 + fast)
+    if t.curl.slaps > 0.0 { return }
+    t.curl.slaps = 0.18 + 0.75 * t.stray.next()
+    let side = (t.stray.next() - 0.5) * 0.5
+    let size = 0.08 + 0.13 * t.stray.next()
+    say(mut t, t.plan.waters.slap, size * here.gain, 1.25 - size + 0.3 * t.stray.next(), Heard { pan: std.f64.clamp(here.pan + side, -1.0, 1.0), ..here }, now)
+}
+
+/// How much of the rest is left beside the roar, and how near the music is: under the roof a little farther off, and under water nearly gone.
+priv fn room_for_curl(c: Curl) -> f64 { 1.0 - 0.6 * c.near }
+
+priv fn nearness_of_music(inside: f64, under: f64) -> f64 { (1.0 - 0.28 * inside) * (1.0 - 0.8 * under) }
+
+/// The music leans in while the curl is close, and lets go afterward.
+priv fn leaning(c: Curl) -> f64 { 0.7 * std.f64.smoothstep(0.5, 0.9, c.near) * (1.0 - c.under) }
+
+/// What is left of a pitch for ears that are under water.
+priv fn drowned(cutoff: f64, under: f64) -> f64 { if under < 0.01 || cutoff <= DROWNED { cutoff } else { DROWNED * std.f64.pow(cutoff / DROWNED, 1.0 - under) } }
+
+priv fn drown(mut d: Drone, under: f64) {
+    if under < 0.01 { return }
+    d.gain = (d.gain.to_f64() * (1.0 - 0.5 * under)).to_f32()
+    d.cutoff = drowned(d.cutoff.to_f64(), under).to_f32()
+}
+
+/// Everything that goes round sinks with him.
+priv fn drown_all(mut t: Throat) {
+    let under = t.curl.under
+    for i in 0..t.plan.bed_count.to_u64() { drown(mut t.mix.beds[i], under) }
+    for i in 0..ENDLESS { drown(mut t.mix.spots[i], under) }
+    drown(mut t.mix.slide, under)
+}

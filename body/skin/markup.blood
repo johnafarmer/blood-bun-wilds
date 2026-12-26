@@ -1,0 +1,159 @@
+/// The page's own elements, written out once and then only changed. Text stays text, so it is sharp at any size, and somebody who
+/// listens to the page hears the same as somebody who looks at it. Every word in here is ours: nothing a player or a save says is
+/// ever read as markup, and that vein stays shut.
+namespace skin
+
+/// A paw print around its own middle.
+priv const PAW: str = "M0-1c5 0 9 5 9 9 0 3-2.4 4-4.6 3.6C2.7 11.3 1.5 11 0 11s-2.7.3-4.4.6C-6.6 12-9 11-9 8c0-4 4-9 9-9zM-8.6-7.4a3 4.4-24 1 0 .1 0zM-3.1-12.6a3 4.6-7 1 0 .1 0zM3.1-12.6a3 4.6 7 1 0 .1 0zM8.6-7.4a3 4.4 24 1 0 .1 0z"
+priv const PRINTS: u64 = 16
+
+/// A small picture from the interface's own set.
+priv fn push_picture(mut out: str, name: str) {
+    out.push("<span class=\"warm-picture warm-picture-$name\" aria-hidden=\"true\"></span>")
+}
+
+/// A line with a small picture: a count, or a time. `spoken` is for the ear when it is not the same.
+priv fn push_tally(mut out: str, picture: str, text: str, spoken: str) {
+    out.push("<li>")
+    push_picture(mut out, picture)
+    if spoken == text { out.push("<span>$text</span></li>") }
+    else { out.push("<span aria-hidden=\"true\">$text</span><span class=\"warm-spoken\">$spoken</span></li>") }
+}
+
+priv fn push_item(mut out: str, point: u32, words: str, first: bool) {
+    let class = if first { "warm-item warm-item-first" } else { "warm-item" }
+    out.push("<button class=\"$class\" type=\"button\" data-point=\"$point\">$words</button>")
+}
+
+/// Paw prints cross the page as the world arrives. Each one is a real sixteenth of the way.
+priv fn push_loading(mut out: str) {
+    out.push("<div class=\"warm-loading\" id=\"warm-loading\" hidden><div class=\"warm-loading-bar\" id=\"warm-loading-bar\" role=\"progressbar\" aria-labelledby=\"warm-loading-words\" aria-valuemin=\"0\" aria-valuemax=\"100\"><svg class=\"warm-trail\" viewBox=\"0 0 640 120\" aria-hidden=\"true\">")
+    for i in 0..PRINTS {
+        let along = i.to_f64() / (PRINTS - 1).to_f64()
+        let sway = along * std.f64.PI * 1.6 + 0.4
+        out.push("<path class=\"warm-print\" d=\"$PAW\" transform=\"translate(")
+        push_point(mut out, 24.0 + along * 592.0, 60.0 - std.f64.sin(sway) * 24.0 + if i % 2 == 0 { 11.0 } else { -11.0 })
+        out.push(") rotate(")
+        push_tenth(mut out, 90.0 - std.f64.cos(sway) * 14.0)
+        out.push(")\"/>")
+    }
+    out.push("</svg></div><p class=\"warm-loading-words\" id=\"warm-loading-words\"></p></div>")
+}
+
+priv fn push_title(mut out: str) {
+    out.push("<main class=\"bloody-inside warm-title\" id=\"warm-title\" hidden><h1 class=\"warm-title-name\">")
+    push_name(mut out)
+    out.push("</h1><div class=\"warm-worlds\" id=\"warm-worlds\" role=\"radiogroup\" aria-label=\"$PICK\" hidden></div><div class=\"bloody-items\">")
+    push_item(mut out, PLAY, PLAY_WORD, true)
+    push_item(mut out, TITLE_SETTINGS, SETTINGS_WORD, false)
+    out.push("</div><ul class=\"warm-best\" id=\"warm-best\"></ul></main>")
+}
+
+priv fn push_pause(mut out: str) {
+    out.push("<section class=\"bloody-inside warm-pause\" id=\"warm-pause\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"bloody-paused\" hidden><div class=\"warm-so-far\"><h2 class=\"bloody-heading\" id=\"bloody-paused\">$PAUSED</h2><span class=\"warm-so-far-count\" id=\"warm-so-far-count\"></span><span class=\"warm-so-far-golden\" id=\"warm-so-far-golden\"></span></div><div class=\"bloody-items\">")
+    push_item(mut out, RESUME, RESUME_WORD, false)
+    push_item(mut out, CHECKPOINT, CHECKPOINT_WORD, false)
+    push_item(mut out, RESTART, RESTART_WORD, false)
+    push_item(mut out, PAUSE_SETTINGS, SETTINGS_WORD, false)
+    push_item(mut out, PAUSE_TITLE, TITLE_WORD, false)
+    out.push("</div></section>")
+}
+
+/// A twig with a berry to push along it.
+priv fn push_slider(mut out: str, point: u32, name: str, most: u32) {
+    out.push("<div class=\"warm-row\"><label class=\"bloody-label\" for=\"bloody-point-$point\">$name</label><input class=\"warm-slider\" id=\"bloody-point-$point\" data-point=\"$point\" type=\"range\" min=\"0\" max=\"$most\" step=\"1\"></div>")
+}
+
+/// The switch itself tells a screen reader, so the word is for the eye.
+priv fn push_switch(mut out: str, point: u32, name: str) {
+    out.push("<div class=\"warm-row\"><label class=\"bloody-label\" for=\"bloody-point-$point\">$name</label><span class=\"warm-switch-word\" id=\"warm-word-$point\" aria-hidden=\"true\"></span><input class=\"warm-switch\" id=\"bloody-point-$point\" data-point=\"$point\" type=\"checkbox\" role=\"switch\"></div>")
+}
+
+priv fn push_settings(mut out: str) {
+    out.push("<section class=\"bloody-inside\" id=\"bloody-settings\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"bloody-settings-heading\" hidden><h2 class=\"bloody-heading\" id=\"bloody-settings-heading\">$SETTINGS_WORD</h2><div class=\"bloody-scroll\">")
+    push_slider(mut out, MASTER, "All sound", LEVEL_STEPS)
+    push_slider(mut out, MUSIC, "Music", LEVEL_STEPS)
+    push_slider(mut out, SOUND, "Nature and paws", LEVEL_STEPS)
+    push_slider(mut out, LOOK, "Look speed", LOOK_STEPS)
+    push_switch(mut out, INVERT, "Flip up and down")
+    out.push("<div class=\"warm-row warm-row-tall\" role=\"radiogroup\" aria-labelledby=\"bloody-picture\"><span class=\"bloody-label\" id=\"bloody-picture\">Picture</span><div class=\"bloody-choices\">")
+    for i in 0..5u32 {
+        out.push("<label class=\"bloody-choice-label\"><input class=\"bloody-choice\" type=\"radio\" name=\"bloody-quality\" data-point=\"${PICTURE + i}\" aria-describedby=\"bloody-hint-line\"><span>${PICTURES[i.to_u64()]}</span></label>")
+    }
+    out.push("</div><p class=\"bloody-hint-line\" id=\"bloody-hint-line\"></p></div>")
+    push_switch(mut out, LESS_MOTION, "Less motion")
+    push_switch(mut out, BIGGER_TEXT, "Bigger text")
+    push_switch(mut out, LEFT_HANDED, "Left-handed touch")
+    out.push("</div>")
+    push_item(mut out, BACK, BACK_WORD, false)
+    out.push("</section>")
+}
+
+/// How far Bun has come, over the pause.
+priv fn so_far_berries(berries: u32) -> str {
+    let out = ""
+    push_picture(mut out, "blueberry")
+    out.push("$berries<span class=\"warm-spoken\"> ${blueberries(berries)}, </span>")
+    out
+}
+
+priv fn so_far_golden(found: u32, total: u32) -> str {
+    let out = ""
+    if total == 0 { return out }
+    for i in 0..total { push_picture(mut out, if i < found { "golden" } else { "golden-empty" }) }
+    out.push("<span class=\"warm-spoken\">${golden_text(found, total)}</span>")
+    out
+}
+
+/// The stick and the three buttons. A river pebble is no perfect circle.
+priv fn push_thumbs(mut out: str) {
+    let pebble = "M50 3C72 1 95 16 97 44S83 96 53 97 4 82 3 52 24 5 50 3Z"
+    let drawn = "<svg class=\"warm-pebble\" viewBox=\"0 0 100 100\"><path d=\"$pebble\"/></svg>"
+    out.push("<div class=\"warm-touch warm-fade\" id=\"warm-touch\" aria-hidden=\"true\"><div class=\"warm-stick-rest\" id=\"warm-stick-rest\"></div>")
+    out.push("<svg class=\"warm-stick\" id=\"warm-stick\"><g class=\"warm-stick-ring\" id=\"warm-stick-ring\"><path d=\"$pebble\" transform=\"translate(-60 -60) scale(1.2)\"/></g><g class=\"warm-stick-knob\" id=\"warm-stick-knob\"><circle r=\"27\"/><path d=\"$PAW\"/></g></svg>")
+    out.push("<div class=\"warm-touch-button warm-jump\" id=\"warm-jump\">$drawn")
+    push_jump_mark(mut out)
+    out.push("</div><div class=\"warm-touch-button warm-dash is-ready\" id=\"warm-dash\">$drawn")
+    push_dash_mark(mut out)
+    push_dig_mark(mut out, "bloody-mark warm-dig-mark")
+    out.push("</div><div class=\"warm-touch-button warm-spin\" id=\"warm-spin\">$drawn")
+    push_spin_mark(mut out)
+    out.push("</div></div>")
+}
+
+/// The live region says a prompt once, in a full sentence, so the drawn one is for the eye alone.
+priv fn push_hud(mut out: str) {
+    out.push("<div class=\"bloody-hud\"><div class=\"warm-counts\"><div class=\"warm-berries warm-fade\" id=\"warm-berries\"><span class=\"warm-picture warm-picture-blueberry\" id=\"warm-berry-mark\"></span><span class=\"warm-count\" id=\"warm-count\">0</span><span class=\"warm-spoken\" id=\"warm-count-word\"> ${blueberries(0)}</span></div>")
+    out.push("<div class=\"warm-goldens warm-fade\" id=\"warm-goldens\"><span class=\"warm-slots\" id=\"warm-slots\"></span><span class=\"warm-spoken\" id=\"warm-slot-words\"></span></div>")
+    out.push("<div class=\"warm-note warm-fade\" id=\"warm-note\"><span class=\"warm-picture warm-picture-sprig\"></span><span id=\"warm-note-words\"></span></div></div>")
+    out.push("<div class=\"warm-hint warm-fade\" id=\"warm-hint\" aria-hidden=\"true\"><span class=\"bloody-marks\" id=\"bloody-hint-marks\"></span><span><span id=\"warm-hint-words\"></span> <span class=\"warm-paws\"><span class=\"warm-paw\" id=\"warm-paw-1\"></span><span class=\"warm-paw\" id=\"warm-paw-2\"></span></span></span></div>")
+    out.push("<button class=\"bloody-skip warm-fade\" type=\"button\" tabindex=\"-1\" data-point=\"$SKIP\">$SKIP_WORD<span class=\"bloody-marks\" id=\"bloody-skip-marks\"></span></button></div>")
+    out.push("<button class=\"bloody-pause-mark warm-fade\" type=\"button\" tabindex=\"-1\" aria-label=\"Pause\" data-point=\"$PAUSE_MARK\">")
+    push_pause_mark(mut out)
+    out.push("</button>")
+}
+
+/// One place for each golden berry, and six flecks of sun for when it is filled.
+priv fn golden_slots(total: u32) -> str {
+    let out = ""
+    for _ in 0..total { out.push("<span class=\"warm-slot\"><i></i><i></i><i></i><i></i><i></i><i></i></span>") }
+    out
+}
+
+/// Everything, in the order it lies on the page.
+priv fn markup() -> str {
+    let out = "<!-- You peeled it back. Everything you see was poured by Blood. -->"
+    out.push("<div id=\"warm-dusk\" aria-hidden=\"true\"></div>")
+    push_thumbs(mut out)
+    push_hud(mut out)
+    out.push("<div class=\"bloody-menu\" id=\"bloody-menu\" hidden>")
+    push_shade(mut out, 4)
+    push_title(mut out)
+    push_pause(mut out)
+    push_settings(mut out)
+    out.push("</div>")
+    push_ending(mut out)
+    push_loading(mut out)
+    out.push("<div class=\"warm-spoken\" id=\"warm-live\" role=\"status\" aria-live=\"polite\"></div><p id=\"warm-sound-note\" role=\"status\" hidden>$SOUND_NOTE</p>")
+    out
+}

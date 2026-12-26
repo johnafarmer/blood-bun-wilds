@@ -1,0 +1,122 @@
+namespace arteries
+
+@repr(u8) @derive(Copy, Eq)
+pub enum Use { Vertex, ShortIndex, Index, Uniform }
+
+@repr(C) @derive(Copy)
+pub struct Buffer {
+    pub id: u32
+    pub size: u32
+    pub usage: Use
+}
+
+priv fn target(usage: Use) -> f64 {
+    match usage {
+        .Vertex => 34962.0
+        .ShortIndex | .Index => 34963.0
+        .Uniform => 35345.0
+    }
+}
+
+priv fn padded(bytes: u32) -> u32 { (bytes + 3) / 4 * 4 }
+
+pub fn Surface.buffer(s: Surface, usage: Use, bytes: u32) -> Buffer needs { veins.Page } {
+    let size = padded(bytes)
+    if s.device == 0 {
+        let id = veins.call(s.context, "createBuffer", [])
+        let t = target(usage)
+        veins.send(s.context, "bindBuffer", [t, veins.at(id)])
+        veins.send(s.context, "bufferData", [t, size.to_f64(), 35044.0])
+        veins.send(s.context, "bindBuffer", [t, veins.at(0)])
+        s.count_in(0, id)
+        return Buffer { id, size, usage }
+    }
+    let kind = match usage { .Vertex => 32, .ShortIndex | .Index => 16, .Uniform => 64u32 }
+    let desc = veins.object()
+    veins.set(desc, "usage", (kind + 12).to_f64())
+    veins.set(desc, "size", size.to_f64())
+    let id = veins.call(s.device, "createBuffer", [veins.at(desc)])
+    s.count_in(0, id)
+    Buffer { id, size, usage }
+}
+
+/// The source must live in the lent body for the whole replay. Stream the full
+/// range each beat so the old backing store can stay with a draw in flight.
+pub fn Surface.stream(s: Surface, mut t: veins.Tape, dest: Buffer, source: [f32]) needs { veins.Page } {
+    assert source.len() * 4 == dest.size.to_u64()
+    let offset = veins.Page.floats(source).to_f64()
+    let bytes = dest.size.to_f64()
+    if s.device == 0 {
+        let bind = target(dest.usage)
+        t.call(s.context, "bindBuffer", [bind, veins.at(dest.id)], 0)
+        t.call(s.context, "bufferData", [bind, bytes, 35040.0], 0)
+        t.call(s.context, "bufferSubData", [bind, 0.0, veins.at(veins.MEMORY), offset, bytes], 0)
+    } else {
+        t.call(veins.get(s.device, "queue"), "writeBuffer", [veins.at(dest.id), 0.0, veins.at(veins.MEMORY), offset, bytes], 0)
+    }
+}
+
+/// Cold uploads consume their borrowed bytes before returning. A short index
+/// list with an odd count is padded in Blood, never read beyond the last byte.
+priv fn upload(s: Surface, b: Buffer, address: u32, length: u32) needs { veins.Page } {
+    assert length <= b.size && length % 4 == 0
+    let start = address.to_f64()
+    let count = length.to_f64()
+    if s.device == 0 {
+        let bind = target(b.usage)
+        veins.send(s.context, "bindBuffer", [bind, veins.at(b.id)])
+        veins.send(s.context, "bufferSubData", [bind, 0.0, veins.at(veins.MEMORY), start, count])
+        veins.send(s.context, "bindBuffer", [bind, veins.at(0)])
+    } else {
+        veins.send(veins.get(s.device, "queue"), "writeBuffer", [veins.at(b.id), 0.0, veins.at(veins.MEMORY), start, count])
+    }
+}
+
+pub fn Surface.floats(s: Surface, usage: Use, data: [f32]) -> Buffer needs { veins.Page } {
+    let b = s.buffer(usage, data.len().to_u32() * 4)
+    upload(s, b, veins.Page.floats(data), b.size)
+    b
+}
+
+pub fn Surface.packed(s: Surface, usage: Use, data: [u8]) -> Buffer needs { veins.Page } {
+    let b = s.buffer(usage, data.len().to_u32())
+    upload(s, b, veins.Page.bytes(data), data.len().to_u32())
+    b
+}
+
+/// Borrow the whole slice through the upload. A flat @repr(C) record starts
+/// at its first field, so the bank lends Page.signed(points[0].at) as first.
+pub fn Surface.records<T: std.Copy + std.Storable>(s: Surface, data: [T], first: u32) -> Buffer needs { veins.Page } {
+    let bytes = data.len() * std.mem.size_of<T>()
+    assert bytes > 0 && bytes % 4 == 0 && bytes <= 4294967292
+    let b = s.buffer(.Vertex, bytes.to_u32())
+    upload(s, b, first, b.size)
+    b
+}
+
+/// WebGL2 always takes the last index of a type as a primitive restart.
+priv fn wide(data: [u32]) -> bool {
+    for index in data {
+        if index >= 65535 { return true }
+    }
+    false
+}
+
+pub fn Surface.indices(s: Surface, data: [u32]) -> Buffer needs { veins.Page } {
+    if wide(data) {
+        let b = s.buffer(.Index, data.len().to_u32() * 4)
+        upload(s, b, veins.Page.indices(data), b.size)
+        return b
+    }
+    let shorts = Vec.with_capacity<u16>(data.len() + 1)
+    for index in data { shorts.push(index.to_u16()) }
+    if shorts.len() % 2 != 0 { shorts.push(0) }
+    let b = s.buffer(.ShortIndex, shorts.len().to_u32() * 2)
+    upload_shorts(s, b, shorts)
+    b
+}
+
+/// Keep the vector borrowed until the browser has finished reading its address.
+priv fn upload_shorts(s: Surface, b: Buffer, shorts: [u16]) needs { veins.Page } {
+    upload(s, b, veins.Page.shorts(shorts), b.size)
+}

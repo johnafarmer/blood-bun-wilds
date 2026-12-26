@@ -1,0 +1,73 @@
+/// Holds the mirror on the ice against the one that lay there before.
+namespace flesh.water
+
+/// The sheet of the mountains, laid over the snow as it is drawn.
+priv fn mountain_rink() -> Rink needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, skeleton.UnknownFooting, skeleton.Fracture, bank.Refused, bank.Spoiled } {
+    let kit = skeleton.Kit {}
+    for family in skeleton.World.Peaks.kits() { kit.add(std.sys.Fs.read_text("assets/$family/kit.json")?)? }
+    let world: Vec<marrow.Bones> = [marrow.Bones {}]
+    skeleton.World.Peaks.raise(kit, mut world[0])?
+    let rink = Rink {}
+    for order in bank.orders() {
+        if order.name != "peaks" { continue }
+        let (bytes, _) = bank.pack(order, "assets")?
+        let snow = flesh.ground.peaks_snow(world[0], bank.open(bytes)?, skeleton.Soil.from_ground(world[0].ground), skeleton.World.Peaks.floor())
+        while !rink.step(snow.blanket) {}
+    }
+    rink
+}
+
+@tag("native")
+test "every hand of ice mirrors where it did, and leans the same way" {
+    provide { std.sys.SystemFs } {
+        let rink = mountain_rink()?
+        let count = rink.points.len() / RINK_ROW
+        let looks: u64 = 0
+        for line in std.sys.Fs.read_text("body/flesh/water/fixtures/peaks.rink")?.lines() {
+            let words = line.split(" ")
+            if words[0] == "rink" {
+                assert count == whole(words[1])? && rink.corners.len() == whole(words[2])? && rink.bands.len() == whole(words[3])?
+            } else if words[0] == "sum" {
+                let open = std.num.parse_f64(words[1])?.to_f32()
+                let sums: [f64; 8] = [0.0; 8]
+                let n: u64 = 0
+                for i in 0..count {
+                    if rink.points[i * RINK_ROW + 7] != open { continue }
+                    n += 1
+                    for k in 0..RINK_ROW { sums[k] += rink.points[i * RINK_ROW + k].to_f64() }
+                }
+                assert n == whole(words[2])?
+                for k in 0..RINK_ROW { assert std.f64.abs(sums[k] - std.num.parse_f64(words[3 + k])?) < 0.0001 * n.to_f64() }
+            } else {
+                let i = whole(words[1])?
+                for k in 0..RINK_ROW { assert std.f64.abs(rink.points[i * RINK_ROW + k].to_f64() - std.num.parse_f64(words[2 + k])?) < 0.001 }
+                looks += 1
+            }
+        }
+        assert looks == 48
+    }
+}
+
+test "the sheet ends where the snow begins, and open water lies in the middle of it" {
+    // A pond of ice 5 m wide, with a hole of 2 m, on a field of snow.
+    let b = flesh.ground.Blanket { soil: skeleton.Soil.dig(skeleton.Spot { x: -10.0, z: -10.0 }, 0.5, 41, 41) { _, _ => 0.0 } }
+    for k in 0u64..1681 {
+        let far = std.f64.hypot((k % 41).to_f64() * 0.5 - 10.0, (k / 41).to_f64() * 0.5 - 10.0)
+        b.ice.push(far < 5.0)
+        b.inside.push(std.f64.max(2.0 - far, -1.5).to_f32())
+        b.water.push(-0.05)
+    }
+    let rink = Rink {}
+    while !rink.step(b) {}
+    let holes: u64 = 0
+    for i in 0..rink.points.len() / RINK_ROW {
+        let at = i * RINK_ROW
+        let far = std.f32.sqrt(rink.points[at] * rink.points[at] + rink.points[at + 2] * rink.points[at + 2])
+        assert far < 5.8 && std.f32.abs(rink.points[at + 4] - 1.0) < 0.001
+        if rink.points[at + 7] == 1.0 {
+            holes += 1
+            assert far < 3.7
+        }
+    }
+    assert holes > 20 && rink.corners.len() % 3 == 0
+}

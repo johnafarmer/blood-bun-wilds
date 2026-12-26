@@ -1,0 +1,254 @@
+/// Bun out for a run on a flat field, with his real movement and the real rules.
+namespace pulse
+
+/// The world and the outing are two things on purpose. In one struct, Blood copies the whole world for every call that changes the other.
+priv struct Field { bones: Vec<marrow.Bones>, floor: skeleton.Floor, yard: Vec<paws.Yard> }
+
+priv struct Out { outing: Vec<Outing>, beat: marrow.Beat = marrow.Beat {} }
+
+/// Four squares of flat ground, 40 m across, with a straight path north to south and a log that drifts across it.
+priv fn field() -> Field {
+    let bones = new_world()
+    bones[0].ground.origin_x = -20.0
+    bones[0].ground.origin_z = -20.0
+    bones[0].ground.cell = 10.0
+    bones[0].ground.count_x = 5
+    bones[0].ground.count_z = 5
+    bones[0].goal = ring(0.0, 15.0, 1.0)
+    bones[0].floor = -5.0
+    bones[0].path_count = 81
+    for i in 0..81 { bones[0].path[i] = math.Vec3 { z: -20.0 + 0.5 * i.to_f32() } }
+    bones[0].zone_count = 2
+    bones[0].zones[0] = marrow.Zone { to: 20.0 }
+    bones[0].zones[1] = marrow.Zone { from: 20.0, to: 40.0 }
+    bones[0].solids[0] = marrow.Solid { center: math.Vec3 { x: 5.0, y: 0.2 }, half: math.Vec3 { x: 1.0, y: 0.2, z: 1.0 }, footing: .Wood }
+    let log = marrow.Drifter { period: 4.0, solids: 1 }
+    log.placed.at = math.Vec3 { x: 5.0 }
+    log.to = math.Vec3 { x: 5.0, z: 3.0 }
+    bones[0].drifters[0] = log
+    bones[0].drifter_count = 1
+    let line = [skeleton.Point { x: 0.0, y: 0.0, z: -20.0 + 0.5 * i.to_f64() } for i in 0..81]
+    let floor = skeleton.Floor.Plain { spine: skeleton.Spine.over(move line, 40.0), treads: [(0.0, .Moss), (25.0, .Sand)] }
+    Field { bones, floor, yard: [paws.Yard.new()] }
+}
+
+/// Bun on his way in it.
+priv fn out_in(mut f: Field) -> Out {
+    let o = Out { outing: new_outing() }
+    o.outing[0].open(f.bones[0], f.floor, mut f.yard[0])
+    o.outing[0].start(f.bones[0], f.floor)
+    o
+}
+
+/// One frame of so many steps.
+priv fn frame(f: Field, mut o: Out, wish: marrow.Wish, steps: u64) {
+    o.outing[0].wish(wish, 0.0)
+    if !o.outing[0].paused { for _ in 0..steps { o.outing[0].step(f.bones[0], f.floor, f.yard[0]) } }
+    let dt = if o.outing[0].paused { 0.0 } else { steps.to_f32() / 120.0 }
+    o.outing[0].show(f.bones[0], f.floor, dt, 0.0, mut o.beat)
+}
+
+/// The picture so far past the last step, without another one.
+priv fn look(f: Field, mut o: Out, left: f32) { o.outing[0].show(f.bones[0], f.floor, 0.0, left, mut o.beat) }
+
+priv fn begin(f: Field, mut o: Out) {
+    o.outing[0].start(f.bones[0], f.floor)
+    look(f, mut o, 0.0)
+}
+
+priv const AHEAD: marrow.Wish = marrow.Wish { stick: math.Vec2 { x: 0.0, y: 1.0 } }
+
+priv fn whats_in(beat: marrow.Beat) -> Vec<marrow.What> { [beat.deeds[i].what for i in 0..beat.deed_count.to_u64()] }
+
+test "the same wishes give the same run at 30, 60 and 120 frames a second" {
+    let last: Option<math.Vec3> = .None
+    for steps in [4u64, 2, 1] {
+        let f = field()
+        let o = out_in(mut f)
+        for i in 0..(240 / steps) { frame(f, mut o, marrow.Wish { jump: i * steps >= 60 && i * steps < 80, spin: i * steps >= 72 && i * steps < 76, ..AHEAD }, steps) }
+        let at = o.outing[0].bun.stance.at
+        assert at.z > 8.0
+        if last is .Some(before) { assert at.x == before.x && at.y == before.y && at.z == before.z }
+        last = .Some(at)
+    }
+}
+
+test "a frame lies between the last two steps" {
+    let f = field()
+    let o = out_in(mut f)
+    frame(f, mut o, AHEAD, 60)
+    let here = o.outing[0].bun.stance
+    look(f, mut o, 1.0)
+    assert o.beat.bun.at.z == here.at.z
+    look(f, mut o, 0.5)
+    assert std.f32.abs(here.at.z - o.beat.bun.at.z - here.velocity.z / 240.0) < 0.0001
+}
+
+test "a pause holds everything still, forgets the tap that came with it, and ends as if there had been none" {
+    let f = field()
+    let o = out_in(mut f)
+    frame(f, mut o, AHEAD, 60)
+    frame(f, mut o, marrow.Wish { pause: true, jump: true }, 2)
+    let at = o.beat.bun.at
+    let clock = o.beat.run.clock
+    for _ in 0..50 { frame(f, mut o, marrow.Wish { jump: true, ..AHEAD }, 2) }
+    assert o.beat.paused && o.beat.bun.at.z == at.z && o.beat.run.clock == clock && !o.outing[0].is_playing()
+    frame(f, mut o, marrow.Wish { pause: true, jump: true }, 2)
+    assert !o.beat.paused && o.outing[0].is_playing()
+    assert o.beat.bun.grounded && !whats_in(o.beat).contains(.Jump)
+}
+
+test "a fall brings him back, and the picture jumps with him instead of sliding there" {
+    let f = field()
+    let o = out_in(mut f)
+    o.outing[0].set_down = false
+    f.bones[0].water_count = 1
+    f.bones[0].waters[0] = marrow.Water { deep: true, bends: 1 }
+    f.bones[0].waters[0].line[0] = math.Vec4 { x: -10.0, y: 0.6, w: 2.0 }
+    o.outing[0].bun.place(math.Vec3 { x: -10.0 }, 0.0)
+    frame(f, mut o, marrow.Wish {}, 1)
+    assert whats_in(o.beat).contains(.Fell) && o.outing[0].is_playing()
+    frame(f, mut o, marrow.Wish {}, 41)
+    assert !o.outing[0].set_down
+    frame(f, mut o, marrow.Wish {}, 1)
+    assert o.outing[0].set_down && o.beat.bun.at.x == 0.0 && o.beat.bun.at.y == 0.0 && o.beat.bun.lift == 0.0
+}
+
+test "deeds are handed over once" {
+    let f = field()
+    let o = out_in(mut f)
+    frame(f, mut o, marrow.Wish { jump: true }, 2)
+    assert whats_in(o.beat) == [.Jump]
+    frame(f, mut o, marrow.Wish {}, 2)
+    assert o.beat.deed_count == 0
+}
+
+test "his head comes round softly, and looks the right way at once when he is set down" {
+    let f = field()
+    let o = out_in(mut f)
+    frame(f, mut o, marrow.Wish { stick: math.Vec2 { x: -1.0 } }, 2)
+    frame(f, mut o, marrow.Wish { stick: math.Vec2 { x: -1.0 } }, 2)
+    assert o.beat.bun.heading > 0.1 && o.beat.bun.heading < 1.5 && o.beat.bun.turn_rate > 0.0
+    f.bones[0].spawn.heading = 2.0
+    begin(f, mut o)
+    assert o.beat.bun.heading == 2.0 && o.beat.bun.turn_rate == 0.0
+}
+
+test "he knows the ground he is on, how far along he is, and what is worth a glance" {
+    let f = field()
+    let o = out_in(mut f)
+    f.bones[0].berries[0] = marrow.Berry { at: math.Vec3 { x: 2.0, z: 2.0 } }
+    f.bones[0].berry_count = 1
+    begin(f, mut o)
+    assert o.beat.along == 20.0 && o.beat.zone == 0 && o.beat.through == 1.0 && o.beat.bun.footing == .Moss
+    assert o.beat.bun.glances && o.beat.bun.glance.x == 2.0
+    for _ in 0..70 { frame(f, mut o, AHEAD, 2) }
+    assert o.beat.along > 25.0 && o.beat.zone == 1 && o.beat.bun.footing == .Sand
+    assert o.beat.bun.glances && o.beat.bun.glance.z == 15.0
+}
+
+test "a drifting log goes there and back, carries him along, and is drawn where he stands on it" {
+    let f = field()
+    let o = out_in(mut f)
+    frame(f, mut o, marrow.Wish {}, 240)
+    assert std.f32.abs(o.beat.drifters[0].z - 3.0) < 0.001
+    frame(f, mut o, marrow.Wish {}, 240)
+    assert std.f32.abs(o.beat.drifters[0].z) < 0.001
+    o.outing[0].bun.place(math.Vec3 { x: 5.0, y: 0.4 }, 0.0)
+    frame(f, mut o, marrow.Wish {}, 120)
+    assert o.beat.bun.footing == .Wood && o.beat.bun.at.z > 1.0
+    assert std.f32.abs(o.beat.bun.at.z - o.beat.drifters[0].z) < 0.05
+}
+
+test "running home he shakes on his way up to the door, and only where there is one" {
+    for has_door in [true, false] {
+        let f = field()
+        f.bones[0].door = math.Vec3 { z: 10.0 }
+        f.bones[0].has_door = has_door
+        let o = out_in(mut f)
+        let shook = false
+        for _ in 0..70 {
+            frame(f, mut o, AHEAD, 2)
+            shook = shook || o.beat.bun.shake > 0.0
+        }
+        assert shook == has_door
+    }
+}
+
+test "a whirl is shown going evenly round, to the very end, and his heading knows nothing of it" {
+    let f = field()
+    let o = out_in(mut f)
+    let last: f32 = 0.0
+    let most: f32 = 0.0
+    // Frames that never meet the end of a step.
+    for i in 0..60 {
+        frame(f, mut o, marrow.Wish { spin: i == 0 }, 1)
+        look(f, mut o, 0.7)
+        let now = o.beat.bun.spin
+        assert o.beat.bun.heading == 0.0
+        if now > 0.0 { assert now >= last && now - last < 0.02 } else { assert last == 0.0 || last > 0.98 }
+        last = now
+        most = std.f32.max(most, now)
+    }
+    assert most > 0.98 && last == 0.0
+}
+
+test "he does not whirl while he digs or shakes, and a button held all the while does not start it after" {
+    let f = field()
+    f.bones[0].mounds[0] = marrow.Mound { radius: 0.9 }
+    f.bones[0].mound_count = 1
+    f.bones[0].berries[0] = marrow.Berry {}
+    f.bones[0].mounds[0].berries[0] = 0
+    f.bones[0].mounds[0].count = 1
+    f.bones[0].berry_count = 1
+    let o = out_in(mut f)
+    frame(f, mut o, marrow.Wish { dash: true }, 2)
+    assert o.beat.dig.digging == 0
+    for _ in 0..90 {
+        frame(f, mut o, marrow.Wish { spin: true }, 2)
+        assert o.beat.bun.spin == 0.0
+    }
+    assert o.beat.dig.digging == -1
+    frame(f, mut o, marrow.Wish {}, 2)
+    frame(f, mut o, marrow.Wish { spin: true }, 2)
+    assert o.beat.bun.spin > 0.0
+
+    let door = field()
+    door.bones[0].door = math.Vec3 { z: 10.0 }
+    door.bones[0].has_door = true
+    let home = out_in(mut door)
+    let shook = false
+    for i in 0..70 {
+        let shaking = home.beat.bun.shake > 0.0
+        frame(door, mut home, marrow.Wish { spin: shaking && i % 4 < 2, ..AHEAD }, 2)
+        shook = shook || home.beat.bun.shake > 0.0
+        if home.beat.bun.shake > 0.0 { assert home.beat.bun.spin == 0.0 }
+    }
+    assert shook
+}
+
+test "in the delivery a new press of jump asks to skip it, a held one does not" {
+    let f = field()
+    let o = out_in(mut f)
+    o.outing[0].bun.place(math.Vec3 { z: 15.0 }, 0.0)
+    frame(f, mut o, marrow.Wish { jump: true }, 1)
+    assert o.beat.run.phase == .Delivery
+    for _ in 0..70 { frame(f, mut o, marrow.Wish { jump: true }, 4) }
+    assert o.beat.run.phase == .Delivery
+    frame(f, mut o, marrow.Wish {}, 1)
+    frame(f, mut o, marrow.Wish { jump: true }, 1)
+    assert o.beat.run.phase == .Done
+}
+
+@budget(max_heap_allocs: 0)
+priv fn dry_frame(f: Field, mut o: Out) {
+    frame(f, mut o, AHEAD, 2)
+    o.beat.wind = wind_at(3.0)
+}
+
+test "a whole frame draws no memory" {
+    let f = field()
+    let o = out_in(mut f)
+    for _ in 0..120 { dry_frame(f, mut o) }
+    assert o.beat.bun.speed > 6.0
+}

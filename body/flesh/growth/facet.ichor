@@ -1,0 +1,25 @@
+// Neighbouring pixels can fall outside the leaf. Take the four slopes
+// while they are still here, then read the relief only inside the outline.
+struct Slopes { x: vec2, y: vec2, across: vec3, down: vec3 }
+
+fn slopes() -> Slopes {
+    Slopes { x: dpdx(varying.uv), y: dpdy(varying.uv), across: dpdx(varying.world), down: dpdy(varying.world) }
+}
+
+fn facet(s: Slopes, relief: vec2) -> vec3 {
+    let n = normalize(varying.normal) * (if pixel.front { 1.0 } else { -1.0 })
+    let right = cross(s.down, n)
+    let down = cross(n, s.across)
+    let t = right * s.x.x + down * s.y.x
+    let b = right * s.x.y + down * s.y.y
+    let scale = sqrt(max(max(dot(t, t), dot(b, b)), 0.00000000000000000001))
+    let offset = (relief * 2 - 1) * vec2(0.85, -0.85)
+    normalize(n + (t * offset.x + b * offset.y) / scale)
+}
+
+fn relief_of(s: Slopes) -> vec4 {
+    if !SNOW {
+        if varying.shoot > 0 { return material.veins.sample_grad(varying.uv, s.x, s.y) }
+    }
+    material.relief.sample_grad(varying.uv, s.x, s.y)
+}

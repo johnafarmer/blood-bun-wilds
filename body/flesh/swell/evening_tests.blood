@@ -1,0 +1,30 @@
+namespace flesh.swell
+
+test "turning for the quilt keeps the same evening as the open sea" {
+    let plan = evening()
+    let zones = [marrow.Zone { to: 1800.0 }, marrow.Zone { name: 5, from: 1800.0, to: 2100.0 }]
+    let sea = flesh.light.daylight(plan, zones, marrow.Beat {}, 0.0)
+    let beach = flesh.light.daylight(plan, zones, marrow.Beat { zone: 5, along: 2070.0, through: 0.9 }, 0.0)
+    assert sea.sun == beach.sun && sea.color == beach.color && sea.haze == beach.haze
+    assert sea.sun.z > sea.sun.y && sea.sun.y > 0.0
+    assert sea.zenith.z > sea.zenith.x && sea.bounce.x > sea.bounce.z
+}
+
+test "in the shade a cream coat stays cream and brown eyelids stay brown, all the way home" {
+    for i in 0..=10 {
+        let glow = flesh.light.daylight(evening(i.to_f32() * 0.1), [marrow.Zone { to: 2100.0 }], marrow.Beat {}, 0.0)
+        assert glow.bounce.y > glow.bounce.x * 0.78 && glow.horizon.y > glow.horizon.x * 0.78 && glow.bounce.z > glow.bounce.x * 0.5
+    }
+}
+
+test "the gold comes without a jump, and the sun stays where he saw it" {
+    let last = flesh.light.daylight(evening(0.0), [marrow.Zone { to: 2100.0 }], marrow.Beat {}, 0.0)
+    let first = last
+    for i in 1..=200 {
+        let now = flesh.light.daylight(evening(i.to_f32() / 200.0), [marrow.Zone { to: 2100.0 }], marrow.Beat {}, 0.0)
+        assert now.color.distance(last.color) < 0.12 && now.zenith.distance(last.zenith) < 0.012 && now.sun.distance(last.sun) < 0.001
+        last = now
+    }
+    assert first.sun.dot(last.sun) > 0.995 && last.color.z < last.color.x * 0.3
+    assert flesh.light.daylight(evening(7.0), [marrow.Zone { to: 2100.0 }], marrow.Beat {}, 0.0).color == last.color
+}

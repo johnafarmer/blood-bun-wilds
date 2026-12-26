@@ -1,0 +1,233 @@
+/// Sets the lens down along the arm it hangs on: in at once when something cuts the arm, out again slowly, never through a wall.
+/// It measures twice and never cuts.
+namespace gaze
+
+priv const CLEAR_DELAY: f64 = 0.45
+priv const RETRACT_SLACK: f64 = 0.2
+priv const RETURN_RATE: f64 = 2.0
+/// Radians a frame round Bun, the most on the way to a place that jumped, and meters a frame gained on the way there.
+priv const PLACE_TURN: f64 = 0.034
+priv const PLACE_PUSH: f64 = 0.02
+/// Meters a frame, at sixty of them a second.
+priv const MAX_STEP: f64 = 0.34
+
+@repr(C)
+priv struct Placer {
+    /// Where the lens is.
+    at: Spot = Spot {}
+    arm: f64 = 0.0
+    retracted: bool = false
+    clear_timer: f64 = 0.0
+    view_gap: f64 = 0.0
+    follows: bool = false
+    /// The middle of Bun's body, one frame ago.
+    body: Spot = Spot {}
+    /// Still on its way to a place that jumped, how far it goes in a frame, and how long Bun may stay hidden meanwhile.
+    late: bool = false
+    pace: f64 = 0.0
+    blind: f64 = 0.0
+}
+
+/// What one frame asks for.
+@derive(Copy)
+priv struct Wanted {
+    body: Spot = Spot {}
+    /// The whole arm from the body, how long it is, and how much of it is free.
+    arm: Spot = Spot {}
+    len: f64 = 0.0
+    free: f64 = 0.0
+    /// False when the player turned the camera, which is never held back.
+    limited: bool = false
+    /// Seconds Bun may be out of sight on the way when the place asked for has just jumped, or -1 when it has not.
+    jumped: f64 = -1.0
+    blend: f64 = 0.0
+}
+
+priv fn place_reset(mut p: Placer) {
+    p.arm = BASE_DIST
+    p.retracted = false
+    p.clear_timer = CLEAR_DELAY
+    p.follows = false
+    p.late = false
+}
+
+priv fn place<F: Feeler>(mut p: Placer, s: Sense<F>, dt: f64, w: Wanted) {
+    hold_arm(mut p, dt, w)
+    let cam = clear_of_walls(mut p, s, dt, w)
+    cam.y = over_water(s, cam.x, cam.y, cam.z)
+
+    if w.jumped >= 0.0 && !p.late {
+        p.late = true
+        p.pace = 0.0
+        p.blind = w.jumped
+    }
+    if !w.limited || !p.follows || dt <= 0.0 { p.late = false }
+    if p.late { come_round(mut p, s, dt, w.body, mut cam) }
+
+    if w.limited && dt > 0.0 && p.follows && size(minus(w.body, p.body)) < 0.6 {
+        let step = size(minus(cam, p.at))
+        let limit = MAX_STEP * 60.0 * dt
+        if step > limit { cam = short_step(p, s, w.body, cam, step, limit) }
+    }
+    p.at = cam
+    p.body = w.body
+    p.follows = true
+}
+
+/// How long the arm is this frame.
+priv fn hold_arm(mut p: Placer, dt: f64, w: Wanted) {
+    if w.blend <= 0.0 {
+        p.view_gap = if p.retracted { std.f64.max(0.0, w.len - p.arm) } else { 0.0 }
+    } else if w.blend >= 1.0 {
+        p.view_gap = 0.0
+    }
+    if w.blend > 0.0 && w.free >= w.len - 0.0001 {
+        // Let go of the held-in distance along with the view's own ease, not all at once.
+        p.arm = w.len - p.view_gap * (1.0 - w.blend)
+        p.retracted = false
+        p.clear_timer = CLEAR_DELAY
+        return
+    }
+    if !p.retracted {
+        if w.free < w.len - 0.00001 {
+            p.arm = w.free
+            p.retracted = true
+            p.clear_timer = 0.0
+        } else {
+            p.arm = w.len
+        }
+        return
+    }
+    if w.free < p.arm {
+        p.arm = w.free
+        p.clear_timer = 0.0
+    }
+    if w.len < p.arm { p.arm = w.len }
+    let clear_at = if w.len > RETRACT_SLACK { w.len - RETRACT_SLACK } else { w.len }
+    if w.free < clear_at {
+        p.clear_timer = 0.0
+        return
+    }
+    p.clear_timer += dt
+    if p.clear_timer >= CLEAR_DELAY && dt > 0.0 {
+        let target = if w.free < w.len { w.free } else { w.len }
+        p.arm = target + (p.arm - target) * std.f64.exp(-RETURN_RATE * dt)
+        if target - p.arm < 0.002 {
+            p.arm = target
+            if w.free >= w.len - 0.00001 { p.retracted = false }
+        }
+    }
+}
+
+priv fn arm_end(p: Placer, w: Wanted) -> Spot { along(w.body, w.arm, if w.len > 0.00001 { p.arm / w.len } else { 0.0 }) }
+
+/// The end of the arm, moved off whatever it touches.
+priv fn clear_of_walls<F: Feeler>(mut p: Placer, s: Sense<F>, dt: f64, w: Wanted) -> Spot {
+    let cam = arm_end(p, w)
+    let clearance = room(s, cam)
+    // The arm is held in and its end has met something: go round that, or out to the far end if it is free.
+    if clearance < CLEAR && dt > 0.0 {
+        let aside = cam
+        if !slide_clear(s, mut aside, CLEAR, SLIDE_MOST) && w.free >= w.len - 0.0001 {
+            p.arm = w.len
+            p.retracted = false
+            aside = plus(w.body, w.arm)
+        }
+        if room(s, aside) >= CLEAR {
+            cam = aside
+            clearance = CLEAR
+        }
+    }
+    let guard: u32 = 0
+    while clearance < CLEAR && guard < 8 {
+        p.arm *= 0.85
+        cam = arm_end(p, w)
+        clearance = room(s, cam)
+        guard += 1
+    }
+    if clearance < CLEAR {
+        p.arm = 0.0
+        cam = w.body
+    }
+    if size(minus(cam, w.body)) < KEEP_DIST - 0.000001 { let _ = find_escape(s, w.body, mut cam) }
+    cam
+}
+
+/// When the place asked for jumps, the camera goes there from where it is without a jolt, moving along with Bun. Only while it has room
+/// and does not lose him for long. Otherwise a wall is in the way, and it has to be there at once.
+priv fn come_round<F: Feeler>(mut p: Placer, s: Sense<F>, dt: f64, body: Spot, mut cam: Spot) {
+    let frames = dt * 60.0
+    let here = minus(plus(p.at, body), p.body)
+    let left = size(minus(cam, here))
+    let most = PLACE_TURN * size(minus(here, body))
+    p.pace = std.f64.min(std.f64.min(p.pace + PLACE_PUSH * frames, most), std.f64.sqrt(2.0 * PLACE_PUSH * left))
+    if left <= p.pace * frames {
+        p.late = false
+        return
+    }
+    let next = along(here, minus(cam, here), (p.pace * frames) / left)
+    if !in_sight(s, Spot { y: body.y - PIVOT_Y + SIGHT_UP, ..body }, next, SIGHT_R) { p.blind -= dt }
+    p.late = p.blind >= 0.0 && slide_clear(s, mut next, CLEAR, SLIDE_MOST)
+    if p.late { cam = next }
+}
+
+/// A sudden move is cut to a step that is clear and does not bring the lens into Bun's coat.
+priv fn short_step<F: Feeler>(p: Placer, s: Sense<F>, body: Spot, cam: Spot, step: f64, limit: f64) -> Spot {
+    let d = minus(cam, p.at)
+    let k = limit / step
+    for _ in 0..8 {
+        let to = along(p.at, d, k)
+        if room(s, to) >= CLEAR && size(minus(to, body)) >= KEEP_DIST { return to }
+        k *= 0.75
+    }
+    let out = minus(p.at, body)
+    let far = size(out)
+    if far > 0.00001 && far < KEEP_DIST + 0.1 {
+        if round_him(p, s, body, cam, out, far, limit) is .Some(to) { return to }
+    }
+    // Going round something must not bring the camera nearer to Bun than either end.
+    let closest = std.f64.max(KEEP_DIST, std.f64.min(far, size(minus(cam, body))) - 0.000001)
+    let best = step - 0.001
+    let found = cam
+    let placed = false
+    for i in 0..27u32 {
+        if i == 13 { continue }
+        let ix = (i / 9).to_f64() - 1.0
+        let iy = (i / 3 % 3).to_f64() - 1.0
+        let iz = (i % 3).to_f64() - 1.0
+        let il = std.f64.sqrt(ix * ix + iy * iy + iz * iz)
+        let to = along(p.at, Spot { x: ix / il, y: iy / il, z: iz / il }, limit)
+        if size(minus(to, body)) < closest || room(s, to) < CLEAR { continue }
+        let remain = size(minus(to, cam))
+        if remain < best {
+            best = remain
+            found = to
+            placed = true
+        }
+    }
+    if !placed && far >= KEEP_DIST && room(s, p.at) >= CLEAR { p.at } else { found }
+}
+
+/// A step round Bun at arm's length, when the way from one side of him to the other would lead through him.
+priv fn round_him<F: Feeler>(p: Placer, s: Sense<F>, body: Spot, cam: Spot, out: Spot, far: f64, limit: f64) -> Option<Spot> {
+    let n = minus(cam, body)
+    let nd = size(n)
+    if nd <= 0.00001 { return .None }
+    let o = Spot { x: out.x / far, y: out.y / far, z: out.z / far }
+    let u = Spot { x: n.x / nd, y: n.y / nd, z: n.z / nd }
+    let dot = o.x * u.x + o.y * u.y + o.z * u.z
+    let angle = std.f64.atan2(std.f64.sqrt(std.f64.max(0.0, 1.0 - dot * dot)), dot)
+    let q = if angle > 0.0001 { std.f64.min(1.0, limit / (KEEP_DIST * angle)) } else { 1.0 }
+    for _ in 0..6 {
+        let m = along(o, minus(u, o), q)
+        let ml = size(m)
+        if ml < 0.00001 {
+            q *= 0.5
+            continue
+        }
+        let to = along(body, Spot { x: m.x / ml, y: m.y / ml, z: m.z / ml }, KEEP_DIST)
+        if size(minus(to, p.at)) <= limit + 0.000001 && room(s, to) >= CLEAR { return .Some(to) }
+        q *= 0.7
+    }
+    .None
+}

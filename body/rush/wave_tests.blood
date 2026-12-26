@@ -1,0 +1,176 @@
+/// The wave is looked over from foot to lip before anybody is let near it with a board.
+namespace rush
+
+/// An open wall, a barrel closing, and one that is shut.
+priv fn tides(seed: f32) -> [wave.Tide; 3] {
+    [
+        wave.Tide { time: 3.0, front: -100.0, foam: -1000.0, surge: 0.0, seed, parts: 0.0, opens: 0.0 }, wave.Tide { time: 41.5, front: 508.0, foam: -1000.0, surge: 0.0, seed, parts: 0.0, opens: 0.0 }
+        wave.Tide { time: 170.0, front: 560.0, foam: -1000.0, surge: 0.0, seed, parts: 0.0, opens: 0.0 }
+    ]
+}
+
+test "the sheet has no tear in it, from the calm water over the lip and down the back" {
+    for tide in tides(1.0) {
+        for i in 0..5 {
+            let along = 480.0 + i.to_f32() * 11.0
+            let last = wave.water(along, -6.0, tide)
+            for k in 1..350 {
+                let here = wave.water(along, -6.0 + k.to_f32() * 0.1, tide)
+                assert here.sub(last).length() < 0.26
+                assert here.sub(wave.water(along + 0.05, -6.0 + k.to_f32() * 0.1, tide)).length() < 0.12
+                last = here
+            }
+        }
+    }
+}
+
+test "a meter up the sheet is a meter, so nobody is hurried by the drawing of it" {
+    for tide in tides(0.0) {
+        let cut = wave.slice(500.0, tide)
+        for k in 1..70 {
+            let up = k.to_f32() * 0.1
+            let gone = wave.face(up + 0.05, cut).sub(wave.face(up - 0.05, cut)).length()
+            assert std.f32.abs(gone - 0.1) < 0.001
+        }
+    }
+}
+
+test "a spot on the wave has its three ways square to each other, and out is out of the water" {
+    for tide in tides(2.0) {
+        for i in 0..60 {
+            let p = perch(470.0 + i.to_f32() * 1.7, i.to_f32() * 0.14 - 1.0, tide)
+            for way in [p.along, p.up, p.out] { assert std.f32.abs(way.length() - 1.0) < 0.0001 }
+            assert std.f32.abs(p.along.dot(p.up)) < 0.0001 && std.f32.abs(p.along.dot(p.out)) < 0.0001 && std.f32.abs(p.up.dot(p.out)) < 0.0001
+            assert p.along.z > 0.7
+            assert p.out.dot(math.Vec3 { x: -std.f32.sin(p.steep), y: std.f32.cos(p.steep) }) > 0.7
+        }
+    }
+}
+
+test "whoever flies over the wave knows how far down the water is" {
+    for tide in tides(0.0) {
+        for i in 0..40 {
+            let along = 500.0
+            let up = i.to_f32() * 0.15
+            let cut = wave.slice(along, tide)
+            let steep = wave.steepness(up, cut)
+            let at = wave.water(along, up, tide).add(math.Vec3 { x: -std.f32.sin(steep) * 0.6, y: std.f32.cos(steep) * 0.6 })
+            let found = over(at, up + 0.5, tide)
+            assert std.f32.abs(found.up - up) < 0.02 && std.f32.abs(found.height - 0.6) < 0.02
+        }
+    }
+}
+
+test "inside the barrel there is room for ears, and in the calm there is no wave left" {
+    let shut = tides(0.0)[2]
+    let cut = wave.slice(500.0, shut)
+    // Straight up from where the board runs in the middle.
+    let foot = wave.face(1.6, cut)
+    let roof: f32 = 0.0
+    for k in 40..118 {
+        let p = wave.face(cut.wall * k.to_f32() / 118.0, cut)
+        if std.f32.abs(p.x - foot.x) < 0.15 { roof = std.f32.max(roof, p.y - foot.y) }
+    }
+    assert roof > 2.2
+    assert wave.face(cut.wall, cut).y < 0.6
+    for up in [-20.0f32, 0.0, 4.0, 9.0, 30.0] { assert std.f32.abs(wave.water(2080.0, up, shut).y) < 0.45 }
+}
+
+/// Meters of water between the inner side of a slice and its outer skin, where it is thinnest. The very edge is as thin as an edge is.
+priv fn thinnest(cut: wave.Slice) -> f32 {
+    let edge = cut.long
+    let least: f32 = 100.0
+    for k in 3..50 {
+        let skin = wave.back(k.to_f32() * 0.2, cut)
+        let nearest: f32 = 1000.0
+        let thick: f32 = 0.0
+        for j in 0..100 {
+            let up = edge * j.to_f32() / 99.0
+            let way = skin.sub(wave.face(up, cut))
+            if way.length() < nearest {
+                nearest = way.length()
+                let steep = wave.steepness(up, cut)
+                thick = way.x * std.f32.sin(steep) - way.y * std.f32.cos(steep)
+            }
+        }
+        least = std.f32.min(least, thick)
+    }
+    least
+}
+
+test "the roof of the barrel is water all through, however far it has closed" {
+    for f in 0..8 {
+        assert thinnest(wave.slice(500.0, wave.Tide { time: 3.0, front: 502.0 + f.to_f32() * 2.5, foam: -1000.0, surge: 0.0, seed: 0.0, parts: 0.0, opens: 0.0 })) > 0.15
+    }
+}
+
+@tag("native")
+test "the lip of the open wall is water all through too, thrown far, falling, or lying back" {
+    for i in 0..14 {
+        let along = 300.0 + i.to_f32() * 13.0
+        let tide = wave.Tide { time: i.to_f32() * 7.0, front: 100.0, foam: -1000.0, surge: 0.0, seed: 0.0, parts: along + 4.0, opens: (i % 3).to_f32() * 0.5 }
+        assert thinnest(wave.slice(along, tide)) > 0.12
+    }
+}
+
+test "the lip hangs over past straight up, here more and there less, and lies back where somebody goes through" {
+    let (most, least) = (0.0f32, 10.0f32)
+    for i in 0..60 {
+        let along = 300.0 + i.to_f32() * 4.0
+        let shut = wave.Tide { time: 40.0, front: 100.0, foam: -1000.0, surge: 0.0, seed: 0.0, parts: along, opens: 0.0 }
+        let cut = wave.slice(along, shut)
+        let edge = wave.steepness(cut.long, cut)
+        most = std.f32.max(most, edge)
+        least = std.f32.min(least, edge)
+        let open = wave.slice(along, wave.Tide { opens: 1.0, ..shut })
+        assert open.long - open.wall < 0.001 && open.wall == cut.wall && open.roll == cut.roll
+        // What he rides is the same water, with the lip or without.
+        for k in 0..8 { assert wave.face(k.to_f32() * 0.9, cut) == wave.face(k.to_f32() * 0.9, open) }
+    }
+    assert least > std.f32.PI * 0.5 && most > std.f32.PI && most > least + 0.8
+}
+
+/// Folds every bit of a spot into one number.
+priv fn stir(sum: u64, at: math.Vec3) -> u64 {
+    let out = sum
+    for x in [at.x, at.y, at.z] { out = (out ^ x.to_bits().to_u64()).wrapping_mul(1099511628211) }
+    out
+}
+
+test "the same seed at the same time is the same wave to the last bit, wherever it is worked out" {
+    let sum: u64 = 14695981039346656037
+    for tide in tides(3.0) { for i in 0..200 { sum = stir(sum, wave.water(i.to_f32() * 10.3, i.to_f32() * 0.07 - 2.0, tide)) } }
+    assert sum == 7282662731023800075
+}
+
+@tag("native")
+test "at its far end the tunnel falls in to a hill of froth, without a tear and without a roof" {
+    for i in 0..4 {
+        let tide = wave.Tide { time: 11.0 + i.to_f32() * 7.3, front: 531.0, foam: 500.0, surge: i.to_f32() / 3.0, seed: 0.0, parts: 0.0, opens: 0.0 }
+        assert wave.slice(500.0, tide).roll == wave.slice(500.0, wave.Tide { foam: -1000.0, ..tide }).roll
+        for k in 0..70 {
+            let along = 478.0 + k.to_f32() * 0.4
+            let last = wave.water(along, -6.0, tide)
+            for j in 1..300 {
+                let here = wave.water(along, -6.0 + j.to_f32() * 0.1, tide)
+                assert here.sub(last).length() < 0.26 && here.sub(wave.water(along + 0.05, -6.0 + j.to_f32() * 0.1, tide)).length() < 0.2
+                last = here
+            }
+        }
+        let hill = wave.slice(480.0, tide)
+        let top = wave.face(hill.wall, hill)
+        assert hill.roll < 1.2 && hill.long - hill.wall < 0.001 && top.y > 1.5 && top.y < 4.5
+    }
+}
+
+@tag("native")
+test "a surge throws the lip further out before the barrel, and it stays water all through" {
+    for i in 0..14 {
+        let along = 505.0 + i.to_f32() * 2.5
+        let still = wave.Tide { time: i.to_f32() * 7.0, front: 500.0, foam: 460.0, surge: 0.0, seed: 0.0, parts: 0.0, opens: 0.0 }
+        let throws = wave.Tide { surge: 1.0, ..still }
+        let (a, b) = (wave.slice(along, still), wave.slice(along, throws))
+        assert b.long > a.long && b.curl > a.curl && b.wall == a.wall && b.roll == a.roll
+        assert thinnest(b) > 0.12
+    }
+}

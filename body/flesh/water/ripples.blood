@@ -1,0 +1,115 @@
+/// One small picture that every drop of water is drawn with. Slopes in red and green, height in blue, and the light a wave gathers in
+/// alpha: the two nearest crests focus it along a web that never shows a grid.
+namespace flesh.water
+
+pub const RIPPLE_SIDE: u32 = 256
+priv const SIDE: u64 = 256
+priv const CRESTS: u64 = 16
+
+/// The picture on its way: one octave of waves over the other, then its bytes, row by row.
+pub struct Rippling {
+    /// Four bytes to a pixel, once `step` says so.
+    pub pixels: Vec<u8> = []
+    dice: marrow.Seed
+    height: Vec<f32> = []
+    /// Points along one side of this octave's grid.
+    n: u64 = 4
+    row: u64 = 0
+    grid: Vec<f32> = []
+    sites: Vec<f32> = []
+}
+
+pub fn Rippling.new(seed: u32) -> Rippling { Rippling { dice: marrow.Seed.new(seed) } }
+
+pub fn ripples(seed: u32) -> Vec<u8> {
+    let r = Rippling.new(seed)
+    while !r.step() {}
+    std.mem.take(mut r.pixels)
+}
+
+/// One more row. True after the last.
+pub fn Rippling.step(mut r: Rippling) -> bool {
+    if r.pixels.len() == SIDE * SIDE * 4 { return true }
+    if r.height.is_empty() { r.height = [0.0 for _ in 0..SIDE * SIDE] }
+    if r.n > 128 { return r.dry() }
+    let n = r.n
+    if r.row == 0 { r.grid = [r.dice.next().to_f32() for _ in 0..n * n] }
+    let strength = std.f64.pow(4.0 / n.to_f64(), 0.75)
+    let j = r.row
+    let row = (j * n).to_f64() / SIDE.to_f64()
+    let a = std.f64.floor(row).to_u64() * n
+    let b = (a + n) % (n * n)
+    let v = eased(row - std.f64.floor(row))
+    for i in 0..SIDE {
+        let column = (i * n).to_f64() / SIDE.to_f64()
+        let c = std.f64.floor(column).to_u64()
+        let d = (c + 1) % n
+        let t = eased(column - std.f64.floor(column))
+        let h = between(
+            between(r.grid[a + c].to_f64(), r.grid[a + d].to_f64(), t)
+            between(r.grid[b + c].to_f64(), r.grid[b + d].to_f64(), t)
+            v
+        )
+        r.height[j * SIDE + i] = (r.height[j * SIDE + i].to_f64() + (h - 0.5) * strength).to_f32()
+    }
+    r.row += 1
+    if r.row == SIDE {
+        r.row = 0
+        r.n *= 2
+    }
+    false
+}
+
+priv fn Rippling.dry(mut r: Rippling) -> bool {
+    if r.sites.is_empty() {
+        r.sites = [r.dice.next().to_f32() for _ in 0..CRESTS * CRESTS * 2]
+        r.pixels.reserve(SIDE * SIDE * 4)
+    }
+    let j = r.row
+    let all = r.height.len()
+    for i in 0..SIDE {
+        let at = i + SIDE * j
+        let slope = r.height[j * SIDE + (i + 1) % SIDE].to_f64() - r.height[j * SIDE + (i + SIDE - 1) % SIDE].to_f64()
+        let fall = r.height[(at + SIDE) % all].to_f64() - r.height[(at + all - SIDE) % all].to_f64()
+        r.pixels.push(tone(128.0 + 980.0 * slope))
+        r.pixels.push(tone(128.0 + 980.0 * fall))
+        r.pixels.push(tone(128.0 + 158.0 * r.height[at].to_f64()))
+        r.pixels.push(tone(255.0 * std.f64.exp(-17.0 * web(r.sites, i.to_f64() / 16.0, j.to_f64() / 16.0))))
+    }
+    r.row += 1
+    if r.row < SIDE { return false }
+    r.height = []
+    true
+}
+
+/// How much farther the second crest is than the first, both squared.
+priv fn web(sites: [f32], u: f64, v: f64) -> f64 {
+    let first = 8.0
+    let second = 8.0
+    // Counted a whole round higher, so the row before the first is a plain number too.
+    let column = std.f64.floor(u).to_u64() + CRESTS
+    let row = std.f64.floor(v).to_u64() + CRESTS
+    for y in row - 1..=row + 1 {
+        for x in column - 1..=column + 1 {
+            let k = (y % CRESTS * CRESTS + x % CRESTS) * 2
+            let dx = u - (x.to_f64() - 16.0) - sites[k].to_f64()
+            let dy = v - (y.to_f64() - 16.0) - sites[k + 1].to_f64()
+            let d = dx * dx + dy * dy
+            second = std.f64.min(second, std.f64.max(first, d))
+            first = std.f64.min(first, d)
+        }
+    }
+    second - first
+}
+
+priv fn eased(t: f64) -> f64 { t * t * (3.0 - 2.0 * t) }
+
+priv fn between(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+priv fn clamped(x: f64, low: f64, high: f64) -> f64 { std.f64.min(std.f64.max(x, low), high) }
+
+priv fn ramp(low: f64, high: f64, x: f64) -> f64 { eased(clamped((x - low) / (high - low), 0.0, 1.0)) }
+
+priv fn tone(x: f64) -> u8 { clamped(x, 0.0, 255.0).to_u8() }
+
+priv fn long(x: f64, z: f64) -> f64 { std.f64.sqrt(x * x + z * z) }

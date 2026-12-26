@@ -1,0 +1,117 @@
+/// A world as the skeleton raised it: bones, ground, light and seeds. All of it comes back to the last bit. The picture,
+/// the paws and the dice that sow the plants read the same heights, and a height that was only nearly right would move
+/// a flower.
+namespace bank
+
+@derive(Copy)
+priv struct Flat { words: [u8], spill: [u8], size: u64, guess: u32 }
+
+priv fn Bag.flat(b: Bag, name: str) -> Flat fails { Spoiled } {
+    let .Some(i) = b.flat_named(name) else { fail .Torn }
+    let at = b.start(.Flats) + i * FLAT_WORDS * 4
+    let words = b.word(at + 8).to_u64()
+    let spill = b.word(at + 16).to_u64()
+    Flat {
+        words: b.bytes[words..words + b.word(at + 12).to_u64()]
+        spill: b.bytes[spill..spill + b.word(at + 20).to_u64()]
+        size: b.word(at + 24).to_u64()
+        guess: b.word(at + 28)
+    }
+}
+
+/// Lays a world's bones and its ground in `bones`, which has to be as it was lent, with nothing in it.
+pub fn Bag.raise(b: Bag, mut bones: marrow.Bones) fails { Spoiled } {
+    let f = b.flat("bones")?
+    let w = Walk.over(f.words, f.spill)
+    w.bones(mut bones)
+    if w.burst || !w.d.dry() || !stands(bones) { fail .Leaked }
+    let g = b.flat("ground")?
+    let (wide, long) = (bones.ground.count_x.to_u64(), bones.ground.count_z.to_u64())
+    if wide == 0 || long == 0 || wide * long > marrow.HEIGHTS || wide * long * 4 != g.size { fail .Torn }
+    let d = Drip.open(g.words, g.spill)
+    lay_ground(mut d, mut bones.ground.heights, wide, long, g.guess)
+    if !d.dry() { fail .Leaked }
+}
+
+/// Solids of all that drifts, together. `pulse` moves them in a list with room for this many.
+pub const DRIFTING: u64 = 32
+
+/// Whether every count and number inside the bones stays inside its own list. The lengths of the lists themselves are
+/// looked at while they are read. Whoever gets a world after this may trust what it says about itself.
+priv fn stands(bones: marrow.Bones) -> bool {
+    for i in 0..bones.zone_count.to_u64() { if bones.zones[i].name.to_u64() >= marrow.FEW { return false } }
+    let drifting: u64 = 0
+    for i in 0..bones.drifter_count.to_u64() {
+        let solids = bones.drifters[i].solids.to_u64()
+        if bones.drifters[i].solids_from.to_u64() + solids > marrow.SOLIDS { return false }
+        drifting += solids
+    }
+    if drifting > DRIFTING { return false }
+    for i in 0..bones.water_count.to_u64() { if bones.waters[i].bends.to_u64() > marrow.BENDS { return false } }
+    for i in 0..bones.mound_count.to_u64() {
+        let count = bones.mounds[i].count.to_u64()
+        if count > 8 { return false }
+        for k in 0..count { if bones.mounds[i].berries[k] >= bones.berry_count { return false } }
+    }
+    true
+}
+
+/// Fills in how a world is lit. `plan` has to be as it was lent.
+pub fn Bag.light(b: Bag, mut plan: marrow.LightPlan) fails { Spoiled } {
+    let f = b.flat("light")?
+    let w = Walk.over(f.words, f.spill)
+    w.light(mut plan)
+    if w.burst || !w.d.dry() { fail .Leaked }
+}
+
+/// The seeds, for `skeleton.Field.unpack` to sow over the raised ground.
+pub fn Bag.seeds(b: Bag) -> Vec<u8> fails { Spoiled } {
+    let f = b.flat("seeds")?
+    let d = Drip.open(f.words, f.spill)
+    let habits = Habits.new(SEED_CELLS)
+    let out: Vec<u8> = Vec.zeroed_u8(f.size)
+    let bed: u64 = 0
+    for both in mut out {
+        let high = d.kind(mut habits, bed * 17)
+        let low = d.kind(mut habits, bed * 17 + 1 + high)
+        both = (high << 4 | low).to_u8()
+        bed = high
+    }
+    if !d.dry() { fail .Leaked }
+    out
+}
+
+/// Two halves of a byte: the first by the first half of the byte before it, the second by the first.
+pub const SEED_CELLS: u64 = 272
+
+/// The two ways a height is guessed: on the plane through three neighbors, or on the lines that run into it from both
+/// sides, which suits land made of long slopes.
+pub const PLANE: u32 = 0
+pub const LINES: u32 = 1
+
+/// What the heights already known say about the next one. In 64 bits and rounded once, so it is the same everywhere.
+@inline @overflow(wrap)
+pub fn guess_height(heights: [f32], wide: u64, i: u64, guess: u32) -> f32 {
+    let (x, z) = (i % wide, i / wide)
+    let left = if x > 0 { heights[i - 1].to_f64() } else { 0.0 }
+    let up = if z > 0 { heights[i - wide].to_f64() } else { 0.0 }
+    let along = if x > 1 { 2.0 * left - heights[i - 2].to_f64() } else { left }
+    let down = if z > 1 { 2.0 * up - heights[i - 2 * wide].to_f64() } else { up }
+    if z == 0 { return along.to_f32() }
+    if x == 0 { return down.to_f32() }
+    if guess == LINES && x > 1 && z > 1 { return ((along + down) / 2.0).to_f32() }
+    (left + up - heights[i - wide - 1].to_f64()).to_f32()
+}
+
+@overflow(wrap)
+priv fn lay_ground(mut d: Drip, mut heights: [f32], wide: u64, long: u64, guess: u32) {
+    let habits = Habits.new(LONG_CELLS)
+    let sizes: Vec<u32> = Vec.filled(wide, 0u32)
+    for i in 0..wide * long {
+        let x = i % wide
+        let beside = if x > 0 { sizes[x - 1] } else { 0 }
+        let (miss, size) = d.long(mut habits, 0, std.num.max(beside, sizes[x]).to_u64())
+        heights[i] = std.f32.from_bits(bits_at(place_of(guess_height(heights, wide, i, guess).to_bits()) + miss))
+        sizes[x] = size
+    }
+}

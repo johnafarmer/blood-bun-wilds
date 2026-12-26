@@ -1,0 +1,95 @@
+namespace flesh.ground
+
+priv fn squares() -> Squares { Squares {} }
+
+test "a mark over the edge of the picture goes on at the other side" {
+    let s = squares()
+    s.put(32.0, 10.0, (0.3, 0.3), 0.0, .Dent, 1.0)
+    assert s.used == 1 && s.rows[0] == 0.5
+    s.put(64.0, 10.0, (0.3, 0.3), 0.0, .Dent, 1.0)
+    assert s.used == 3
+    // In a corner it shows in all four.
+    s.put(128.05, -64.05, (0.3, 0.3), 0.0, .Dent, 1.0)
+    assert s.used == 7
+    for _ in 0..200 { s.put(1.0, 1.0, (0.1, 0.1), 0.0, .Paw, 1.0) }
+    assert s.used == MOST
+}
+
+test "the slope beside a print wraps even where the print itself stops short" {
+    let s = squares()
+    s.put(64.16, 10.0, (0.1, 0.1), 0.0, .Paw, 1.0)
+    assert s.used == 2 && s.rows[8] > 1.0
+    assert s.rows[2] == s.rows[10] && s.rows[3] == s.rows[11]
+}
+
+/// Loose snow 0.12 m deep on level ground, but for a track along the middle.
+priv fn powder_field() -> Blanket {
+    let soil = skeleton.Soil.dig(skeleton.Spot { x: -20.0, z: -20.0 }, 0.5, 81, 81) { _, _ => 0.0 }
+    let loose: Vec<f32> = [if std.f64.abs((k % 81).to_f64() * 0.5 - 20.0) < 3.0 { 0.0f32 } else { 0.12 } for k in 0u64..6561]
+    Blanket { soil, loose }
+}
+
+/// Bun runs north for so many beats, `x` meters east of the track's middle.
+priv fn run(mut trail: Trail, x: f32, beats: u32, footing: marrow.Footing) -> [u32; 4] {
+    let lies = powder_field()
+    let kinds: [u32; 4] = [0; 4]
+    let beat = marrow.Beat { dt: 0.016 }
+    beat.bun = marrow.Bun { speed: 6.0, heading: std.f32.PI, grounded: true, footing, sliding: footing == .Ice, snow: if x > 4.0 { 0.2 } else { 0.0 } }
+    trail.fresh = false
+    trail.clock = 0.0
+    for i in 0..beats {
+        beat.bun.at = math.Vec3.new(x, 0.0, 10.0 - i.to_f32() * 0.096)
+        beat.run.clock = i.to_f32() * 0.016
+        trail.update(beat, lies)
+        for k in 0..trail.marks.used { kinds[trail.marks.rows[k * 8 + 6].to_u64()] += 1 }
+        trail.marks.used = 0
+        trail.wipes.used = 0
+    }
+    kinds
+}
+
+priv fn blank() -> Vec<Trail> {
+    [Trail {
+        tape: veins.Tape {}, marks: squares(), wipes: squares(), counts: [0; 2], patter: marrow.Patter {}, fresh: true, middle: [0.0; 2]
+        last: [0.0; 2], since: 0.0, clock: 0.0, cut: 0.08
+        picture: arteries.Texture { id: 0, image: arteries.Image { width: 1, height: 1 }, sample: 0 }
+    }]
+}
+
+@tag("native")
+test "he prints the track with his paws, ploughs the powder, and cuts two lines in ice" {
+    let t = blank()
+    let track = run(mut t[0], 0.0, 100, .Snow)
+    assert track[0] == 0 && track[1] > 8 && track[2] == 0 && track[3] == 0
+    let powder = run(mut t[0], 8.0, 100, .Snow)
+    assert powder[0] > 50 && powder[1] > 4 && powder[2] > 0 && powder[2] < powder[1]
+    let ice = run(mut t[0], 0.0, 50, .Ice)
+    assert ice[0] == 0 && ice[1] == 0 && ice[3] >= 98
+    let log = run(mut t[0], 0.0, 50, .Wood)
+    assert log[0] + log[1] + log[2] + log[3] == 0
+}
+
+@tag("native")
+test "ground that comes into the picture is wiped first, and all of it after a leap or in a new run" {
+    let t = blank()
+    t[0].follow(0.5, 0.5)
+    assert t[0].wipes.used == 0
+    t[0].fresh = false
+    t[0].follow(1.5, 0.7)
+    // One strip as long as the picture, 32 m ahead of him. It wraps over both ends.
+    assert t[0].wipes.used > 0 && !t[0].fresh
+    let at = t[0].wipes.rows[0].to_f64() * SPAN
+    assert std.f64.abs((at + SPAN) % SPAN - 32.5) < 0.001
+    t[0].follow(1.6, 0.8)
+    let used = t[0].wipes.used
+    t[0].follow(1.7, 0.9)
+    assert t[0].wipes.used == used
+    t[0].follow(40.0, 0.9)
+    assert t[0].fresh
+}
+
+test "loose snow is read straight between the points around a place" {
+    let f = powder_field()
+    assert f.loose_at(0.0, 0.0) == 0.0 && std.f64.abs(f.loose_at(8.2, 3.3) - 0.12) < 0.0001
+    assert std.f64.abs(f.loose_at(2.75, 0.0) - 0.06) < 0.0001
+}

@@ -1,0 +1,308 @@
+/// Can Bun get everywhere he should? Footholds are laid over the ground and every solid's top, and the search goes from the start to
+/// whatever a walk or a jump can reach. It asks less of him than he can do:
+/// - he runs 6.5 m/s, walks up to 50 degrees, and takes a step of 0.25 m at a run;
+/// - he has one held jump, one hop in the air, one dash, and whatever a spring or a spout gives him. A whirl in the air gives him one hop
+///   more, and nothing may ask for that;
+/// - a ledge helps him up its last 0.35 m;
+/// - a jump has to clear the ground and every solid. Drifters are taken where their drift begins.
+namespace skeleton
+
+const WALK_LIMIT: f64 = 50.0 * std.f64.PI / 180.0
+const STEP_UP: f64 = 0.25
+const LEDGE_HELP: f64 = 0.35
+/// A jump out of a dash keeps its speed for as long as the dash lasts, and then loses it evenly in the air.
+const DASH_GIVES: f64 = (DASH - RUN) * DASH_TIME + 0.5 * (DASH - RUN) * DASH_FADE
+/// No jump goes farther than this, and one more hop adds so much.
+const FARTHEST: f64 = 9.5
+const HOP_GIVES: f64 = 3.0
+/// From the top of the water a hop, and the higher ride of a well-timed jump, go no farther than a jump from this far below it.
+const BELOW_TOP: f64 = 0.6
+const HOLD_CELL: f64 = 2.0
+/// Meters a berry may hang over his paws at the top of a whirl's jump. He gets 0.94.
+const BELOW_BERRY: f64 = 0.5
+
+/// The level as the search sees it.
+pub struct Exam {
+    bones: Box<marrow.Bones>
+    soil: Soil
+    /// The solids that stand still and, behind them, those that drift.
+    chest: Chest
+    /// Hops in the air. One is what a level may count on.
+    pub hops: f64 = 1.0
+    /// So many of the last berries may ask for a whirl and the jump it gives. He takes them from below, so they hang a little higher than his
+    /// paws get.
+    pub whirls: u32 = 0
+}
+
+@derive(Copy)
+struct Hold { at: Point, bounce: f64 = 0.0 }
+
+/// Every foothold, sorted into squares of 2 m.
+struct Holds { list: Vec<Hold>, corner: (i64, i64), columns: i64, rows: i64, starts: Vec<u32>, sorted: Vec<u32>, spacing: f64 }
+
+/// How upright the ground stands, 1 where it is flat.
+pub fn Soil.uprightness(soil: Soil, x: f64, z: f64) -> f64 {
+    let fx = clamp((x - soil.origin.x) / soil.cell, 0.0, (soil.count_x - 1).to_f64())
+    let fz = clamp((z - soil.origin.z) / soil.cell, 0.0, (soil.count_z - 1).to_f64())
+    let ix = fx.to_u64()
+    let iz = fz.to_u64()
+    let right = std.num.min(ix + 1, soil.count_x - 1)
+    let below = std.num.min(iz + 1, soil.count_z - 1) * soil.count_x
+    let row = iz * soil.count_x
+    let a = soil.heights[row + ix].to_f64()
+    let b = soil.heights[row + right].to_f64()
+    let c = soil.heights[below + ix].to_f64()
+    let d = soil.heights[below + right].to_f64()
+    let climb_x = lerp(b - a, d - c, fz - iz.to_f64()) / soil.cell
+    let climb_z = lerp(c - a, d - b, fx - ix.to_f64()) / soil.cell
+    1.0 / length([climb_x, 1.0, climb_z])
+}
+
+/// Half away from zero for what lies above it, and toward it below, the way the first version rounded.
+priv fn round_up(x: f64) -> i64 { std.f64.floor(x + 0.5).to_i64() }
+
+priv fn add_hold(mut list: Vec<Hold>, mut seen: Set<(i64, i64, i64)>, hold: Hold) {
+    if seen.insert((round_up(hold.at.x * 40.0), round_up(hold.at.y * 20.0), round_up(hold.at.z * 40.0))) { list.push(hold) }
+}
+
+pub fn Exam.holds(exam: Exam) -> Holds {
+    let soil = exam.soil
+    let list: Vec<Hold> = []
+    let seen: Set<(i64, i64, i64)> = Set.new()
+    let spacing = if soil.cell >= 1.0 { soil.cell } else { 0.6 }
+    let far_x = soil.origin.x + (soil.count_x - 1).to_f64() * soil.cell
+    let far_z = soil.origin.z + (soil.count_z - 1).to_f64() * soil.cell
+    let upright = cos(WALK_LIMIT + 0.005)
+    let x = soil.origin.x + spacing * 0.5
+    while x <= far_x {
+        let z = soil.origin.z + spacing * 0.5
+        while z <= far_z {
+            if soil.uprightness(x, z) >= upright {
+                let at = Point { x, y: soil.height(x, z), z }
+                if !exam.chest.holds(at.up(0.08), 0.0) { add_hold(mut list, mut seen, Hold { at }) }
+            }
+            z += spacing
+        }
+        x += spacing
+    }
+    for rib in exam.chest.ribs { exam.hold_on(rib, upright, mut list, mut seen) }
+    Holds.sort(list, spacing)
+}
+
+/// Footholds on every face of a solid that looks up.
+priv fn Exam.hold_on(exam: Exam, rib: Rib, upright: f64, mut list: Vec<Hold>, mut seen: Set<(i64, i64, i64)>) {
+    let w = rib.w
+    let axes: [(Point, f64); 3] = [(w.x, w.half.x), (w.y, w.half.y), (w.z, w.half.z)]
+    for k in 0..3 {
+        let (up, half) = axes[k]
+        if std.f64.abs(up.y) < upright { continue }
+        let (a, half_a) = axes[(k + 1) % 3]
+        let (b, half_b) = axes[(k + 2) % 3]
+        let out = (if up.y >= 0.0 { 1.0 } else { -1.0 }) * (half + w.radius)
+        for i in 0..marks_across(half_a) {
+            let p = mark_at(half_a, i)
+            for j in 0..marks_across(half_b) {
+                let q = mark_at(half_b, j)
+                let at = Point {
+                    x: w.middle.x + out * up.x + p * a.x + q * b.x, y: w.middle.y + out * up.y + p * a.y + q * b.y
+                    z: w.middle.z + out * up.z + p * a.z + q * b.z
+                }
+                if at.y < exam.soil.height(at.x, at.z) - 0.05 || exam.chest.holds(at, 0.015) { continue }
+                add_hold(mut list, mut seen, Hold { at, bounce: rib.bounce })
+            }
+        }
+    }
+}
+
+/// How many footholds go across a face, one at least every 0.45 m, and where each of them is.
+priv fn marks_across(half: f64) -> u64 { if half > 0.0 { std.num.max(2u64, std.f64.ceil(2.0 * half / 0.45).to_u64() + 1) } else { 1 } }
+
+priv fn mark_at(half: f64, i: u64) -> f64 { if half > 0.0 { -half + 2.0 * half * i.to_f64() / (marks_across(half) - 1).to_f64() } else { 0.0 } }
+
+priv fn square_of(x: f64) -> i64 { std.f64.floor(x / HOLD_CELL).to_i64() }
+
+pub fn Holds.sort(list: Vec<Hold>, spacing: f64) -> Holds {
+    let low = (std.i64.MAX, std.i64.MAX)
+    let high = (std.i64.MIN, std.i64.MIN)
+    for h in list {
+        low = (std.num.min(low.0, square_of(h.at.x)), std.num.min(low.1, square_of(h.at.z)))
+        high = (std.num.max(high.0, square_of(h.at.x)), std.num.max(high.1, square_of(h.at.z)))
+    }
+    if list.len() == 0 { return Holds { list: [], corner: (0, 0), columns: 0, rows: 0, starts: [0], sorted: [], spacing } }
+    let columns = high.0 - low.0 + 1
+    let rows = high.1 - low.1 + 1
+    let starts: Vec<u32> = [0 for _ in 0..(columns * rows).to_u64() + 1]
+    for h in list { starts[((square_of(h.at.z) - low.1) * columns + square_of(h.at.x) - low.0).to_u64()] += 1 }
+    let sum: u32 = 0
+    for count in mut starts {
+        sum += count
+        count = sum
+    }
+    let sorted: Vec<u32> = [0 for _ in 0..sum]
+    for i in 0..list.len() {
+        let h = list[i]
+        let square = ((square_of(h.at.z) - low.1) * columns + square_of(h.at.x) - low.0).to_u64()
+        starts[square] -= 1
+        sorted[starts[square].to_u64()] = i.to_u32()
+    }
+    Holds { list: list.clone(), corner: low, columns, rows, starts, sorted, spacing }
+}
+
+/// Goes over the footholds in the squares within `radius` of a place, until `look` has seen enough.
+pub fn Holds.any_near(holds: Holds, x: f64, z: f64, radius: f64, look: (u64, Hold) -> bool) -> bool {
+    let x0 = std.num.max(0i64, square_of(x - radius) - holds.corner.0)
+    let x1 = std.num.min(holds.columns, square_of(x + radius) - holds.corner.0 + 1)
+    let z0 = std.num.max(0i64, square_of(z - radius) - holds.corner.1)
+    let z1 = std.num.min(holds.rows, square_of(z + radius) - holds.corner.1 + 1)
+    let row = z0
+    while row < z1 {
+        if x0 < x1 {
+            // The squares of one row lie side by side, and so do their footholds.
+            let from = holds.starts[(row * holds.columns + x0).to_u64()].to_u64()
+            let to = holds.starts[(row * holds.columns + x1).to_u64()].to_u64()
+            for i in holds.sorted[from..to] { if look(i.to_u64(), holds.list[i.to_u64()]) { return true } }
+        }
+        row += 1
+    }
+    false
+}
+
+/// The way over is one line: not too steep, no wall in it, and something under his feet all along.
+pub fn Exam.can_walk(exam: Exam, a: Point, b: Point, farthest: f64) -> bool {
+    let far = a.spot().to(b.spot())
+    if far < 0.00001 || far > farthest { return false }
+    let rise = b.y - a.y
+    let steps_up = rise > 0.0 && rise <= STEP_UP + 0.005
+    let steepest = far * std.f64.tan(WALK_LIMIT + 0.02) + 0.05
+    if !steps_up && std.f64.abs(rise) > steepest { return false }
+    for t in [0.25f64, 0.5, 0.75] {
+        let p = a.mix(b, t)
+        let skin = exam.chest.distance(p)
+        if skin < -0.12 || exam.chest.distance(p.up(0.3)) < -0.12 { return false }
+        if !steps_up && std.f64.abs(exam.soil.height(p.x, p.z) - p.y) > 0.4 && skin > 0.25 { return false }
+    }
+    true
+}
+
+/// Is the arc of a jump clear of the ground and of every solid? `peak` is the highest he can get.
+pub fn Exam.is_clear(exam: Exam, a: Point, b: Point, peak: f64) -> bool {
+    let steps = clamp(std.f64.ceil(a.spot().to(b.spot()) / 0.3), 16.0, 48.0)
+    let top = std.f64.max(a.y, b.y)
+    for k in 1..steps.to_u64() {
+        let u = k.to_f64() / steps
+        let p = a.mix(b, u)
+        let at = Point { x: p.x, y: std.f64.min(peak, p.y + (peak - top) * 4.0 * u * (1.0 - u)), z: p.z }
+        if at.y < exam.soil.height(at.x, at.z) - 0.15 || exam.chest.holds(at, 0.03) { return false }
+    }
+    true
+}
+
+/// How high a jump and a hop go together, from this launch.
+priv fn jump_peak(launch: f64, hops: f64) -> f64 { launch * launch / (2.0 * GRAVITY_UP) + hops * HOP_HEIGHT }
+
+/// How far over the ground they go before he is `rise` meters above where he left, or below zero when he never gets that high. A dash
+/// takes him `DASH_GIVES` farther.
+priv fn jump_range(launch: f64, rise: f64, hops: f64) -> f64 {
+    let peak = jump_peak(launch, hops)
+    if rise > peak + LEDGE_HELP { return -1.0 }
+    let hop = std.f64.sqrt(2.0 * GRAVITY_UP * HOP_HEIGHT) / GRAVITY_UP
+    let fall = std.f64.sqrt(std.f64.max(0.0, 2.0 * (peak - rise) / GRAVITY_DOWN))
+    RUN * (launch / GRAVITY_UP + hops * hop + fall)
+}
+
+pub fn Exam.can_jump(exam: Exam, a: Hold, b: Point) -> bool {
+    let far = a.at.spot().to(b.spot())
+    let launch = std.f64.max(JUMP_SPEED, a.bounce)
+    let range = jump_range(launch, b.y - a.at.y, exam.hops)
+    if range < 0.0 || far > range + DASH_GIVES - 0.05 { return false }
+    exam.is_clear(a.at, b, a.at.y + jump_peak(launch, exam.hops))
+}
+
+priv fn Exam.farthest(exam: Exam) -> f64 { FARTHEST + (exam.hops - 1.0) * HOP_GIVES }
+
+/// Every foothold he gets to from the start, marked in the order of the list. None at all when he does not even stand at the start.
+pub fn Exam.reach(exam: Exam, holds: Holds) -> Vec<bool> {
+    let bones = exam.bones.view()
+    let farthest = exam.farthest()
+    let spouts = bones.spouts[0..bones.spout_count.to_u64()]
+    let count = holds.list.len()
+    // Standing on a ring is being at the top of its water a moment later. These come after all the footholds.
+    let tops: Vec<Hold> = [Hold { at: Point.of(s.at).up(s.height.to_f64() - BELOW_TOP) } for s in spouts]
+    let reached: Vec<bool> = [false for _ in 0..count + tops.len()]
+    let queue: Vec<u64> = Vec.with_capacity(reached.len())
+    let start = Point.of(bones.spawn.at)
+    let _ = holds.any_near(start.x, start.z, 1.0) { i, h =>
+        if std.f64.abs(h.at.y - start.y) <= 0.55 && h.at.spot().to(start.spot()) <= 0.95 {
+            reached[i] = true
+            queue.push(i)
+        }
+        false
+    }
+    if queue.len() == 0 { return [] }
+    let stride = std.f64.max(1.05, holds.spacing * 1.1)
+    let head: u64 = 0
+    while head < queue.len() {
+        let from = queue[head]
+        let a = if from < count { holds.list[from] } else { tops[from - count] }
+        head += 1
+        for k in 0..tops.len() {
+            let ring = Point.of(spouts[k].at)
+            if reached[count + k] || std.f64.abs(a.at.y - ring.y) > 0.4 || a.at.spot().to(ring.spot()) > spouts[k].radius.to_f64() { continue }
+            reached[count + k] = true
+            queue.push(count + k)
+        }
+        let _ = holds.any_near(a.at.x, a.at.z, farthest) { i, b =>
+            if !reached[i] {
+                let dx = b.at.x - a.at.x
+                let dz = b.at.z - a.at.z
+                let far = dx * dx + dz * dz
+                if (far <= stride * stride * 1.0001 && exam.can_walk(a.at, b.at, stride)) || (far <= farthest * farthest && exam.can_jump(a, b.at)) {
+                    reached[i] = true
+                    queue.push(i)
+                }
+            }
+            false
+        }
+    }
+
+    reached.truncate(count)
+    reached
+}
+
+/// Everything that should be reached from the start and is not, in plain words.
+pub fn Exam.unreached(exam: Exam) -> Vec<str> {
+    let bones = exam.bones.view()
+    let holds = exam.holds()
+    let reached = exam.reach(holds)
+    if reached.is_empty() { return ["the spawn is not on a walkable surface"] }
+    let troubles: Vec<str> = []
+    for i in 0..bones.haven_count.to_u64() {
+        if !exam.touches(holds, reached, Point.of(bones.havens[i].at)) { troubles.push("checkpoint $i cannot be reached from the spawn") }
+    }
+    if !exam.touches(holds, reached, Point.of(bones.goal.at)) { troubles.push("the goal cannot be reached from the spawn") }
+    let high = bones.berry_count - std.num.min(bones.berry_count, exam.whirls)
+    let whirling: Vec<bool> = []
+    let far = Exam { bones: exam.bones.clone(), soil: exam.soil.clone(), chest: exam.chest.clone(), hops: 2.0 }
+    for i in 0..bones.berry_count.to_u64() {
+        let berry = bones.berries[i]
+        if exam.touches(holds, reached, Point.of(berry.at)) { continue }
+        if i >= high.to_u64() {
+            if whirling.is_empty() { whirling = far.reach(holds) }
+            if far.touches(holds, whirling, Point.of(berry.at).up(-BELOW_BERRY)) { continue }
+        }
+        troubles.push("${if berry.golden { "golden berry" } else { "berry" }} $i cannot be reached from the spawn")
+    }
+    troubles
+}
+
+/// Can Bun touch this from any foothold he gets to, standing there or in a jump?
+priv fn Exam.touches(exam: Exam, holds: Holds, reached: [bool], target: Point) -> bool {
+    let beside = holds.any_near(target.x, target.z, 0.9) { i, h =>
+        let up = target.y - h.at.y
+        reached[i] && h.at.spot().to(target.spot()) <= 0.65 && up >= -0.35 && up <= 0.85
+    }
+    if beside { return true }
+    holds.any_near(target.x, target.z, 9.6) { i, h =>
+        reached[i] && h.at.spot().to(target.spot()) >= 0.0001 && exam.can_jump(h, target)
+    }
+}

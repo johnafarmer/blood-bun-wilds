@@ -1,0 +1,30 @@
+use spray
+use caster
+use stem
+variants {
+    plain: SNOW = false
+    frost: SNOW = true
+}
+input {
+    point: vec4, normal: vec4, uv: vec2, tone: vec2
+    root: vec4, turn: vec4, press: vec4
+}
+
+material { leaves: texture, shoots: texture if !SNOW }
+varying { shoot: f32 if !SNOW, uv: vec2, load: vec2 if SNOW }
+
+fn vertex() -> vec4 {
+    varying.uv = atlas()
+    if !SNOW { varying.shoot = if object.bush > 0.5 || object.garden > 0 { input.point.w } else { 0.0 } }
+    if SNOW { varying.load = release(input.point.w, 0) }
+    let world = blade(local_point(), frame.bun, frame.wind, frame.gust, frame.time)
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let alpha = sprig().a + object.thicken
+    if SNOW {
+        if varying.load.x > 0.5 { alpha = whole(varying.load.y) }
+    }
+    if alpha <= 0.35 { discard }
+}

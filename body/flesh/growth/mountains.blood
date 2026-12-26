@@ -1,0 +1,90 @@
+/// The sun lies low here. A fir behind the eye can cast a shadow across
+/// the whole trail. Keep the two cones inside it in every sun picture.
+namespace flesh.growth
+
+priv fn shell(mut points: Vec<f32>, mut indices: Vec<u32>, foot: f32, radius: f32, tip: f32) {
+    let base = (points.len() / 6).to_u32()
+    for v in [0.0f32, tip, 0.0, 0.0, 1.0, 0.0] { points.push(v) }
+    for i in 0u32..6 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * (std.f32.PI / 3.0))
+        let n = math.Vec3.new(c, radius / (tip - foot), s).normalize_or_zero()
+        for v in [radius * c, foot, radius * s, n.x, n.y, n.z] { points.push(v) }
+        // Only the far side casts. Wind inward so the sun sees that side
+        // and keep the outward normals that cut the gaps between boughs.
+        for v in [base, base + 1 + i, base + 1 + (i + 1) % 6] { indices.push(v) }
+    }
+}
+
+test "the fir casts from its inside and keeps the bough normals outside" {
+    let points: Vec<f32> = []
+    let corners: Vec<u32> = []
+    shell(mut points, mut corners, 0.0, 1.0, 3.0)
+    for face in 0u64..6 {
+        let at = [corners[face * 3 + i].to_u64() * 6 for i in 0u64..3]
+        let p = [math.Vec3.new(points[i], points[i + 1], points[i + 2]) for i in at]
+        let inside = p[1].sub(p[0]).cross(p[2].sub(p[0]))
+        assert inside.dot(p[1]) < 0.0
+        let i = at[1] + 3
+        assert math.Vec3.new(points[i], points[i + 1], points[i + 2]).dot(p[1]) > 0.0
+    }
+}
+
+priv fn spires(mut t: flesh.Tray, g: Growth, roots: [marrow.Sprig]) needs { veins.Page } {
+    let pipe = t.surface.pipeline(spire.pour(), move arteries.Style { depth: .Write, cull: true }, move [
+        arteries.Layout { stride: 24, lanes: [arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 12 }] }
+        arteries.Layout { stride: 16, instance: true, lanes: [arteries.Attribute { location: 2 }] }
+    ])
+    let drops: Vec<flesh.Drop> = []
+    for pine in [false, true] {
+        let trees: Vec<f32> = []
+        for s in roots {
+            let height = g.plants[s.piece.to_u64()].cone
+            if height == 0.0 || (height == 22.0) != pine { continue }
+            for v in [s.at.x, s.at.y, s.at.z, height * s.size] { trees.push(v) }
+        }
+        if trees.is_empty() { continue }
+        let points: Vec<f32> = []
+        let corners: Vec<u32> = []
+        if pine {
+            shell(mut points, mut corners, 0.0, 0.02, 0.98)
+            shell(mut points, mut corners, 0.52, 0.125, 0.99)
+        } else {
+            shell(mut points, mut corners, 0.13, 0.21, 0.66)
+            shell(mut points, mut corners, 0.42, 0.135, 0.98)
+        }
+        let mesh = pipe.mesh(move [
+            arteries.Stream { buffer: t.surface.floats(.Vertex, points) }
+            arteries.Stream { buffer: t.surface.floats(.Vertex, trees) }
+        ], .Some(t.surface.indices(corners)))
+        let batch = arteries.Batch { mesh, groups: [t.group(pipe, .Shadow)] }
+        drops.push(flesh.Drop { batch, draw: arteries.Draw { count: corners.len().to_u32(), instances: trees.len().to_u32() / 4 } })
+    }
+    t.add(.Shadow, move pipe, move drops)
+}
+
+/// Beyond the last full tree, one picture stands in for a whole grove.
+/// The sky feeds its three colors to the strip before the film runs.
+pub fn mountains(
+    mut t: flesh.Tray, mut tape: veins.Tape, g: Growth, roots: [marrow.Sprig], profiles: arteries.Picture, groves: [marrow.Card], air: [f32; 12]
+) needs { veins.Page } {
+    spires(mut t, g, roots)
+    if groves.is_empty() { return }
+    let points: Vec<f32> = []
+    for c in groves {
+        for n in [c.foot.x, c.foot.y, c.foot.z, c.rise.y, c.tile, c.light] { points.push(n) }
+    }
+    let sky = t.surface.buffer(.Uniform, 48)
+    t.surface.stream(mut tape, sky, air)
+    let style = arteries.Style { depth: .Write, colors: t.colors() }
+    let pipe = t.surface.pipeline(grove.pour(if t.budget.motion { .Moving } else { .Still }), move style, move [
+        arteries.Layout { stride: 8, lanes: [arteries.Attribute { location: 0 }] }
+        arteries.Layout { stride: 24, instance: true, lanes: [arteries.Attribute { location: 1 }, arteries.Attribute { location: 2, offset: 16 }] }
+    ])
+    let corners = t.surface.floats(.Vertex, [-0.5, 0.0, 0.5, 0.0, -0.5, 1.0, 0.5, 1.0])
+    let field = t.surface.floats(.Vertex, points)
+    let mesh = pipe.mesh(move [arteries.Stream { buffer: corners }, arteries.Stream { buffer: field }], .Some(t.surface.indices([0, 1, 2, 1, 3, 2])))
+    let batch = arteries.Batch { mesh, groups: [
+        t.group(pipe, .Solid), pipe.group(1, move arteries.Paint { images: [profiles], blocks: [sky] })
+    ] }
+    t.add(.Solid, move pipe, move [flesh.Drop { batch, draw: arteries.Draw { count: 6, instances: groves.len().to_u32() } }])
+}

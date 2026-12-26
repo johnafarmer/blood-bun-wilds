@@ -1,0 +1,124 @@
+/// One test for a whole patch. A tree behind the lens may still shade the path.
+namespace flesh
+
+@repr(C) @derive(Copy)
+pub struct Chunk {
+    pub center: math.Vec3 = math.Vec3 {}
+    /// Bound the whole sway. Negative means always draw, for the sky and the finish.
+    pub radius: f32 = -1.0
+    /// Meters from the eye. Zero leaves the far plane in charge.
+    pub reach: f32 = 0.0
+    /// A shared count for a changing batch. Zero keeps the recorded count.
+    pub flow: u32 = 0
+    /// It looks at the copy of the picture behind it. When every draw that does says so, the copy is only made while one is in view.
+    pub through: bool = false
+}
+
+@repr(C) @derive(Copy)
+pub struct Window { sides: [math.Vec4; 6] = [math.Vec4 {}; 6] }
+
+/// In clip space -w <= x,y <= w but 0 <= z <= w, on both arteries.
+pub fn window(clip: math.Mat4) -> Window {
+    let m = clip.transpose()
+    let w = m.w_axis
+    let box = Window { sides: [
+        w.add(m.x_axis), w.sub(m.x_axis), w.add(m.y_axis), w.sub(m.y_axis), m.z_axis, w.sub(m.z_axis)
+    ] }
+    for plane in mut box.sides { plane = plane.scale(1.0 / plane.truncate().length()) }
+    box
+}
+
+pub fn admits(box: Window, chunk: Chunk, eye: math.Vec3) -> bool {
+    if chunk.radius < 0.0 { return true }
+    let far = chunk.reach + chunk.radius
+    if chunk.reach > 0.0 && eye.distance_sq(chunk.center) > far * far { return false }
+    let point = chunk.center.extend(1.0)
+    for side in box.sides {
+        if side.dot(point) < -chunk.radius { return false }
+    }
+    true
+}
+
+@repr(C) @derive(Copy)
+priv struct Valve {
+    chunk: Chunk = Chunk {}
+    word: u32 = 0
+    instances: u32 = 0
+    eye: u32 = 0
+}
+
+/// A draw takes at least seven words of a 32768 word tape. Keep the valves beside
+/// it so a change of device can start over without borrowing yesterday's handles.
+@repr(C)
+pub struct Sight {
+    priv valves: [Valve; 4681] = [Valve {}; 4681]
+    priv flows: [[u32; 5]; 4681] = [[0; 5]; 4681]
+    priv count: u64 = 0
+    /// Where each tap's draw lies on the tape, once for every eye that sees it.
+    priv taps: [[u32; 5]; 1024] = [[0; 5]; 1024]
+    priv tapped: u32 = 0
+    /// WebGL2 lists the numbers of a draw in another order, and counts its start in bytes.
+    priv bytes: bool = false
+    /// Whether any draw looks through itself, and whether one of them is there this beat.
+    priv clear: bool = false
+    priv wanted: bool = false
+}
+
+/// What a tap lets through: a stretch of the index list, and how many times over.
+@derive(Copy)
+pub struct Spurt { pub first: u32 = 0, pub count: u32 = 0, pub instances: u32 = 1 }
+
+/// A new tap. Put it on a `Drop` whose share of the index list changes from beat to beat. It is shut until it is turned.
+pub fn Film.tap(mut f: Film) -> u32 {
+    f.sight.tapped += 1
+    f.sight.tapped
+}
+
+/// Turns a tap for one eye: 0 is the lens, then one for each cascade of the sun.
+pub fn Film.turn(mut f: Film, tap: u32, eye: u32, spurt: Spurt) {
+    let at = f.sight.taps[tap.to_u64() - 1][eye.to_u64()].to_u64()
+    if at == 0 { return }
+    f.tape.words[at] = if spurt.count == 0 { 0.0 } else { spurt.instances.to_f64() }
+    if f.sight.bytes {
+        let wide = if f.tape.words[at - 2] == 5123.0 { 2.0 } else { 4.0 }
+        f.tape.words[at - 3] = spurt.count.to_f64()
+        f.tape.words[at - 1] = spurt.first.to_f64() * wide
+    } else {
+        f.tape.words[at - 1] = spurt.count.to_f64()
+        f.tape.words[at + 1] = spurt.first.to_f64()
+    }
+}
+
+/// Whether an eye sees a patch this beat. Ask after `Film.update`.
+pub fn Film.sees(f: Film, eye: u32, chunk: Chunk) -> bool {
+    admits(f.windows[eye.to_u64()], chunk, math.Vec3.new(f.block[16], f.block[17], f.block[18]))
+}
+
+/// One handle feeds all passes and all cascades of the same stream.
+pub fn Film.instances(mut f: Film, flow: u32, count: u32) {
+    f.sight.flows[flow.to_u64() - 1] = [count; 5]
+}
+
+/// Keep the leading instances that can reach one map. The lens and
+/// the other maps still see their own shares of the stream.
+pub fn Film.casters(mut f: Film, flow: u32, layer: u64, count: u32) {
+    f.sight.flows[flow.to_u64() - 1][layer + 1] = count
+}
+
+priv fn watch_chunk(mut s: Sight, chunk: Chunk, word: u64, instances: u32, eye: u32) {
+    if chunk.radius < 0.0 && chunk.flow == 0 && !chunk.through { return }
+    if chunk.through { s.clear = true }
+    s.valves[s.count] = Valve { chunk, word: word.to_u32(), instances, eye }
+    s.count += 1
+}
+
+priv fn trim_chunks(mut s: Sight, mut tape: veins.Tape, windows: [Window], eye: math.Vec3) {
+    s.wanted = false
+    for i in 0..s.count {
+        let v = s.valves[i]
+        let inside = admits(windows[v.eye.to_u64()], v.chunk, eye)
+        let n = if v.chunk.flow == 0 { v.instances } else { s.flows[v.chunk.flow.to_u64() - 1][v.eye.to_u64()] }
+        tape.words[v.word.to_u64()] = if inside { n.to_f64() } else { 0.0 }
+        if v.chunk.through && inside && n > 0 { s.wanted = true }
+    }
+}

@@ -1,0 +1,62 @@
+// What the mountains' ground and its stones share: the same slate, the same snow and the same ice, read by their place in the world alone.
+use side
+
+// The side a pixel takes, where it is, and how that runs across the screen. Neighboring pixels may pick different sides, so a tile's
+// footprint comes from the world.
+struct Side { pick: vec3, at: vec3, dx: vec3, dy: vec3 }
+
+// How far a tile leans the normal, and how rough it is.
+struct Relief { lean: vec3, rough: f32 }
+
+fn side_of(p: vec3, pick: vec3) -> Side { Side { pick: pick, at: p, dx: dpdx(p), dy: dpdy(p) } }
+
+fn flat_on(p: vec3, pick: vec3, tall: f32) -> vec2 { vec2(p.z, p.y * tall) * pick.x + p.xz * pick.y + vec2(p.x, p.y * tall) * pick.z }
+
+// A tile so many `meters` wide. `tall` below 1 draws it out downward, for ice that ran before it froze.
+fn around(tile: texture, s: Side, meters: f32, tall: f32, shift: f32) -> vec3 {
+    tile.sample_grad(flat_on(s.at, s.pick, tall) / meters + shift, flat_on(s.dx, s.pick, tall) / meters, flat_on(s.dy, s.pick, tall) / meters).rgb
+}
+
+// A tile that holds slopes, red across and green up, and in blue how rough it is.
+fn relief_of(tile: texture, s: Side, meters: f32, tall: f32) -> Relief {
+    let got = around(tile, s, meters, tall, 0)
+    let a = got.r - 0.5
+    let b = (got.g - 0.5) * tall
+    Relief { lean: vec3(0, b, a) * s.pick.x + vec3(a, 0, b) * s.pick.y + vec3(a, b, 0) * s.pick.z, rough: got.b }
+}
+
+// Dark gray, a little blue in its cracks and warmer where it is worn. The scan alone is brown, and in pink light it reads as bark.
+fn stone_tone(scan: vec3) -> vec3 {
+    let value = dot(scan, vec3(0.2126, 0.7152, 0.0722))
+    let gray = mix(vec3(0.68, 0.84, 1.08), vec3(0.96, 1, 1.02), smoothstep(0.04, 0.3, value)) * value
+    mix(gray, scan, 0.1) * 0.92
+}
+
+fn grain_of(seed: u32) -> f32 {
+    let state = seed * 747796405 + 2891336453
+    let word = ((state >> ((state >> 28) + 4)) ^ state) * 277803737
+    f32((word >> 22) ^ word) / 4294967296.0
+}
+
+// Single grains that flash as the lens moves past them. They brighten a surface's own color, so shade puts them out. `fine` is how many
+// lie along a meter.
+fn sparkle(p: vec2, near: f32, fine: f32, world: vec3) -> f32 {
+    let cell = p * fine
+    // Numbered within a tile of 256 grains, about 3 m: the dice need a small whole number that is never below zero.
+    let seat = round(fract(floor(cell) / 256) * 256)
+    let spin = grain_of(u32(seat.x + seat.y * 256))
+    let view = normalize(frame.eye - world)
+    let angle = dot(view + frame.sun, vec3(41, 23, 37)) + spin * 6.283
+    // One grain in nine is a mirror, and it flashes for a tenth of the lens's turn.
+    let mirror = smoothstep(0.86, 1, fract(spin * 97))
+    let flash = smoothstep(0.88, 1, sin(angle)) * mirror
+    flash * (1 - smoothstep(0.12, 0.42, length(fract(cell) - 0.5))) * near
+}
+
+// The evening sky in one direction, without its stars and lights. `Evening` in Blood has the colors.
+fn evening(ray: vec3, zenith: vec3, horizon: vec3, glow: vec3) -> vec3 {
+    let up = max(ray.y, 0)
+    // The warm band lies low on the sun's side and thins out quickly above.
+    let band = pow(dot(ray, frame.sun) * 0.5 + 0.5, 5) * exp(up * -4.2)
+    mix(mix(horizon, zenith, sqrt(saturate(up * 1.45))), glow, band * 0.85)
+}

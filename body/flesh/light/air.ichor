@@ -1,0 +1,99 @@
+use screen
+
+choice STEPS = 6
+variants {
+    short: STEPS = 6
+    full: STEPS = 12
+}
+
+material { open_air: f32, extent: f32, depth: texture<depth> }
+varying { uv: vec2 }
+output { air: vec2 }
+
+fn vertex() -> vec4 {
+    varying.uv = corner() * vec2(0.5, -0.5) + 0.5
+    vec4(corner(), 0.5, 1)
+}
+
+fn hash(seed: u32) -> f32 {
+    let state = seed * 747796405 + 2891336453
+    let word = ((state >> ((state >> 28) + 4)) ^ state) * 277803737
+    f32((word >> 22) ^ word) / 4294967296.0
+}
+
+fn sun_at(p: vec3) -> f32 {
+    let uv = p.xy * vec2(0.5, -0.5) + 0.5
+    let lit = frame.shadow.nearer(uv, 1, p.z - 0.00002)
+    let edge = abs(p.xy) * (0.5 / material.extent)
+    mix(lit, material.open_air, smoothstep(0.43, 0.5, max(edge.x, edge.y)))
+}
+
+// Keep all six reads independent. The second half picks up the same sum.
+fn six(origin: vec3, stride: vec3, phase: f32, start: f32, sum: f32) -> f32 {
+    sum + sun_at(origin + stride * (phase + start)) + sun_at(origin + stride * (phase + (start + 1)))
+        + sun_at(origin + stride * (phase + (start + 2))) + sun_at(origin + stride * (phase + (start + 3)))
+        + sun_at(origin + stride * (phase + (start + 4))) + sun_at(origin + stride * (phase + (start + 5)))
+}
+
+// Out in the open whoever is right before the eye would draw a beam of his own. There the light is followed from this far on.
+const PAST_HIM = 5
+
+fn shafts(ray: vec3, far: f32, at: vec2, width: f32) -> f32 {
+    let near = PAST_HIM * material.open_air
+    let span = clamp(far - near, 0, 14)
+    if span == 0 { return 0 }
+    let origin = (frame.shadows[1] * vec4(frame.eye + ray * near, 1)).xyz
+    let stride = (frame.shadows[1] * vec4(ray * (span / f32(STEPS)), 0)).xyz
+    let start = hash(u32(dot(floor(at), vec2(1, width))))
+    let phase = fract(start + frame.phase * 0.375)
+    let total = 0.0
+    let gaps = 1.0
+    // A single trunk in open air has two edges. Lighting that shadow
+    // paints a bright pillar. Look for light broken up by boughs instead.
+    if material.open_air > 0 {
+        // Shift the whole ray together so a soft edge still counts just
+        // once. Neighbors and the eight phases sample the disc around it.
+        let angle = (grain(at) + frame.phase * 0.625) * (2 * PI)
+        let offset = vec2(cos(angle), sin(angle)) * (0.014 * sqrt(phase))
+        let first = origin + vec3(offset, 0) + stride * phase
+        let last = sun_at(first)
+        total = last
+        let edges = 0.0
+        for i in 1..STEPS {
+            let light = sun_at(first + stride * f32(i))
+            edges += abs(light - last)
+            total += light
+            last = light
+        }
+        gaps = smoothstep(2, 4, edges)
+    } else if STEPS == 12 && frame.valid > 0 {
+        // The picture carries the other six through the same depth and
+        // motion checks as the ground. Use all twelve after a cut.
+        let pair = floor(frame.phase * 0.5)
+        let first = fract(start + pair * 0.75) + frame.phase - pair * 2
+        total = six(origin, stride * 2, first * 0.5, 0, 0) * 2
+    } else {
+        total = six(origin, stride, phase, 0, 0)
+        if STEPS == 12 { total = six(origin, stride, phase, 6, total) }
+    }
+    let fraction = total / f32(STEPS)
+    gaps *= fraction * (1 - fraction) * 4
+    let scatter = pow(saturate(dot(ray, frame.sun)), 4) * 0.0075 + 0.00048
+    let drift = frame.eye + ray * 3 + vec3(0.047, -0.027, 0) * frame.time
+    let cell = vec2(drift.x + drift.z * 0.63, drift.y) * 7
+    let dot_size = 1 - smoothstep(0.005, 0.046, length(fract(cell) - 0.5))
+    let dust = dot_size * smoothstep(0.79, 1, grain(floor(cell))) * smoothstep(3, 4, span) * 0.065 * frame.motes
+    gaps * scatter * span + fraction * dust
+}
+
+fn fragment() {
+    let uv = varying.uv
+    let depth = material.depth.sample(uv)
+    let p = frame.unclip * vec4(uv * vec2(2, -2) + vec2(-1, 1), depth, 1)
+    let world = p.xyz / p.w
+    let delta = world - frame.eye
+    let size = ceil(frame.size * 0.5)
+    let at = floor(uv * size) + 0.5
+    let rays = shafts(normalize(delta), length(delta), at, size.x)
+    output.air = vec2(rays, 0)
+}

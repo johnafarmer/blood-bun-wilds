@@ -1,0 +1,103 @@
+/// The quilt comes into view a long way down the path. Only the shapes in use draw.
+namespace flesh.coat
+
+@repr(C)
+pub struct Home {
+    coat: Coat = Coat {}
+    views: Views = Views {}
+    layers: u32 = 0
+    berries: flesh.life.Treats
+}
+
+@repr(C) @derive(Copy)
+struct Views {
+    shadow: u32 = 0
+    skin: u32 = 0
+    light_skin: u32 = 0
+    locks: u32 = 0
+    light_locks: u32 = 0
+    face: u32 = 0
+    down: u32 = 0
+}
+
+fn Views.choose(v: Views, part: Part) -> (u32, u32) {
+    match part {
+        .Shadow => (v.shadow, 0)
+        .Skin => (v.skin, v.light_skin)
+        .Locks => (v.locks, v.light_locks)
+        .Down => (v.down, 0)
+        _ => (v.face, 0)
+    }
+}
+
+pub fn Home.add(mut h: Home, mut t: flesh.Tray, mut tape: veins.Tape, basket: bank.Bag, pictures: Pictures) needs { veins.Page } fails { bank.Spoiled } {
+    let k = Combing.new()
+    while !h.step(mut t, mut tape, basket, pictures, mut k)? {}
+}
+
+/// The same, a little at a time. True once all of it is there.
+pub fn Home.step(mut h: Home, mut t: flesh.Tray, mut tape: veins.Tape, basket: bank.Bag, pictures: Pictures, mut k: Combing) -> bool needs { veins.Page } fails { bank.Spoiled } {
+    if k.block is .None {
+        h.layers = t.budget.shells
+        h.views = Views {
+            shadow: t.flow(), skin: t.flow(), locks: t.flow(), face: t.flow(), down: t.flow()
+            light_skin: if h.layers >= 20 { t.flow() } else { 0 }
+            light_locks: if h.layers > 6 { t.flow() } else { 0 }
+        }
+    }
+    h.coat.comb(mut t, mut tape, basket, pictures, h.views, mut k)?
+}
+
+pub fn Home.cut(mut h: Home) { h.coat.cut() }
+
+priv fn shown(yes: bool) -> u32 { if yes { 1 } else { 0 } }
+
+priv fn counts(sight: dogs.Sight, layers: u32) -> Views {
+    let here = sight != .Away
+    let close = sight == .Beside
+    let near = close || sight == .Near
+    let small = here && !close && layers >= 20
+    let light = sight == .Near && layers > 6
+    Views {
+        shadow: shown(here), skin: shown(here && !small), light_skin: shown(small)
+        locks: shown(near && !light), light_locks: shown(light), face: shown(near)
+        down: if close { layers } else if near { 6 } else { 0 }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Home.update(mut h: Home, mut film: flesh.Film, rahn: dogs.Rahn) {
+    let v = h.views
+    let n = counts(rahn.sight, h.layers)
+    film.instances(v.shadow, n.shadow)
+    film.instances(v.skin, n.skin)
+    if v.light_skin != 0 { film.instances(v.light_skin, n.light_skin) }
+    film.instances(v.locks, n.locks)
+    if v.light_locks != 0 { film.instances(v.light_locks, n.light_locks) }
+    film.instances(v.face, n.face)
+    film.instances(v.down, n.down)
+    let fruit = [rahn.treat, rahn.spares[0], rahn.spares[1], rahn.spares[2]]
+    h.berries.update(mut film, rahn.pose.place, if n.face == 0 { [dogs.Fruit {}; 4] } else { fruit })
+    if rahn.sight == .Away {
+        h.cut()
+        return
+    }
+    h.coat.words[35] = n.down.to_f32()
+    h.coat.update(rahn.pose)
+}
+
+test "the approach changes one coat at a time, keeping the eyes and a single shadow" {
+    for layers in [6u32, 12, 20, 28] {
+        let away = counts(.Away, layers)
+        assert away.shadow + away.skin + away.light_skin + away.face + away.down + away.locks + away.light_locks == 0
+        let far = counts(.Far, layers)
+        assert far.shadow == 1 && far.skin + far.light_skin == 1
+        assert far.face + far.down + far.locks + far.light_locks == 0
+        let near = counts(.Near, layers)
+        assert near.shadow == 1 && near.skin == far.skin && near.light_skin == far.light_skin
+        assert near.face == 1 && near.locks + near.light_locks == 1 && near.down == 6
+        let close = counts(.Beside, layers)
+        assert close.shadow == 1 && close.skin == 1 && close.light_skin == 0
+        assert close.face == 1 && close.locks == 1 && close.light_locks == 0 && close.down == layers
+    }
+}

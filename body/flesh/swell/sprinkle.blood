@@ -1,0 +1,35 @@
+/// The few drops left in his ears after a splash.
+namespace flesh.swell
+
+/// After his pose is on the board, before the film updates. The amount is the shake in the beat.
+@budget(max_heap_allocs: 0)
+pub fn Sea.shake(mut sea: Sea, mut film: flesh.Film, amount: f32, pose: dogs.Pose) {
+    let moving = amount > 0.0 && amount < 1.0
+    if sea.showers > 0 { film.instances(sea.showers, if moving { 96 } else { 0 }) }
+    if !moving {
+        sea.drops[3] = 0.0
+        return
+    }
+    let last = sea.drops[3]
+    if last > 0.0 { for i in 0..12 { sea.drops[12 + i] = sea.drops[i] } }
+    let fold = pose.coat.ear_fold
+    let side = pose.place.x_axis.truncate().normalize_or_zero()
+    let left = pose.place.transform_point3(fold).add(side.scale(pose.coat.fringe_left))
+    let right = pose.place.transform_point3(math.Vec3.new(-fold.x, fold.y, fold.z)).sub(side.scale(pose.coat.fringe_right))
+    flesh.put(mut sea.drops, 0, left.extend(amount))
+    flesh.put(mut sea.drops, 4, right.extend(0.0))
+    flesh.put(mut sea.drops, 8, side.extend(0.0))
+    if last <= 0.0 || amount < last { for i in 0..12 { sea.drops[12 + i] = sea.drops[i] } }
+}
+
+fn Sea.catch_light(mut sea: Sea, mut t: flesh.Tray, mut tape: veins.Tape) needs { veins.Page } {
+    let s = t.surface
+    let block = s.buffer(.Uniform, 96)
+    s.stream(mut tape, block, sea.drops)
+    let style = arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }
+    let p = s.pipeline(dew.pour(if t.budget.motion { .Moving } else { .Still }), move style, move [])
+    let paint = arteries.Paint { blocks: [block] }
+    let batch = arteries.Batch { mesh: p.mesh(move [], .None), groups: [t.group(p, .Clear), p.group(1, move paint)] }
+    sea.showers = t.flow()
+    t.add(.Clear, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: 6 }, chunk: flesh.Chunk { flow: sea.showers } }])
+}

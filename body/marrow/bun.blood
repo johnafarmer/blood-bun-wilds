@@ -1,0 +1,81 @@
+/// What Bun is asked to do and what he did. He is a happy dog, and nothing in this file is red.
+namespace marrow
+
+/// One fixed step of wishes, already turned into the world.
+@repr(C) @derive(Copy)
+pub struct Intent {
+    /// Where to, on the ground plane. Length 0 to 1.
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub jump: bool = false
+    pub dash: bool = false
+    pub spin: bool = false
+    /// 1 on dry ground, less when wading or in loose snow.
+    pub pace: f32 = 1.0
+}
+
+/// What is under his paws.
+@repr(u8) @derive(Copy, Eq)
+pub enum Footing { Grass, Soil, Moss, Rock, Wood, Leaf, Mushroom, Gravel, Water, Quilt, Ice, Snow, Sand }
+
+/// How Bun stands, runs or flies after a step.
+@repr(C) @derive(Copy)
+pub struct Stance {
+    /// The point under his body, on the ground when `grounded`.
+    pub at: math.Vec3 = math.Vec3 {}
+    pub velocity: math.Vec3 = math.Vec3 {}
+    pub normal: math.Vec3 = math.Vec3 { y: 1.0 }
+    /// Unit vector on the ground plane.
+    pub facing: math.Vec2 = math.Vec2 { y: 1.0 }
+    pub grounded: bool = false
+    pub dashing: bool = false
+    pub dash_ready: bool = false
+    /// Feet down on ice and moving.
+    pub sliding: bool = false
+    pub hops_left: u32 = 0
+    /// How far through a whirl he is, 0 to 1, and 0 when he is in none.
+    pub spin: f32 = 0.0
+    /// Seconds since his feet left the ground, 0 when grounded.
+    pub air_time: f32 = 0.0
+    /// The solid underfoot, or -1 for the ground.
+    pub support: i32 = -1
+    /// Meters the last step moved him up or down at once, over a step, a ledge or a snap. Drawing smooths it.
+    pub lift: f32 = 0.0
+}
+
+/// Everything about Bun a picture or a sound needs, between two steps, so it is smooth at any refresh rate.
+@repr(C) @derive(Copy)
+pub struct Bun {
+    pub at: math.Vec3 = math.Vec3 {}
+    pub velocity: math.Vec3 = math.Vec3 {}
+    pub normal: math.Vec3 = math.Vec3 { y: 1.0 }
+    /// Horizontal, in m/s.
+    pub speed: f32 = 0.0
+    /// Radians. 0 looks along +z, and it grows toward +x.
+    pub heading: f32 = 0.0
+    /// Radians a second.
+    pub turn_rate: f32 = 0.0
+    pub air_time: f32 = 0.0
+    pub grounded: bool = false
+    pub dashing: bool = false
+    pub dash_ready: bool = false
+    pub sliding: bool = false
+    pub footing: Footing = .Grass
+    pub support: i32 = -1
+    /// Meters of water and of loose snow around his legs.
+    pub wade: f32 = 0.0
+    pub snow: f32 = 0.0
+    /// Meters of loose snow on the ground right there, whatever he stands on and wherever his paws are. A paw on a snowy log is heard by it.
+    pub powder: f32 = 0.0
+    /// How far through shaking the snow off, 0 to 1, from his head to his nub.
+    pub shake: f32 = 0.0
+    /// How far once around he has whirled, 0 to 1, and 0 when he is in no whirl. His heading knows nothing of it.
+    pub spin: f32 = 0.0
+    /// The part of this frame's rise or fall that came all at once. It is already in `at`.
+    pub lift: f32 = 0.0
+    /// How far the air under him lifts his ears, 0 to 1, when something carries him through the sky. 0 on his own paws.
+    pub aloft: f32 = 0.0
+    /// Something worth a glance, when `glances`.
+    pub glance: math.Vec3 = math.Vec3 {}
+    pub glances: bool = false
+}

@@ -1,0 +1,141 @@
+/// Creek, 90 to 190 m. A splash, three close stones, a deep pool on two drifting logs, four stones with rising gaps, and a way round
+/// through the root tunnels that leaves before the logs and comes back after them.
+namespace skeleton
+
+priv const POOL_TOP: f64 = -3.18
+/// Tops of the three close stones, and of the four with rising gaps.
+priv const CLOSE_TOP: f64 = -2.5
+priv const RISING_TOP: f64 = -2.55
+
+/// Places on the path from one mark to another, one every `step` meters.
+priv fn along_path(b: Scaffold, from: f64, to: f64, step: f64) -> Vec<Spot> {
+    let line: Vec<Spot> = []
+    for i in 0..((to - from) / step + 1.0).to_u64() { line.push(b.beside(from + i.to_f64() * step)) }
+    line
+}
+
+/// Water over that stretch of the path. Its surface sinks by `fall` for every meter it runs.
+priv fn pour_along(mut b: Scaffold, from: f64, to: f64, step: f64, top: f64, fall: f64, half: f64, flow: marrow.Flow, speed: f64) {
+    let line: Vec<(Point, f64)> = []
+    for i in 0..((to - from) / step + 1.0).to_u64() {
+        let run = i.to_f64() * step
+        line.push((b.beside(from + run).at(top - run * fall), half))
+    }
+    b.waters.push(Pour { flow, deep: flow is .Pool, speed, line })
+}
+
+/// A stepping stone with its top at `top`, and a second one on the bed under it, so that it stands in the water and not over it.
+priv fn stepping_stone(mut b: Scaffold, piece: str, s: f64, top: f64, turn: f64, scale: f64) {
+    let p = b.beside(s)
+    let yaw = b.heading(s) + turn
+    b.place(piece, p.at(top - 0.6 * scale), Pose { yaw, scale })
+    b.place(piece, b.ground(p).up(-0.04), Pose { yaw: yaw + 2.2, scale: 1.06 })
+}
+
+priv fn build_creek(mut b: Scaffold) {
+    b.soil.carve(along_path(b, 96.0, 114.0, 3.0), 3.8, 0.34, 1.4)
+    b.soil.carve(along_path(b, 119.0, 134.0, 4.0), 5.2, 0.85, 2.2)
+    b.soil.carve(along_path(b, 140.0, 157.0, 4.0), 3.8, 0.4, 1.4)
+    // Two small hummocks on the side slopes are rounded off, so the valley's wall can be walked there.
+    let hummocks: [Spot; 2] = [Spot { x: 19.6, z: -103.0 }, Spot { x: 19.6, z: -146.8 }]
+    for hummock in hummocks {
+        b.soil.flatten(hummock, 3.0, b.height(hummock), 5.0)
+    }
+    pour_along(mut b, 96.0, 114.0, 3.0, -3.12, 0.001, 1.95, .Stream, 0.6)
+    pour_along(mut b, 119.0, 134.0, 4.0, POOL_TOP, 0.0, 2.55, .Pool, 0.06)
+    pour_along(mut b, 140.0, 157.0, 4.0, -3.14, 0.002, 1.85, .Stream, 0.5)
+
+    // Berries in the splash.
+    b.berry(b.ground(b.beside(99.0, 1.1)).up(0.42))
+    b.berry(b.ground(b.beside(105.0, -1.2)).up(0.42))
+
+    // Three stones close together, for a low jump.
+    stepping_stone(mut b, "stone-step-a", 110.0, CLOSE_TOP, 0.0, 1.3)
+    b.berry(b.beside(110.0).at(CLOSE_TOP + 0.3))
+    stepping_stone(mut b, "stone-step-b", 112.55, CLOSE_TOP, 0.4, 1.3)
+    b.berry(b.beside(112.55).at(CLOSE_TOP + 0.3))
+    stepping_stone(mut b, "stone-step-a", 115.1, CLOSE_TOP, 0.8, 1.3)
+    b.bridge(109.0, CLOSE_TOP, 115.8, CLOSE_TOP)
+
+    // Two logs drift together over the deep pool, so the gap between them stays the same.
+    let log_top = POOL_TOP + 0.51
+    drifting_log(mut b, 121.8, log_top)
+    b.berry(b.beside(124.0).at(log_top + 0.3))
+    drifting_log(mut b, 129.8, log_top)
+    b.berry(b.beside(129.8).at(log_top + 0.3))
+    b.bridge(115.8, CLOSE_TOP, 117.0, log_top)
+    b.bridge(117.0, log_top, 134.8, log_top)
+    b.bridge(135.5, -3.0, 139.0, -3.0)
+
+    build_tunnels(mut b)
+
+    // Four stones with gaps of 1.6, 2.0 and 2.4 m.
+    stepping_stone(mut b, "stone-step-a", 144.0, RISING_TOP, 0.0, 1.0)
+    b.berry(b.beside(144.0).at(RISING_TOP + 0.3))
+    stepping_stone(mut b, "stone-step-b", 146.85, RISING_TOP, 0.3, 1.0)
+    stepping_stone(mut b, "stone-step-c", 149.85, RISING_TOP, 0.6, 1.0)
+    b.berry(b.beside(149.85).at(RISING_TOP + 0.3))
+    stepping_stone(mut b, "stone-step-a", 153.4, RISING_TOP, 0.3 * 3.0, 1.0)
+    b.berry(b.beside(153.4).at(RISING_TOP + 0.3))
+    b.bridge(143.0, RISING_TOP, 154.55, RISING_TOP)
+
+    b.haven(108.0, -3.0)
+    plant_creek(mut b)
+}
+
+priv fn drifting_log(mut b: Scaffold, s: f64, top: f64) {
+    let y = top - 0.64 * 2.0
+    b.drifters.push(Drift {
+        laid: Laid { piece: "log-float", at: b.beside(s).at(y), pose: Pose { yaw: b.heading(s), scale: 2.0 } }
+        to: b.beside(s + 0.8).at(y)
+        period: 12.0
+    })
+}
+
+/// The dry way round on the west bank: four root tunnels in a row, with a golden berry in the first.
+priv fn build_tunnels(mut b: Scaffold) {
+    let mouth = b.beside(116.0, 4.2)
+    let x = std.f64.round(mouth.x * 2.0) / 2.0
+    let z = std.f64.round(mouth.z * 2.0) / 2.0
+    for i in 0..4 {
+        let middle = Spot { x, z: z - 2.5 - i.to_f64() * 5.0 }
+        b.soil.flatten(middle, 3.0, -3.0, 1.2)
+        b.place("root-tunnel", middle.at(-3.0), Pose { scale: 1.1 })
+    }
+    b.golden(Point { x, y: -3.0 + 0.36, z: z - 2.5 })
+    let hints: [Spot; 3] = [Spot { x, z: z + 0.9 }, Spot { x, z: z + 0.3 }, Spot { x: x + 2.2, z: z - 21.0 }]
+    for p in hints { b.berry(b.ground(p).up(BERRY_UP)) }
+}
+
+/// Trees and stones frame the water. The west bank keeps a clear lane for the tunnels.
+priv fn plant_creek(mut b: Scaffold) {
+    grove(mut b, 100.0, -1.0, 201, 6)
+    grove(mut b, 111.0, 1.0, 202, 5)
+    grove(mut b, 126.0, -1.0, 203, 7)
+    grove(mut b, 137.0, 1.0, 204, 6)
+    grove(mut b, 151.0, -1.0, 205, 7)
+    grove(mut b, 166.0, 1.0, 206, 6)
+    grove(mut b, 179.0, -1.0, 207, 6)
+    pines(mut b, 104.0, 1.0, 221, 1)
+    pines(mut b, 133.0, -1.0, 222, 2)
+    pines(mut b, 160.0, -1.0, 223, 2)
+    pines(mut b, 184.0, 1.0, 224, 2)
+    stones(mut b, 103.0, 1.0, 231)
+    stones(mut b, 129.0, -1.0, 232)
+    stones(mut b, 142.0, 1.0, 233)
+    stones(mut b, 160.0, 1.0, 234)
+    stones(mut b, 180.0, -1.0, 235)
+    accents(mut b, 102.0, 1.0, 241, 4, ["reeds", "fern-a", "reeds"])
+    accents(mut b, 122.0, -1.0, 242, 4, ["fern-a", "fern-b", "reeds"])
+    accents(mut b, 146.0, 1.0, 243, 3, ["reeds", "fern-b"])
+    accents(mut b, 167.0, -1.0, 244, 3, ["fern-a", "moss-tuft"])
+    slope_grove(mut b, 98.0, -1.0, 251, 5)
+    slope_grove(mut b, 145.0, 1.0, 252, 5)
+    mid_grove(mut b, 128.0, -1.0, 253, 4)
+    slope_grove(mut b, 175.0, -1.0, 254, 5)
+    mid_grove(mut b, 105.0, 1.0, 255, 5)
+    mid_grove(mut b, 160.0, -1.0, 256, 5)
+    slope_grove(mut b, 183.0, 1.0, 257, 4)
+    mid_grove(mut b, 122.0, -1.0, 258, 5)
+    mid_grove(mut b, 170.0, 1.0, 259, 5)
+}

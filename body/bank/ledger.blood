@@ -1,0 +1,116 @@
+/// The ledger: which bags there are, what each is called today and which world asks for it. One line each, plain to
+/// read. A bag's name on disk changes when anything in it does, so a browser may keep it for good. Only the ledger
+/// itself has to be asked for again.
+namespace bank
+
+@derive(Copy)
+pub struct Ledger { text: [u8] }
+
+/// When a bag is wanted. The title shows the world, so it waits for what is seen. What is heard comes before play
+/// begins. The rest may drip in while Bun is on his way.
+@derive(Copy, Eq, Show)
+pub enum When { Title, Early, Later }
+
+/// The word for it in the ledger.
+pub fn When.word(w: When) -> str {
+    match w {
+        .Title => "title"
+        .Early => "early"
+        .Later => "later"
+    }
+}
+
+/// One line of it.
+@derive(Copy)
+pub struct Entry {
+    pub name: [u8]
+    /// What to ask the server for, beside the ledger.
+    pub file: [u8]
+    pub bytes: u64
+    /// `sha256-` and the rest, the way `fetch` takes it as `integrity`. The browser then checks the bag by itself.
+    pub seal: [u8]
+    pub when: When
+    worlds: [u8]
+}
+
+/// How `fetch` goes about a bag that is asked for the `nth` time, from 1 on. Its name changes with what is in it, so the browser may take the
+/// one it has kept, and nobody has to ask whether that is still the same. Whoever has to ask again wants it from the server, in case the kept
+/// one is the trouble.
+pub fn cache_for(nth: u32) -> str { if nth <= 1 { "force-cache" } else { "reload" } }
+
+pub const LEDGER_TITLE: str = "bun-wilds-bank 2"
+
+pub fn open_ledger(text: [u8]) -> Ledger fails { Spoiled } {
+    let at: u64 = 0
+    let title = line(text, mut at)
+    if !std.slice.eq(title, LEDGER_TITLE) { fail .Label }
+    let l = Ledger { text: text[at..] }
+    let next: u64 = 0
+    while next < l.text.len() { if l.next(mut next).is_none() { fail .Torn } }
+    l
+}
+
+priv fn line(text: [u8], mut at: u64) -> [u8] {
+    let from = at
+    while at < text.len() && text[at] != '\n' { at += 1 }
+    let to = at
+    if at < text.len() { at += 1 }
+    text[from..to]
+}
+
+priv fn word(line: [u8], mut at: u64) -> [u8] {
+    let from = at
+    while at < line.len() && line[at] != ' ' { at += 1 }
+    let to = at
+    if at < line.len() { at += 1 }
+    line[from..to]
+}
+
+/// The entry at `at`, which begins at 0 and moves on by itself, or nothing at the end.
+pub fn Ledger.next(l: Ledger, mut at: u64) -> Option<Entry> {
+    let row = line(l.text, mut at)
+    let k: u64 = 0
+    let name = word(row, mut k)
+    let file = word(row, mut k)
+    let count = word(row, mut k)
+    let seal = word(row, mut k)
+    let wanted = word(row, mut k)
+    let when: When = if std.slice.eq(wanted, "title") { .Title } else if std.slice.eq(wanted, "early") { .Early } else if std.slice.eq(wanted, "later") { .Later } else { return .None }
+    let worlds = word(row, mut k)
+    if worlds.is_empty() || count.is_empty() || count.len() > 12 || !is_file(file) || !is_seal(seal) { return .None }
+    let bytes: u64 = 0
+    for c in count {
+        if c < '0' || c > '9' { return .None }
+        bytes = bytes * 10 + (c - '0').to_u64()
+    }
+    .Some(Entry { name, file, bytes, seal, when, worlds })
+}
+
+priv fn is_plain(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') }
+
+/// A name beside the ledger and nowhere else: letters, digits, dashes and dots, and no dot at its start. That leaves no
+/// way to write another folder or another server.
+priv fn is_file(name: [u8]) -> bool {
+    if name.is_empty() || name[0] == '.' { return false }
+    for c in name { if !is_plain(c) && c != '-' && c != '.' { return false } }
+    true
+}
+
+/// `sha256-` and 32 bytes in base64, which are 43 letters and one `=`. Without it the browser would take any bag.
+priv fn is_seal(seal: [u8]) -> bool {
+    if seal.len() != 51 || !std.slice.eq(seal[0..7], "sha256-") || seal[50] != '=' { return false }
+    for c in seal[7..50] { if !is_plain(c) && c != '+' && c != '/' { return false } }
+    true
+}
+
+/// Whether a world needs it, by the world's name.
+pub fn Entry.feeds(e: Entry, world: str) -> bool {
+    let at: u64 = 0
+    while at < e.worlds.len() {
+        let from = at
+        while at < e.worlds.len() && e.worlds[at] != ',' { at += 1 }
+        if std.slice.eq(e.worlds[from..at], world) { return true }
+        at += 1
+    }
+    false
+}

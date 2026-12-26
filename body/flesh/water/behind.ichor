@@ -1,0 +1,12 @@
+// What stands behind the water: the picture so far, and how far away each pixel of it is.
+use glass
+
+// `logs` has two rows for each: where it lies now and how thick it is, then which way it points and half its length.
+material { logs: [vec4; 16], mist: f32, ripples: texture, behind: texture, depth: texture<depth> }
+
+fn meters_behind(uv: vec2) -> f32 { meters_at(material.depth, uv) }
+
+fn color_behind(uv: vec2) -> vec3 { material.behind.sample_level(uv, 0).rgb }
+
+// Water ends with the riverbanks. A far bend past the last land would hang in the sky.
+fn water_fade(world: vec3) -> f32 { 1 - smoothstep(frame.reach * 0.85, frame.reach, distance(world, frame.eye)) }

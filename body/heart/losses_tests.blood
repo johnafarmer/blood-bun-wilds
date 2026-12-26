@@ -1,0 +1,74 @@
+/// What goes missing on the way: bags the ledger does not know.
+namespace heart
+
+priv const SEAL: str = "sha256-sz0edDu25498m3PrwSPZ0FeEY990DHk9ipFGv6ADcCg="
+
+priv fn page_without(missing: str) -> str {
+    let text = "${bank.LEDGER_TITLE}\n"
+    for i in 0..BAGS {
+        let name = bag_name(i, "forest")
+        if name != missing { text = "$text$name $name-1.bag 12 $SEAL title forest,coast,peaks\n" }
+    }
+    text
+}
+
+test "a bag the title waits for and the ledger does not name is missed at once" {
+    for i in 0..TITLE_BAGS {
+        let name = bag_name(i, "forest")
+        let larder = Larder {}
+        larder.take_stock(bank.open_ledger(page_without(name))?)
+        assert (larder.missing() ?? "") == name
+    }
+}
+
+test "without Rahn's basket the title still comes, and the ending does not wait for him" {
+    let larder = Larder {}
+    larder.take_stock(bank.open_ledger(page_without("rahn"))?)
+    assert larder.missing().is_none()
+    assert larder.lost(RAHN)
+    let all = Larder {}
+    all.take_stock(bank.open_ledger(page_without(""))?)
+    assert all.missing().is_none() && !all.lost(RAHN)
+}
+
+test "no world is painted with more pictures than there is room for, and each has the ones it asks for" {
+    for world in 0..WORLDS {
+        let all = photos_of(world)
+        assert all.len() <= PHOTOS
+        for daub in ground_paint(world) { assert place_in(all, daub.name).is_some() }
+        for daub in stone_paint(world) { assert place_in(all, daub.name).is_some() }
+        for daub in water_paint(world) { assert place_in(all, daub.name).is_some() }
+        assert world_named(id_of(world)) == Option.Some(world)
+    }
+    assert world_named("moon").is_none() && world_named("").is_none()
+}
+
+@tag("native")
+test "the ledger says which bags a world has" {
+    let text = "${bank.LEDGER_TITLE}\n"
+    for (name, worlds) in [("meadow-sounds", "forest,coast"), ("notes", "coast,peaks"), ("peaks-land", "peaks")] {
+        text = "$text$name $name-1.bag 12 $SEAL early $worlds\n"
+    }
+    let larder = Larder {}
+    larder.leave(2)
+    larder.take_stock(bank.open_ledger(text)?)
+    assert larder.lost(MEADOW) && !larder.lost(NOTES) && !larder.lost(LAND)
+}
+
+@tag("native")
+test "an answer is for the world that asked, however many worlds were entered since" {
+    let larder = Larder {}
+    let asked: Vec<i32> = []
+    for turn in 0u32..200 {
+        for code in asked { assert larder.what_of(code).is_none() && larder.what_of(-code).is_none() }
+        for what in 0..BAGS + 1 {
+            let code = larder.code_for(what).to_i32()
+            for (at, said) in [(code, 2 * what), (code + 1, 2 * what + 1)] {
+                assert is_bag(at) && is_bag(-at)
+                assert larder.what_of(at) == .Some(said) && larder.what_of(-at) == .Some(said)
+                asked.push(at)
+            }
+        }
+        larder.leave(turn % WORLDS)
+    }
+}

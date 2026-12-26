@@ -1,0 +1,51 @@
+/// Poured by ichor from `flier_shadow.ichor`. Change the source, never this file: it heals over.
+namespace flesh.life.flier_shadow
+
+// `frame` is filled by the struct poured from `caster.ichor`.
+
+@derive(Copy, Eq)
+pub enum Cut { Bird }
+
+pub fn pour(cut: Cut) -> stain.Stain {
+    match cut {
+        .Bird => pour_bird(),
+    }
+}
+
+priv fn pour_bird() -> stain.Stain {
+    stain.Stain {
+        name: "flier_shadow.bird"
+        wgsl: r#"struct F{a:mat4x4f,b:vec3f,c:f32,d:vec3f,e:f32,g:vec4f,h:vec3f,j:f32,}@group(0) @binding(0) var<uniform> f:F;
+fn b(d:vec3f,e:vec4f,g:vec3f,h:vec4f)->vec3f{let j=saturate(e.w);let k=h.x;let l=k*j*h.y;let n=max(abs(d.x)-.022,.0);let p=g.y*h.y*(1.-d.y);return vec3f(mix(e.x,d.x+n*(cos(l)-1.)*sign(d.x),h.y),d.y+n*sin(l)+p*.019,mix(e.y,d.z,h.y)-p*.027);}
+fn c(d:vec3f,e:vec4f,g:vec3f,h:vec4f,j:vec4f,k:vec4f,l:f32)->vec3f{var n=d;let p=g.x*k.z;let s=n.z+.045*l;let t=n.y-.058*l;n.y=t*cos(p)-s*sin(p)+.058*l;n.z=s*cos(p)+t*sin(p)-.045*l;let u=k.x*e.z;let w=k.y*e.z;let x=j.z*e.z;let y=n.y-.093*l;let z=n.z-.033*l;let aa=n.x*cos(u)-y*sin(u);let ab=y*cos(u)+n.x*sin(u);let ac=z*cos(w)+ab*sin(w);n=vec3f(aa*cos(x)+ac*sin(x),ab*cos(w)-z*sin(w)+.093*l,ac*cos(x)-aa*sin(x)+.033*l);let ad=n.x*cos(h.z)-n.y*sin(h.z);let ae=n.y*cos(h.z)+n.x*sin(h.z);let af=n.z*cos(h.w)+ae*sin(h.w);let ag=ae*cos(h.w)-n.z*sin(h.w);return vec3f(ad*h.x+af*h.y,ag,af*h.x-ad*h.y);}
+struct V{@builtin(position) p0:vec4f,}
+struct I{@location(0) a:vec3f,@location(1) b:vec4f,@location(2) c:vec3f,@location(3) d:vec4f,@location(4) e:vec4f,@location(5) g:vec4f,@location(6) h:vec4f,}
+@vertex fn vs(i:I)->V{var v:V;let d=b(i.a,i.b,i.c,i.g);let e=c(d,i.b,i.c,i.e,i.g,i.h,1.);v.p0=f.a*vec4f(e*i.d.w+i.d.xyz,1.);return v;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;}f;
+layout(location=0) in vec3 i0;layout(location=1) in vec4 i1;layout(location=2) in vec3 i2;layout(location=3) in vec4 i3;layout(location=4) in vec4 i4;layout(location=5) in vec4 i5;layout(location=6) in vec4 i6;
+vec3 b(vec3 d,vec4 e,vec3 g,vec4 h){float j=clamp(e.w,0.,1.);float k=h.x;float l=k*j*h.y;float n=max(abs(d.x)-.022,.0);float p=g.y*h.y*(1.-d.y);return vec3(mix(e.x,d.x+n*(cos(l)-1.)*sign(d.x),h.y),d.y+n*sin(l)+p*.019,mix(e.y,d.z,h.y)-p*.027);}
+vec3 c(vec3 d,vec4 e,vec3 g,vec4 h,vec4 j,vec4 k,float l){vec3 n=d;float p=g.x*k.z;float s=n.z+.045*l;float t=n.y-.058*l;n.y=t*cos(p)-s*sin(p)+.058*l;n.z=s*cos(p)+t*sin(p)-.045*l;float u=k.x*e.z;float w=k.y*e.z;float x=j.z*e.z;float y=n.y-.093*l;float z=n.z-.033*l;float aa=n.x*cos(u)-y*sin(u);float ab=y*cos(u)+n.x*sin(u);float ac=z*cos(w)+ab*sin(w);n=vec3(aa*cos(x)+ac*sin(x),ab*cos(w)-z*sin(w)+.093*l,ac*cos(x)-aa*sin(x)+.033*l);float ad=n.x*cos(h.z)-n.y*sin(h.z);float ae=n.y*cos(h.z)+n.x*sin(h.z);float af=n.z*cos(h.w)+ae*sin(h.w);float ag=ae*cos(h.w)-n.z*sin(h.w);return vec3(ad*h.x+af*h.y,ag,af*h.x-ad*h.y);}
+void main(){vec3 d=b(i0,i1,i2,i5);vec3 e=c(d,i1,i2,i4,i5,i6,1.);gl_Position=f.a*vec4(e*i3.w+i3.xyz,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+void main(){}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 128, stage: .Both }
+        ]
+        inputs: [
+            stain.Lane { name: "at", location: 0, kind: .Float, width: 3 }
+            stain.Lane { name: "fold", location: 1, kind: .Float, width: 4 }
+            stain.Lane { name: "detail", location: 2, kind: .Float, width: 3 }
+            stain.Lane { name: "place", location: 3, kind: .Float, width: 4 }
+            stain.Lane { name: "heading", location: 4, kind: .Float, width: 4 }
+            stain.Lane { name: "pose", location: 5, kind: .Float, width: 4 }
+            stain.Lane { name: "posture", location: 6, kind: .Float, width: 4 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}

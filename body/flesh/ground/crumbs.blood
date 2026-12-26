@@ -1,0 +1,176 @@
+/// Leaves and pebbles, strewn round the lens. `skeleton` says where each one lies. Every square of 2 m is strewn once as it comes near and
+/// kept until it is left behind, so a step only pays for the squares that are new.
+namespace flesh.ground
+
+/// Squares from the lens to the last one strewn, by tier.
+pub const STREWN: [u32; 4] = [1, 2, 3, 4]
+const SQUARE: f32 = 2.0
+/// Squares across the widest view, crumbs in a square, and numbers in the row of one.
+const ACROSS: u64 = 9
+const HANDFUL: u64 = 32
+const CRUMB: u64 = 11
+
+@repr(C) @derive(Copy)
+priv struct Plot { x: i32 = 0, z: i32 = 0, count: u32 = 0, strewn: bool = false }
+
+/// Keep it in the lent memory.
+@repr(C)
+pub struct Crumbs {
+    priv plots: [Plot; 81] = [Plot {}; 81]
+    priv lying: [marrow.Crumb; 2592] = [marrow.Crumb {}; 2592]
+    /// Leaves from the front, pebbles from the middle.
+    priv rows: [f32; 28512] = [0.0; 28512]
+    priv leaves: u32 = 0
+    priv pebbles: u32 = 0
+    priv x: i32 = 0
+    priv z: i32 = 0
+    priv ready: bool = false
+    priv reach: u32 = 0
+    priv tap: u32 = 0
+}
+
+/// What strewing needs from one beat to the next. It owns lists, so whoever keeps it between two events keeps it in a box.
+pub struct Strewer {
+    pub field: skeleton.Field
+    pub litter: skeleton.Litter
+    priv hand: Vec<marrow.Crumb>
+}
+
+pub fn Strewer.new(move field: skeleton.Field, move litter: skeleton.Litter) -> Strewer {
+    Strewer { field, litter, hand: Vec.with_capacity(HANDFUL) }
+}
+
+/// A raised rib and a curled tip catch a streak of the sky at the height of a dog's eyes. A pebble is a box somebody sat on.
+priv const LEAF: [f32; 24] = [
+    0.0, 0.005, -0.06, -0.021, 0.009, -0.021, 0.0, 0.015, -0.02, 0.024, 0.007, -0.023
+    -0.017, 0.004, 0.017, 0.0, 0.012, 0.017, 0.015, 0.003, 0.026, 0.005, 0.021, 0.054
+]
+priv const LEAF_CORNERS: [u32; 24] = [0, 1, 2, 0, 2, 3, 1, 4, 2, 4, 5, 2, 2, 5, 6, 2, 6, 3, 4, 7, 5, 5, 7, 6]
+priv const PEBBLE: [f32; 24] = [
+    -0.041, -0.015, -0.016, -0.034, -0.011, 0.024, 0.026, -0.017, 0.024, 0.041, -0.01, -0.005
+    -0.017, 0.009, -0.021, -0.009, 0.016, 0.012, 0.018, 0.015, 0.009, 0.019, 0.007, -0.015
+]
+priv const PEBBLE_CORNERS: [u32; 30] = [0, 1, 4, 4, 1, 5, 1, 2, 5, 5, 2, 6, 2, 3, 6, 6, 3, 7, 3, 0, 7, 7, 0, 4, 4, 5, 6, 6, 7, 4]
+
+/// Eight points with the light rolled over their edges: 28 bytes each, the last of the first four numbers telling a pebble from a leaf.
+priv fn carve(places: [f32], corners: [u32], pebble: f32, mut out: Vec<f32>) {
+    let at = [math.Vec3.new(places[i * 3], places[i * 3 + 1], places[i * 3 + 2]) for i in 0u64..8]
+    let normals: [math.Vec3; 8] = [math.Vec3 {}; 8]
+    for t in 0..corners.len() / 3 {
+        let a = corners[t * 3].to_u64()
+        let b = corners[t * 3 + 1].to_u64()
+        let c = corners[t * 3 + 2].to_u64()
+        let face = at[b].sub(at[a]).cross(at[c].sub(at[a]))
+        for i in [a, b, c] { normals[i] = normals[i].add(face) }
+    }
+    for i in 0u64..8 {
+        let n = normals[i].normalize_or_zero()
+        for f in [at[i].x, at[i].y, at[i].z, pebble, n.x, n.y, n.z] { out.push(f) }
+    }
+}
+
+/// Offers both kinds. `reach` is one of `STREWN`, and `soil` the picture of the floor's earth.
+pub fn Crumbs.add(mut c: Crumbs, mut t: flesh.Tray, mut film: flesh.Film, reach: u32, soil: arteries.Picture) needs { veins.Page } {
+    c.reach = reach
+    c.ready = false
+    let points: Vec<f32> = []
+    carve(LEAF, LEAF_CORNERS, 0.0, mut points)
+    carve(PEBBLE, PEBBLE_CORNERS, 1.0, mut points)
+    let corners = LEAF_CORNERS.to_vec()
+    for i in PEBBLE_CORNERS { corners.push(i + 8) }
+    // A leaf shows both its sides.
+    let style = arteries.Style { depth: .Write, colors: t.colors() }
+    let p = t.surface.pipeline(crumb.pour(if t.budget.motion { .Moving } else { .Still }), move style, move [
+        arteries.Layout { stride: 28, lanes: [arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 16 }] }
+        arteries.Layout { stride: 44, instance: true, lanes: [
+            arteries.Attribute { location: 2 }, arteries.Attribute { location: 3, offset: 16 }, arteries.Attribute { location: 4, offset: 32 }
+        ] }
+    ])
+    let half = most(reach)
+    let shape = t.surface.floats(.Vertex, points)
+    let index = t.surface.indices(corners)
+    let rows = t.surface.buffer(.Vertex, (half * 2 * CRUMB * 4).to_u32())
+    t.surface.stream(mut film.tape, rows, c.rows[0..half * 2 * CRUMB])
+    let groups = [t.group(p, .Solid), p.group(1, move arteries.Paint { images: [soil] })].to_vec()
+    let drops: Vec<flesh.Drop> = []
+    c.tap = film.tap()
+    for (offset, tap) in [(0u64, c.tap), (half * CRUMB * 4, film.tap())] {
+        let mesh = p.mesh(move [arteries.Stream { buffer: shape }, arteries.Stream { buffer: rows, offset: offset.to_u32() }].to_vec(), .Some(index))
+        drops.push(flesh.Drop { batch: arteries.Batch { mesh, groups: groups.clone() }, draw: arteries.Draw { count: 0 }, tap })
+    }
+    t.add(.Solid, move p, move drops)
+}
+
+/// The most leaves there can be within reach. Pebbles are as many.
+priv fn most(reach: u32) -> u64 {
+    let across = (reach * 2 + 1).to_u64()
+    across * across * HANDFUL / 2
+}
+
+priv fn slot(x: i32, z: i32) -> u64 {
+    let wide = ACROSS.to_i32()
+    ((x % wide + wide) % wide + (z % wide + wide) % wide * wide).to_u32().to_u64()
+}
+
+/// Colors as an artist picked them, in linear light: two for leaves and two for pebbles.
+priv const TINTS: [[f32; 3]; 4] = [[0.4179, 0.1248, 0.0176], [0.2874, 0.162, 0.0307], [0.2918, 0.2502, 0.1912], [0.1301, 0.0931, 0.0648]]
+
+priv fn Crumbs.write(mut c: Crumbs, at: u64, crumb: marrow.Crumb) {
+    let tint = TINTS[(if crumb.leaf { 0u64 } else { 2 }) + (if crumb.second { 1u64 } else { 0 })]
+    let q = if crumb.turn.w < 0.0 { crumb.turn.neg() } else { crumb.turn }
+    let row = [
+        crumb.at.x, crumb.at.y, crumb.at.z, crumb.size, q.x, q.y, q.z, crumb.wide
+        tint[0] * crumb.light, tint[1] * crumb.light, tint[2] * crumb.light
+    ]
+    for i in 0..CRUMB { c.rows[at * CRUMB + i] = row[i] }
+}
+
+/// Strews what has come near, and lines up everything in reach.
+fn Crumbs.gather(mut c: Crumbs, mut s: Strewer, eye: math.Vec3) {
+    let x = std.f32.floor(eye.x / SQUARE).to_i32()
+    let z = std.f32.floor(eye.z / SQUARE).to_i32()
+    if c.ready && c.x == x && c.z == z { return }
+    if !c.ready { for plot in mut c.plots { plot.strewn = false } }
+    c.x = x
+    c.z = z
+    c.ready = true
+    let half = most(c.reach)
+    let leaves: u64 = 0
+    let pebbles: u64 = 0
+    let reach = c.reach.to_i32()
+    for j in z - reach..=z + reach {
+        for i in x - reach..=x + reach {
+            let k = slot(i, j)
+            let plot = c.plots[k]
+            if !plot.strewn || plot.x != i || plot.z != j {
+                s.hand.clear()
+                s.litter.strew(s.field, i, j, mut s.hand)
+                plot = Plot { x: i, z: j, count: s.hand.len().to_u32(), strewn: true }
+                for n in 0..s.hand.len() { c.lying[k * HANDFUL + n] = s.hand[n] }
+                c.plots[k] = plot
+            }
+            for n in 0..plot.count.to_u64() {
+                let crumb = c.lying[k * HANDFUL + n]
+                if crumb.leaf {
+                    c.write(leaves, crumb)
+                    leaves += 1
+                } else {
+                    c.write(half + pebbles, crumb)
+                    pebbles += 1
+                }
+            }
+        }
+    }
+    c.leaves = leaves.to_u32()
+    c.pebbles = pebbles.to_u32()
+}
+
+/// Call after `Film.update`, before the tape runs.
+@budget(max_heap_allocs: 0)
+pub fn Crumbs.update(mut c: Crumbs, mut film: flesh.Film, mut s: Strewer, lens: marrow.Lens) {
+    c.gather(mut s, lens.eye)
+    let leaf = LEAF_CORNERS.len().to_u32()
+    film.turn(c.tap, 0, flesh.Spurt { count: if c.leaves > 0 { leaf } else { 0 }, instances: c.leaves })
+    let pebble = if c.pebbles > 0 { PEBBLE_CORNERS.len().to_u32() } else { 0 }
+    film.turn(c.tap + 1, 0, flesh.Spurt { first: leaf, count: pebble, instances: c.pebbles })
+}

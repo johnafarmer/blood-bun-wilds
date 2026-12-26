@@ -1,0 +1,160 @@
+/// Animals of every kind that are drawn as herds. Their habits put in a row for each one in sight, and the card does the rest.
+namespace flesh.life
+
+/// Where it is and its size, which way it faces, and four numbers of its own.
+priv const HERD_ROW: u64 = 12
+priv const HERD_ROOM: u64 = 128
+
+/// Room for one kind: its first row, how many fit, and how many are there this beat.
+@repr(C) @derive(Copy)
+pub struct Stall {
+    priv first: u32 = 0
+    priv room: u32 = 0
+    priv there: u32 = 0
+    priv flow: u32 = 0
+    priv shadow_flow: u32 = 0
+    /// Meters from the eye within which one throws a shadow, and how near the nearest is.
+    priv shade: f32 = 0.0
+    priv nearest: f32 = 0.0
+}
+
+@repr(C)
+pub struct Herd {
+    priv rows: [f32; 1536] = [0.0; 1536]
+    /// How each of them stood a beat ago, row for row. Smoothing over time follows it by that, and would wipe it out otherwise.
+    priv last: [f32; 1536] = [0.0; 1536]
+    /// The rows of the last beat as they stood then. They close up when somebody leaves, so each has a name.
+    priv before: [f32; 1536] = [0.0; 1536]
+    priv names: [u32; 128] = [0; 128]
+    priv names_before: [u32; 128] = [0; 128]
+    priv there_before: [u32; 8] = [0; 8]
+    priv stalls: [Stall; 8] = [Stall {}; 8]
+    priv kinds: u32 = 0
+    /// Where the rows lie on the card.
+    priv card: u32 = 0
+    priv card_before: u32 = 0
+}
+
+/// What a kind looks like, and how many of it there may ever be.
+priv struct Breed { form: Form, room: u32, still: herd.Cut, moving: herd.Cut, shadow: Option<herd_shadow.Cut> = .None, shade: f32 = 0.0 }
+
+/// How one of them stands: yaw, nose up by pitch, leaning by roll. `who` is its number among its kind, the same in every beat.
+@derive(Copy)
+priv struct Stance { who: u32, at: [f64; 3], size: f64, yaw: f64, pitch: f64 = 0.0, roll: f64 = 0.0, own: [f64; 4] = [0.0; 4], away: f64 = 1000.0 }
+
+priv fn clear_stalls(mut h: Herd) {
+    h.before = h.rows
+    h.names_before = h.names
+    for i in 0u64..8 {
+        h.there_before[i] = h.stalls[i].there
+        h.stalls[i].there = 0
+        h.stalls[i].nearest = 1000.0
+    }
+}
+
+priv fn stand(mut h: Herd, kind: u64, s: Stance) {
+    let there = h.stalls[kind].there
+    if there >= h.stalls[kind].room || s.size <= 0.0 { return }
+    let row = [s.at[0], s.at[1], s.at[2], s.size, s.yaw, s.pitch, s.roll, 0.0, s.own[0], s.own[1], s.own[2], s.own[3]]
+    let at = (h.stalls[kind].first + there).to_u64()
+    let old = h.look_up(kind, there, s.who)
+    h.names[at] = s.who
+    for k in 0..HERD_ROW {
+        h.rows[at * HERD_ROW + k] = row[k].to_f32()
+        h.last[at * HERD_ROW + k] = if old is .Some(o) { h.before[o * HERD_ROW + k] } else { row[k].to_f32() }
+    }
+    h.stalls[kind].there = there + 1
+    h.stalls[kind].nearest = std.f32.min(h.stalls[kind].nearest, s.away.to_f32())
+}
+
+/// Its row in the last beat, which is mostly the one it has now.
+priv fn Herd.look_up(h: Herd, kind: u64, there: u32, who: u32) -> Option<u64> {
+    let count = h.there_before[kind]
+    for i in 0..count {
+        let at = (h.stalls[kind].first + (there + i) % count).to_u64()
+        if h.names_before[at] == who { return .Some(at) }
+    }
+    .None
+}
+
+priv fn drive(h: Herd, mut film: flesh.Film) {
+    for s in h.stalls[0..h.kinds.to_u64()] {
+        if s.flow > 0 { film.instances(s.flow, s.there) }
+        if s.shadow_flow > 0 { film.instances(s.shadow_flow, if s.nearest < s.shade { s.there } else { 0 }) }
+    }
+}
+
+/// Loose snow that the animals throw up. Whoever draws the flying snow takes it after the update.
+@repr(C)
+pub struct Puffs { pub each: [flesh.growth.Puff; 16] = [flesh.growth.Puff {}; 16], pub count: u32 = 0 }
+
+fn Puffs.blow(mut p: Puffs, puff: flesh.growth.Puff) {
+    if p.count == 16 { return }
+    p.each[p.count.to_u64()] = puff
+    p.count += 1
+}
+
+/// Every breed gets the stall with its number.
+priv fn stable(mut h: Herd, mut t: flesh.Tray, mut tape: veins.Tape, breeds: [Breed]) needs { veins.Page } {
+    h.open_stable(t, mut tape)
+    for b in breeds { h.lead_in(mut t, b) }
+}
+
+fn Herd.open_stable(mut h: Herd, t: flesh.Tray, mut tape: veins.Tape) needs { veins.Page } {
+    h.stalls = [Stall {}; 8]
+    h.there_before = [0; 8]
+    h.kinds = 0
+    let s = t.surface
+    let rows = s.buffer(.Vertex, h.rows.len().to_u32() * 4)
+    s.stream(mut tape, rows, h.rows)
+    h.card = rows.id
+    // Only what is smoothed over time has to know where they were.
+    if !t.budget.motion { return }
+    let last = s.buffer(.Vertex, h.last.len().to_u32() * 4)
+    s.stream(mut tape, last, h.last)
+    h.card_before = last.id
+}
+
+/// The next breed gets the next stall.
+fn Herd.lead_in(mut h: Herd, mut t: flesh.Tray, breed: Breed) needs { veins.Page } {
+    let s = t.surface
+    let k = h.kinds.to_u64()
+    h.kinds += 1
+    let first = if k == 0 { 0 } else { h.stalls[k - 1].first + h.stalls[k - 1].room }
+    let rows = arteries.Buffer { id: h.card, size: h.rows.len().to_u32() * 4, usage: .Vertex }
+    let shape = s.floats(.Vertex, breed.form.points)
+    let order = s.indices(breed.form.order)
+    let corners = breed.form.order.len().to_u32()
+    let flow = t.flow()
+    h.stalls[k] = Stall { first, room: breed.room, flow, shade: breed.shade }
+    let offset = first * HERD_ROW.to_u32() * 4
+    let layouts: Vec<arteries.Layout> = [
+        arteries.Layout { stride: 76, lanes: [
+            arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 12 }, arteries.Attribute { location: 2, offset: 24 }
+            arteries.Attribute { location: 3, offset: 40 }, arteries.Attribute { location: 4, offset: 56 }
+        ] }
+        arteries.Layout { stride: 48, instance: true, lanes: [arteries.Attribute { location: 5 + i, offset: i * 16 } for i in 0u32..3] }
+    ]
+    let streams: Vec<arteries.Stream> = [arteries.Stream { buffer: shape }, arteries.Stream { buffer: rows, offset }]
+    if t.budget.motion {
+        layouts.push(arteries.Layout { stride: 48, instance: true, lanes: [arteries.Attribute { location: 8 + i, offset: i * 16 } for i in 0u32..3] })
+        streams.push(arteries.Stream { buffer: arteries.Buffer { id: h.card_before, size: h.last.len().to_u32() * 4, usage: .Vertex }, offset })
+    }
+    let ink = herd.pour(if t.budget.motion { breed.moving } else { breed.still })
+    let p = s.pipeline(ink, move arteries.Style { depth: .Write, colors: t.colors() }, move layouts)
+    let mesh = p.mesh(move streams, .Some(order))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Solid)] }
+    t.add(.Solid, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: corners }, chunk: flesh.Chunk { flow } }])
+    let .Some(cut) = breed.shadow else { return }
+    let cast = t.flow()
+    h.stalls[k].shadow_flow = cast
+    let q = s.pipeline(herd_shadow.pour(cut), move arteries.Style { depth: .Write }, move [
+        arteries.Layout { stride: 76, lanes: [
+            arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 40 }, arteries.Attribute { location: 2, offset: 56 }
+        ] }
+        arteries.Layout { stride: 48, instance: true, lanes: [arteries.Attribute { location: 3 + i, offset: i * 16 } for i in 0u32..3] }
+    ])
+    let dark = q.mesh(move [arteries.Stream { buffer: shape }, arteries.Stream { buffer: rows, offset }], .Some(order))
+    let thrown = arteries.Batch { mesh: dark, groups: [t.group(q, .Shadow)] }
+    t.add(.Shadow, move q, move [flesh.Drop { batch: thrown, draw: arteries.Draw { count: corners }, chunk: flesh.Chunk { flow: cast } }])
+}

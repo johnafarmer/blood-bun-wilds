@@ -1,0 +1,91 @@
+/// Joints: where a piece is set down, and what somebody bumps into there.
+///
+/// A piece turns by roll about z, then pitch about x, then yaw about y. A lump's middle is a place in the piece's own frame, so it turns
+/// with the piece alone. Its axes take the lump's own turn first. The picture places the piece by the same three turns.
+namespace skeleton
+
+/// How a piece stands: turned, tilted and sized.
+@derive(Copy)
+pub struct Pose { pub yaw: f64 = 0.0, pub scale: f64 = 1.0, pub pitch: f64 = 0.0, pub roll: f64 = 0.0 }
+
+/// A piece set down in the world.
+pub struct Laid { pub piece: str, pub at: Point, pub pose: Pose }
+
+priv fn turn_about_z(p: Point, angle: f64) -> Point {
+    let (sin, cos) = sin_cos(angle)
+    Point { x: p.x * cos - p.y * sin, y: p.x * sin + p.y * cos, z: p.z }
+}
+
+priv fn turn_about_x(p: Point, angle: f64) -> Point {
+    let (sin, cos) = sin_cos(angle)
+    Point { x: p.x, y: p.y * cos - p.z * sin, z: p.y * sin + p.z * cos }
+}
+
+priv fn turn_about_y(p: Point, angle: f64) -> Point {
+    let (sin, cos) = sin_cos(angle)
+    Point { x: p.x * cos + p.z * sin, y: p.y, z: p.z * cos - p.x * sin }
+}
+
+pub fn Pose.turn(pose: Pose, p: Point) -> Point { turn_about_y(turn_about_x(turn_about_z(p, pose.roll), pose.pitch), pose.yaw) }
+
+priv fn turn_by(q: (f64, f64, f64, f64), p: Point) -> Point {
+    let size = std.f64.sqrt(q.0 * q.0 + q.1 * q.1 + q.2 * q.2 + q.3 * q.3)
+    if size == 0.0 { return p }
+    let x = q.0 / size
+    let y = q.1 / size
+    let z = q.2 / size
+    let w = q.3 / size
+    let tx = 2.0 * (y * p.z - z * p.y)
+    let ty = 2.0 * (z * p.x - x * p.z)
+    let tz = 2.0 * (x * p.y - y * p.x)
+    Point { x: p.x + w * tx + (y * tz - z * ty), y: p.y + w * ty + (z * tx - x * tz), z: p.z + w * tz + (x * ty - y * tx) }
+}
+
+/// One lump of a piece where the piece is laid: its middle, its half sizes, its rounding and its three axes.
+@derive(Copy, Eq, bind.Pack)
+pub struct Weight { pub middle: Point, pub half: Point, pub radius: f64, pub x: Point, pub y: Point, pub z: Point }
+
+/// A solid as it was packed.
+pub fn Weight.of(s: marrow.Solid) -> Weight {
+    Weight {
+        middle: Point.of(s.center), half: Point.of(s.half), radius: s.radius.to_f64()
+        x: Point.of(s.axis_x), y: Point.of(s.axis_y), z: Point.of(s.axis_z)
+    }
+}
+
+/// Meters from a place, measured from the lump's middle, to the box inside its rounding.
+pub fn Weight.gap(w: Weight, d: Point) -> f64 {
+    let x = std.f64.max(0.0, std.f64.abs(d.dot(w.x)) - w.half.x)
+    let y = std.f64.max(0.0, std.f64.abs(d.dot(w.y)) - w.half.y)
+    let z = std.f64.max(0.0, std.f64.abs(d.dot(w.z)) - w.half.z)
+    std.f64.sqrt(x * x + y * y + z * z)
+}
+
+pub fn Laid.weight(laid: Laid, lump: Lump) -> Weight {
+    let scale = laid.pose.scale
+    let middle = laid.pose.turn(lump.center.times(scale))
+    Weight {
+        middle: Point { x: laid.at.x + middle.x, y: laid.at.y + middle.y, z: laid.at.z + middle.z }
+        half: lump.half.times(scale)
+        radius: lump.radius * scale
+        x: laid.pose.turn(turn_by(lump.turn, Point { x: 1.0 }))
+        y: laid.pose.turn(turn_by(lump.turn, Point { y: 1.0 }))
+        z: laid.pose.turn(turn_by(lump.turn, Point { z: 1.0 }))
+    }
+}
+
+/// The solid that lump makes.
+pub fn Laid.solid(laid: Laid, lump: Lump, id: i32) -> marrow.Solid {
+    let w = laid.weight(lump)
+    marrow.Solid {
+        id
+        center: w.middle.to_vec3()
+        radius: w.radius.to_f32()
+        half: w.half.to_vec3()
+        bounce: lump.bounce.to_f32()
+        axis_x: w.x.to_vec3()
+        axis_y: w.y.to_vec3()
+        axis_z: w.z.to_vec3()
+        footing: lump.footing
+    }
+}

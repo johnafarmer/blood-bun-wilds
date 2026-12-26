@@ -1,0 +1,85 @@
+/// Scattered trees and boulders are set down without knowing of each other. Where a trunk or its roots came up through a rock, one of the
+/// two stands a little aside here, never nearer to the path. It happens after everything is down: a piece's angle follows from those
+/// before it, so moving one any earlier would turn its neighbors too.
+namespace skeleton
+
+/// A piece, where it fell, where it stands, and a turn that keeps it unlike its new neighbors.
+priv struct Aside { piece: str, from: Spot, to: Spot, turn: f64 = 0.0 }
+
+priv const ASIDE: [Aside; 47] = [
+    Aside { piece: "boulder-b", from: Spot { x: -15.89, z: -14.86 }, to: Spot { x: -15.89, z: -16.36 } } // 27 m
+    Aside { piece: "sapling-b", from: Spot { x: -14.22, z: -21.78 }, to: Spot { x: -14.0, z: -22.23 } } // 31 m
+    Aside { piece: "beech-b", from: Spot { x: -15.51, z: -88.63 }, to: Spot { x: -18.39, z: -87.12 } } // 113 m
+    Aside { piece: "boulder-c", from: Spot { x: 1.3, z: -108.01 }, to: Spot { x: 3.77, z: -110.83 } } // 129 m
+    Aside { piece: "boulder-b", from: Spot { x: -5.76, z: -160.16 }, to: Spot { x: -4.39, z: -159.07 } } // 178 m
+    Aside { piece: "boulder-a", from: Spot { x: -6.57, z: -160.35 }, to: Spot { x: -1.3, z: -158.78 } } // 180 m
+    Aside { piece: "boulder-b", from: Spot { x: -6.55, z: -160.47 }, to: Spot { x: -4.03, z: -157.05 } } // 186 m
+    Aside { piece: "birch-a", from: Spot { x: -4.12, z: -168.96 }, to: Spot { x: -2.98, z: -166.46 } } // 197 m
+    Aside { piece: "beech-a", from: Spot { x: -3.7, z: -168.9 }, to: Spot { x: -1.85, z: -168.14 } } // 198 m
+    Aside { piece: "birch-a", from: Spot { x: -4.75, z: -169.58 }, to: Spot { x: -3.66, z: -170.94 } } // 198 m
+    Aside { piece: "sapling-a", from: Spot { x: -17.63, z: -179.22 }, to: Spot { x: -17.4, z: -179.93 } } // 201 m
+    Aside { piece: "boulder-a", from: Spot { x: 3.53, z: -206.93 }, to: Spot { x: 3.92, z: -208.38 } } // 236 m
+    Aside { piece: "boulder-b", from: Spot { x: 5.7, z: -208.88 }, to: Spot { x: 6.07, z: -208.23 } } // 238 m
+    Aside { piece: "boulder-a", from: Spot { x: -11.8, z: -227.19 }, to: Spot { x: -13.3, z: -224.59 } } // 254 m
+    Aside { piece: "boulder-b", from: Spot { x: -11.57, z: -228.45 }, to: Spot { x: -11.57, z: -226.95 } } // 261 m
+    Aside { piece: "boulder-b", from: Spot { x: -13.23, z: -228.35 }, to: Spot { x: -14.65, z: -226.94 } } // 262 m
+    Aside { piece: "birch-a", from: Spot { x: 5.58, z: -243.61 }, to: Spot { x: 10.01, z: -242.82 } } // 263 m
+    Aside { piece: "beech-a", from: Spot { x: 4.76, z: -243.26 }, to: Spot { x: 8.06, z: -242.08 }, turn: -0.1 } // 263 m
+    Aside { piece: "beech-a", from: Spot { x: -24.08, z: -225.76 }, to: Spot { x: -24.47, z: -223.8 }, turn: 0.1 } // 264 m
+    Aside { piece: "beech-b", from: Spot { x: -23.63, z: -226.86 }, to: Spot { x: -25.3, z: -227.97 } } // 265 m
+    Aside { piece: "beech-b", from: Spot { x: 4.45, z: -243.53 }, to: Spot { x: 6.97, z: -240.1 } } // 270 m
+    Aside { piece: "pine-far", from: Spot { x: -37.48, z: -238.29 }, to: Spot { x: -38.95, z: -240.31 } } // 270 m
+    Aside { piece: "birch-a", from: Spot { x: 7.6, z: -245.0 }, to: Spot { x: 10.45, z: -248.49 } } // 272 m
+    Aside { piece: "birch-a", from: Spot { x: 7.86, z: -245.21 }, to: Spot { x: 10.83, z: -244.82 } } // 272 m
+    Aside { piece: "pine-far", from: Spot { x: 18.87, z: -261.76 }, to: Spot { x: 20.37, z: -261.76 } } // 278 m
+    Aside { piece: "beech-b", from: Spot { x: -0.26, z: -260.72 }, to: Spot { x: 3.42, z: -259.16 } } // 282 m
+    Aside { piece: "sapling-b", from: Spot { x: -4.57, z: -258.26 }, to: Spot { x: -3.33, z: -257.02 } } // 282 m
+    Aside { piece: "pine-far", from: Spot { x: -35.06, z: -240.48 }, to: Spot { x: -37.14, z: -242.28 } } // 283 m
+    Aside { piece: "beech-a", from: Spot { x: -4.63, z: -259.6 }, to: Spot { x: -0.1, z: -256.94 } } // 286 m
+    Aside { piece: "beech-b", from: Spot { x: -3.78, z: -260.0 }, to: Spot { x: 1.08, z: -258.82 } } // 287 m
+    Aside { piece: "birch-a", from: Spot { x: -3.46, z: -260.18 }, to: Spot { x: -0.16, z: -254.87 } } // 288 m
+    Aside { piece: "beech-a", from: Spot { x: -3.74, z: -260.85 }, to: Spot { x: 5.0, z: -260.45 } } // 290 m
+    Aside { piece: "birch-a", from: Spot { x: -0.71, z: -261.3 }, to: Spot { x: 3.24, z: -266.15 } } // 290 m
+    Aside { piece: "beech-a", from: Spot { x: 0.37, z: -261.29 }, to: Spot { x: 2.33, z: -260.9 } } // 298 m
+    Aside { piece: "birch-a", from: Spot { x: -5.07, z: -265.76 }, to: Spot { x: -3.25, z: -269.32 } } // 300 m
+    Aside { piece: "sapling-b", from: Spot { x: -2.93, z: -267.97 }, to: Spot { x: -2.04, z: -268.85 } } // 302 m
+    Aside { piece: "pine-far", from: Spot { x: 15.86, z: -262.8 }, to: Spot { x: 17.58, z: -264.24 } } // 303 m
+    Aside { piece: "boulder-b", from: Spot { x: 1.38, z: -315.32 }, to: Spot { x: 3.6, z: -315.71 } } // 346 m
+    Aside { piece: "boulder-a", from: Spot { x: -0.2, z: -316.56 }, to: Spot { x: -0.2, z: -313.31 } } // 347 m
+    Aside { piece: "pine-far", from: Spot { x: -40.06, z: -327.73 }, to: Spot { x: -43.55, z: -327.93 } } // 359 m
+    Aside { piece: "sapling-a", from: Spot { x: -19.42, z: -328.01 }, to: Spot { x: -20.16, z: -329.02 } } // 359 m
+    Aside { piece: "boulder-c", from: Spot { x: -18.4, z: -340.2 }, to: Spot { x: -21.9, z: -340.0 } } // 371 m
+    Aside { piece: "beech-b", from: Spot { x: 1.55, z: -355.32 }, to: Spot { x: 2.8, z: -355.32 } } // 385 m
+    Aside { piece: "boulder-a", from: Spot { x: -14.69, z: -401.86 }, to: Spot { x: -11.13, z: -406.05 } } // 471 m
+    Aside { piece: "boulder-b", from: Spot { x: -15.38, z: -404.52 }, to: Spot { x: -14.61, z: -406.37 } } // 473 m
+    Aside { piece: "pine-far", from: Spot { x: -56.57, z: -405.72 }, to: Spot { x: -57.32, z: -405.72 } } // 481 m
+    Aside { piece: "boulder-b", from: Spot { x: -18.27, z: -442.66 }, to: Spot { x: -17.34, z: -442.27 } } // 514 m
+]
+
+/// The beech behind the second mushroom, and one 26 m off the path.
+priv const LOW_LIMB: Aside = Aside { piece: "beech-a", from: Spot { x: -7.99, z: -302.61 }, to: Spot {} }
+priv const PARTNER: Aside = Aside { piece: "beech-a", from: Spot { x: -35.89, z: -288.01 }, to: Spot {} }
+
+/// The one piece of that kind that fell there.
+priv fn find_fallen(laid: [Laid], aside: Aside) -> u64 fails { Fracture } {
+    let found: Vec<u64> = [i for i in 0..laid.len() if laid[i].piece == aside.piece && laid[i].at.spot().to(aside.from) < 0.02]
+    if found.len() != 1 { fail Fracture.MissingPiece(aside.piece.clone()) }
+    found[0]
+}
+
+/// Stands the pieces aside, as deep in the ground as they were.
+priv fn make_room(mut b: Scaffold) fails { Fracture } {
+    for aside in ASIDE {
+        let i = find_fallen(b.laid, aside)?
+        let depth = b.laid[i].at.y - b.height(b.laid[i].at.spot())
+        b.laid[i].at = b.ground(aside.to).up(depth)
+        b.laid[i].pose.yaw += aside.turn
+    }
+    // The first one's lowest limb grew along the path as high as the camera, between it and Bun. Trunks are round, so trading angles
+    // changes nothing he can touch, and no two trees come to match.
+    let tree = find_fallen(b.laid, LOW_LIMB)?
+    let partner = find_fallen(b.laid, PARTNER)?
+    let yaw = b.laid[tree].pose.yaw
+    b.laid[tree].pose.yaw = b.laid[partner].pose.yaw
+    b.laid[partner].pose.yaw = yaw
+}

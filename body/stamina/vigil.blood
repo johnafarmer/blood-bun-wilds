@@ -1,0 +1,115 @@
+/// Waits for a frame that may never come. When a graphics device goes away in the middle of a picture, a browser can stop calling for frames
+/// for good, while everything else on the page goes on. Nothing on the page brings them back, so the player has to be told.
+///
+/// It only looks after a loss, and only while a frame is asked for. A half second counts if the page is in view and has the focus, if the
+/// clock came round in time, and if the card has answered meanwhile. So neither a hidden page nor a machine that slept, nor one that is busy,
+/// ever counts as one that has stopped. Should a frame come after all, everything goes on where it was.
+namespace stamina
+
+/// Every page keeps these two numbers free as well: time to look, and the card has answered.
+priv const LOOK: i32 = 7
+priv const ANSWERED: i32 = 8
+
+/// Milliseconds between two looks, how late one may come, and how long without a frame is too long.
+priv const EVERY: f64 = 500.0
+priv const LATEST: f64 = 800.0
+priv const ENOUGH: f64 = 3000.0
+/// So many frames in a row, and nobody has to look any more.
+priv const WELL: u32 = 30
+
+@repr(C)
+pub struct Vigil {
+    /// A device was lost, and only a few frames have come since.
+    priv on: bool = false
+    priv frames: u32 = 0
+    /// A frame has been asked for since the loss. While everything is made again nobody asks, and nothing is late.
+    priv due: bool = false
+    priv ticking: bool = false
+    priv answered: bool = false
+    /// The player has been told.
+    pub over: bool = false
+    /// When it last looked, and for how long nothing has come by then.
+    priv last: f64 = 0.0
+    priv still: f64 = 0.0
+    /// Made before the tray is marked: the call for the next look, and a place for a pixel.
+    priv later: u32 = 0
+    priv pixel: u32 = 0
+}
+
+pub fn Vigil.start(mut v: Vigil) needs { veins.Page } {
+    v.later = veins.callback(LOOK.to_u32())
+    v.pixel = veins.new("Uint8Array", [4.0])
+}
+
+/// A device is gone. A frame that was asked for before that may still come, and says nothing about the next.
+pub fn Vigil.begin(mut v: Vigil) {
+    v.on = true
+    v.frames = 0
+    v.due = false
+    v.still = 0.0
+}
+
+/// A frame has come. True when the player was told that none would, and that has to be taken back.
+pub fn Vigil.see(mut v: Vigil) -> bool {
+    let told = v.over
+    v.over = false
+    v.still = 0.0
+    v.frames += 1
+    if v.frames >= WELL { v.on = false }
+    told
+}
+
+/// A frame is asked for, and everything is there to draw it. May be told every time.
+pub fn Vigil.expect(mut v: Vigil, surface: arteries.Surface) needs { veins.Page } {
+    if !v.on || v.over || (v.due && v.ticking) { return }
+    v.arm(veins.now())
+    if !v.ticking { v.look_later(surface) }
+}
+
+/// From now on a frame can be late.
+fn Vigil.arm(mut v: Vigil, now: f64) {
+    v.due = true
+    v.last = now
+    v.still = 0.0
+}
+
+pub fn is_for_vigil(code: i32) -> bool { code == LOOK || code == ANSWERED || code == -ANSWERED }
+
+/// True once it is time to tell the player.
+pub fn Vigil.hear(mut v: Vigil, surface: arteries.Surface, doc: u32, code: i32) -> bool needs { veins.Page } {
+    if code != LOOK {
+        v.answered = code == ANSWERED
+        return false
+    }
+    v.ticking = false
+    if !v.on || !v.due || v.over { return false }
+    let mark = veins.Page.mark()
+    let seen = veins.Page.number(veins.get(doc, "hidden")) == 0.0 && veins.Page.number(veins.call(doc, "hasFocus", [])) != 0.0
+    veins.Page.drain(mark)
+    if v.count(veins.now(), seen) { return true }
+    v.look_later(surface)
+    false
+}
+
+/// One more look at the clock.
+fn Vigil.count(mut v: Vigil, now: f64, seen: bool) -> bool {
+    let gone = now - v.last
+    v.last = now
+    v.still = if seen && v.answered && gone <= LATEST { v.still + gone } else { 0.0 }
+    v.over = v.still >= ENOUGH
+    v.over
+}
+
+/// Asks the card, and looks at the clock again in a while. WebGL2 is made to wait for the answer, so when the card is busy the clock is late.
+priv fn Vigil.look_later(mut v: Vigil, surface: arteries.Surface) needs { veins.Page } {
+    v.ticking = true
+    v.answered = false
+    let mark = veins.Page.mark()
+    if surface.device != 0 { veins.wait(veins.call(veins.get(surface.device, "queue"), "onSubmittedWorkDone", []), ANSWERED.to_u32()) }
+    else {
+        veins.send(surface.context, "readPixels", [0.0, 0.0, 1.0, 1.0, 6408.0, 5121.0, veins.at(v.pixel)])
+        v.answered = true
+    }
+    veins.send(veins.WINDOW, "setTimeout", [veins.at(v.later), EVERY])
+    veins.Page.drain(mark)
+}

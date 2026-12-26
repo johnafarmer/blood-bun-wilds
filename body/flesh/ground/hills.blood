@@ -1,0 +1,64 @@
+/// All the hills in one coarse sheet under the drawn ground. The ground stops some way out, and the woods run on beyond and would hang in
+/// the air without this. Farther still the hills melt away before the painted mountains.
+namespace flesh.ground
+
+/// A point of the sheet, 20 bytes. It lies on the same grid as the crust.
+@repr(C) @derive(Copy)
+pub struct Hill {
+    /// unorm16x4. Half steps of the grid east and south, and two to spare.
+    pub at: [u16; 4] = [0; 4]
+    pub height: f32 = 0.0
+    /// snorm16x2. How the land leans east and south.
+    pub lean: [i16; 2] = [0; 2]
+    /// The height that keeps out of sight near Bun.
+    pub deep: f32 = 0.0
+}
+
+pub struct Hills { pub points: Vec<Hill> = [], pub corners: Vec<u32> = [] }
+
+/// Points of the ground between two of the sheet's, 4 m on the mountains' grid.
+priv const STRIDE: u64 = 8
+/// Meters below the lowest ground around a point, so nothing of the sheet ever shows near Bun.
+priv const BELOW: f32 = 1.0
+
+pub fn hills(soil: skeleton.Soil) -> Hills {
+    let out = Hills {}
+    while !out.step(soil) {}
+    out
+}
+
+/// One more row of the sheet. True once it is whole.
+fn Hills.step(mut h: Hills, soil: skeleton.Soil) -> bool {
+    let across = (soil.count_x - 1) / STRIDE + 1
+    let down = (soil.count_z - 1) / STRIDE + 1
+    let j = h.points.len() / across
+    if j == down { return true }
+    for i in 0..across {
+        let u = i * STRIDE
+        let v = j * STRIDE
+        let low = std.f32.INFINITY
+        // Whatever a triangle that touches this point can cover.
+        for z in v - std.num.min(v, STRIDE)..=std.num.min(soil.count_z - 1, v + STRIDE) {
+            for x in u - std.num.min(u, STRIDE)..=std.num.min(soil.count_x - 1, u + STRIDE) { low = std.num.min(low, soil.heights[z * soil.count_x + x]) }
+        }
+        let n = lean(soil, soil.origin.x + u.to_f64() * soil.cell, soil.origin.z + v.to_f64() * soil.cell)
+        let height = soil.heights[v * soil.count_x + u]
+        h.points.push(Hill { at: [(u * 2).to_u16(), (v * 2).to_u16(), 0, 0], height, lean: [snorm16(n.x), snorm16(n.z)], deep: low - BELOW })
+        if j == 0 || i + 1 == across { continue }
+        let a = ((j - 1) * across + i).to_u32()
+        let c = a + across.to_u32()
+        for k in [a, c, a + 1, a + 1, c, c + 1] { h.corners.push(k) }
+    }
+    false
+}
+
+/// Which way each point looks when its faces are rounded off, the larger ones counting more.
+fn rounded(at: [math.Vec3], corners: [u32]) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = [math.Vec3 {} for _ in 0..at.len()]
+    for t in 0..corners.len() / 3 {
+        let k = [corners[t * 3 + i].to_u64() for i in 0u64..3]
+        let face = at[k[2]].sub(at[k[1]]).cross(at[k[0]].sub(at[k[1]]))
+        for i in k { out[i] = out[i].add(face) }
+    }
+    [n.normalize_or_zero() for n in out]
+}

@@ -1,0 +1,126 @@
+/// The small things a page is made of: rows, steps, times and leaves.
+namespace skin
+
+test "a stick held down moves at once, waits, and then runs on" {
+    let n = Nav {}
+    open_nav(mut n, 0.0, 0.0)
+    let rest = math.Vec2 {}
+    let down = math.Vec2 { x: 0.2, y: -1.0 }
+    // Still held from before the menu came: it has to be let go first.
+    assert push_pad(mut n, down, false, 0.0) == .Stay
+    assert push_pad(mut n, rest, false, 0.1) == .Stay
+    let moves: u32 = 0
+    for i in 0..=100u32 { if push_pad(mut n, down, false, 0.2 + i.to_f64() / 100.0) == .Down { moves += 1 } }
+    // One at once, one after 0.42 s, and one every 0.13 s from there.
+    assert moves == 6
+}
+
+test "a card that has just come up cannot be pressed away" {
+    let n = Nav {}
+    open_nav(mut n, 10.0, 0.8)
+    let rest = math.Vec2 {}
+    assert push_pad(mut n, rest, false, 10.1) == .Stay
+    assert push_pad(mut n, rest, true, 10.5) == .Stay
+    assert push_pad(mut n, rest, true, 10.9) == .Accept
+    assert push_pad(mut n, rest, true, 11.0) == .Stay
+}
+
+test "every row knows its own pressure point, on every screen" {
+    for shown in [Shown {}, Shown { worlds: 3, open: 2, picture: 4 }] {
+        for screen in [Screen.Title, Screen.Pause, Screen.Settings] {
+            for row in 0..row_count(screen, shown) {
+                let point = point_in(screen, row, shown)
+                assert point < POINTS
+                assert row_of(screen, point, shown) == row
+            }
+        }
+    }
+    assert row_of(.Pause, PLAY, Shown {}) == NOWHERE
+    assert row_of(.None, 0, Shown {}) == NOWHERE
+}
+
+test "a slider lands on the step it was put on, for every step" {
+    let s = Settings {}
+    for slider in MASTER..=LOOK {
+        for step in 0..=most_steps(slider) {
+            s.slide(slider, step)
+            assert s.step(slider) == step
+        }
+    }
+    s.look_speed = 4.0
+    assert s.step(LOOK) == LOOK_STEPS
+    // A save may hold any speed in between. It shows on the nearest step.
+    s.look_speed = 1.25
+    assert s.step(LOOK) == 5
+}
+
+test "times read as a clock and as words" {
+    assert clock_text(402.9) == "6:42"
+    assert clock_text(5.0) == "0:05"
+    assert clock_spoken(61.0) == "1 minute 1 second"
+    assert clock_spoken(402.0) == "6 minutes 42 seconds"
+}
+
+test "a world not finished yet shows no bests, and a finished one tells them to the ear" {
+    assert world_bests(Card { berries: 12, golden: 1, golden_total: 5 }).is_empty()
+    let told = world_bests(Card { berries: 64, golden: 5, golden_total: 5, seconds: 402.0 })
+    assert told.contains("most blueberries in one trip: 64")
+    assert told.contains("all 5 golden berries found")
+    assert told.contains("6 minutes 42 seconds")
+}
+
+test "one decimal, rounded the way a page rounds it" {
+    let out = ""
+    for x in [0.0f64, 0.04, -0.04, 0.25, -12.35, 99.96] {
+        push_tenth(mut out, x)
+        out.push("|")
+    }
+    assert out == "0|0|0|0.3|-12.4|100|"
+}
+
+test "every id is on the page once, and everything named is there" {
+    let page = markup()
+    let ids: Set<str> = Set.new<str>()
+    for part in page.split(" id=\"") {
+        if part.starts_with("<") { continue }
+        let end = part.find("\"") ?? 0
+        assert ids.insert(part[0..end].clone())
+    }
+    for word in ["aria-labelledby=\"", " for=\"", "aria-describedby=\""] {
+        let pieces = page.split(word)
+        for i in 1..pieces.len() {
+            let end = pieces[i].find("\"") ?? 0
+            assert ids.contains(pieces[i][0..end])
+        }
+    }
+}
+
+test "nobody is told what the machine says, and everybody is told what helps" {
+    for trouble in [Trouble.Missing, Trouble.Picture, Trouble.Unable, Trouble.Other] {
+        let words = sorry_words(trouble)
+        assert words.contains("ry again") || words.contains("rying again")
+        assert !words.contains("rror") && !words.contains("minute") && !words.contains("load")
+    }
+    // What it sends a player to has to be there under that name.
+    let page = markup()
+    assert page.contains(">Settings</h2>") && page.contains(">Picture</span>") && page.contains("<span>Simple</span>")
+}
+
+test "the look speed is told in words, no two steps alike" {
+    let told: Set<str> = Set.new<str>()
+    for step in 0..=LOOK_STEPS { assert told.insert(step_words(LOOK, step)) }
+    assert step_words(LOOK, 4) == "normal"
+    assert step_words(MASTER, 0) == "off"
+}
+
+test "the way off the top is told whole: up first, and then jump" {
+    for hand in [marrow.Hand.Keys, marrow.Hand.Pad, marrow.Hand.Touch] {
+        for left_handed in [false, true] {
+            let words = lesson_words(.Leap, hand, left_handed)
+            assert words.contains("ide up") && words.contains(", then jump")
+            assert lesson_spoken(.Leap, hand, .Xbox, left_handed).contains("ride up the wave. ")
+        }
+    }
+    // The wall is on the left for a thumb on either side.
+    assert lesson_words(.Leap, .Touch, true) == lesson_words(.Leap, .Touch, false)
+}

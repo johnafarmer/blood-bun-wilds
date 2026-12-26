@@ -1,0 +1,111 @@
+namespace flesh.instep
+
+priv const HERE: Places = Places {
+    arch: math.Vec3 { x: 3.0, z: 1196.0 }, half: 15.0, high: 11.5, rest: math.Vec3 { x: 6.8, y: 0.44, z: 2098.5 }
+    quilt: math.Vec3 { x: 6.5, y: 1.04, z: 2115.0 }
+}
+
+/// A beach like the ride's: far out beside him, and across his way at the end.
+priv fn a_beach(x: f32, along: f32) -> f32 {
+    let inland = std.num.max(-62.0 - x, along - 2092.0)
+    if inland < 0.0 { inland * 0.07 } else { 1.6 * (1.0 - std.f32.exp(-inland * 0.045)) }
+}
+
+test "the arch leaves the ride all the room it asks for, and more" {
+    let gate = Chisel.new(HERE, 2.0).gate
+    assert gate.half > HERE.half && gate.high > HERE.high
+    let least = std.f32.INFINITY
+    for k in 0..=46 {
+        for j in 0..=12 {
+            for i in 0..=30 {
+                let at = math.Vec3.new(i.to_f32() - 15.0, j.to_f32() * 11.5 / 12.0, k.to_f32() * 2.0 - 46.0)
+                least = std.num.min(least, rock(at, gate))
+            }
+        }
+    }
+    assert least > 1.0
+}
+
+@tag("native")
+test "the arch is one closed skin that looks outward" {
+    let c = Chisel.new(HERE, 3.0)
+    while !c.step() {}
+    let arch = c.take()
+    let inward: u64 = 0
+    let edges = Map.new<(u32, u32), i32>()
+    for t in 0..arch.corners.len() / 3 {
+        let k = [arch.corners[t * 3 + n] for n in 0u64..3]
+        for n in 0u64..3 {
+            let (a, b) = (k[n], k[(n + 1) % 3])
+            let way = if a < b { 1 } else { -1 }
+            let edge = if a < b { (a, b) } else { (b, a) }
+            edges.insert(edge, (edges.lookup(edge) ?? 0) + way)
+        }
+        let p = [arch.at[i.to_u64()] for i in k]
+        let face = p[1].sub(p[0]).cross(p[2].sub(p[0])).normalize_or_zero()
+        let look = arch.looks[k[0].to_u64()].add(arch.looks[k[1].to_u64()]).add(arch.looks[k[2].to_u64()])
+        if face.dot(look) < 0.0 { inward += 1 }
+    }
+    // A cut this coarse folds a crack over here and there.
+    assert inward * 100 < arch.corners.len() / 3
+    // Only its root in the hills and its foot under the sea are open, and nobody sees either.
+    for (edge, ways) in edges.entries() {
+        if ways == 0 { continue }
+        let (a, b) = edge
+        for i in [a, b] {
+            let at = arch.at[i.to_u64()]
+            assert at.x < LOW.x + 4.0 || at.y < LOW.y + 4.0
+        }
+    }
+}
+
+test "from the water to the quilt the sand is the ride's own, dry and bare" {
+    for k in 0..=70 {
+        for i in 0..=30 {
+            let (x, along) = (i.to_f32() - 8.0, 2060.0 + k.to_f32())
+            // He turns back before he gets this far from the way.
+            let past = along - HERE.quilt.z
+            if if past < 0.0 { std.f32.abs(x - HERE.quilt.x) > 8.9 } else { math.Vec2.new(x - HERE.quilt.x, past).length() > 6.9 } { continue }
+            // Nobody rides or runs up the little dune behind the log.
+            if HERE.dune(x, along) > 0.0 && math.Vec2.new(x - HERE.quilt.x, along - HERE.quilt.z).length() > 1.7 { continue }
+            assert HERE.height(x, along, { x, z => a_beach(x, z) }) == a_beach(x, along)
+        }
+    }
+    for turn in 0..24 {
+        let (sin, cos) = std.f32.sin_cos(turn.to_f32() * 0.2618)
+        assert HERE.height(HERE.quilt.x + sin * 14.0, HERE.quilt.z + cos * 14.0, { x, z => a_beach(x, z) }) > 0.2
+        // Flat under the quilt and round it, so that whoever lies there lies on the ride's own sand.
+        assert HERE.dune(HERE.quilt.x + sin * 1.6, HERE.quilt.z + cos * 1.6) < 0.02
+    }
+}
+
+@tag("native")
+test "nothing hard stands in his way, on the water or on the sand" {
+    let finds = HERE.strew({ x, z => a_beach(x, z) })
+    assert finds.len() > 200
+    for f in finds {
+        // What lies round the quilt has a test of its own.
+        if math.Vec2.new(f.placed.at.x - HERE.quilt.x, f.placed.at.z - HERE.quilt.z).length() < 8.0 { continue }
+        // How far each reaches from its foot at most, for its size.
+        let (at, reach) = (f.placed.at, f.placed.scale * if f.name == "drift-snag" { 3.2 } else { 5.5 })
+        if at.z - reach < HERE.quilt.z - BENDS { assert at.x + reach < -14.0 }
+        assert math.Vec2.new(at.x - HERE.quilt.x, at.z - HERE.quilt.z).length() > reach + 25.0
+    }
+    let scrub = Scrub.new()
+    while !HERE.plant(mut scrub, { x, z => a_beach(x, z) }) {}
+    assert scrub.shrubs.len() > 1000
+    // None but those high up on the arch.
+    for s in scrub.shrubs { assert s.at.x < -14.0 || s.at.y > HERE.high }
+}
+
+test "when the ride moves its places, the shore comes along" {
+    let there = HERE
+    there.arch.z += 40.0
+    there.quilt.z += 40.0
+    there.rest.z += 40.0
+    for i in 0..60 {
+        let (x, past) = (i.to_f32() * 3.0 - 130.0, 30.0 + i.to_f32())
+        let here = HERE.bare(x, HERE.quilt.z + past, { x, z => a_beach(x, z) })
+        assert std.f32.abs(there.bare(x, there.quilt.z + past, { x, z => a_beach(x, z - 40.0) }) - here) < 0.001
+    }
+}

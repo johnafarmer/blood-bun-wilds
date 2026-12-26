@@ -1,0 +1,170 @@
+/// What is around Bun in one step: where the ground patch begins, and the nearest solids within two meters.
+namespace paws
+
+priv const REACH: f64 = 2.0
+priv const MOST: u64 = 48
+/// Half a patch, in cells, and the last cell a point in it can be in.
+priv const HALF_PATCH: f64 = 12.0
+priv const LAST_CELL: i32 = 22
+priv const PATCH_EDGE: f32 = 23.0
+/// Further than any grid goes, and still a whole number.
+priv const GRID_FAR: f64 = 1000000000.0
+
+/// The world as his paws know it: a grid of heights, the solids that stay and the ones that drift.
+/// Only lent, so looking at a world copies none of it.
+pub struct Place {
+    pub origin_x: f32
+    pub origin_z: f32
+    pub cell: f32
+    pub count_x: u32
+    pub count_z: u32
+    pub heights: [f32]
+    pub solids: [marrow.Solid]
+    /// The moving solids, where they are now.
+    pub drifters: [marrow.Solid]
+}
+
+pub fn Place.of(bones: marrow.Bones, drifters: [marrow.Solid]) -> Place {
+    Place {
+        origin_x: bones.ground.origin_x
+        origin_z: bones.ground.origin_z
+        cell: bones.ground.cell
+        count_x: bones.ground.count_x
+        count_z: bones.ground.count_z
+        heights: bones.ground.heights
+        solids: bones.solids[0..bones.solid_count.to_u64()]
+        drifters
+    }
+}
+
+/// A corner of the ground close enough that binary32 loses nothing in it.
+@repr(C) @derive(Copy)
+priv struct Patch {
+    origin_x: f32 = 0.0
+    origin_z: f32 = 0.0
+    per_meter: f32 = 1.0
+    first_x: i64 = 0
+    first_z: i64 = 0
+}
+
+@repr(C)
+priv struct Nearby {
+    patch: Patch = Patch {}
+    count: u32 = 0
+    /// Which solids, in the order of their ids. The drifters are numbered after all the ones that can stay.
+    which: [u32; 48] = [0; 48]
+}
+
+/// The nearest solids so far: which, how far, and their ids.
+priv struct Picked {
+    count: u64 = 0
+    which: [u32; 48] = [0; 48]
+    far: [f64; 48] = [0.0; 48]
+    id: [i32; 48] = [0; 48]
+}
+
+priv fn Patch.around(g: Place, x: f32, z: f32) -> Patch {
+    let cell = g.cell.to_f64()
+    let ox = g.origin_x.to_f64()
+    let oz = g.origin_z.to_f64()
+    let ix = std.f64.floor((x.to_f64() - ox) / cell) - HALF_PATCH
+    let iz = std.f64.floor((z.to_f64() - oz) / cell) - HALF_PATCH
+    Patch {
+        origin_x: (ox + ix * cell).to_f32()
+        origin_z: (oz + iz * cell).to_f32()
+        per_meter: (1.0 / cell).to_f32()
+        first_x: std.f64.clamp(ix, -GRID_FAR, GRID_FAR).to_i64()
+        first_z: std.f64.clamp(iz, -GRID_FAR, GRID_FAR).to_i64()
+    }
+}
+
+priv fn Picked.holds(p: Picked, which: u32) -> bool {
+    for i in 0..p.count { if p.which[i] == which { return true } }
+    false
+}
+
+priv fn further(a: f64, a_id: i32, b: f64, b_id: i32) -> bool { a > b || (a == b && a_id > b_id) }
+
+/// Keeps it if there is room, or if it is nearer than the furthest one kept.
+priv fn Picked.offer(mut p: Picked, which: u32, far: f64, id: i32) {
+    let at = p.count
+    if at < MOST {
+        p.count += 1
+    } else {
+        at = 0
+        for i in 1..MOST { if further(p.far[i], p.id[i], p.far[at], p.id[at]) { at = i } }
+        if !further(p.far[at], p.id[at], far, id) { return }
+    }
+    p.which[at] = which
+    p.far[at] = far
+    p.id[at] = id
+}
+
+/// In the order of their ids, so the same place always gives the same step.
+priv fn Picked.settle(mut p: Picked) {
+    for i in 1..p.count {
+        let which = p.which[i]
+        let id = p.id[i]
+        let j = i
+        while j > 0 && p.id[j - 1] > id {
+            p.which[j] = p.which[j - 1]
+            p.id[j] = p.id[j - 1]
+            j -= 1
+        }
+        p.which[j] = which
+        p.id[j] = id
+    }
+}
+
+/// How far a solid's box is, squared, when the solid is close enough to matter.
+priv fn within(span: Span, s: marrow.Solid, x: f64, y: f64, z: f64, reach: f64) -> Option<f64> {
+    let far = span_distance_sq(span, x, y, z)
+    if far <= reach * reach && solid_distance(s, x, y, z) <= reach { .Some(far) } else { .None }
+}
+
+/// Looks around `at`, the point under Bun's body.
+priv fn look_around(mut n: Nearby, yard: Yard, place: Place, at: math.Vec3, radius: f32) {
+    n.patch = Patch.around(place, at.x, at.z)
+    let x = at.x.to_f64()
+    let y = at.y.to_f64() + radius.to_f64()
+    let z = at.z.to_f64()
+    let reach = REACH + radius.to_f64()
+    let picked = Picked {}
+    let near = squares_near(x, z, reach)
+    if near.from_x <= near.to_x {
+        for k in 0..yard.wide_count.to_u64() {
+            let i = yard.wide[k].to_u64()
+            if within(yard.spans[i], place.solids[i], x, y, z, reach) is .Some(far) {
+                picked.offer(i.to_u32(), far, place.solids[i].id)
+            }
+        }
+    }
+    for cz in near.from_z..=near.to_z {
+        for cx in near.from_x..=near.to_x {
+            let next = yard.shelves[shelf(cx, cz)]
+            while next != 0 {
+                let filed = yard.filed[next.to_u64() - 1]
+                next = filed.behind
+                let i = filed.solid.to_u64()
+                if within(yard.spans[i], place.solids[i], x, y, z, reach) is .Some(far) {
+                    // A solid is on the shelf of every square it touches.
+                    if !picked.holds(i.to_u32()) { picked.offer(i.to_u32(), far, place.solids[i].id) }
+                }
+            }
+        }
+    }
+    for i in 0..place.drifters.len() {
+        if within(span_of(place.drifters[i]), place.drifters[i], x, y, z, reach) is .Some(far) {
+            picked.offer((marrow.SOLIDS + i).to_u32(), far, place.drifters[i].id)
+        }
+    }
+    picked.settle()
+    n.count = picked.count.to_u32()
+    for k in 0..picked.count { n.which[k] = picked.which[k] }
+}
+
+/// One of the solids around him.
+priv fn neighbor(place: Place, near: Nearby, k: u64) -> view marrow.Solid from { place } {
+    let i = near.which[k].to_u64()
+    if i < marrow.SOLIDS { place.solids[i] } else { place.drifters[i - marrow.SOLIDS] }
+}

@@ -1,0 +1,30 @@
+/// A film of a held page: its time goes on by exact sixtieths, however long each picture takes, so the film is smooth on any machine.
+namespace leeches
+
+/// Films `seconds` of the page as it is now, with these keys held, into an MP4. The page has to be held already.
+pub fn Leech.film(mut l: Leech, file: str, seconds: f64, keys: [str]) needs { Wet, std.sys.Process } fails { Clot } {
+    let cmd = std.sys.command("ffmpeg")
+    cmd.args = [
+        "-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", "60", "-c:v", "png", "-i", "-", "-c:v", "libx264", "-crf", "18"
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart", file.clone()
+    ]
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    let reel = std.sys.spawn_io(cmd, options) catch { e => fail Clot { why: "No reel to film on: $e" } }
+    let shot = try l.expose(mut reel, (seconds * 60.0).to_u64(), keys)
+    if shot is .Err(_) {
+        reel.abort()
+        return shot?
+    }
+    let end = reel.close_exit() catch { e => fail Clot { why: "The reel jammed: $e" } }
+    if !(end is .Code(0)) { fail Clot { why: "The reel jammed: $end" } }
+}
+
+pub fn Leech.expose(mut l: Leech, mut reel: std.sys.IoChild, frames: u64, keys: [str]) needs { Wet } fails { Clot } {
+    for key in keys { l.key_down(key)? }
+    for _ in 0..frames {
+        l.pump(1, FRAME, false)?
+        let png = l.picture()?
+        reel.write_all(png) catch { e => fail Clot { why: "The reel ran out: $e" } }
+    }
+    for key in keys { l.key_up(key)? }
+}

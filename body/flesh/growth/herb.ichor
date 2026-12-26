@@ -1,0 +1,183 @@
+use spray
+use facet
+use foliage
+use motion
+use stem
+choice MOTION = false
+choice OUTLINE = false
+choice PAIRED = false
+choice OPEN = false
+choice TURF = false
+choice FOLD = false
+choice CUT = true
+input {
+    point: vec4, normal: vec4, uv: vec2, tone: vec2
+    root: vec4, turn: vec4, press: vec4
+    shut: vec4 if FOLD
+}
+
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+    covered: MOTION = true, CUT = false
+    open: OPEN = true
+    moving_open: MOTION = true, OPEN = true, TURF = true
+    marram_depth: OPEN = true, TURF = true, OUTLINE = true, PAIRED = true
+    marram: OPEN = true, TURF = true, MOTION = true, PAIRED = true
+    pool: FOLD = true
+    moving_pool: MOTION = true, FOLD = true
+    frost: SNOW = true
+    moving_frost: MOTION = true, SNOW = true
+}
+
+material { leaves: texture, relief: texture if !OUTLINE, shoots: texture if !SNOW, veins: texture if !SNOW && !OUTLINE }
+varying { shoot: f32 if !SNOW,
+    world: vec3, normal: vec3, uv: vec2, pigment: vec3
+    load: vec3 if SNOW, turf: f32 if TURF
+    now: vec4 if MOTION, before: vec4 if MOTION
+}
+output { color: vec4 if !OUTLINE, velocity: vec2 if MOTION }
+
+fn place(p: vec3, bun: vec4, wind: vec3, gust: f32, time: f32) -> vec3 {
+    if FOLD {
+        let spread = smoothstep(0.35, 1.1, length(input.root.xyz - bun.xyz))
+        let shut = object.origin.xyz + input.shut.xyz * object.origin.w
+        return input.root.xyz + turn(mix(shut, p, spread)) * input.root.w
+    }
+    if OPEN {
+        if object.shore < 0 { return input.root.xyz + turn(p) * input.root.w }
+    }
+    let world = blade(p, bun, wind, gust, time)
+    if TURF && input.press.w < 0 {
+        // The roots turn with the plant, the tips with the sea wind.
+        world += wind * (max(p.y, 0) * input.root.w * 0.33)
+    }
+    world
+}
+
+@invariant(!CUT || PAIRED) fn vertex() -> vec4 {
+    let p = local_point()
+    varying.uv = atlas()
+    if !SNOW { varying.shoot = if object.bush > 0.5 || object.garden > 0 { input.point.w } else { 0.0 } }
+    if TURF { varying.turf = input.press.w }
+    if TURF && input.press.w < 0 {
+        let drift = vec2(input.point.w, input.normal.w)
+        // Let two blades open into a fan. The bank's first 80 pixels
+        // carry the wide blades and the next eleven a single blade.
+        if drift.y < 0 && input.uv.x > 0.15625 {
+            let right = if input.uv.x > 0.17 { 1.0 } else { -1.0 }
+            let rise = (0.999 - input.uv.y) * 8.127
+            let side = vec3(-drift.y, 0, drift.x) * right
+            p += side * (0.085 + rise * 0.31)
+            let fan = vec2(0.078125 + right * 0.07715, 0.999 - rise * 0.18555)
+            varying.uv = object.patch.xy + fan * object.patch.zw
+        }
+        let salt = fract(dot(input.root.xz + drift, vec2(3.21, 7.72)))
+        let size = if dot(drift, drift) > 0 { 0.72 + salt * 0.5 } else { 1.05 }
+        let space = 1.1 + input.press.z
+        p = p * size + vec3(drift.x * space, -0.006, drift.y * space)
+        p.y *= 0.82 + salt * 0.23
+    }
+    let world = place(p, frame.bun, frame.wind, frame.gust, frame.time)
+    varying.world = world
+    varying.normal = turn(input.normal.xyz)
+    if SNOW { varying.load = vec3(release(input.point.w, 0), input.tone.x) }
+    let tint = input.press.z
+    if SNOW { if object.bush > 0.5 { tint = 0.5 } }
+    varying.pigment = mix(vec3(0.63, 0.83, 0.96), vec3(1.32, 1.13, 0.89), tint) * input.tone.x
+    if !SNOW && object.bush > 0.5 && input.point.w > 0 {
+        let side = smoothstep(-0.2, 0.64, dot(world - input.root.xyz, frame.sun))
+        varying.pigment *= mix(vec3(0.64, 0.73, 1.07), vec3(1.58, 1.31, 1.01), side)
+    }
+    if !SNOW && !OPEN && !FOLD && object.bush < 0.5 {
+        let tip = smoothstep(0.015, 0.37, local_point().y * input.root.w)
+        varying.pigment *= mix(vec3(0.72, 0.86, 1.02), vec3(1.21, 1.09, 0.85), tip)
+    }
+    if MOTION {
+        let old = place(p, frame.bun_before, frame.wind_before, frame.gust_before, frame.time_before)
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(old, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let ink = sprig()
+    let s = slopes()
+    let turf = if TURF { varying.turf < 0 } else { false }
+    // Meadow blades already own this depth. On the shore two fans can
+    // share a depth, so each fan must keep its own gaps in both draws.
+    if CUT {
+        let alpha = coverage(varying.uv, ink.a)
+        if TURF && turf && varying.uv.x < 0.15625 {
+            // Thin the ends only while the eye can resolve a blade.
+            let rise = saturate((1 - varying.uv.y) * 5.34)
+            let across = (varying.uv.x - 0.078125) * 93 / (0.76 + rise * 0.44)
+            let width = max(abs(s.x.x), abs(s.y.x)) * 93
+            let feather = smoothstep(0.42, 0.92, width)
+            let edge = abs(fract(across + rise * 0.26) - 0.5)
+            alpha *= mix(1 - smoothstep(0.39 - rise * 0.26, 0.49, edge), 1, feather)
+        }
+        if SNOW {
+            if varying.load.x > 0.5 {
+                let depth = (frame.steady * vec4(varying.world, 1)).w
+                alpha = smoothstep(0.33, 0.65, depth) * whole(varying.load.y)
+            }
+        }
+        if MOTION || OUTLINE {
+            if !dissolve(pixel.at, 0, (alpha - 0.35) / 0.045 + 0.5) { discard }
+        } else {
+            if alpha + 0.082 <= 0.35 { discard }
+        }
+    }
+    if !OUTLINE {
+        output.color = vec4(leaf_light(ink, s, turf), 1)
+        if MOTION { output.velocity = motion(varying.now, varying.before) }
+    }
+}
+
+fn leaf_light(ink: vec4, s: Slopes, turf: bool) -> vec3 {
+    let detail = relief_of(s)
+    let n = facet(s, detail.rg)
+    let tint = ink.rgb * varying.pigment
+    let through = detail.b
+    let rough = clamp(detail.a, 0.37, 0.97)
+    if SNOW {
+        if varying.load.x > 0.5 {
+            tint = ink.rgb * varying.load.z
+            through = 0.0
+            rough = 0.84
+        }
+    }
+    if OPEN {
+        if object.shore > 0 {
+            tint = tint * 1.5
+            through = through * 1.35
+            n = normalize(mix(n, vec3(0, 1, 0), 0.6))
+        }
+    }
+    let world = varying.world
+    // Thin leaves see the same surface on both sides. Take the shadow
+    // from the sunlit side of the leaf, clear of its own depth sample.
+    let face = normalize(varying.normal)
+    let side = if dot(face, frame.sun) < 0 { -1.0 } else { 1.0 }
+    let sunward = face * (side * object.bush * frame.ends.x * frame.texel)
+    let thin = !SNOW && !OPEN && !FOLD && object.bush < 0.5
+    // At the size of these dry blades only the broad light survives.
+    let color = if TURF && turf {
+        let back = pow(max(dot(normalize(world - frame.eye), frame.sun), 0), 3)
+        let sky = sqrt(tint) * vec3(0.11, 0.15, 0.16)
+        lit(world, n, tint) + sky + tint * through * frame.sun_color * (back * 0.38 + 0.018)
+    } else {
+        plant_light(world + sunward, n, tint, through, rough, thin)
+    }
+    if SNOW {
+        // The underside of a low juniper sees the snow at its feet.
+        // Keep the needles distinct even in the blue shadow of the ice.
+        if object.needles > 0 && varying.load.x < 0.5 {
+            let reflected = frame.bounce * frame.sky_light * sqrt(tint) * varying.load.z
+            color += reflected * (0.5 - n.y * 0.5)
+        }
+    }
+    fog(color, world)
+}

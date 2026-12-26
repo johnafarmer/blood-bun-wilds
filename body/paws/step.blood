@@ -1,0 +1,267 @@
+/// One step, in the order the feel was made in: timers, feet, run, jump, whirl, dash, fall, move, land, ledge.
+/// One rounding for each operation, in the order written.
+namespace paws
+
+/// Pointing this near along his flight counts as holding it.
+priv const GLIDE_ALIGN: f32 = 0.81
+/// The smallest push of a stick, or part of a speed, that counts as going into a wall.
+priv const LEANING: f32 = 0.05
+priv const LEDGE_SLACK: f32 = 0.01
+
+/// What one step works out on the way and forgets.
+@derive(Copy)
+priv struct Now {
+    stick: math.Vec2
+    stick_sq: f32
+    stick_len: f32
+    pace: f32
+    jump: bool
+    new_jump: bool
+    new_dash: bool
+    /// He was on his feet when the step began.
+    was_down: bool
+    start_y: f32
+    /// How slippery it is under him: 0 holds, 1 is ice.
+    slip: f32
+    /// A jump or a hop began in this step.
+    jumped: bool = false
+    hopped: bool = false
+}
+
+priv fn slip_of(footing: marrow.Footing) -> f32 { if footing is .Ice { 1.0 } else { 0.0 } }
+
+priv fn root(x: f32, z: f32) -> f32 { std.f32.sqrt(x * x + z * z) }
+
+/// Takes one step. `ground` is what the ground under him is made of.
+pub fn Paws.step(mut p: Paws, yard: Yard, place: Place, ground: marrow.Footing, wish: marrow.Intent) {
+    if slide_back(mut p, wish) { return }
+    look_around(mut p.near, yard, place, p.stance.at, p.tune.radius)
+    take_step(mut p, place, slip_of(ground), wish)
+}
+
+/// The step itself, once `near` holds what is around him.
+priv fn take_step(mut p: Paws, place: Place, slip: f32, wish: marrow.Intent) {
+    p.deed_count = 0
+    let stick_sq = wish.x * wish.x + wish.z * wish.z
+    let now = Now {
+        stick: math.Vec2 { x: wish.x, y: wish.z }
+        stick_sq
+        stick_len: std.f32.sqrt(stick_sq)
+        pace: wish.pace
+        jump: wish.jump
+        new_jump: wish.jump && !p.jump_held
+        new_dash: wish.dash && !p.dash_held
+        was_down: p.stance.grounded
+        start_y: p.stance.at.y
+        slip
+    }
+    count_down(mut p, now)
+    feel_underfoot(mut p, place, mut now)
+    ease_grip(mut p, now.slip)
+    let from = p.stance.velocity
+    if !p.stance.dashing && p.slide < 1.0 { run(mut p, now) }
+    if p.slide > 0.0 {
+        slide(mut p, now, from)
+    } else if now.stick_len > 0.0 {
+        p.stance.facing = math.Vec2 { x: now.stick.x / now.stick_len, y: now.stick.y / now.stick_len }
+    }
+    jump(mut p, mut now)
+    whirl(mut p, wish.spin)
+    dash(mut p, now)
+    fall(mut p)
+    move_and_land(mut p, place, now)
+    settle(mut p, now)
+    p.jump_held = wish.jump
+    p.dash_held = wish.dash
+}
+
+priv fn tick(left: f32, dt: f32) -> f32 {
+    let next = left - dt
+    if next < 0.0 { 0.0 } else { next }
+}
+
+priv fn count_down(mut p: Paws, now: Now) {
+    let dt = p.tune.dt
+    if p.stance.grounded { p.coyote = p.tune.coyote_time } else if p.coyote > 0.0 { p.coyote = tick(p.coyote, dt) }
+    if p.jump_buffer > 0.0 { p.jump_buffer = tick(p.jump_buffer, dt) }
+    if now.new_jump { p.jump_buffer = p.tune.jump_buffer_time }
+    if p.stance.dashing {
+        p.dash_time = p.dash_time - dt
+        if p.dash_time <= 0.0 { end_dash(mut p) }
+    } else if p.dash_wait > 0.0 {
+        p.dash_wait = tick(p.dash_wait, dt)
+    }
+}
+
+priv fn end_dash(mut p: Paws) {
+    p.stance.dashing = false
+    p.dash_time = 0.0
+    p.dash_wait = p.tune.dash_wait_time
+}
+
+/// What he stands on may have moved since the last step, or gone.
+priv fn feel_underfoot(mut p: Paws, place: Place, mut now: Now) {
+    p.ride = math.Vec3 {}
+    if !p.stance.grounded || p.stance.support < 0 { return }
+    for i in 0..p.near.count.to_u64() {
+        let s = neighbor(place, p.near, i)
+        if s.id == p.stance.support {
+            p.ride = s.velocity
+            now.slip = slip_of(s.footing)
+            return
+        }
+    }
+    p.stance.support = -1
+}
+
+/// Moves his speed toward the one the stick asks for, by no more than his paws can give.
+priv fn run(mut p: Paws, now: Now) {
+    let tune = p.tune
+    let vx = p.stance.velocity.x
+    let vz = p.stance.velocity.z
+    let to_x = now.stick.x * tune.run_speed * now.pace
+    let to_z = now.stick.y * tune.run_speed * now.pace
+    let rate = tune.air_accel
+    if p.stance.grounded {
+        if p.stance.support < 0 {
+            // The pace along a slope is the running speed.
+            to_x = to_x * p.stance.normal.y
+            to_z = to_z * p.stance.normal.y
+        }
+        if to_x == 0.0 && to_z == 0.0 {
+            rate = tune.stop_decel
+            p.turning = false
+        } else {
+            if vx * to_x + vz * to_z < 0.0 { p.turning = true }
+            rate = if p.turning { tune.turn_accel } else { tune.ground_accel }
+        }
+    } else {
+        to_x = to_x + p.carry.x
+        to_z = to_z + p.carry.y
+        // Faster than he runs and pointing along it, he keeps his speed for a while.
+        let speed_sq = vx * vx + vz * vz
+        if speed_sq > tune.run_speed * tune.run_speed && now.stick_sq > 0.0 {
+            let align = vx * now.stick.x + vz * now.stick.y
+            if align > 0.0 && align * align >= speed_sq * now.stick_sq * GLIDE_ALIGN { rate = tune.glide_drag }
+        }
+    }
+    let dx = to_x - vx
+    let dz = to_z - vz
+    let len = root(dx, dz)
+    let most = rate * tune.dt
+    if len > most {
+        let share = most / len
+        p.stance.velocity.x = vx + dx * share
+        p.stance.velocity.z = vz + dz * share
+    } else {
+        if len > 0.0 {
+            p.stance.velocity.x = to_x
+            p.stance.velocity.z = to_z
+        }
+        p.turning = false
+    }
+}
+
+priv fn leave_ground(mut p: Paws) {
+    p.stance.grounded = false
+    p.stance.support = -1
+    p.stance.normal = math.Vec3 { y: 1.0 }
+    p.ride = math.Vec3 {}
+    p.jump_buffer = 0.0
+    p.rising = true
+}
+
+priv fn jump(mut p: Paws, mut now: Now) {
+    if p.jump_buffer > 0.0 && (p.stance.grounded || p.coyote > 0.0) {
+        if p.stance.dashing { end_dash(mut p) }
+        if p.stance.grounded { p.carry_along() }
+        p.stance.velocity.y = p.tune.jump_speed + p.ride.y
+        p.stance.velocity.x = p.stance.velocity.x + p.ride.x
+        p.stance.velocity.z = p.stance.velocity.z + p.ride.z
+        leave_ground(mut p)
+        p.coyote = 0.0
+        now.jumped = true
+        did(mut p, .Jump)
+    } else if now.new_jump && p.stance.hops_left > 0 {
+        if p.stance.dashing { end_dash(mut p) }
+        p.stance.velocity.y = p.tune.hop_speed
+        p.stance.hops_left -= 1
+        leave_ground(mut p)
+        now.hopped = true
+        did(mut p, .Hop)
+    }
+    if p.rising && !now.jump {
+        if p.stance.velocity.y > p.tune.tap_speed { p.stance.velocity.y = p.tune.tap_speed }
+        p.rising = false
+    }
+}
+
+/// What the solid under him gives him to take through the air.
+priv fn Paws.carry_along(mut p: Paws) {
+    p.carry = if p.stance.support >= 0 { math.Vec2 { x: p.ride.x, y: p.ride.z } } else { math.Vec2 {} }
+}
+
+priv fn dash(mut p: Paws, now: Now) {
+    if now.jumped || now.hopped || !now.new_dash || p.stance.dashing || p.dashes_left <= 0 || p.dash_wait > 0.0 { return }
+    let face = p.stance.facing
+    let long = root(face.x, face.y)
+    p.dash_way = if now.stick_len > ACROSS {
+        math.Vec2 { x: now.stick.x / now.stick_len, y: now.stick.y / now.stick_len }
+    } else if long > 0.0 {
+        math.Vec2 { x: face.x / long, y: face.y / long }
+    } else {
+        math.Vec2 { y: 1.0 }
+    }
+    p.stance.dashing = true
+    p.dashes_left = 0
+    p.dash_time = p.tune.dash_time
+    p.dash_keep = if p.slide > 0.0 { root(p.stance.velocity.x, p.stance.velocity.z) } else { 0.0 }
+    p.stance.velocity = math.Vec3 { x: p.dash_way.x * p.tune.dash_speed, z: p.dash_way.y * p.tune.dash_speed }
+    p.rising = false
+    did(mut p, .Dash)
+}
+
+/// Gravity, softer near the top of a held jump. Height holds during a dash.
+priv fn fall(mut p: Paws) {
+    let tune = p.tune
+    let vy = p.stance.velocity.y
+    if p.stance.dashing {
+        p.stance.velocity.y = 0.0
+        return
+    }
+    let g = if p.rising && vy < tune.apex_band && vy > -tune.apex_band {
+        tune.gravity_rise * tune.apex_scale
+    } else if vy > 0.0 {
+        tune.gravity_rise
+    } else {
+        tune.gravity_fall
+    }
+    let next = vy - g * tune.dt
+    p.stance.velocity.y = if next < -tune.max_fall_speed { -tune.max_fall_speed } else { next }
+}
+
+/// Writes down something he did. Where and how fast are filled in when the step is over. What it was done on
+/// is for the rules to say, since only they know the ground.
+priv fn did(mut p: Paws, what: marrow.What) {
+    p.deeds[p.deed_count.to_u64()] = marrow.Deed { what }
+    p.deed_count += 1
+}
+
+/// Rounds off the step: what is true on the ground, what is true in the air, and where his deeds happened.
+priv fn settle(mut p: Paws, now: Now) {
+    if p.stance.grounded {
+        p.stance.air_time = 0.0
+        if !p.stance.dashing { p.dashes_left = 1 }
+        p.carry_along()
+    } else {
+        p.stance.air_time = p.stance.air_time + p.tune.dt
+        p.stance.normal = math.Vec3 { y: 1.0 }
+    }
+    p.stance.dash_ready = !p.stance.dashing && p.dashes_left > 0 && p.dash_wait <= 0.0
+    let speed = root(p.stance.velocity.x, p.stance.velocity.z)
+    p.stance.sliding = p.slide > 0.0 && p.stance.grounded && now.slip > 0.0 && speed > p.tune.ice_show
+    for i in 0..p.deed_count.to_u64() {
+        p.deeds[i].at = p.stance.at
+        p.deeds[i].speed = if p.deeds[i].what is .Land { p.landing } else { speed }
+    }
+}

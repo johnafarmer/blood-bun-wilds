@@ -1,0 +1,65 @@
+/// How Bun stands on his board. He is told about a small flat world of his own, the deck, and moves in it with the motion he has: low on
+/// four wide paws, leaning, ears in the wind. Whoever draws him sets that little world down where the board is.
+namespace rush
+
+@repr(C)
+@derive(Copy)
+pub struct Poise {
+    heading: f64 = 0.0
+    /// His pace as he feels it: a landing does not come through at once, or he would brake with every paw.
+    pace: Drawn = Drawn {}
+}
+
+/// He feels this much of a turn. All of it would have him catch himself with every paw, and on a board he goes along with it.
+priv const FELT: f32 = 0.3
+/// How far his body stays upright when the deck lies over, as a share of the way, and how much more in the air, where nothing presses him
+/// into it.
+priv const UPRIGHT: f32 = 0.36
+priv const LIGHTER: f32 = 0.2
+/// Of a splash, the part he shakes himself in.
+priv const SHAKES: f32 = 0.72
+
+/// How high the middle of him is over his paws, in meters.
+priv const MIDDLE: f32 = 0.3
+
+/// The deck, from its own small world to the big one: x to his left, y up from it, z to the nose.
+pub fn Seat.deck(s: Seat) -> math.Mat4 {
+    let side = s.crown.cross(s.nose).normalize_or_zero()
+    math.Mat4.from_cols(side.extend(0.0), s.crown.extend(0.0), s.nose.extend(0.0), s.at.extend(1.0))
+}
+
+/// Writes down for one picture what he does on the deck, which lies at height 0. `did` is what happened in the steps since the last one.
+pub fn Poise.tell(mut a: Poise, seat: Seat, did: Did, thump: f64, dt: f32, mut beat: marrow.Beat) {
+    let felt = seat.turning * FELT
+    a.heading += (felt * dt).to_f64()
+    if a.pace.now == 0.0 { a.pace.now = seat.speed.to_f64() }
+    let pace = a.pace.to(seat.speed.to_f64(), 3.0, dt.to_f64()).to_f32()
+    let h = a.heading.to_f32()
+    let side = seat.crown.cross(seat.nose)
+    let sky = math.Vec3 { x: side.y, y: std.f32.max(seat.crown.y, 0.0), z: seat.nose.y }
+    let normal = math.Quat.from_rotation_y(h).mul_vec3(math.Vec3.Y.lerp(sky, (UPRIGHT + LIGHTER * seat.ears) * (1.0 - std.f32.clamp(seat.washed * 1.6, 0.0, 1.0))).normalize_or_zero())
+    beat.bun = marrow.Bun {
+        // His body sinks toward the deck and his paws stay on it, so the legs do the work.
+        at: math.Vec3 { y: -seat.bend }
+        velocity: math.Vec3 { x: std.f32.sin(h) * pace, z: std.f32.cos(h) * pace }
+        speed: pace, heading: h, turn_rate: felt, normal, aloft: seat.ears
+        grounded: true, sliding: true, footing: .Ice
+        // Back to whoever rides behind him.
+        glances: seat.hello > 0.3, glance: math.Quat.from_rotation_y(h).mul_vec3(math.Vec3 { x: side.z, y: 0.0, z: seat.nose.z }.scale(-4.0)).add(math.Vec3 { y: 0.9 })
+        shake: if seat.wet > 0.02 && seat.wet < SHAKES { 1.0 - seat.wet / SHAKES } else { 0.0 }
+    }
+    beat.deed_count = 0
+    if did == .Landed || did == .Splashed {
+        beat.deed_count = 1
+        beat.deeds[0] = marrow.Deed { what: .Land, speed: (2.0 + thump).to_f32() }
+    }
+}
+
+/// From Bun's own place, as his motion gives it, to the board in the world. It takes his heading out again: the nose has it.
+pub fn Poise.place(a: Poise, seat: Seat, his: math.Mat4) -> math.Mat4 {
+    let own = math.Mat4.from_quat(math.Quat.from_rotation_y(-a.heading.to_f32())).mul(his)
+    if seat.round == 0.0 && seat.high == 0.0 && seat.aside == 0.0 { return seat.deck().mul(own) }
+    // Over the long way of the board and round his own middle, so he looks ahead all the while.
+    let over = math.Mat4.from_translation(math.Vec3 { x: -seat.aside, y: MIDDLE + seat.high }).mul(math.Mat4.from_quat(math.Quat.from_rotation_z(seat.round))).mul(math.Mat4.from_translation(math.Vec3 { y: -MIDDLE }))
+    seat.deck().mul(over).mul(own)
+}

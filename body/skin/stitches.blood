@@ -1,0 +1,128 @@
+/// Small stitches between Blood and the page. Each one changes a single thing, and nobody pulls one unless something really changed.
+namespace skin
+
+/// Elements worth keeping hold of, by their place in the needle's tray.
+@repr(C) @derive(Copy)
+priv struct Parts {
+    doc: u32 = 0
+    root: u32 = 0
+    menu: u32 = 0
+    title: u32 = 0
+    pause: u32 = 0
+    settings: u32 = 0
+    loading: u32 = 0
+    bar: u32 = 0
+    loading_words: u32 = 0
+    prints: u32 = 0
+    worlds: u32 = 0
+    best: u32 = 0
+    berries: u32 = 0
+    golden: u32 = 0
+    hint_line: u32 = 0
+    card: u32 = 0
+    ending_words: u32 = 0
+    ending_list: u32 = 0
+    live: u32 = 0
+    dusk: u32 = 0
+    sound_note: u32 = 0
+    touch: u32 = 0
+    stick: u32 = 0
+    stick_rest: u32 = 0
+    jump: u32 = 0
+    dash: u32 = 0
+    spin: u32 = 0
+    berry_row: u32 = 0
+    berry_mark: u32 = 0
+    count: u32 = 0
+    count_word: u32 = 0
+    golden_row: u32 = 0
+    slots: u32 = 0
+    slot_words: u32 = 0
+    note: u32 = 0
+    note_words: u32 = 0
+    hint: u32 = 0
+    hint_marks: u32 = 0
+    hint_words: u32 = 0
+    paw_1: u32 = 0
+    paw_2: u32 = 0
+    skip_marks: u32 = 0
+    /// The page's names for our keys, and for fingers, to look a word up in without ever reading it.
+    keys: u32 = 0
+    fingers: u32 = 0
+    /// `{ preventScroll: true }` and `{ block: 'nearest' }`, made once.
+    softly: u32 = 0
+    nearest: u32 = 0
+    /// Whether the machine itself asks for less motion.
+    calm: u32 = 0
+    /// The little jump of the berry when there is one more.
+    plump: u32 = 0
+    plump_time: u32 = 0
+    /// What moves in a frame goes over in one crossing with names made beforehand: the ring, the paw on it, and the dusk.
+    ring_at: u32 = 0
+    paw_at: u32 = 0
+    move_word: u32 = 0
+    dusk_style: u32 = 0
+    opacity_word: u32 = 0
+}
+
+priv fn by_id(doc: u32, id: str) -> u32 needs { veins.Page } { veins.call(doc, "getElementById", [veins.text(id)]) }
+
+priv fn flag(element: u32, class: str, on: bool) needs { veins.Page } {
+    veins.send(veins.get(element, "classList"), "toggle", [veins.text(class), if on { 1.0 } else { 0.0 }])
+}
+
+priv fn hide(element: u32, hidden: bool) needs { veins.Page } { veins.set(element, "hidden", if hidden { 1.0 } else { 0.0 }) }
+
+priv fn label(element: u32, name: str, value: str) needs { veins.Page } {
+    veins.send(element, "setAttribute", [veins.text(name), veins.text(value)])
+}
+
+/// `data-screen` and its like.
+priv fn stamp(element: u32, name: str, value: str) needs { veins.Page } { veins.name(veins.get(element, "dataset"), name, value) }
+
+/// Only ever our own words and numbers.
+priv fn fill(element: u32, markup: str) needs { veins.Page } { veins.name(element, "innerHTML", markup) }
+
+/// Puts what the page answers into a place of its own, so clearing the tray cannot sweep it away.
+priv fn call_into(place: u32, target: u32, key: str, arg: f64) needs { veins.Page } {
+    let _ = veins.Page.run([target.to_f64(), veins.text(key), place.to_f64(), 1.0, arg])
+}
+
+priv fn number_of(target: u32, key: str) -> f64 needs { veins.Page } { veins.Page.number(veins.get(target, key)) }
+
+priv fn truth_of(target: u32, key: str) -> bool needs { veins.Page } { number_of(target, key) != 0.0 }
+
+/// The number of the pressure point an event landed on, or `NOWHERE`.
+priv fn point_under(event: u32) -> u32 needs { veins.Page } {
+    let near = veins.call(veins.get(event, "target"), "closest", [veins.text("[data-point]")])
+    if near == 0 { return NOWHERE }
+    veins.Page.number(veins.call(near, "getAttribute", [veins.text("data-point")])).to_u32()
+}
+
+/// The words of a line, as a list on the page.
+priv fn split(words: str) -> u32 needs { veins.Page } {
+    veins.call(lasting(words), "split", [veins.text(" ")])
+}
+
+/// Where a word of the page's stands in such a list, or less than zero.
+priv fn place_in(list: u32, target: u32, key: str) -> f64 needs { veins.Page } {
+    veins.Page.number(veins.call(list, "indexOf", [veins.at(veins.get(target, key))]))
+}
+
+/// A word that stays, for tapes that run in a frame.
+priv fn lasting(word: str) -> u32 needs { veins.Page } { place_of_text(veins.text(word)) }
+
+/// The place in the tray that a text went to.
+priv fn place_of_text(text: f64) -> u32 { (veins.at(0) - text).to_u32() }
+
+/// A handle on where an SVG group stands, so a moving thumb makes no strings.
+priv fn mover(svg: u32, group: u32) -> u32 needs { veins.Page } {
+    let list = veins.get(veins.get(group, "transform"), "baseVal")
+    veins.send(list, "initialize", [veins.at(veins.call(svg, "createSVGTransform", []))])
+    veins.call(list, "getItem", [0.0])
+}
+
+priv fn place_on_page(element: u32) -> Region needs { veins.Page } {
+    let box = veins.call(element, "getBoundingClientRect", [])
+    Region { left: number_of(box, "left"), top: number_of(box, "top"), right: number_of(box, "right"), bottom: number_of(box, "bottom") }
+}

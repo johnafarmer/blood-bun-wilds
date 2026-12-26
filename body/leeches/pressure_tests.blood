@@ -1,0 +1,22 @@
+namespace leeches
+
+priv fn beats(row: [f64]) -> Vec<Pulse> {
+    let out: Vec<Pulse> = []
+    for all in row { out.push(Pulse { script: all / 2.0, all }) }
+    out
+}
+
+test "one skipped beat shows in the slowest and leaves the median alone" {
+    let row: Vec<f64> = []
+    for _ in 0..39 { row.push(4.0) }
+    row.push(90.0)
+    let p = pressure(beats(row))
+    assert p.frames == 40 && p.median == 4.0 && p.p95 == 4.0 && p.slowest == 90.0 && p.script == 2.0
+}
+
+test "the order the beats came in does not matter" {
+    let p = pressure(beats([3.0, 1.0, 4.0, 2.0]))
+    assert p.median == 2.5 && p.p95 == 4.0
+}
+
+test "no pulse is not a crash" { assert pressure([]).frames == 0 }

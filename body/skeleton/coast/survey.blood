@@ -1,0 +1,23 @@
+/// What the page needs to sow the coast.
+namespace skeleton
+
+/// The level marks a few of these by hand. The drifts take their place.
+const DRIFTED: [str; 5] = ["marram-", "sea-pink", "sea-holly", "sea-lavender", "sandwort"]
+
+priv fn survey_coast(b: Scaffold, kit: Kit, ends: Ends) -> SeedBag fails { Fracture } {
+    let plot = lay_out(b, kit, ["coast-plants"], ends.seed, DRIFTED)?
+    let stones = weights_of(b.laid, kit, [.Rock, .Wood])?
+    let bag = SeedBag {
+        world: .Coast, path: [p.spot() for p in b.spine.points], length: b.spine.length, ends: ends.ends.clone(), seed: ends.seed, stones, sunk: 0.03
+        cove: survey_cove(b)?, shrubs: [Bush.of(s) for s in grow_hills(b)]
+    }
+    for name in SHOOTS { bag.herbs.push(kit.number(name)?) }
+    let field = Field.open(move bag, b.soil.clone())
+    plot.mark(field)
+    fringe_rocks(b, kit, mut plot)?
+    crown_stacks(b, kit, mut plot)?
+    plant_shelter(b, kit, field.now, mut plot)?
+    let Field { bag, .. } = move field
+    bag.number_beds(plot)
+    bag
+}

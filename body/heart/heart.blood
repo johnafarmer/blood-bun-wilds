@@ -1,0 +1,416 @@
+/// It starts the organs in order and beats once a frame. Everything it knows lies in one piece of memory that the page lends it.
+///
+/// * `life.blood` is the world with Bun in it: time, steps, camera. It has never seen a page, so whole runs are played through it on the
+///   bench, press by press.
+/// * `larder.blood` fetches the bags, `stock.blood` wakes a world from them a little at a time, with `kiln.blood` for whatever is halfway,
+///   `loom.blood` records it and `scene.blood` draws it. `pair.blood` changes from one recording to another.
+/// * `face.blood` is what a player sees over the world and can press, and the save.
+/// * `voice.blood` is all that is heard.
+/// * `warp.blood` sets Bun down anywhere, for whoever measures and films.
+/// * The page comes in through another organ that hands everything on to `event`: `tongue` for every day, `lips` for the arcade.
+/// * One beat: what the hands say, the steps that are due, the camera, Bun's own motion, the picture.
+/// * A lost graphics device takes nothing but the picture. The run lies in this memory and goes on in it.
+namespace heart
+
+/// Who hears what: 1 to 4 the heart itself, 5 to 8 its stamina, 10 to 14 `arteries`, 20 to 38 `nerves`, 40 to 59 `skin`, 90 the `tongue`,
+/// 100 to 191 the pictures, from 4096 on `throat`, from 1048576 on the larder, and from
+/// 1073741824 on the sounds of `throat`.
+pub const BEAT: i32 = 1
+priv const RESIZE: i32 = 2
+priv const VISIBILITY: i32 = 3
+/// Time for the next rung of waking up.
+priv const RISE: i32 = 4
+/// Milliseconds a piece of work waits for a quiet moment at most.
+priv const LONGEST_WAIT: f64 = 60.0
+/// `nerves` takes nineteen numbers from here on.
+priv const NERVES: i32 = 20
+
+@repr(C)
+pub struct Body {
+    surface: arteries.Surface
+    gallery: Gallery
+    /// Two recordings, and which of them is in the picture. The rest of the time the second is empty.
+    one: Scene
+    other: Scene
+    flipped: bool
+    /// The surface the one in the making is made with. It may be of another size, and counts for itself.
+    fresh: arteries.Surface
+    /// The one beside is whole, and takes over with the next frame.
+    whole: bool
+    /// The card cannot hold two.
+    alone: bool
+    /// Somebody watches how full it gets, was asked, and how many answers are on their way.
+    braced: bool
+    asks: bool
+    scopes: u32
+    /// The call for the next frame.
+    next: veins.Tape
+    larder: Larder
+    pub life: Life
+    /// Where the floor, the plants and the ground's mesh are kept between two events.
+    stock: u64
+    /// Whoever strews leaves and pebbles is kept in a box of their own, because they need both hands free.
+    strewer: u64
+    /// Whatever is halfway is kept apart from what is done.
+    kiln: u64
+    loom: u64
+    rung: Rung
+    /// The bed that is sown next.
+    sown: u32
+    /// The world Bun is off to, counted from 1, and the one to go back to when the way there is blocked. 0 for none.
+    bound: u32
+    back: u32
+    /// The device was given back on purpose, so its loss is none.
+    moving: bool
+    tier: flesh.Tier
+    stamina: stamina.Stamina
+    vigil: stamina.Vigil
+    skeleton: dogs.Skeleton
+    bun: dogs.Bun
+    rahn_joints: dogs.Skeleton
+    rahn: dogs.Rahn
+    /// Rahn has lain down on his quilt.
+    naps: bool
+    nerves: nerves.Nerves
+    ends: nerves.Page
+    /// The name of the world somebody opened the page for, as the page has it, or 0. It is set before the first event.
+    pub asked: u32
+    /// A way to the long wave's page with the test words in it, in the page's own words, or 0. It is set before the first event too.
+    pub wave: u32
+    /// The title can be left. It stays so when only the picture is lost.
+    pub open: bool
+    face: Face
+    voice: Voice
+    doc: u32
+    /// Calls for one more event: at once while nobody can play yet, and after that whenever the browser has time.
+    hurry: u32
+    rise: u32
+    /// How long the browser may wait for a quiet moment, or 0 where it does not know what that is.
+    quiet: u32
+    /// The tray as it was before anything belonged to a graphics device, and before anything was drawn with it.
+    mark: u32
+    dry: u32
+    /// Real seconds that were let into the world, and the browser's milliseconds at the last frame.
+    clock: f64
+    last: f64
+    /// The machine asks for less motion.
+    calm: bool
+    /// There is something to draw with, its pictures have the size of the page, and a rung or a frame is on its way.
+    wet: bool
+    sized: bool
+    rising: bool
+    pending: bool
+    /// Shaders are on their way. WebGPU says when they are ready, and WebGL2 has to be asked now and then.
+    steeping: bool
+}
+
+/// Everything is there to draw a frame with, and nothing is wrong with it.
+priv fn is_ready(h: Body) -> bool { h.rung == .Awake && h.wet && live(h).shown && !h.larder.gave_up }
+
+/// Sees to it that the next event comes: a frame, or a rung.
+priv fn schedule(mut h: Body) needs { veins.Page } {
+    if h.bound != 0 { travel(mut h) }
+    if h.larder.gave_up {
+        if h.back != 0 { turn_back(mut h) } else { h.face.skin.fail(.Missing) }
+    }
+    if h.face.skin.has_failed() {
+        // The mouse has to be free for the one button that is left.
+        h.ends.set_playing(mut h.nerves, false)
+        return if h.vigil.over { h.voice.lungs.hold_breath(true) } else { h.voice.hush() }
+    }
+    // Nothing else goes on while the trial frames are timed.
+    if is_ready(h) && !h.stamina.is_ready() { return call_for_frame(mut h) }
+    if is_ready(h) {
+        h.open = true
+        h.larder.go_on()
+        call_for_frame(mut h)
+    }
+    if !h.rising && has_work(h) {
+        h.rising = true
+        // Behind the picture one piece is made between two frames, and none in a frame that has enough to do.
+        if is_ready(h) && h.quiet != 0 { veins.send(1, "requestIdleCallback", [veins.at(h.rise), veins.at(h.quiet)]) }
+        else if is_ready(h) || h.steeping { veins.send(1, "setTimeout", [veins.at(h.rise), 0.0]) }
+        else { veins.send(h.hurry, "postMessage", [0.0]) }
+    }
+}
+
+priv fn call_for_frame(mut h: Body) needs { veins.Page } {
+    if h.life.is_hidden() { return }
+    if !h.pending { h.pending = h.next.run() }
+    h.vigil.expect(h.surface)
+}
+
+priv fn has_work(h: Body) -> bool {
+    if h.larder.gave_up { return false }
+    h.larder.has_mail() || (h.larder.is_full() && (h.rung != .Awake || wants_photos(h) || (wants_paint(h) && !paints_by_frames(h)) || wants_rahn(h) || h.voice.thirsts(h.larder)))
+}
+
+priv fn wants_photos(h: Body) -> bool { h.wet && h.gallery.album.wants_more() }
+
+/// The title waits for the first recording. A new one is only made for another device or another setting.
+priv fn wants_paint(h: Body) -> bool { h.wet && h.gallery.album.has_all() && (!live(h).shown || wants_change(h)) && !waits_for_shaders(h) }
+
+/// One more piece of a recording beside the picture is made after a frame. A hidden page has no frames.
+priv fn paints_by_frames(h: Body) -> bool { live(h).shown && wants_paint(h) && !h.life.is_hidden() }
+
+/// His basket has come, and nobody has laid him down yet.
+priv fn wants_rahn(h: Body) -> bool { is_ready(h) && !h.naps && !is_making(h) && h.larder.has(RAHN) && !h.larder.lost(RAHN) && !waits_for_shaders(h) }
+
+priv fn waits_for_shaders(h: Body) -> bool { h.steeping && h.surface.device != 0 }
+
+/// One more piece of what a frame needs. Pictures wait for the device, the rest does not.
+priv fn rise(mut h: Body) needs { veins.Page } {
+    h.rising = false
+    if !has_work(h) { return }
+    if h.larder.has_mail() { return h.larder.open_mail() }
+    // The browser opens pictures off to the side, so they go first.
+    let good = if wants_photos(h) { h.gallery.ask(h.larder, h.kiln) } else if h.rung != .Awake { climb(mut h) } else if wants_paint(h) && !paints_by_frames(h) {
+        std.hot.with_box<Stock, bool>(h.stock) { stock => paint(mut h, stock) }
+    } else if wants_rahn(h) {
+        lay_down(mut h)
+        true
+    } else {
+        h.voice.pour(mut h.larder, h.life.bones)
+        true
+    }
+    if !good { h.larder.give_up("A whole bag") }
+}
+
+priv fn look_up(mut h: Body) needs { veins.Page } {
+    let mark = veins.Page.mark()
+    let hidden = veins.Page.number(veins.get(h.doc, "hidden")) != 0.0
+    veins.Page.drain(mark)
+    h.life.set_hidden(hidden)
+    // A browser may keep this page as it was left and bring it back. Then the title is up again.
+    if !hidden && h.face.away {
+        h.face.away = false
+        h.face.back = true
+        h.face.greet(h.life.bones, now() / 1000.0)
+    }
+    // The hands may have asked for a pause already, when the page lost the focus. A second one would undo the first.
+    if hidden { let _ = h.ends.read(mut h.nerves, 0.0) }
+    h.ends.set_playing(mut h.nerves, h.life.is_playing())
+    h.last = 0.0
+}
+
+priv fn start(mut h: Body) needs { veins.Page } {
+    h.doc = veins.get(1, "document")
+    greet(h.doc)
+    veins.listen(1, "resize", RESIZE.to_u32())
+    veins.listen(h.doc, "visibilitychange", VISIBILITY.to_u32())
+    // The canvas is replaced when its device is lost. What holds it stays.
+    h.ends.wire(veins.call(h.doc, "querySelector", [veins.text("#dish")]), NERVES.to_u32())
+    h.nerves.wake()
+    h.next.call(1, "requestAnimationFrame", [veins.at(veins.callback(BEAT.to_u32()))], 0)
+    look_up(mut h)
+    let calm = veins.call(1, "matchMedia", [veins.text("(prefers-reduced-motion: reduce)")])
+    h.calm = veins.Page.number(veins.get(calm, "matches")) != 0.0
+    let world = h.face.start(mut h.nerves, h.asked, skin.RIDE_IS_OPEN || h.wave != 0)
+    h.stamina.start()
+    h.vigil.start()
+    let choice = h.face.choice()
+    h.stamina.choose(choice ?? .High, choice.is_none())
+    h.voice.open(h.doc, h.face.skin.settings())
+    h.rise = veins.callback(RISE.to_u32())
+    // A timer that calls for the next one is held up by the browser, a letter to oneself is not.
+    let letters = veins.new("MessageChannel", [])
+    veins.put(veins.get(letters, "port1"), "onmessage", h.rise)
+    h.hurry = veins.get(letters, "port2")
+    if veins.get(1, "requestIdleCallback") != 0 {
+        h.quiet = veins.object()
+        veins.set(h.quiet, "timeout", LONGEST_WAIT)
+    }
+    h.kiln = std.hot.box_new(Kiln.new())
+    h.loom = std.hot.box_new(Loom.new())
+    h.gallery.leave(world)
+    h.larder.world = world
+    h.larder.open()
+    h.mark = veins.Page.mark()
+    take_pace(mut h)
+    h.surface.start(h.doc)
+}
+
+/// Draws as the pace has it now. Another size only needs its own pictures, another tier everything. Until that is there the picture keeps
+/// the size its own tier had.
+fn take_pace(mut h: Body) needs { veins.Page } {
+    h.tier = h.stamina.pace.tier
+    if is_making(h) && beside(h).tier != h.tier { drop_beside(mut h) }
+    let changes = live(h).shown && live(h).tier != h.tier
+    h.surface.ratio = if changes { live(h).ratio } else { ratio_of(h.stamina.pace) }
+    // The first canvas takes its size when the surface starts.
+    if h.surface.canvas == 0 { return }
+    let new = h.surface
+    new.measure()
+    if live(h).shown && h.sized && new.width == h.surface.width && new.height == h.surface.height { return }
+    // Only the numbers. A canvas is wiped by its new size, so it gets that right before it is drawn on, and never behind a finished picture.
+    h.surface.measure()
+    h.sized = false
+}
+
+/// The choice is the game's. The card's name says where to begin, and a few trial frames where that leads.
+fn try_from_the_start(mut h: Body) needs { veins.Page } {
+    h.stamina.choose(h.tier, true)
+    if !h.wet { return }
+    h.surface.ratio = 0.0
+    h.surface.resize()
+    let mark = veins.Page.mark()
+    let card = h.face.keep.spell(stamina.card_of(h.surface))
+    veins.Page.drain(mark)
+    h.stamina.choose(stamina.guess(card, h.surface.width.to_f64() * h.surface.height.to_f64()), true)
+    take_pace(mut h)
+}
+
+/// One trial frame, of the world as it lies there before anybody sees it.
+priv fn try_out(mut h: Body, stock: Stock, at: f64) needs { veins.Page } {
+    if !h.stamina.wants_frame(at) { return }
+    // Another tier is recorded first. That is no part of what it costs to draw.
+    if live(h).tier != h.tier { return if h.flipped { h.other.begin_again() } else { h.one.begin_again() } }
+    h.stamina.set_off()
+    draw(mut h, stock)
+    h.stamina.tried(h.surface)
+    if h.stamina.is_ready() { take_pace(mut h) }
+}
+
+priv fn shape_lens(mut h: Body) { h.life.lens.aspect = h.surface.width.to_f32() / h.surface.height.to_f32() }
+
+/// One frame. `now` is the browser's clock, in milliseconds.
+priv fn beat(mut h: Body, stock: Stock, now: f64) needs { veins.Page } {
+    h.clock += if h.last > 0.0 { std.f64.clamp((now - h.last) / 1000.0, 0.0, LONGEST) } else { 0.0 }
+    h.last = now
+    let dt = h.life.tick(h.clock)
+    let wish = h.ends.read(mut h.nerves, dt)
+    h.life.waits = !h.naps && !h.larder.lost(RAHN)
+    h.life.live(stock.floor, wish)
+    h.ends.set_playing(mut h.nerves, h.life.is_playing())
+    h.stamina.set_off()
+    draw(mut h, stock)
+    h.stamina.wonder(h.surface)
+    // Nobody has to go back any more.
+    h.back = 0
+    h.voice.sing(h.larder, h.life.beat, h.life.bones)
+    h.face.skin.ask_for_sound(h.voice.lungs.needs_press())
+    h.face.look(h.life.beat, h.life.bones, h.nerves.thumb(), now / 1000.0)
+    carry_out(mut h, stock.floor, now / 1000.0)
+    h.face.remember(mut h.life.outing.rules)
+    if paints_by_frames(h) {
+        // With both at work the frames say nothing about either.
+        if !paint(mut h, stock) { h.larder.give_up("A whole bag") }
+    } else if !is_making(h) && h.stamina.spend(h.life.beat, h.life.is_hidden()) { take_pace(mut h) }
+}
+
+priv fn stand(mut bun: dogs.Bun, beat: marrow.Beat, low: bool, ground: marrow.Ground) { bun.update(beat, low) { x, z => ground_at(ground, x, z) } }
+
+priv fn draw(mut h: Body, stock: Stock) needs { veins.Page } {
+    if h.whole { change_over(mut h) }
+    if !h.sized {
+        // Nothing can be made on a lost context, and word of the loss is on its way.
+        if h.surface.is_lost() { return }
+        h.surface.resize()
+        fit_live(mut h)
+        shape_lens(mut h)
+        h.sized = true
+    }
+    stand(mut h.bun, h.life.beat, live(h).tier == .Low, h.life.bones.ground)
+    if h.naps { h.rahn.update(h.life.beat) }
+    h.wet = if h.flipped { h.other.draw(h.life, h.bun.pose, if h.naps { .Some(h.rahn) } else { .None }, h.larder.world, stock, h.strewer) }
+        else { h.one.draw(h.life, h.bun.pose, if h.naps { .Some(h.rahn) } else { .None }, h.larder.world, stock, h.strewer) }
+}
+
+/// Everything that happens comes in here: first a 0, and then whatever was asked for, by its number.
+pub fn event(mut h: Body, code: i32, now: f64) needs { veins.Page } {
+    if code == BEAT && h.vigil.see() {
+        h.face.skin.take_back()
+        h.voice.lungs.hold_breath(false)
+    }
+    if h.face.skin.has_failed() {
+        // The way to try again is the menus' own, and what the run has earned may still be written down.
+        if is_for_face(code) { h.face.hear(code, h.life.outing.rules.best) }
+        return
+    }
+    if h.voice.lungs.event(code) { return }
+    if code == 0 { start(mut h) }
+    else if code == BEAT {
+        h.pending = false
+        if !h.life.is_hidden() && is_ready(h) {
+            std.hot.with_box<Stock, ()>(h.stock) { stock => if h.stamina.is_ready() { beat(mut h, stock, now) } else { try_out(mut h, stock, now) } }
+        }
+    } else if code == RESIZE { take_pace(mut h) }
+    else if stamina.is_for_stamina(code) {
+        let ready = h.stamina.is_ready()
+        h.stamina.hear(h.surface, code)
+        if h.stamina.is_ready() && !ready { take_pace(mut h) }
+    } else if stamina.is_for_vigil(code) { if h.vigil.hear(h.surface, h.doc, code) { h.face.skin.fail(.Picture) } }
+    else if code == VISIBILITY { look_up(mut h) }
+    else if code == RISE { rise(mut h) }
+    else if code == arteries.LOST { lose(mut h) }
+    else if code == arteries.BREWED { if h.surface.pour() { h.steeping = false } }
+    else if is_room(code) { hear_scope(mut h, arteries.has_room(code)) }
+    else if is_bag(code) {
+        h.larder.hear(code)
+        h.face.wait(h.larder.part())
+    } else if is_for_face(code) { h.face.hear(code, h.life.outing.rules.best) }
+    else if arteries.is_photo(code) { photograph(mut h, code) }
+    else if code >= NERVES || code <= -NERVES { h.ends.twitch(mut h.nerves, code) }
+    else if h.surface.connect(code) { run_wet(mut h) }
+    else if h.surface.barren { h.face.skin.fail(.Unable) }
+    // Whatever was pressed is carried out at once. In a frame it already was.
+    if is_for_face(code) && h.rung == .Awake { std.hot.with_box<Stock, ()>(h.stock) { stock => carry_out(mut h, stock.floor, h.last / 1000.0) } }
+    schedule(mut h)
+}
+
+/// The run stays in this memory. Only the picture has to be made again.
+priv fn lose(mut h: Body) needs { veins.Page } {
+    h.vigil.begin()
+    h.wet = false
+    h.last = 0.0
+    h.steeping = false
+    // Whatever lies on the tray goes, whichever of the two was at work.
+    veins.Page.seek(std.num.max(veins.Page.mark(), std.num.max(h.one.top, h.other.top)))
+    h.one.forget()
+    h.other.forget()
+    h.gallery.forget()
+    h.flipped = false
+    h.whole = false
+    h.alone = false
+    h.braced = false
+    h.asks = false
+    h.stamina.forget()
+    h.surface.drain(h.mark)
+    let meant = h.moving
+    h.moving = false
+    if meant || h.face.bear_loss(now()) { h.surface.start(h.doc) }
+}
+
+priv fn run_wet(mut h: Body) needs { veins.Page } {
+    h.wet = true
+    h.surface.brew_aside()
+    if !h.stamina.is_ready() { try_from_the_start(mut h) }
+    let api = if h.surface.device == 0 { "WebGL2" } else { "WebGPU" }
+    veins.send(veins.get(1, "console"), "log", [veins.text("Blood type $api. The heart is beating.")])
+}
+
+priv fn photograph(mut h: Body, code: i32) needs { veins.Page } {
+    match h.gallery.album.hear(code) {
+        .Nothing => {}
+        .Spoiled => h.larder.give_up("A whole picture")
+        .Open(i) => {
+            h.gallery.hang(i, h.larder.world, mut h.surface)
+            // Pictures outlive a change of size. Whatever is recorded from here on does not.
+            h.dry = veins.Page.mark()
+        }
+    }
+}
+
+/// How high the ground is at a place, between the four corners around it.
+priv fn ground_at(g: marrow.Ground, x: f64, z: f64) -> f64 {
+    let fx = std.f64.clamp((x - g.origin_x.to_f64()) / g.cell.to_f64(), 0.0, (g.count_x - 1).to_f64())
+    let fz = std.f64.clamp((z - g.origin_z.to_f64()) / g.cell.to_f64(), 0.0, (g.count_z - 1).to_f64())
+    let col = std.num.min(fx.to_u64(), g.count_x.to_u64() - 2)
+    let row = std.num.min(fz.to_u64(), g.count_z.to_u64() - 2)
+    let tx = fx - col.to_f64()
+    let tz = fz - row.to_f64()
+    let at = row * g.count_x.to_u64() + col
+    let below = at + g.count_x.to_u64()
+    let far = std.f64.lerp(g.heights[at].to_f64(), g.heights[at + 1].to_f64(), tx)
+    std.f64.lerp(far, std.f64.lerp(g.heights[below].to_f64(), g.heights[below + 1].to_f64(), tx), tz)
+}

@@ -1,0 +1,289 @@
+/// The coast's land: dunes that fall to a bay, a shelf of rock at the height of the sea, a tidal channel, a headland cut by a chasm and an
+/// arch, a hollow island and a beach. The sea is at 0, on Bun's left.
+namespace skeleton
+
+pub const COAST_SEED: u32 = 7411
+const SEA_BED: f64 = -3.2
+const HEADLAND: f64 = 15.0
+/// The land behind it all.
+const BLUFF: f64 = 21.0
+const COAST_MARGIN: f64 = 72.0
+
+/// The stair of logs: where each log lies, how much higher the sand behind it is, and the foot of the first.
+const STAIR: [f64; 6] = [271.5, 274.6, 277.7, 283.9, 287.0, 290.1]
+const STAIR_RISE: f64 = 1.15
+const STAIR_FOOT: f64 = 3.4
+/// Meters from the middle of the island to its cliffs.
+const ISLAND_HALF: f64 = 14.8
+/// Half the width of the way down into the rock and out of it again.
+const GULLY_HALF: f64 = 2.7
+/// The two gaps in the headland.
+const CHASM_FROM: f64 = 310.0
+const CHASM_TO: f64 = 326.6
+const ARCH_FROM: f64 = 341.0
+const ARCH_TO: f64 = 365.0
+
+/// The lower ledge on the seaward face: down before the chasm, across it round the tallest stack, and up again. The last two are its near
+/// and its far edge, in meters from the path.
+const LEDGE_Y: f64 = 9.8
+const LEDGE_FROM: f64 = 296.0
+const LEDGE_DOWN: f64 = 308.4
+const LEDGE_UP: f64 = 327.6
+const LEDGE_TO: f64 = 338.4
+const LEDGE_INNER: f64 = 5.2
+const LEDGE_OUTER: f64 = 11.4
+
+priv fn ledge_height(s: f64) -> f64 {
+    if s < LEDGE_DOWN { return lerp(HEADLAND - 1.6, LEDGE_Y, clamp((s - LEDGE_FROM) / (LEDGE_DOWN - LEDGE_FROM), 0.0, 1.0)) }
+    lerp(LEDGE_Y, HEADLAND, clamp((s - LEDGE_UP) / (LEDGE_TO - LEDGE_UP), 0.0, 1.0))
+}
+
+// ---- the cave
+
+/// The floor of the hall: at its mouth, on the sand by the pool, under the water, and in the dark passage beside it.
+const MOUTH_Y: f64 = 6.0
+const SAND_Y: f64 = 1.3
+const HALL_BED: f64 = -1.2
+const PASSAGE_Y: f64 = 0.9
+const HALL_POOL_FROM: f64 = 16.5
+const HALL_POOL_TO: f64 = 36.0
+/// The faces the spouts lift Bun over, and the height of the shelf behind each.
+const CAVE_SHELVES: [(f64, f64); 3] = [(41.6, 4.5), (48.4, 7.7), (55.2, 10.9)]
+/// Half the width of the hall between its walls, and where the dark passage runs on its right.
+const HALL_HALF: f64 = 6.6
+const PASSAGE_FROM: f64 = 13.5
+const PASSAGE_TO: f64 = 39.0
+const PASSAGE_INNER: f64 = 6.4
+const PASSAGE_OUTER: f64 = 9.4
+
+priv fn hall_floor(along: f64, left: f64) -> f64 {
+    if along < 11.5 { return lerp(MOUTH_Y, SAND_Y, clamp((along - 1.0) / 10.0, 0.0, 1.0)) }
+    if along < 41.6 {
+        // The edges of the pool are steps too, each inside the rock that rims it.
+        if left < -PASSAGE_INNER + 0.7 && along > HALL_POOL_FROM - 1.0 && along < HALL_POOL_TO + 1.0 { return PASSAGE_Y }
+        return if along > HALL_POOL_FROM && along < HALL_POOL_TO { HALL_BED } else { SAND_Y }
+    }
+    // The step in the ground lies behind the rock that faces it, under the flat rock on top.
+    let y = SAND_Y
+    for (at, top) in CAVE_SHELVES { if along > at + 2.4 { y = top } }
+    y
+}
+
+/// Height of the hall's floor, or nothing outside of it.
+priv fn hall_height(along: f64, left: f64) -> Option<f64> {
+    if along < -0.5 || along > 65.5 { return .None }
+    let right = if along > PASSAGE_FROM && along < PASSAGE_TO { PASSAGE_OUTER } else { HALL_HALF }
+    let past = if left > 0.0 { left - HALL_HALF } else { -left - right }
+    // The land steps up inside the thickness of the wall, so none of it shows in front.
+    if past < 1.6 { .Some(hall_floor(along, left)) } else { .None }
+}
+
+// ---- pools and channels
+
+/// A hollow between two places, each given as meters along the path and meters to its left.
+@derive(Copy)
+struct Hollow { from: (f64, f64), to: (f64, f64), half: f64, bed: f64, bank: f64 }
+
+/// Hollows with water of their own, how high it stands in them, and whether it is too deep to wade.
+@derive(Copy)
+struct RockPool { hollow: Hollow, surface: f64, deep: bool }
+
+const ROCK_POOLS: [RockPool; 4] = [
+    // The first splash, the clear one to cross, a small one inland, and the deep one.
+    RockPool { hollow: Hollow { from: (101.5, 0.0), to: (107.0, 0.6), half: 3.0, bed: 0.38, bank: 1.2 }, surface: 0.6, deep: false }
+    RockPool { hollow: Hollow { from: (121.0, 1.5), to: (135.4, 1.5), half: 5.4, bed: 0.15, bank: 1.2 }, surface: 0.45, deep: false }
+    RockPool { hollow: Hollow { from: (147.0, -9.0), to: (150.0, -9.0), half: 1.8, bed: 0.35, bank: 1.0 }, surface: 0.6, deep: false }
+    RockPool { hollow: Hollow { from: (176.5, 6.4), to: (180.0, 6.4), half: 1.6, bed: -0.9, bank: 0.9 }, surface: 0.45, deep: true }
+]
+
+/// Arms of the sea across the path.
+const INLETS: [Hollow; 3] = [
+    Hollow { from: (163.5, -6.0), to: (163.5, 34.0), half: 4.9, bed: -1.2, bank: 0.9 }
+    Hollow { from: (219.0, -13.0), to: (219.0, 34.0), half: 6.1, bed: -1.5, bank: 0.9 }
+    Hollow { from: (242.85, -12.0), to: (242.85, 34.0), half: 8.65, bed: -1.5, bank: 0.9 }
+]
+
+/// Crowns and blown-out hollows in the sand: meters along, meters left, how far each reaches and how high.
+const SAND: [(f64, f64, f64, f64); 16] = [
+    // Over the path: a hollow, and three soft crowns to bounce across.
+    (36.5, 0.0, 3.4, -0.75), (47.0, 0.0, 3.6, 0.75), (54.5, 0.0, 3.6, 0.75), (62.0, 0.0, 3.6, 0.7)
+    // The seaward line.
+    (21.0, 9.5, 4.0, 0.8), (28.0, 11.5, 3.6, 2.2), (34.4, 12.0, 3.6, 2.2), (41.0, 11.5, 3.6, 2.1), (47.8, 10.5, 3.6, 1.8)
+    // Hummocks inland, for their shape.
+    (24.0, -11.0, 7.0, 1.6), (52.0, -12.0, 8.0, 1.8), (78.0, -13.0, 8.0, 1.6), (112.0, -15.0, 8.0, 1.4), (150.0, -17.0, 8.0, 1.6)
+    (204.0, -14.0, 7.0, 1.4), (-9.0, -7.0, 7.0, 1.2)
+]
+
+/// A place beside the path, also before its first meter.
+pub fn Bay.world(bay: Bay, s: f64, left: f64) -> Spot {
+    let p = bay.spine.at(s)
+    let way = bay.spine.way(s)
+    let back = std.f64.min(0.0, s)
+    Spot { x: p.x + way.z * left + way.x * back, z: p.z - way.x * left + way.z * back }
+}
+
+/// Center line and half width of a pool's water, a little wider than its bed so that it meets the bank.
+priv fn pool_water(bay: Bay, pool: RockPool) -> Vec<(Point, f64)> {
+    let half = pool.hollow.half + pool.hollow.bank * 0.7
+    let line: Vec<(Point, f64)> = []
+    for (s, left) in [pool.hollow.from, pool.hollow.to] { line.push((bay.world(s, left).at(pool.surface), half)) }
+    line
+}
+
+// ---- the land
+
+/// The tables the land is cut from, by meters along the path, and the shapes set into it.
+struct CoastLand {
+    bay: Bay
+    /// Height of the ground he runs on, and of the island's flat top over the cave.
+    base: Vec<(f64, f64)>
+    top: Vec<(f64, f64)>
+    /// Half the width of the way down into the rock.
+    gully: Vec<(f64, f64)>
+    /// Toward the sea: meters from the path to the edge, from there down to the water, and on to the sea bed.
+    edge: Vec<(f64, f64)>
+    shore: Vec<(f64, f64)>
+    shelf: Vec<(f64, f64)>
+    /// Inland: meters to the foot of the dunes, or to the far cliff.
+    inland: Vec<(f64, f64)>
+    hollows: Vec<(Spot, Spot, Hollow)>
+    crowns: Vec<(Spot, f64, f64)>
+}
+
+priv fn CoastLand.new(bay: Bay) -> CoastLand {
+    let out = bay.out
+    let seaward: [(f64, f64, f64, f64); 22] = [
+        (0.0, 7.0, 30.0, 24.0), (40.0, 6.0, 24.0, 20.0), (80.0, 6.0, 14.0, 18.0), (95.0, 9.0, 4.0, 14.0), (150.0, 9.0, 4.0, 14.0)
+        (190.0, 8.0, 5.0, 12.0), (250.0, 7.0, 4.0, 10.0), (262.0, 7.0, 3.0, 5.0), (272.0, 7.0, 1.6, 1.4), (296.0, 6.5, 1.4, 1.0)
+        (299.0, 11.4, 1.4, 1.0), (338.0, 11.4, 1.4, 1.0), (342.0, 6.0, 1.4, 1.0), (366.0, 6.0, 1.4, 1.0), (370.0, ISLAND_HALF, 1.4, 1.0)
+        (out, ISLAND_HALF, 1.4, 1.0), (out + 5.0, 14.0, 2.0, 2.0), (out + 22.0, 8.0, 8.0, 10.0), (out + 34.0, 2.6, 3.4, 14.0)
+        (out + 56.0, 2.6, 3.4, 14.0), (out + 70.0, 11.0, 9.0, 14.0), (out + 90.0, 12.0, 9.0, 14.0)
+    ]
+    let land = CoastLand {
+        bay: bay.clone()
+        base: [
+            (0.0, 12.3), (8.0, 13.0), (13.0, 12.8), (30.0, 8.6), (42.0, 7.6), (66.0, 3.4), (80.0, 2.2), (93.0, 1.0), (172.0, 0.95)
+            (192.0, 1.3), (253.2, 1.3), (257.5, 2.4), (267.5, 2.4), (270.0, 3.4), (271.0, 3.4), (290.5, 10.3), (293.0, 10.3)
+            (306.0, HEADLAND), (373.0, HEADLAND), (399.0, 6.0), (out, 10.9), (out + 4.0, 10.6), (out + 27.0, 2.4), (out + 35.0, 0.95)
+            (out + 56.0, 0.9), (out + 70.0, 2.0), (out + 90.0, 2.1)
+        ]
+        top: [
+            (373.0, HEADLAND), (399.0, 14.4), (436.0, 14.9), (444.0, 17.0), (out - 1.0, 17.0), (out + 1.5, 12.6), (out + 7.0, 10.0)
+            (out + 20.0, 5.0)
+        ]
+        gully: [(372.0, 9.0), (377.0, GULLY_HALF), (out, 3.0), (out + 2.0, 5.0), (out + 7.0, 14.0)]
+        edge: [(s, edge) for (s, edge, _, _) in seaward], shore: [(s, shore) for (s, _, shore, _) in seaward]
+        shelf: [(s, shelf) for (s, _, _, shelf) in seaward]
+        inland: [
+            (0.0, 9.0), (90.0, 9.0), (100.0, 11.0), (190.0, 11.0), (260.0, 9.0), (285.0, 10.0), (304.0, 13.0), (340.0, 8.0), (366.0, 8.0)
+            (370.0, ISLAND_HALF), (out, ISLAND_HALF), (out + 6.0, 10.0), (out + 30.0, 5.0), (out + 90.0, 5.5)
+        ]
+        hollows: [], crowns: []
+    }
+    for pool in ROCK_POOLS { land.add_hollow(pool.hollow) }
+    for inlet in INLETS { land.add_hollow(inlet) }
+    for (s, left, reach, high) in SAND { land.crowns.push((bay.world(s, left), reach, high)) }
+    land
+}
+
+priv fn CoastLand.add_hollow(mut land: CoastLand, h: Hollow) {
+    land.hollows.push((land.bay.world(h.from.0, h.from.1), land.bay.world(h.to.0, h.to.1), h))
+}
+
+/// Height of the ground he runs on, `d` meters to the side of the path.
+priv fn CoastLand.base_height(land: CoastLand, s: f64, d: f64) -> f64 {
+    let slope = (through(land.base, s - 1.2) + 2.0 * through(land.base, s) + through(land.base, s + 1.2)) / 4.0
+    if s < 270.5 || s > 292.5 || d > 9.0 { return slope }
+    // Steps where the logs lie, easing into the plain slope past their ends.
+    let climbed: f64 = 0.0
+    for at in STAIR { if at <= s { climbed += 1.0 } }
+    lerp(STAIR_FOOT + STAIR_RISE * climbed, slope, smoothstep(6.0, 9.0, d))
+}
+
+priv fn wide_grain(x: f64, z: f64) -> f64 { Grain { seed: COAST_SEED, scale: 24.0, layers: 2 }.at(x, z) }
+
+/// Rolling sand away from the path, and none on rock.
+priv fn CoastLand.roll(land: CoastLand, x: f64, z: f64, s: f64, d: f64) -> f64 {
+    let out = land.bay.out
+    let driftwood = 0.35 * smoothstep(186.0, 200.0, s) * (1.0 - smoothstep(255.0, 268.0, s))
+    let sand = std.f64.max(1.0 - smoothstep(84.0, 100.0, s), std.f64.max(driftwood, smoothstep(out + 12.0, out + 26.0, s) * 0.7))
+    let fine = Grain { seed: COAST_SEED + 5, scale: 7.0, layers: 2 }
+    (wide_grain(x, z) * 1.3 + fine.at(x, z) * 0.45) * smoothstep(3.5, 13.0, d) * std.f64.max(sand, 0.14)
+}
+
+/// Inland: dunes that roll up and a bluff that keeps Bun by the sea, or the drop on the far side of the headland.
+priv fn CoastLand.inland_height(land: CoastLand, x: f64, z: f64, s: f64, d: f64, y: f64) -> f64 {
+    let past = d - through(land.inland, s)
+    if past <= 0.0 { return y }
+    let dune = y + 6.0 * smoothstep(0.0, 26.0, past) + wide_grain(x + 90.0, z) * 1.6 * smoothstep(4.0, 16.0, past)
+    // It climbs on past the crest of the bluff, so no flat edge shows against the sky.
+    let crest = BLUFF + wide_grain(x * 0.6, z * 0.6 + 40.0) * 6.0 + std.f64.max(0.0, past - 38.0) * 0.22
+    let hill = lerp(dune, crest, smoothstep(24.0, 46.0, past))
+    let drop = if past < 1.4 { y * (1.0 - smoothstep(0.0, 1.4, past)) } else { SEA_BED * smoothstep(1.4, 2.4, past) }
+    let ridge = y + 5.5 * smoothstep(0.0, 12.0, past) - (y + 5.5 - SEA_BED) * smoothstep(20.0, 40.0, past)
+    if s < 330.0 { return lerp(hill, drop, smoothstep(284.0, 302.0, s)) }
+    lerp(drop, ridge, smoothstep(land.bay.out + 2.0, land.bay.out + 12.0, s))
+}
+
+/// The seaward side: the lower ledge, the slope down to the water, and the sea bed.
+priv fn CoastLand.seaward_height(land: CoastLand, s: f64, d: f64, height: f64) -> f64 {
+    let y = height
+    let edge = through(land.edge, s)
+    let shore = through(land.shore, s)
+    if s > LEDGE_FROM && s < LEDGE_TO && d > LEDGE_INNER { y = lerp(y, std.f64.min(y, ledge_height(s)), clamp(d - LEDGE_INNER, 0.0, 1.0)) }
+    if d > edge { y *= 1.0 - smoothstep(0.0, shore, d - edge) }
+    if d > edge + shore { SEA_BED * smoothstep(0.0, 1.0, (d - edge - shore) / through(land.shelf, s)) } else { y }
+}
+
+priv fn CoastLand.height(land: CoastLand, x: f64, z: f64) -> f64 {
+    let out = land.bay.out
+    let spine = land.bay.spine
+    let near = spine.along(x, z)
+    let s = near.s
+    let on = spine.at(s)
+    let way = spine.way(s)
+    let lateral = (x - on.x) * way.z - (z - on.z) * way.x
+    let ends = s <= 0.01 || s >= spine.length - 0.01
+    // Over the cave the island is measured from the hall, and not from the way Bun weaves through it.
+    let (along, across) = land.bay.hall.local(x, z)
+    let over_hall = s > 396.0 && s < out + 8.0 && along > 0.0 && along < 66.0
+    let d = if over_hall { std.f64.abs(across) } else if ends { std.f64.abs(lateral) } else { near.away }
+    let beyond = if ends { std.f64.sqrt(std.f64.max(0.0, near.away * near.away - d * d)) } else { 0.0 }
+    let left = if over_hall { across >= 0.0 } else { lateral >= 0.0 }
+
+    let base = land.base_height(s, d)
+    if s > 371.0 && s < out + 14.0 {
+        let top = through(land.top, s)
+        if hall_height(along, across) is .Some(floor) { return floor }
+        let cut = through(land.gully, s)
+        base = if along < 30.0 && s < 402.0 { lerp(base, std.f64.max(base, top), clamp((d - cut - 1.1) / 0.4, 0.0, 1.0)) }
+            else if along > 50.0 && s > out - 6.0 { lerp(base, std.f64.max(base, top), clamp((d - cut) / 0.9, 0.0, 1.0)) }
+            else { top }
+    }
+    let y = base + land.roll(x, z, s, d)
+    for (middle, reach, high) in land.crowns {
+        let r = length_2(x - middle.x, z - middle.z)
+        if r < reach { y += high * (1.0 - smoothstep(0.0, 1.0, r / reach)) }
+    }
+    y = if left { land.seaward_height(s, d, y) } else { land.inland_height(x, z, s, d, y) }
+
+    if (s > CHASM_FROM && s < CHASM_TO) || (s > ARCH_FROM && s < ARCH_TO) { y = SEA_BED }
+    for (a, b, hollow) in land.hollows {
+        let r = graze(Spot { x, z }, a, b).away - hollow.half
+        if r < hollow.bank { y = std.f64.min(y, lerp(hollow.bed, std.f64.max(y, hollow.bed), smoothstep(0.0, hollow.bank, r))) }
+    }
+    // The beach runs out into the sea past Rahn, and the dunes behind the start climb out of reach.
+    if beyond > 0.0 && s > 1.0 { y = lerp(y, SEA_BED, smoothstep(22.0, 40.0, beyond)) }
+    if beyond > 0.0 && s < 1.0 { y += 11.0 * smoothstep(16.0, 34.0, beyond) * (1.0 - smoothstep(20.0, 40.0, if left { d } else { 0.0 })) }
+    y
+}
+
+priv fn coast_soil(bay: Bay) -> Soil {
+    let land = CoastLand.new(bay)
+    let seen: Vec<Spot> = [p.spot() for p in bay.spine.points]
+    let (low, high) = bounds(seen)
+    let origin = Spot { x: std.f64.floor(low.x - COAST_MARGIN), z: std.f64.floor(low.z - COAST_MARGIN) }
+    let count_x = std.f64.ceil(high.x + COAST_MARGIN - origin.x).to_u64() + 1
+    let count_z = std.f64.ceil(high.z + COAST_MARGIN - origin.z).to_u64() + 1
+    Soil.dig(origin, 1.0, count_x, count_z) { x, z => land.height(x, z) }
+}

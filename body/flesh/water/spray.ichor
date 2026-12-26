@@ -1,0 +1,67 @@
+// Drops that leave the sheet, kick up at its foot and bounce off wet stone, and the mist that hangs over them.
+use behind
+use motion
+
+choice MIST = false
+choice MOTION = false
+variants {
+    drops: MIST = false
+    drops_moving: MIST = false, MOTION = true
+    mist: MIST = true
+    mist_moving: MIST = true, MOTION = true
+}
+
+// `start` is where it sets off and how far into its flight the world begins, `flight` its first speed and how many seconds it lasts.
+input { start: vec4, flight: vec4, size: f32 }
+varying { world: vec3, corner: vec2, age: f32, luck: f32, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn placed(corner: vec2, age: f32, wind: vec3, gust: f32) -> vec3 {
+    let right = picture_right()
+    let up = picture_up()
+    let seconds = age * input.flight.w
+    let along = input.start.xyz + input.flight.xyz * seconds
+    if MIST {
+        let size = input.size * (age + 0.5)
+        along + wind * ((gust * 0.14 + 0.45) * seconds) + (right * corner.x + up * corner.y) * size
+    } else {
+        let speed = input.flight.xyz - vec3(0, seconds * 9.81, 0)
+        along - vec3(0, seconds * seconds * 4.905, 0) + (right * corner.x + up * corner.y) * input.size + speed * (corner.y * input.size * 0.37)
+    }
+}
+
+fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 2 - 1
+    let age = fract(frame.time / input.flight.w + input.start.w)
+    let world = placed(corner, age, frame.wind, frame.gust)
+    varying.world = world
+    varying.corner = corner
+    varying.age = age
+    varying.luck = input.start.w
+    if MOTION {
+        // One that has just set off again did not fly back there.
+        let old = fract(frame.time_before / input.flight.w + input.start.w)
+        let last = if old <= age { placed(corner, old, frame.wind_before, frame.gust_before) } else { world }
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(last, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let corner = varying.corner
+    let age = varying.age
+    let away = varying.world - frame.eye
+    let round = saturate(1 - dot(corner, corner)) * water_fade(varying.world)
+    let light = vec3(0.69, 0.88, 1) + frame.sun_color * (varying.luck * 0.37)
+    let opacity = round * smoothstep(0.34, 1.38, length(away)) * 0.61
+    if MIST {
+        let sun = dot(normalize(away), frame.sun)
+        let haze = material.ripples.sample(corner * 0.28 + vec2(varying.luck, age * 0.2))
+        let bow = 1 - smoothstep(vec3(0.001), vec3(0.015), abs(vec3(-0.741, -0.75, -0.758) - sun))
+        light = vec3(0.57, 0.7, 0.73) + frame.sun_color * (pow(max(sun, 0), 6) * 0.46 + 0.068) + bow * 0.63
+        opacity = round * round * smoothstep(0, 0.16, age) * (1 - age) * smoothstep(0.15, 0.89, haze.b) * material.mist
+    }
+    output.color = vec4(light, opacity)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, opacity) }
+}

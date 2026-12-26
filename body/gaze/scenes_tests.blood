@@ -1,0 +1,99 @@
+/// The title and the delivery, picture by picture: on wide, tall and turned screens, played to the end and skipped ahead.
+namespace gaze
+
+/// Where Rahn naps and the path that leads to him, from the end of a recording.
+priv fn read_goal(d: Vec<f32>, mut bones: marrow.Bones) {
+    bones.goal.at = math.Vec3 { x: d[0], y: d[1], z: d[2] }
+    bones.goal.heading = d[3]
+    bones.goal.radius = d[4]
+    bones.spawn.heading = d[5]
+    bones.path_count = ((d.len() - 6) / 3).to_u32()
+    for i in 0..bones.path_count.to_u64() { bones.path[i] = math.Vec3 { x: d[6 + i * 3], y: d[7 + i * 3], z: d[8 + i * 3] } }
+}
+
+/// The part of a frame only a scene has: the clocks, the shape of the screen and the beats that fell.
+priv fn read_scene(run: Vec<Vec<f32>>, k: u64, i: u64, mut beat: marrow.Beat, mut lens: marrow.Lens) {
+    beat.time = run[k][i].to_f64()
+    beat.run.phase_time = run[k + 1][i]
+    lens.aspect = run[k + 2][i]
+    let beats = run[k + 3][i].to_u32()
+    let all: [marrow.What; 3] = [.Arrive, .Noses, .Sigh]
+    beat.deed_count = 0
+    for b in 0..3u32 {
+        if beats & (1 << b) == 0 { continue }
+        beat.deeds[beat.deed_count.to_u64()].what = all[b.to_u64()]
+        beat.deed_count += 1
+    }
+}
+
+/// The widest gap between the part of the picture shown and the one written down, in shares of it.
+priv fn crop_gap(a: math.Vec4, run: Vec<Vec<f32>>, k: u64, i: u64) -> f64 {
+    let x = std.f32.max(std.f32.abs(a.x - run[k][i]), std.f32.abs(a.y - run[k + 1][i]))
+    std.f32.max(x, std.f32.max(std.f32.abs(a.z - run[k + 2][i]), std.f32.abs(a.w - run[k + 3][i]))).to_f64()
+}
+
+priv fn check_scenes(world: str, name: str, stage: Staging) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.compress.deflate.Error } {
+    let bones = Vec.with_capacity<marrow.Bones>(1)
+    bones.push(marrow.Bones {})
+    let land = open_land("body/gaze/runs/$world.world", mut bones[0])?
+    let run = unpack("body/gaze/runs/$name.run")?
+    let width = run[0][1].to_u64()
+    read_goal(run[width + 1], mut bones[0])
+    let answers = width - 9
+    let beat = marrow.Beat {}
+    let lens = marrow.Lens {}
+    let g = Gaze {}
+    g.start()
+    let worst = Worst { frames: run[0][0].to_u64() }
+    let crop_worst = 0.0
+    for i in 0..worst.frames {
+        let fresh = read_frame(run, i, mut beat, mut land)
+        read_scene(run, answers - 8, i, mut beat, mut lens)
+        if fresh { g.snap(mut lens, beat, bones[0], land, stage) } else { follow_dry(mut g, mut lens, beat, bones[0], land, stage) }
+        crop_worst = std.f64.max(crop_worst, crop_gap(lens.crop, run, answers - 4, i))
+        compare(mut worst, run, answers, i, lens, g.yaw)
+    }
+    report(name, worst)
+    std.sys.Stdio.eprintln("  crop ${crop_worst * 100.0} percent of the picture")
+    assert worst.off == 0 && crop_worst < 0.0005
+}
+
+@tag("native")
+test "forest, the title, the start and the whole delivery on a wide screen" {
+    provide { std.sys.Host } { check_scenes("forest", "forest-scenes-wide", Staging.forest())? }
+}
+
+@tag("native")
+test "forest, the same on a phone, skipped ahead as they fall asleep" {
+    provide { std.sys.Host } { check_scenes("forest", "forest-scenes-tall", Staging.forest())? }
+}
+
+@tag("native")
+test "coast, a phone that is turned twice during the delivery" {
+    provide { std.sys.Host } { check_scenes("coast", "coast-scenes-turned", Staging.coast())? }
+}
+
+@tag("native")
+test "coast, a tall screen with less motion" {
+    provide { std.sys.Host } { check_scenes("coast", "coast-scenes-tall", Staging.coast())? }
+}
+
+@tag("native")
+test "peaks, in through the cabin's door and round to the two of them" {
+    provide { std.sys.Host } { check_scenes("peaks", "peaks-scenes-wide", Staging.peaks())? }
+}
+
+@tag("native")
+test "peaks, a phone that is turned while the camera comes in through the door" {
+    provide { std.sys.Host } { check_scenes("peaks", "peaks-scenes-turned", Staging.peaks())? }
+}
+
+@tag("native")
+test "peaks, skipped ahead while the camera is still in the doorway" {
+    provide { std.sys.Host } { check_scenes("peaks", "peaks-scenes-skipped", Staging.peaks())? }
+}
+
+@tag("native")
+test "peaks, straight to the first shot when the open door is in the way" {
+    provide { std.sys.Host } { check_scenes("peaks", "peaks-scenes-cut", Staging.peaks())? }
+}

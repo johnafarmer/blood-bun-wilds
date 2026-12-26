@@ -1,0 +1,62 @@
+/// Sounds that stay where they are in the world: a fire on its hearth, a lantern that creaks now and then.
+namespace throat
+
+priv const SPOTS: u64 = 64
+/// How many of them may go on without end.
+priv const ENDLESS: u64 = 4
+
+@repr(C) @derive(Copy)
+priv struct Haunt {
+    sound: u32 = HUSH
+    at: math.Vec3 = math.Vec3 {}
+    gain: f64 = 0.0
+    /// Meters at which it is no longer heard.
+    reach: f64 = 0.0
+    /// Fewest and most seconds from one time to the next. Both 0 for one that never stops, or that waits for Bun.
+    least: f64 = 0.0
+    most: f64 = 0.0
+    /// It sounds each time Bun comes this near, in meters. 0 for the others.
+    passing: f64 = 0.0
+}
+
+@repr(C)
+priv struct Haunts {
+    count: u32 = 0
+    each: [Haunt; 64] = [Haunt {}; 64]
+    /// Seconds to the next time, and whether Bun is near.
+    due: [f32; 64] = [0.0; 64]
+    near: [bool; 64] = [false; 64]
+    seed: marrow.Seed = marrow.Seed.new(0)
+}
+
+priv fn is_endless(h: Haunt) -> bool { h.most == 0.0 && h.passing == 0.0 }
+
+priv fn add_haunt(mut h: Haunts, haunt: Haunt) {
+    if haunt.sound == HUSH || h.count.to_u64() == SPOTS { return }
+    h.each[h.count.to_u64()] = haunt
+    h.count += 1
+}
+
+/// Sets every clock as it is at the start of a run.
+priv fn wind_up(mut h: Haunts, seed: u32) {
+    h.seed = marrow.Seed.new(seed ^ 0x5b07)
+    h.near = [false; 64]
+    for i in 0..h.count.to_u64() { if h.each[i].most > 0.0 { h.due[i] = (h.seed.next() * h.each[i].most).to_f32() } }
+}
+
+/// True when one of them sounds now. A clock runs whether Bun is near or not, so coming near never starts it.
+priv fn is_due(mut h: Haunts, i: u64, bun: math.Vec3, dt: f64) -> bool {
+    let haunt = h.each[i]
+    if haunt.passing > 0.0 {
+        let away = away_from(Ear { at: spot_of(bun), right: Spot {} }, haunt.at)
+        let was = h.near[i]
+        // He has to be well past before it can sound again.
+        h.near[i] = away < haunt.passing || (was && away < haunt.passing * 2.0)
+        return !was && h.near[i]
+    }
+    if haunt.most == 0.0 { return false }
+    h.due[i] = (h.due[i].to_f64() - dt).to_f32()
+    if h.due[i] > 0.0 { return false }
+    h.due[i] = between(mut h.seed, haunt.least, haunt.most).to_f32()
+    true
+}

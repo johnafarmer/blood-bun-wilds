@@ -1,0 +1,225 @@
+/// Bottling of values. Most of it reads the same in both languages.
+namespace ichor
+
+/// The value as text, in brackets if it would fall apart where it is going. What cannot be said in one breath is written first,
+/// as lines of its own.
+priv fn say(mut p: Pour, v: Vat, n: u32, need: u32) -> str {
+    let (text, holds) = say_open(mut p, v, n)
+    if holds < need { "($text)" } else { text }
+}
+
+/// The value as text, and how tightly it holds together.
+priv fn say_open(mut p: Pour, v: Vat, n: u32) -> (str, u32) {
+    let x = at_node(v, n)
+    let wgsl = p.tongue == .Wgsl
+    if x.known { return (number_text(p, x.kind, x.worth), if x.worth < 0.0 { SUM } else { CORE }) }
+    let text = match x.op {
+        .Local => p.local_names[x.a.to_u64()].clone(),
+        .Constant => {
+            pour_constant(mut p, v, x.a.to_u64())
+            p.constant_names[x.a.to_u64()].clone()
+        },
+        .Uniform => {
+            p.group_used[x.a.to_u64()] = true
+            "${GROUP_NAMES[x.a.to_u64()]}.${field_name(p, x.b)}"
+        },
+        .Input => if wgsl { "i.${field_name(p, x.a)}" } else { "i${x.a}" },
+        .Varying => if wgsl { "v.${field_name(p, x.a)}" } else { "v${x.a}" },
+        .Output => if wgsl { "r.${field_name(p, x.a)}" } else { "r${x.a}" },
+        .Given => match x.given {
+            .VertexIndex => if wgsl { "i.n0" } else { "uint(gl_VertexID)" },
+            .InstanceIndex => if wgsl { "i.n1" } else { "uint(gl_InstanceID)" },
+            .PixelAt => if wgsl { "v.p0.xy" } else { "gl_FragCoord.xy" },
+            .PixelDepth => if wgsl { "v.p0.z" } else { "gl_FragCoord.z" },
+            .PixelFront => if wgsl { "q" } else { "gl_FrontFacing" },
+        },
+        .Swizzle => {
+            let lanes = ""
+            for i in 0..x.c {
+                let lane = ((x.b >> (i * 2)) & 3).to_u64()
+                lanes.push("xyzw"[lane..lane + 1])
+            }
+            "${say(mut p, v, x.a, CORE)}.$lanes"
+        },
+        .Member => "${say(mut p, v, x.a, CORE)}.${field_name(p, x.b)}",
+        .Index => "${say(mut p, v, x.a, CORE)}[${say(mut p, v, x.b, SUM)}]",
+        .Neg => return ("-${say(mut p, v, x.a, CORE)}", SUM),
+        .Not => return ("!${say(mut p, v, x.a, CORE)}", FRONT),
+        .Pair => return say_pair(mut p, v, x),
+        .Splat => "${type_text(mut p, v, x.kind)}(${say(mut p, v, x.a, LOOSE)})",
+        .Make => say_make(mut p, v, x),
+        .Do => "${p.fn_names[x.a.to_u64()]}(${say_args(mut p, v, x)})",
+        // The canvas is the one place where GLSL counts rows upward.
+        .Spell => if !wgsl && v.canvas && SPELLS[x.a.to_u64()].name == "dpdy" {
+            return ("-dFdy(${say_args(mut p, v, x)})", SUM)
+        } else if !wgsl && SPELLS[x.a.to_u64()].glsl.is_empty() {
+            "clamp(${say_args(mut p, v, x)},0.,1.)"
+        } else {
+            "${if wgsl { SPELLS[x.a.to_u64()].wgsl } else { SPELLS[x.a.to_u64()].glsl }}(${say_args(mut p, v, x)})"
+        },
+        .Read => say_read(mut p, v, x),
+        .If => if x.heavy { pour_let(mut p, v, n, false) } else { say_choice(mut p, v, x) },
+        .Block => return say_open(mut p, v, settled(mut p, v, n)),
+        // The checker leaves none of the others behind.
+        _ => "",
+    }
+    (text, CORE)
+}
+
+/// What a choice made while pouring comes down to. The lines before that value are written here, and the value itself is not: it goes where
+/// it was asked for, and nowhere else.
+priv fn settled(mut p: Pour, v: Vat, n: u32) -> u32 {
+    let at = n
+    while at_node(v, at).op == .Block {
+        let block = at_node(v, at).a
+        pour_lines(mut p, v, block)
+        at = v.blocks[block.to_u64()].tail
+    }
+    at
+}
+
+/// Two plain values and a choice between them.
+priv fn say_choice(mut p: Pour, v: Vat, x: Node) -> str {
+    let yes = say(mut p, v, v.blocks[x.b.to_u64()].tail, ARG)
+    let no = say(mut p, v, v.blocks[x.c.to_u64()].tail, ARG)
+    let ask = say(mut p, v, x.a, LOOSE)
+    if p.tongue == .Wgsl { "select($no,$yes,$ask)" } else { "($ask?$yes:$no)" }
+}
+
+/// In WGSL `f(a<b,c>d)` is a list of types until proven otherwise, so a comparison among arguments always gets brackets.
+priv const ARG: u32 = 6
+
+priv fn say_args(mut p: Pour, v: Vat, x: Node) -> str {
+    let out = ""
+    for i in 0..x.c {
+        if i > 0 { out.push(",") }
+        let a = arg(v, x, i)
+        let k = at_node(v, a).kind
+        if k.base == .Texture {
+            let (t, s) = texture_names(mut p, v, a)
+            out.push(if p.tongue == .Wgsl && has_sampler(k) { "$t,$s" } else { t })
+        } else {
+            out.push(say(mut p, v, a, if k.base == .Bool { ARG } else { LOOSE }))
+        }
+    }
+    out
+}
+
+priv fn say_pair(mut p: Pour, v: Vat, x: Node) -> (str, u32) {
+    let whole = at_node(v, x.a).kind.base
+    if x.join == .Rem && p.tongue == .Glsl && whole != .Uint {
+        // GLSL leaves `%` open below zero, and has none for floats.
+        let h: u64 = if whole == .Int { 0 } else { 1 }
+        p.helpers[h] = true
+        return ("m$h(${say(mut p, v, x.a, LOOSE)},${say(mut p, v, x.b, LOOSE)})", CORE)
+    }
+    // How tightly the pair holds, and what it asks of its sides. WGSL wants brackets wherever two kinds of operator could be mixed up.
+    let (sign, holds, left, right): (str, u32, u32, u32) = match x.join {
+        .Or => ("||", 1, 1, 4),
+        .And => ("&&", 2, 2, 4),
+        .BitOr => ("|", 3, FRONT, FRONT),
+        .BitXor => ("^", 3, FRONT, FRONT),
+        .BitAnd => ("&", 3, FRONT, FRONT),
+        .Eq => ("==", 4, SUM, SUM),
+        .Ne => ("!=", 4, SUM, SUM),
+        .Lt => ("<", 5, SUM, SUM),
+        .Le => ("<=", 5, SUM, SUM),
+        .Gt => (">", 5, SUM, SUM),
+        .Ge => (">=", 5, SUM, SUM),
+        .Shl => ("<<", 6, FRONT, FRONT),
+        .Shr => (">>", 6, FRONT, FRONT),
+        .Add => ("+", SUM, SUM, PRODUCT),
+        .Sub => ("-", SUM, SUM, PRODUCT),
+        .Mul => ("*", PRODUCT, PRODUCT, FRONT),
+        .Div => ("/", PRODUCT, PRODUCT, FRONT),
+        .Rem => ("%", PRODUCT, PRODUCT, FRONT),
+    }
+    let a = say(mut p, v, x.a, left)
+    // `a || b && c` is refused by WGSL without brackets.
+    if x.join == .Or && at_node(v, x.a).op == .Pair && at_node(v, x.a).join == .And { a = "($a)" }
+    let b = say(mut p, v, x.b, right)
+    ("$a$sign$b", holds)
+}
+
+/// A type with its parts in brackets.
+priv fn say_make(mut p: Pour, v: Vat, x: Node) -> str {
+    let t = type_text(mut p, v, x.kind)
+    let first = at_node(v, arg(v, x, 0)).kind
+    if x.kind.base == .Matrix && first.base == .Matrix && p.tongue == .Wgsl && x.kind.count == 0 {
+        p.helpers[2] = true
+        return "m2(${say_args(mut p, v, x)})"
+    }
+    if p.tongue == .Glsl && x.kind.base == .Uint && x.c == 1 && first.base == .Float && first.count == 0 {
+        // Below zero WGSL gives 0, and GLSL gives whatever it likes.
+        return "$t(max(${say_args(mut p, v, x)},0.))"
+    }
+    "$t(${say_args(mut p, v, x)})"
+}
+
+priv fn has_sampler(k: Kind) -> bool { k.sample is .Smooth | .Depth | .Compare }
+
+/// The texture and its sampler, by name. In GLSL the first one is both.
+priv fn texture_names(mut p: Pour, v: Vat, choice: u32) -> (str, str) {
+    let x = at_node(v, settled(mut p, v, choice))
+    if x.op == .Local {
+        let name = p.local_names[x.a.to_u64()].clone()
+        return ("${name}0", "${name}1")
+    }
+    p.texture_used[x.a.to_u64()] = true
+    ("t${x.a}", "s${x.a}")
+}
+
+priv fn texture_param(p: Pour, name: str, k: Kind) -> str {
+    let t = texture_type(p, k)
+    if p.tongue == .Glsl { return "highp $t ${name}0" }
+    if has_sampler(k) { "${name}0:$t,${name}1:${sampler_type(k)}" } else { "${name}0:$t" }
+}
+
+priv fn sampler_type(k: Kind) -> str { if k.sample == .Compare { "sampler_comparison" } else { "sampler" } }
+
+priv fn texture_type(p: Pour, k: Kind) -> str {
+    if p.tongue == .Wgsl {
+        let shape = match k.shape { .Flat => "2d", .Layers => "2d_array", .Cube => "cube", .Volume => "3d" }
+        return match k.sample {
+            .Smooth | .Raw => "texture_$shape<f32>",
+            .Whole => "texture_$shape<u32>",
+            .Depth | .Compare => "texture_depth_$shape",
+        }
+    }
+    let shape = match k.shape { .Flat => "2D", .Layers => "2DArray", .Cube => "Cube", .Volume => "3D" }
+    match k.sample {
+        .Smooth | .Raw | .Depth => "sampler$shape",
+        .Whole => "usampler$shape",
+        .Compare => "sampler${shape}Shadow",
+    }
+}
+
+priv fn say_read(mut p: Pour, v: Vat, x: Node) -> str {
+    let k = at_node(v, arg(v, x, 0)).kind
+    let (t, s) = texture_names(mut p, v, arg(v, x, 0))
+    let args = [say(mut p, v, arg(v, x, i), LOOSE) for i in 1..x.c]
+    let layered = k.shape == .Layers
+    if p.tongue == .Wgsl {
+        let rest = std.text.join(args, ",")
+        return match x.reading {
+            .Sample => if k.sample == .Depth { "textureSampleLevel($t,$s,$rest,0)" } else { "textureSample($t,$s,$rest)" },
+            .Level => "textureSampleLevel($t,$s,$rest)",
+            .Grad => "textureSampleGrad($t,$s,$rest)",
+            .Load => "textureLoad($t,$rest)",
+            .Nearer => "textureSampleCompareLevel($t,$s,$rest)",
+        }
+    }
+    // One sampler takes the layer and the depth to compare with as further lanes of the place.
+    let at = args[0].clone()
+    let last = args[args.len() - 1].clone()
+    let place = if !layered { at.clone() } else { "${if x.reading == .Load { "ivec3" } else { "vec3" }}($at,${args[1]})" }
+    let text = match x.reading {
+        .Sample => if k.sample == .Depth { "textureLod($t,$place,0.)" } else { "texture($t,$place)" },
+        .Level => "textureLod($t,$place,$last)",
+        .Grad => "textureGrad($t,$place,${args[args.len() - 2]},$last)",
+        .Load => "texelFetch($t,$place,$last)",
+        // No level can be named for a layered one, but flat slopes say the same.
+        .Nearer => if layered { "textureGrad($t,vec4($at,${args[1]},$last),vec2(0),vec2(0))" } else { "textureLod($t,vec3($at,$last),0.)" },
+    }
+    if k.sample == .Depth { "$text.x" } else { text }
+}

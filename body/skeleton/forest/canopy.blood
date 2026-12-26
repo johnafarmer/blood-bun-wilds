@@ -1,0 +1,212 @@
+/// Canopy, 290 to 390 m. The path leaves the forest floor up a leaning trunk and goes over branches, platforms and shelf mushrooms to the
+/// high view before the falls. Tall beeches hold all of it up.
+namespace skeleton
+
+/// The forest floor under the branches, the first level of them and the highest.
+priv const UNDER: f64 = 10.0
+priv const BRANCH: f64 = 17.2
+priv const HIGH: f64 = 20.6
+/// Where the first trunk leans up from, and where its top is.
+priv const TRUNK_S: f64 = 302.8
+priv const TRUNK_TOP: f64 = TRUNK_S + 5.655
+priv const TRUNK_FOOT: f64 = TRUNK_S - 6.7
+
+/// Height of the walk up the leaning trunk.
+priv fn trunk_height(s: f64) -> f64 { UNDER + 1.555 + (s - (TRUNK_S - 5.655)) * ((7.2017 - 1.405) / (2.0 * 5.655)) }
+
+priv fn build_canopy(mut b: Scaffold) {
+    build_ramp(mut b)
+    build_canopy_pool(mut b)
+    b.haven(293.5)
+
+    b.place("trunk-leaning", b.beside(TRUNK_S).at(UNDER), Pose { yaw: b.heading(TRUNK_S) })
+    b.bridge(TRUNK_FOOT, trunk_height(TRUNK_FOOT), TRUNK_TOP, UNDER + 7.35)
+    let climb: [f64; 4] = [0.2, 0.4, 0.6, 0.82]
+    for share in climb {
+        let s = TRUNK_FOOT + 1.2 + (TRUNK_TOP - TRUNK_FOOT - 1.2) * share
+        b.berry(b.beside(s).at(trunk_height(s) + 0.3))
+    }
+    // An outcrop on the ridge hides the climb from the boulders below, so the trunk stays under the skyline until Bun is over the top.
+    b.place("boulder-c", b.ground(b.beside(298.0, -5.0)), Pose { yaw: 0.4, scale: 1.7 })
+
+    build_branches(mut b)
+    build_mushrooms(mut b)
+    build_heights(mut b)
+    build_side_branch(mut b)
+    build_way_down(mut b)
+
+    // Beeches in pairs, left and right in turn, beside the climb.
+    let pairs: [(f64, f64); 4] = [(315.0, -1.0), (323.0, 1.0), (331.0, -1.0), (344.0, 1.0)]
+    for (s, side) in pairs {
+        b.root("beech-a", b.beside(s, side * 4.6), 1.4)
+        b.root("beech-a", b.beside(s + 0.8, side * 4.9), 1.2)
+    }
+    // Berries on the floor draw the way to the trunk.
+    b.berry_beside(292.0, 1.2)
+    b.berry_beside(318.0, -1.2)
+
+    build_rock_face(mut b)
+    plant_canopy(mut b)
+}
+
+/// A steady ramp of earth under the branches climbs from the floor to the cliff top, so somebody who fell can walk back up.
+priv fn build_ramp(mut b: Scaffold) {
+    let from = 344.0
+    let to = 358.5
+    let spine = b.spine
+    let (low, high) = bounds([spine.beside(from), spine.beside(to)])
+    // Nothing farther than 14 m from the path is touched. The rest is room for its bends.
+    b.soil.work(low, high, 24.0) { x, z, h =>
+        let near = spine.along(x, z)
+        let height = UNDER + 7.0 * (near.s - from) / (to - from)
+        if near.s < from || near.s > to || height <= h { h } else { h + (height - h) * (1.0 - smoothstep(2.4, 14.0, near.away)) }
+    }
+}
+
+/// A narrow deep pool under the gaps between the mushrooms catches a missed bounce.
+priv fn build_canopy_pool(mut b: Scaffold) {
+    let line: Vec<Spot> = []
+    let water: Vec<(Point, f64)> = []
+    let marks: [f64; 7] = [328.4, 329.4, 330.4, 331.4, 332.4, 333.4, 334.2]
+    for s in marks {
+        line.push(b.beside(s))
+        water.push((b.beside(s).at(9.38), 1.5))
+    }
+    b.soil.carve(line, 1.2, 1.1, 1.4)
+    b.waters.push(Pour { flow: .Pool, deep: true, speed: 0.02, line: water })
+}
+
+/// A platform round a beech, its top at `top`.
+priv fn platform(mut b: Scaffold, p: Spot, top: f64, yaw: f64, beech: f64) {
+    b.place("platform-knot", p.at(top - 0.6), Pose { yaw, scale: 1.2 })
+    b.root("beech-a", p, beech)
+}
+
+/// A branch along the path, its top at `top`.
+priv fn branch(mut b: Scaffold, piece: str, s: f64, top: f64, twist: f64) {
+    b.place(piece, b.beside(s).at(top - 0.75), Pose { yaw: b.heading(s) + twist })
+}
+
+/// The first platform, a branch, a gap, a second branch and the second platform.
+priv fn build_branches(mut b: Scaffold) {
+    platform(mut b, b.beside(308.8, -1.05), BRANCH, b.heading(308.8), 1.2)
+    b.root("beech-a", b.beside(310.2, 2.05), 1.05)
+    branch(mut b, "branch-walk-a", 312.8, BRANCH, 0.0)
+    b.root("beech-a", b.beside(316.0, 1.0), 1.2)
+    branch(mut b, "branch-walk-b", 322.75, BRANCH, 0.03)
+    b.root("beech-a", b.beside(324.8, 1.0), 1.2)
+    platform(mut b, b.beside(326.4, 1.05), BRANCH, b.heading(326.4) + std.f64.HALF_PI, 1.2)
+    // A second trunk leans up from the floor into the gap. It ends 0.8 m below the branch, under open air.
+    b.place("trunk-leaning", b.beside(313.6).at(UNDER - 0.75), Pose { yaw: b.heading(313.6) })
+}
+
+/// Two shelf mushrooms bounce Bun up to 21 m. The back of each sits 0.15 m inside the trunk it grows on.
+priv fn build_mushrooms(mut b: Scaffold) {
+    let scale = 0.85
+    b.place("shelf-mushroom-a", b.beside(329.45, 0.4).at(17.3 + 0.3 * (1.0 - scale)), Pose { yaw: b.heading(329.45), scale })
+    b.root("beech-a", b.beside(329.45, 0.4 + (0.995 * scale + 0.55 - 0.15)), 1.0)
+    b.place("shelf-mushroom-b", b.beside(333.15, -0.4).at(18.7 + 0.3 * (1.0 - scale)), Pose { yaw: b.heading(333.15), scale })
+    b.root("beech-a", b.beside(333.15, -0.4 - (0.7 * scale + 0.55 * 1.15 - 0.15)), 1.15)
+    platform(mut b, b.beside(334.8, 1.08), HIGH, b.heading(334.8) + std.f64.PI, 1.4)
+
+    b.bridge(TRUNK_TOP, UNDER + 7.2017, 327.7, BRANCH)
+    b.bridge(327.7, BRANCH, 328.15, 17.6)
+    b.bridge(328.15, 17.6, 329.35, 17.6)
+    b.bridge(329.35, 17.6, 330.95, 19.0)
+    b.bridge(330.95, 19.0, 333.1, 19.0)
+    b.bridge(333.1, 19.0, 334.3, HIGH)
+    b.bridge(333.7, HIGH, 345.45, HIGH)
+    b.berry(b.beside(312.6).at(BRANCH + 0.3))
+    b.berry(b.beside(322.4).at(BRANCH + 0.3))
+    b.berry(b.beside(329.45).at(17.6 + 0.3))
+    b.berry(b.beside(333.15).at(19.0 + 0.3))
+    b.berry_leap(b.beside(333.15).at(19.0), b.heading(333.15), HIGH, 1.6, 9.5)
+}
+
+/// The highest branch and the platform with the view.
+priv fn build_heights(mut b: Scaffold) {
+    branch(mut b, "branch-walk-a", 338.9, HIGH, 0.03)
+    b.root("beech-a", b.beside(342.0, 1.08), 1.4)
+    platform(mut b, b.beside(344.2, 1.08), HIGH, b.heading(344.2) + 1.5 * std.f64.PI, 1.4)
+    b.berry(b.beside(338.5).at(HIGH + 0.3))
+    b.berry(b.beside(342.2).at(HIGH + 0.3))
+}
+
+/// Off to the side, over a gap to dash across, a branch with a golden berry at its end.
+priv fn build_side_branch(mut b: Scaffold) {
+    let (sin, cos) = sin_cos(0.8)
+    // Out along the branch, and across it.
+    let view = b.beside(344.2)
+    let out = std.f64.atan2(cos, -sin)
+    let knob = view.step(out, 9.6 - 1.25, 1.08)
+    platform(mut b, knob, HIGH, std.f64.atan2(-cos, sin), 1.4)
+    let middle = view.step(out, 9.6, 0.0)
+    b.place("branch-walk-c", middle.at(HIGH - 0.75), Pose { yaw: out })
+    b.golden(middle.step(out, 1.85, 0.0).at(HIGH + 0.24))
+    b.berry(middle.step(out, 1.45, 0.2).at(HIGH + 0.3))
+}
+
+/// Down two short branches onto the cliff top, 17 m up.
+priv fn build_way_down(mut b: Scaffold) {
+    branch(mut b, "branch-walk-c", 350.4, 19.8, 0.0)
+    branch(mut b, "branch-walk-c", 356.65, 18.4, 0.03)
+    b.root("beech-a", b.beside(353.45, 1.05), 1.3)
+    b.bridge(345.45, HIGH, 346.6, 19.8)
+    b.bridge(346.6, 19.8, 353.0, 19.8)
+    b.bridge(353.0, 19.8, 353.2, 18.4)
+    b.bridge(353.2, 18.4, 358.75, 18.4)
+    b.bridge(358.75, 18.4, 359.8, b.height(b.beside(359.8)))
+    b.berry(b.beside(350.4).at(19.8 + 0.3))
+}
+
+/// The steep face under the cliff top: cliffs along its shoulders, and low boulders that cover it and keep the path's ledge clear.
+priv fn build_rock_face(mut b: Scaffold) {
+    let cliffs: [(str, f64, f64, f64); 7] = [
+        ("cliff-a", -35.0, -0.25, 1.3), ("cliff-a", -26.0, -0.1, 1.02), ("cliff-a", 1.0, 0.3, 1.4), ("cliff-a", 10.0, 0.48, 1.08)
+        ("cliff-b", -18.0, 0.0, 1.02), ("cliff-b", 17.0, 0.2, 1.16), ("cliff-b", 5.5, -0.3, 1.08)
+    ]
+    for (piece, x, yaw, scale) in cliffs { b.place(piece, b.ground(Spot { x, z: -327.0 }).up(-0.5), Pose { yaw, scale }) }
+    let low: [(f64, f64, f64); 5] = [(-12.6, 12.44, 0.9), (-9.6, 12.29, 1.05), (-6.6, 12.16, 1.2), (-4.6, 12.13, 1.35), (15.0, 10.4, 2.6)]
+    for (x, y, yaw) in low { b.place("boulder-b", Point { x, y, z: -327.1 }, Pose { yaw, scale: 1.25 }) }
+    // On the path the second of these lies under the earth of the ramp. Any higher, and Bun would land on it with half a meter to the
+    // branch above, where the camera has no room.
+    let high: [(f64, f64, f64); 4] = [(-12.7, 15.74, -0.3), (-9.6, 14.74, -0.15), (-6.6, 15.74, 0.0), (-4.6, 15.74, 0.15)]
+    for (x, y, yaw) in high { b.place("boulder-a", Point { x, y, z: -327.7 }, Pose { yaw, scale: 1.02 }) }
+}
+
+priv fn plant_canopy(mut b: Scaffold) {
+    grove(mut b, 298.0, -1.0, 401, 3)
+    grove(mut b, 305.0, 1.0, 402, 3)
+    grove(mut b, 316.0, -1.0, 403, 4)
+    grove(mut b, 328.0, 1.0, 404, 3)
+    grove(mut b, 339.0, -1.0, 405, 4)
+    grove(mut b, 352.0, 1.0, 406, 3)
+    grove(mut b, 364.0, -1.0, 407, 3)
+    grove(mut b, 376.0, 1.0, 408, 3)
+    pines(mut b, 300.0, 1.0, 421, 2)
+    pines(mut b, 335.0, -1.0, 422, 2)
+    pines(mut b, 365.0, 1.0, 423, 2)
+    pines(mut b, 383.0, -1.0, 424, 2)
+    stones(mut b, 302.0, -1.0, 431)
+    stones(mut b, 323.0, 1.0, 432)
+    stones(mut b, 371.0, 1.0, 434)
+    stones(mut b, 384.0, -1.0, 435)
+    // These boulders lie a little deeper, so that each of them meets the sloping bank and none hangs over it.
+    let from = b.laid.len()
+    stones(mut b, 347.0, -1.0, 433)
+    for i in from..b.laid.len() {
+        if b.laid[i].piece == "boulder-a" || b.laid[i].piece == "boulder-b" { b.laid[i].at.y -= 0.18 }
+    }
+    accents(mut b, 322.0, -1.0, 442, 3, ["fern-b", "moss-tuft"])
+    accents(mut b, 368.0, -1.0, 444, 3, ["fern-b", "moss-tuft"])
+    slope_grove(mut b, 300.0, -1.0, 451, 4)
+    slope_grove(mut b, 325.0, 1.0, 452, 4)
+    mid_grove(mut b, 343.0, -1.0, 453, 3)
+    slope_grove(mut b, 355.0, 1.0, 454, 4)
+    slope_grove(mut b, 380.0, -1.0, 455, 4)
+    mid_grove(mut b, 308.0, 1.0, 456, 4)
+    mid_grove(mut b, 333.0, -1.0, 457, 4)
+    slope_grove(mut b, 365.0, -1.0, 458, 3)
+    mid_grove(mut b, 373.0, 1.0, 459, 3)
+    mid_grove(mut b, 350.0, 1.0, 460, 4)
+}

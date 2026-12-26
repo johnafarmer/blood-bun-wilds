@@ -1,0 +1,370 @@
+/// The coast's stone and wood: banded rock in the bay, bare in the pools and under turf on the headland, the wet gray stone of the cave,
+/// and silver driftwood.
+namespace flesh.stone
+
+/// In the order `Stone.step_coast` takes them. All of it repeats. What the rocks share with the land comes in `flesh.ground.Covers`.
+pub const COAST_PAINT: [flesh.ground.Daub; 6] = [
+    flesh.ground.Daub { name: "coast-ground/banded-rock", color: true }, flesh.ground.Daub { name: "coast-ground/banded-rock-n" }
+    flesh.ground.Daub { name: "coast-wood/silver", color: true }, flesh.ground.Daub { name: "coast-wood/silver-n" }
+    flesh.ground.Daub { name: "coast-wood/marine", color: true }, flesh.ground.Daub { name: "coast-wood/marine-n" }
+]
+
+/// Farther than this from the path, a cliff or a boulder is an outcrop on the hills, seen from all round the bay.
+priv const HILLS: f64 = 20.0
+
+/// What the coast's pieces are. Plants and animals are somebody else's.
+pub fn coast_trait(name: str, placed: marrow.Placed, spine: skeleton.Spine) -> Trait {
+    // The arch carries the whole seaward face of its far bank, including the rock outside the cave.
+    // The rounded boxes remain in the level, but draw neither here nor in the sun's maps.
+    if name == "sea-cliff-a" && placed.at.x < 49.0 && placed.at.x > -20.0 {
+        if placed.at.z < placed.at.x - 247.0 || (placed.at.x > 36.0 && placed.at.z < -195.0) { return Trait { stuff: .None } }
+    }
+    if name == "cave-wall-a" && placed.at.y > 8.0 && placed.at.x > 12.0 && placed.at.z > -227.0 { return Trait { stuff: .None } }
+    let landmark = name is "sea-arch" | "stack-a" | "stack-b" | "drift-trunk-great"
+    for start in ["drift-", "bridge-", "boardwalk-", "rope-coil", "net-tangle", "boat-upturned"] {
+        if name.starts_with(start) { return Trait { stuff: .Wood, habit: if name == "drift-float" { .Floats } else { .Lies }, landmark } }
+    }
+    // The walls that repeat all along the bay stand close behind one another, and a coarse shadow would let the sun through.
+    let sharp = name is "sea-cliff-a" | "sea-cliff-b" | "cave-wall-a" | "cave-wall-b" | "cave-roof"
+    if name.starts_with("cave-") || name.starts_with("spout-") {
+        // The shell of the cave stands in the island's rock. Its hall is 66 m long.
+        let against = match name { "cave-wall-a" => math.Vec3.NEG_Z, "cave-roof" => math.Vec3.Y, _ => math.Vec3.ZERO }
+        let shell = name.starts_with("cave-wall") || name is "cave-mouth" | "cave-roof"
+        return Trait { stuff: .Cave, against, sharp, closes: if shell { 68.0 } else { 0.0 } }
+    }
+    let on_hills = name is "sea-cliff-b" | "channel-stone-a" | "channel-stone-b" && spine.along(placed.at.x.to_f64(), placed.at.z.to_f64()).away > HILLS
+    let closes: f32 = if on_hills { 130.0 } else { 0.0 }
+    if name.starts_with("sea-") && !name.starts_with("sea-cliff") && name != "sea-arch" { return Trait { stuff: .None } }
+    if name.starts_with("sea-") || name.starts_with("stack-") { return Trait { stuff: .Wall, landmark, sharp, closes, crowned: name == "stack-b", fringed: true } }
+    for start in ["pool-", "rock-bridge", "channel-stone", "shingle-"] { if name.starts_with(start) { return Trait { stuff: .Rock, closes } } }
+    Trait { stuff: .None }
+}
+
+/// Walked from end to end on every tier, the coast never fills more than 21, 18, 25 and 25 of them.
+const COAST_ROOM: [u32; 4] = [25, 22, 30, 30]
+
+/// How the coast shares out a tier's triangles. A world of cliffs and caves needs more of them than a wood.
+pub fn coast_thrift(tier: flesh.Tier) -> Thrift {
+    let t = thrift(tier, 0.45)
+    t.spare = 1
+    t
+}
+
+priv const NOWHERE: f32 = -500.0
+/// The coast's places by number.
+const HEADLAND: u32 = 3
+
+/// What rock on the headland has to know of the ground to wear the same cover: meters from the way, at most 5, and the height of the
+/// ground where it lies level. The way runs on over the rock that carries it.
+///
+/// Does one more row of it. `near` says for each block of points which stretch of the way can be nearest.
+priv fn beside_row(mut out: Vec<u8>, bones: marrow.Bones, soil: skeleton.Soil, spine: skeleton.Spine, near: [(u64, u64)]) {
+    let zone = marrow.Zone {}
+    for z in bones.zones[0..bones.zone_count.to_u64()] { if z.name == HEADLAND { zone = z } }
+    let side = flesh.ground.NEIGHBORS
+    let across = (soil.count_x + side - 1) / side
+    let row = out.len() / (soil.count_x * 4)
+    let piece: u64 = 0
+    for i in 0..soil.count_x {
+        let x = soil.origin.x + i.to_f64() * soil.cell
+        let z = soil.origin.z + row.to_f64() * soil.cell
+        let stretch = near[row / side * across + i / side]
+        let (from, to) = stretch
+        let (first, last) = spine.meters_of(stretch)
+        let away: f32 = 5.0
+        let level = NOWHERE
+        let at = skeleton.Beside {}
+        // Most of the land lies nowhere near the headland.
+        let maybe = last >= zone.from.to_f64() && first < zone.to.to_f64()
+        if maybe {
+            at = spine.along_within(x, z, spine.guess(x, z, std.num.clamp(piece, from, to - 1)), from, to)
+            piece = at.piece
+        }
+        if maybe && at.s >= zone.from.to_f64() && at.s < zone.to.to_f64() {
+            away = std.num.min(at.away.to_f32(), 5.0)
+            let y = soil.height(x, z)
+            let flat = true
+            for (a, b) in [(1.0f64, 0.0f64), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                if std.f64.abs(soil.height(x + a, z + b) - y) >= 0.3 { flat = false }
+            }
+            if flat { level = y.to_f32() }
+        }
+        for n in [away, level] {
+            let h = half(n)
+            out.push((h & 255).to_u8())
+            out.push((h >> 8).to_u8())
+        }
+    }
+}
+
+/// An opening of the cave: where light comes in, how strong it is, and its color.
+priv struct Opening { at: math.Vec3, power: f32, gold: bool }
+
+priv fn openings(bones: marrow.Bones, bag: bank.Bag, spine: skeleton.Spine) -> Vec<Opening> {
+    let out: Vec<Opening> = []
+    let sky: Option<math.Vec3> = .None
+    let way_out: Option<math.Vec3> = .None
+    let last = -1.0
+    for p in bones.placed[0..bones.placed_count.to_u64()] {
+        let name = bag.piece_name(p.piece.to_u64())
+        if std.slice.eq(name, "cave-mouth") {
+            out.push(Opening { at: p.at.add(math.Vec3 { y: 2.0 }), power: 26.0, gold: false })
+            let s = spine.along(p.at.x.to_f64(), p.at.z.to_f64()).s
+            if s > last {
+                last = s
+                way_out = .Some(p.at)
+            }
+        }
+        if std.slice.eq(name, "cave-skylight") { sky = .Some(p.at) }
+    }
+    let .Some(hole) = sky else { return out }
+    out.push(Opening { at: hole, power: 90.0, gold: true })
+    // The sun strikes the rock below it, and that patch lights the walls around.
+    out.push(Opening { at: math.Vec3.new(hole.x, 2.4, hole.z), power: 24.0, gold: true })
+    let .Some(door) = way_out else { return out }
+    // Low sun from the beach comes in at the way out and is thrown back down over the shelves, so each shows the next.
+    for (inward, down, power) in [(0.2f32, -0.6f32, 34.0f32), (0.4, 2.2, 40.0), (0.6, 4.6, 34.0)] {
+        let at = math.Vec3.new(marrow.lerp(door.x, hole.x, inward), door.y + 2.4 - down, marrow.lerp(door.z, hole.z, inward))
+        out.push(Opening { at, power, gold: true })
+    }
+    out
+}
+
+/// Everything the cave's stone is told, 80 numbers.
+priv fn cave_words(bones: marrow.Bones, bag: bank.Bag, spine: skeleton.Spine, shore: Shore) -> Vec<f32> {
+    let words: Vec<f32> = [0.0f32 for _ in 0..76]
+    let place = [shore.from.x, shore.from.y, shore.size.x, shore.size.y]
+    for i in 0..4 { words[i] = place[i] }
+    // The deepest pool that lies higher than the sea bed and under a roof is the cave's. It is the one water between the cave's mouths.
+    let doors = openings(bones, bag, spine)
+    if pool_of(bones, doors) is .Some(w) {
+        let a = w.line[0]
+        let b = w.line[w.bends.to_u64() - 1]
+        let line = math.Vec2.new(b.x - a.x, b.z - a.z)
+        let way = line.scale(1.0 / std.num.max(line.length(), 0.0001))
+        let pool = [a.x, a.y, a.z, a.w, line.x, line.y, way.x, way.y]
+        for i in 0u64..8 { words[4 + i] = pool[i] }
+    } else { words[5] = -1000.0 }
+    for i in 0..std.num.min(doors.len(), 8) {
+        let at = doors[i].at
+        let color: [f32; 3] = if doors[i].gold { [1.0, 0.74, 0.44] } else { [0.86, 0.86, 0.78] }
+        for k in 0u64..3 {
+            words[12 + i * 4 + k] = [at.x, at.y, at.z][k]
+            words[44 + i * 4 + k] = color[k]
+        }
+        words[15 + i * 4] = doors[i].power
+    }
+    words
+}
+
+/// The pool nearest to the skylight's patch of sun.
+priv fn pool_of(bones: marrow.Bones, doors: [Opening]) -> Option<marrow.Water> {
+    if doors.len() < 4 { return .None }
+    let best = std.f32.INFINITY
+    let found: Option<marrow.Water> = .None
+    for w in bones.waters[0..bones.water_count.to_u64()] {
+        if w.flow != .Pool { continue }
+        let away = math.Vec2.new(w.line[0].x - doors[3].at.x, w.line[0].z - doors[3].at.z).length()
+        if away < best {
+            best = away
+            found = .Some(w)
+        }
+    }
+    found
+}
+
+/// The hall behind the cave's first mouth, which stands at its door and looks along it.
+priv fn hall_of(bones: marrow.Bones, bag: bank.Bag) -> Hall {
+    for p in bones.placed[0..bones.placed_count.to_u64()] {
+        if !std.slice.eq(bag.piece_name(p.piece.to_u64()), "cave-mouth") { continue }
+        let (sin, cos) = std.f32.sin_cos(p.yaw)
+        return Hall {
+            mouth: p.at.add(math.Vec3 { y: 1.9 }), radius: 3.1, way: math.Vec2.new(sin, cos)
+            from: -7.8, door: 2.2, to: 53.2, narrow: 3.2, half: 10.0, under: 13.0
+        }
+    }
+    Hall {}
+}
+
+/// Everything the coast's stone is laid out from. It is worked out once, while the world loads.
+pub struct Strand {
+    pub pile: Pile
+    pub shore: Shore
+    priv beside: Vec<u8>
+    /// Everything the light of the cave is worked out from, 76 numbers.
+    pub cave: Vec<f32>
+    priv threads: flesh.Painting
+    priv noise: flesh.Painting
+    priv hall: Hall
+    priv roof: Roof
+    priv board: Board
+}
+
+/// The coast's stone on its way: the pile, the ground beside the way, the net of light and the noise.
+pub struct Stranding {
+    shore: Option<Shore> = .None
+    piling: Piling
+    piled: bool = false
+    near: Vec<(u64, u64)> = []
+    beside: Vec<u8> = []
+    net: Netting = Netting {}
+    clouds: flesh.sky.Clouds
+    threads: flesh.Painting = flesh.Painting {}
+    noise: flesh.Painting = flesh.Painting {}
+}
+
+pub fn Stranding.new() -> Stranding { Stranding { piling: Piling.new(), clouds: flesh.sky.Clouds.new(4127) } }
+
+/// `bag` is the coast's shapes, `spine` its main path.
+pub fn strand(bones: marrow.Bones, bag: bank.Bag, soil: skeleton.Soil, spine: skeleton.Spine) -> Strand fails { bank.Spoiled } {
+    let s = Stranding.new()
+    while !s.step(bones, bag, soil, spine)? {}
+    s.take(bones, bag, spine)
+}
+
+/// A little more of it. True once all of it is ready to `take`.
+pub fn Stranding.step(mut s: Stranding, bones: marrow.Bones, bag: bank.Bag, soil: skeleton.Soil, spine: skeleton.Spine) -> bool fails { bank.Spoiled } {
+    if s.shore is .None {
+        s.shore = .Some(shore(bones))
+        return false
+    }
+    if !s.piled {
+        s.piled = s.piling.step(bones, bag, [], { name, placed => coast_trait(name, placed, spine) })?
+        return false
+    }
+    if !flesh.ground.near_path(mut s.near, soil, { p, round => spine.pieces_near(p, round) }) { return false }
+    if s.beside.len() < soil.heights.len() * 4 {
+        beside_row(mut s.beside, bones, soil, spine, s.near)
+        return false
+    }
+    if s.threads.is_blank() {
+        if s.net.step() { s.threads = flesh.Painting.of(NET_SIDE, NET_SIDE, std.mem.take(mut s.net.pixels)) }
+        return false
+    }
+    if s.noise.is_blank() {
+        if s.clouds.step() { s.noise = flesh.Painting.of(flesh.sky.CLOUD_SIDE, flesh.sky.CLOUD_SIDE, std.mem.take(mut s.clouds.pixels)) }
+        return false
+    }
+    s.threads.step() && s.noise.step()
+}
+
+/// The finished stone. After this it can begin anew.
+pub fn Stranding.take(mut s: Stranding, bones: marrow.Bones, bag: bank.Bag, spine: skeleton.Spine) -> Strand {
+    let done = std.mem.replace(mut s, Stranding.new())
+    let shore = done.shore ?? shore(bones)
+    Strand {
+        pile: done.piling.pile, beside: done.beside, cave: cave_words(bones, bag, spine, shore), hall: hall_of(bones, bag), roof: roof_of(bones, bag), shore
+        board: board_of(bones, bag)
+        threads: done.threads, noise: done.noise
+    }
+}
+
+/// The coast's stone halfway into a tray.
+pub struct Masonry {
+    part: u32 = 0
+    shelf: Option<Shelf> = .None
+    /// How high the ground lies, the noise that weathers all of it, the net of light, and what lies beside the way.
+    hung: Vec<arteries.Picture> = []
+    /// Where those lie, and the light of the cave.
+    blocks: Vec<arteries.Buffer> = []
+}
+
+/// One more part of the coast's stone and wood, with their shadows. True after the last.
+pub fn Stone.step_coast(
+    mut s: Stone, mut m: Masonry, mut t: flesh.Tray, mut film: flesh.Film, w: Strand, thrift: Thrift, land: flesh.ground.Covers
+    paint: [arteries.Picture]
+) -> bool needs { veins.Page } {
+    if m.hung.is_empty() {
+        s.settle(w.pile, thrift, t.budget, COAST_ROOM)
+        s.hall = w.hall
+        s.hang_coast(mut m, t.surface, w)
+        return false
+    }
+    let .Some(shelf) = m.shelf else {
+        m.shelf = .Some(s.shelve(t, mut film, w.pile))
+        return false
+    }
+    match m.part {
+        0 | 1 | 2 => s.offer_kind(m, m.part.to_u64(), mut t, shelf, land, paint)
+        3 => offer_roof(mut t, w.roof)
+        4 => offer_board(mut t, w.board, m.hung[1])
+        _ => {
+            s.offer_kind(m, 3, mut t, shelf, land, paint)
+            m = Masonry {}
+            return true
+        }
+    }
+    m.part += 1
+    false
+}
+
+/// The same for a shore without a way or a cave: boulders, then cliffs and stacks, then driftwood. `noise` is made of `flesh.sky.Clouds`.
+pub fn Stone.step_shore(
+    mut s: Stone, mut m: Masonry, mut t: flesh.Tray, mut film: flesh.Film, pile: Pile, shore: Shore, noise: flesh.Painting, thrift: Thrift
+    land: flesh.ground.Covers, paint: [arteries.Picture]
+) -> bool needs { veins.Page } {
+    if m.hung.is_empty() {
+        s.settle(pile, thrift, t.budget, COAST_ROOM)
+        s.hang_shore(mut m, t.surface, shore, noise)
+        return false
+    }
+    let .Some(shelf) = m.shelf else {
+        m.shelf = .Some(s.shelve(t, mut film, pile))
+        return false
+    }
+    s.offer_kind(m, if m.part < 2 { m.part.to_u64() } else { 3 }, mut t, shelf, land, paint)
+    m.part += 1
+    if m.part < 3 { return false }
+    m = Masonry {}
+    true
+}
+
+/// All of one kind: 0 boulders, 1 cliffs and stacks, 2 the cave, 3 driftwood.
+priv fn Stone.offer_kind(s: Stone, m: Masonry, kind: u64, mut t: flesh.Tray, shelf: Shelf, land: flesh.ground.Covers, p: [arteries.Picture]) needs { veins.Page } {
+    let level = m.hung[0]
+    let noise = m.hung[1]
+    let place = m.blocks[0]
+    let moving = t.budget.motion
+    match kind {
+        0 => {
+            let ink = slab.pour(if moving { .Moving } else { .Still })
+            s.offer(mut t, shelf, 0, Guise { ink, paint: arteries.Paint { blocks: [place], images: [level, noise, p[0], p[1]] }, settled: true })
+        }
+        1 => {
+            let ink = cliff.pour(if moving { .Moving } else { .Still })
+            let covers = [level, m.hung[3], noise, p[0], p[1], land.colors, land.reliefs].to_vec()
+            s.offer(mut t, shelf, 1, Guise { ink, paint: arteries.Paint { blocks: [place], images: covers }, two_sided: true, blades: true, settled: true })
+        }
+        2 => {
+            let ink = cavern.pour(if moving { .Moving } else { .Still })
+            s.offer(mut t, shelf, 2, Guise { ink, paint: arteries.Paint { blocks: [m.blocks[1]], images: [level, noise, land.colors, land.reliefs, m.hung[2]] }, settled: true })
+        }
+        _ => {
+            let ink = drift.pour(if moving { .Moving } else { .Still })
+            let planks = [level, noise, p[2], p[3], p[4], p[5]].to_vec()
+            s.offer(mut t, shelf, 3, Guise { ink, paint: arteries.Paint { blocks: [place], images: planks }, slack: true })
+        }
+    }
+}
+
+priv fn Stone.hang_coast(mut s: Stone, mut m: Masonry, card: arteries.Surface, w: Strand) needs { veins.Page } {
+    s.level = w.shore.hang(card)
+    s.noise = w.noise.hang(card, true)
+    let map = card.texture(arteries.Image { width: w.shore.wide, height: w.shore.deep, pigment: .Pair })
+    card.fill(map, 0, 0, w.beside)
+    m.hung = [s.level, s.noise, w.threads.hang(card, true), arteries.Picture { texture: map, sampler: card.sampler(arteries.Filter {}) }]
+    m.blocks = [card.floats(.Uniform, [w.shore.from.x, w.shore.from.y, w.shore.size.x, w.shore.size.y]), card.floats(.Uniform, w.cave)]
+}
+
+/// Far from any way, and nowhere level with it.
+priv fn Stone.hang_shore(mut s: Stone, mut m: Masonry, card: arteries.Surface, shore: Shore, noise: flesh.Painting) needs { veins.Page } {
+    s.level = shore.hang(card)
+    s.noise = noise.hang(card, true)
+    let bytes: Vec<u8> = []
+    for n in [5.0f32, NOWHERE] { for b in [half(n) & 255, half(n) >> 8] { bytes.push(b.to_u8()) } }
+    let map = card.texture(arteries.Image { width: 1, height: 1, pigment: .Pair })
+    card.fill(map, 0, 0, bytes)
+    // No cave, so no net of light either. What it would be is never read.
+    m.hung = [s.level, s.noise, s.noise, arteries.Picture { texture: map, sampler: card.sampler(arteries.Filter {}) }]
+    m.blocks = [card.floats(.Uniform, [shore.from.x, shore.from.y, shore.size.x, shore.size.y])]
+}

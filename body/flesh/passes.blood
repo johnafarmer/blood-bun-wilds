@@ -1,0 +1,457 @@
+/// Clot draws by pipeline while loading. The tape outlives this whole tray.
+namespace flesh
+
+@derive(Copy, Eq)
+pub enum Pass { Shadow, Lights, Depth, Solid, Clear, Air, Bloom, Resolve, Finish }
+
+pub struct Drop {
+    pub batch: arteries.Batch
+    pub draw: arteries.Draw
+    pub chunk: Chunk = Chunk {}
+    /// From `Film.tap`, for a draw that its part turns by hand. Leave the chunk out then.
+    pub tap: u32 = 0
+}
+
+priv struct Clot {
+    pass: Pass
+    pipe: arteries.Pipeline
+    drops: Vec<Drop>
+    steeped: bool = false
+}
+
+@derive(Copy)
+pub struct Pair { pub color: arteries.Texture, pub depth: arteries.Texture }
+
+pub struct Tray {
+    pub surface: arteries.Surface
+    pub budget: Budget
+    pub world: Pair
+    pub velocity: Option<arteries.Texture> = .None
+    pub shadow: arteries.Picture
+    priv gloss: arteries.Picture
+    priv blur: arteries.Picture
+    pub block: arteries.Buffer
+    priv casters: Vec<arteries.Buffer> = []
+    priv behind: Option<Pair> = .None
+    /// The round map of the northern lights.
+    priv map: Option<arteries.Texture> = .None
+    priv frame: arteries.Frame
+    priv clots: Vec<Clot> = []
+    priv flows: u32 = 0
+    /// How many of the flows were on the tape before. They keep the count they have.
+    priv flowing: u32 = 0
+    /// Where the passes begin on the tape.
+    priv start: u64 = 0
+    /// In the page's own tray: where the pictures as big as the page begin, and where the passes do.
+    priv below: u32 = 0
+    priv mark: u32 = 0
+    /// A part came in after the last recording, so what it holds lies above that one.
+    priv grown: bool = false
+    priv rays: Option<arteries.Buffer> = .None
+    priv screens: Vec<arteries.Texture> = []
+    /// How many parts of the sealing are done.
+    priv sealed: u32 = 0
+    /// Where the recording ends. What a later part streams is written behind it.
+    priv end: u64 = 0
+}
+
+/// Put the result in each matching Chunk. Set Film.instances before Film.update.
+pub fn Tray.flow(mut t: Tray) -> u32 {
+    t.flows += 1
+    t.flows
+}
+
+priv fn pair(s: arteries.Surface, width: u32, height: u32) -> Pair needs { veins.Page } {
+    let pigment = if s.supports(.Bright) { arteries.Pigment.Bright } else if s.supports(.Half) { arteries.Pigment.Half } else { arteries.Pigment.Color }
+    Pair {
+        color: s.texture(arteries.Image { width, height, pigment })
+        depth: s.texture(arteries.Image { width, height, pigment: .Depth })
+    }
+}
+
+/// `glass` holds the tables of light. They are the same for every tray, so keep them.
+pub fn open(s: arteries.Surface, mut film: Film, budget: Budget, glass: light.Glass) -> Tray needs { veins.Page } {
+    film.cut()
+    film.lights_out()
+    film.sight.count = 0
+    film.sight.clear = false
+    film.sight.tapped = 0
+    film.sight.taps = [[0; 5]; 1024]
+    film.sight.bytes = s.device == 0
+    let targets = if budget.motion && !s.supports(.Pair) { Budget {} } else { budget }
+    film.budget = targets
+    film.width = s.width
+    film.height = s.height
+    let size = targets.resolution
+    let frame = s.record(mut film.tape)
+    let texture = s.texture(arteries.Image { width: size, height: size, pigment: .Depth, shape: .Layers, layers: targets.cascades })
+    let shadow = arteries.Picture { texture, sampler: s.sampler(arteries.Filter { compare: true }) }
+    let block = s.buffer(.Uniform, film.block.len().to_u32() * 4)
+    s.stream(mut film.tape, block, film.block)
+    let gloss = table(s, 16, 16, glass.gloss)
+    let blur = table(s, 128, 32, glass.blur)
+    let tray = Tray { surface: s, budget: targets, world: pair(s, film.width, film.height), shadow, gloss, blur, block, frame }
+    // The snow tracks have their own tape. When they change, send them just ahead of the scene in the same submission.
+    tray.surface.before_frame(frame)
+    if targets.motion {
+        tray.velocity = .Some(s.texture(arteries.Image { width: film.width, height: film.height, pigment: .Pair }))
+    }
+    for i in 0..targets.cascades.to_u64() {
+        let buffer = s.buffer(.Uniform, film.cast[i].len().to_u32() * 4)
+        s.stream(mut film.tape, buffer, film.cast[i])
+        tray.casters.push(buffer)
+    }
+    tray
+}
+
+/// Use once per pipeline. Clone the group across its meshes.
+pub fn Tray.group(t: Tray, p: arteries.Pipeline, pass: Pass) -> arteries.Group needs { veins.Page } {
+    if pass == .Shadow { return p.group(0, move arteries.Paint { blocks: [t.casters[0]] }) }
+    p.group(0, move arteries.Paint { blocks: [t.block], images: [t.shadow, t.gloss, t.blur] })
+}
+
+pub fn Tray.add(mut t: Tray, pass: Pass, move pipe: arteries.Pipeline, move drops: Vec<Drop>) {
+    if drops.is_empty() { return }
+    t.clots.push(Clot { pass, pipe, drops })
+    t.grown = true
+}
+
+/// Beneath everything of its pass that is there already, for a clear surface the rest floats in but that has to wait for what others lend.
+pub fn Tray.add_under(mut t: Tray, pass: Pass, move pipe: arteries.Pipeline, move drops: Vec<Drop>) {
+    if drops.is_empty() { return }
+    let all: Vec<Clot> = [Clot { pass, pipe, drops }]
+    for clot in move std.mem.take(mut t.clots) { all.push(move clot) }
+    t.clots = all
+    t.grown = true
+}
+
+/// A tray beside this one, for a part that is made while this one is in use. It takes as many calls as it likes. Then `join` them.
+pub fn Tray.beside(t: Tray) -> Tray {
+    Tray {
+        surface: t.surface, budget: t.budget, world: t.world, velocity: t.velocity, shadow: t.shadow, gloss: t.gloss, blur: t.blur
+        block: t.block, casters: t.casters.clone(), behind: t.behind, map: t.map, frame: t.frame, flows: t.flows
+    }
+}
+
+/// Before each call that adds to a tray beside this one: whatever is made from here on outlives a new size.
+pub fn Tray.expect_more(mut t: Tray) { t.grown = true }
+
+/// Takes in what lies on the tray beside. `record` afterwards.
+pub fn Tray.join(mut t: Tray, move side: Tray) {
+    t.flows = side.flows
+    t.grown = true
+    for clot in move side.clots { t.clots.push(move clot) }
+}
+
+/// Whether every pipeline on it is ready. WebGL2 looks at a few new ones at a time, so ask again while it says `Waiting`. WebGPU knows it
+/// all at once, after `Surface.pour`. `Cramped` when the card had no room for the pictures it draws into, which only WebGL2 says here.
+pub fn Tray.steep(mut t: Tray) -> arteries.Steep needs { veins.Page } {
+    let fresh: u32 = 0
+    for clot in mut t.clots {
+        if clot.steeped { continue }
+        let now = clot.pipe.steep()
+        if now != .Ready { return now }
+        clot.steeped = true
+        fresh += 1
+        if fresh == 4 && t.surface.device == 0 { return .Waiting }
+    }
+    // With its shaders the card has done all it was asked, so this waits for nothing.
+    if t.frame.is_whole() { .Ready } else { .Cramped }
+}
+
+/// The first request buys the water copy. Every clear material shares it.
+pub fn Tray.behind_water(mut t: Tray) -> Pair needs { veins.Page } {
+    if t.behind is .Some(p) { return p }
+    let image = t.world.color.image
+    let p = pair(t.surface, image.width, image.height)
+    t.behind = .Some(p)
+    p
+}
+
+/// A square picture of the northern lights that the sky and the ice both look at. Draws in the pass `.Lights` go there, before any solid.
+/// The pass starts from black, and is left out while there are no lights.
+pub fn Tray.lights(mut t: Tray, side: u32) -> arteries.Texture needs { veins.Page } {
+    if t.map is .Some(m) { return m }
+    let m = t.surface.texture(arteries.Image { width: side, height: side, pigment: if t.surface.supports(.Half) { .Half } else { .Color } })
+    t.map = .Some(m)
+    m
+}
+
+priv fn slice(texture: arteries.Texture) -> arteries.Slice { arteries.Slice { texture } }
+
+priv fn has(t: Tray, pass: Pass) -> bool {
+    for clot in t.clots { if clot.pass == pass { return true } }
+    false
+}
+
+priv fn record(mut t: Tray, mut f: Film, pass: Pass, eye: u32, targets: arteries.Pass) needs { veins.Page } {
+    let frame = t.frame
+    frame.begin(mut f.tape, targets)
+    if eye == 1 && t.surface.device != 0 {
+        let side = t.budget.resolution.to_f64()
+        f.tape.call(frame.pass, "setScissorRect", [0.0, 0.0, side, side], 0)
+        f.scissor = f.tape.used - 4
+    }
+    if eye > 0 {
+        let buffer = t.casters[eye.to_u64() - 1]
+        for clot in mut t.clots {
+            if clot.pass != pass { continue }
+            let group = clot.pipe.group(0, move arteries.Paint { blocks: [buffer] })
+            for drop in mut clot.drops { drop.batch.groups[0] = group.clone() }
+        }
+    }
+    for clot in t.clots {
+        if clot.pass != pass { continue }
+        for drop in clot.drops {
+            let word = frame.draw(mut f.tape, clot.pipe, drop.batch, drop.draw)
+            if drop.tap > 0 {
+                f.sight.taps[drop.tap.to_u64() - 1][eye.to_u64()] = word.to_u32()
+                f.tape.words[word] = 0.0
+            } else {
+                watch_chunk(mut f.sight, drop.chunk, word, drop.draw.instances, eye)
+                if drop.chunk.flow > t.flowing { f.instances(drop.chunk.flow, drop.draw.instances) }
+            }
+        }
+    }
+    frame.end(mut f.tape)
+}
+
+/// Once every part has added its own. Keep the tray to `fit` it to another size, or to `record` a part that came later.
+pub fn Tray.seal(mut t: Tray, mut f: Film) needs { veins.Page } { while !t.seal_some(mut f) {} }
+
+/// The same, a shader or a pass at a time. True once it is sealed.
+pub fn Tray.seal_some(mut t: Tray, mut f: Film) -> bool needs { veins.Page } {
+    let part = t.sealed
+    t.sealed += 1
+    if part >= SHADERS { return lay_some(mut t, mut f, part - SHADERS) }
+    let moving = t.velocity.is_some()
+    match part {
+        0 => if moving {
+            let short = t.budget.cascades == 2 || t.surface.device == 0
+            let cut = if short { light.air.Cut.Short } else { light.air.Cut.Full }
+            let rays = t.surface.buffer(.Uniform, 16)
+            t.surface.stream(mut f.tape, rays, f.air)
+            t.rays = .Some(rays)
+            develop(mut t, .Air, light.air.pour(cut), .Some(.Pair))
+        }
+        1 => if moving { develop(mut t, .Bloom, light.bloom.pour(), .Some(.Half)) }
+        2 => if moving { develop(mut t, .Resolve, light.resolve.pour(), .Some(.Half)) }
+        _ => {
+            develop(mut t, .Finish, light.finish.pour(if moving { .Temporal } else { .Spatial }), .None)
+            t.start = f.tape.used
+            clear_away(mut t, false)
+        }
+    }
+    false
+}
+
+/// So many of the parts of sealing are shaders. After them come the passes.
+priv const SHADERS: u32 = 4
+
+/// Records the passes again, with every part there is by now.
+pub fn Tray.record(mut t: Tray, mut f: Film) needs { veins.Page } {
+    clear_away(mut t, false)
+    lay(mut t, mut f)
+}
+
+/// The page has another size. Only the pictures as big as the page and the passes are made again. Meshes, shaders and shadows stay.
+/// The surface has to be of the same device.
+pub fn Tray.fit(mut t: Tray, mut f: Film, s: arteries.Surface) needs { veins.Page } {
+    // Everything old goes first. Its handles are given out again.
+    pour_away(s, t.world)
+    if t.velocity is .Some(v) { s.empty(v) }
+    if t.behind is .Some(p) { pour_away(s, p) }
+    clear_away(mut t, true)
+    t.surface = s
+    t.surface.before_frame(t.frame)
+    f.width = s.width
+    f.height = s.height
+    t.world = pair(s, s.width, s.height)
+    if t.velocity.is_some() { t.velocity = .Some(s.texture(arteries.Image { width: s.width, height: s.height, pigment: .Pair })) }
+    if t.behind is .Some(old) {
+        let new = pair(s, s.width, s.height)
+        t.behind = .Some(new)
+        look_through(mut t, old, new)
+    }
+    t.mark = veins.Page.mark()
+    lay(mut t, mut f)
+}
+
+priv fn pour_away(s: arteries.Surface, p: Pair) needs { veins.Page } {
+    s.empty(p.color)
+    s.empty(p.depth)
+}
+
+/// What the last recording made for itself. Whatever came after it stays, and what lies between them goes with the device.
+priv fn clear_away(mut t: Tray, sized: bool) needs { veins.Page } {
+    t.frame.empty()
+    for texture in t.screens { t.surface.empty(texture) }
+    t.screens.clear()
+    if t.grown {
+        t.below = veins.Page.mark()
+        t.mark = t.below
+        t.grown = false
+    } else { veins.Page.drain(if sized { t.below } else { t.mark }) }
+}
+
+/// Nobody will draw with it again. WebGL2 keeps a picture for as long as a frame holds on to it, so this comes before the pictures are given
+/// back.
+pub fn Tray.let_go(t: Tray) needs { veins.Page } { t.frame.empty() }
+
+/// Whatever looked at the old copy looks at the new one. Drops that shared a group go on sharing one.
+priv fn look_through(mut t: Tray, old: Pair, new: Pair) needs { veins.Page } {
+    let swaps = [(old.color, new.color), (old.depth, new.depth)]
+    for clot in mut t.clots {
+        let last: u32 = 0
+        let done: Option<arteries.Group> = .None
+        for drop in mut clot.drops {
+            for i in 0..drop.batch.groups.len() {
+                let id = drop.batch.groups[i].id
+                if id != last {
+                    let .Some(group) = clot.pipe.swap(i.to_u32(), drop.batch.groups[i], swaps) else { continue }
+                    last = id
+                    done = .Some(group)
+                }
+                if done is .Some(group) { drop.batch.groups[i] = group.clone() }
+            }
+        }
+    }
+}
+
+/// The shader of a pass that fills the whole picture.
+priv fn develop(mut t: Tray, pass: Pass, ink: stain.Stain, pigment: Option<arteries.Pigment>) needs { veins.Page } {
+    let style = arteries.Style {}
+    if pigment is .Some(p) { style.colors.push(p) }
+    let pipe = t.surface.pipeline(ink, move style, move [])
+    let batch = arteries.Batch { mesh: pipe.mesh(move [], .None), groups: [t.group(pipe, pass)] }
+    t.add(pass, move pipe, move [Drop { batch, draw: arteries.Draw { count: 3 } }])
+}
+
+/// The order of a beat, after the streams. A part only offers its own drops.
+priv fn lay(mut t: Tray, mut f: Film) needs { veins.Page } {
+    let part: u32 = 0
+    while !lay_some(mut t, mut f, part) { part += 1 }
+}
+
+/// One of its parts: what goes in front, each shadow, what comes before the light, the solids, the clear things, the ending. True after
+/// the last.
+priv fn lay_some(mut t: Tray, mut f: Film, part: u32) -> bool needs { veins.Page } {
+    let depth = slice(t.world.depth)
+    let shadows = t.budget.cascades
+    if part == 0 {
+        begin_laying(mut t, mut f)
+        return false
+    }
+    if part <= shadows {
+        f.starts[part.to_u64() - 1] = f.tape.used
+        let layer = arteries.Slice { texture: t.shadow.texture, layer_index: part - 1 }
+        record(mut t, mut f, .Shadow, part, arteries.Pass { depth: .Some(layer) })
+        return false
+    }
+    let early = has(t, .Depth)
+    let colors: Vec<arteries.Slice> = [slice(t.world.color)]
+    if t.velocity is .Some(v) { colors.push(slice(v)) }
+    match part - shadows {
+        1 => {
+            f.starts[shadows.to_u64()] = f.tape.used
+            f.lights[0] = f.tape.used
+            if t.map is .Some(m) { if has(t, .Lights) { record(mut t, mut f, .Lights, 0, arteries.Pass { colors: [slice(m)] }) } }
+            f.lights[1] = f.tape.used
+            // A new picture may hold anything.
+            f.lit = true
+            if early { record(mut t, mut f, .Depth, 0, arteries.Pass { depth: .Some(depth) }) }
+        }
+        2 => record(mut t, mut f, .Solid, 0, arteries.Pass { colors, depth: .Some(depth), load_depth: early })
+        3 => {
+            f.copies[0] = f.tape.used
+            if t.behind is .Some(p) {
+                t.frame.copy_layer(mut f.tape, colors[0], slice(p.color))
+                t.frame.copy_layer(mut f.tape, depth, slice(p.depth))
+            }
+            f.copies[1] = f.tape.used
+            if has(t, .Clear) { record(mut t, mut f, .Clear, 0, arteries.Pass { colors, depth: .Some(depth), load_depth: true, load_color: true }) }
+        }
+        _ => {
+            if t.velocity is .Some(v) { temporal(mut t, mut f, v) } else {
+                let paint = arteries.Paint { images: [t.picture(t.world.color)] }
+                screen(mut t, mut f, .Finish, move paint, .None)
+                t.frame.finish(mut f.tape)
+            }
+            t.end = f.tape.used
+            t.flowing = t.flows
+            return true
+        }
+    }
+    false
+}
+
+priv fn begin_laying(mut t: Tray, mut f: Film) {
+    // Streams of parts that came later move up to the others, in front of the passes.
+    if t.end > 0 {
+        for i in t.end..f.tape.used { f.tape.words[t.start + i - t.end] = f.tape.words[i] }
+        t.start += f.tape.used - t.end
+    }
+    f.tape.used = t.start
+    f.scissor = 0
+    f.sight.count = 0
+    f.sight.clear = false
+    f.stale = true
+}
+
+pub fn Tray.picture(t: Tray, texture: arteries.Texture) -> arteries.Picture needs { veins.Page } {
+    arteries.Picture { texture, sampler: t.surface.sampler(arteries.Filter {}) }
+}
+
+priv fn screen(mut t: Tray, mut f: Film, pass: Pass, move paint: arteries.Paint, target: Option<arteries.Texture>) needs { veins.Page } {
+    let dest = arteries.Pass {}
+    if target is .Some(texture) { dest.colors.push(slice(texture)) } else { dest.screen = true }
+    for clot in mut t.clots {
+        if clot.pass != pass { continue }
+        clot.drops[0].batch.groups.truncate(1)
+        clot.drops[0].batch.groups.push(clot.pipe.group(1, move paint))
+        break
+    }
+    record(mut t, mut f, pass, 0, dest)
+}
+
+priv fn smaller(mut t: Tray, pigment: arteries.Pigment, divisor: u32) -> arteries.Texture needs { veins.Page } {
+    let width = (t.surface.width + divisor - 1) / divisor
+    let height = (t.surface.height + divisor - 1) / divisor
+    let texture = t.surface.texture(arteries.Image { width, height, pigment })
+    t.screens.push(texture)
+    texture
+}
+
+priv fn temporal(mut t: Tray, mut f: Film, velocity: arteries.Texture) needs { veins.Page } {
+    // All streams precede the scene. Keep its encoder through the mist so only the chosen ending submits the picture.
+    let s = t.surface
+    let world = t.picture(t.world.color)
+    let depth = arteries.Picture { texture: t.world.depth, sampler: s.sampler(arteries.Filter { smooth: false }) }
+    let .Some(rays) = t.rays else { return }
+    let air = smaller(mut t, .Pair, 2)
+    screen(mut t, mut f, .Air, move arteries.Paint { blocks: [rays], images: [depth] }, .Some(air))
+    let glow = smaller(mut t, .Half, 8)
+    screen(mut t, mut f, .Bloom, move arteries.Paint { images: [world] }, .Some(glow))
+    let photos = [smaller(mut t, .Half, 1), smaller(mut t, .Half, 1)]
+    for i in 0..2 {
+        f.endings[i] = f.tape.used
+        let mix = arteries.Paint { images: [world, t.picture(velocity), depth, t.picture(photos[1 - i]), t.picture(air)] }
+        screen(mut t, mut f, .Resolve, move mix, .Some(photos[i]))
+        let finish = arteries.Paint { images: [t.picture(photos[i]), t.picture(glow)] }
+        screen(mut t, mut f, .Finish, move finish, .None)
+        t.frame.finish(mut f.tape)
+    }
+}
+
+priv fn table(s: arteries.Surface, width: u32, height: u32, bytes: [u8]) -> arteries.Picture needs { veins.Page } {
+    let texture = s.texture(arteries.Image { width, height })
+    s.fill(texture, 0, 0, bytes)
+    arteries.Picture { texture, sampler: s.sampler(arteries.Filter {}) }
+}
+
+/// All world pipelines agree with the pass, including clear things.
+pub fn Tray.colors(t: Tray) -> Vec<arteries.Pigment> {
+    let colors: Vec<arteries.Pigment> = [t.world.color.image.pigment]
+    if t.velocity is .Some(v) { colors.push(v.image.pigment) }
+    colors
+}

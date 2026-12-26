@@ -1,0 +1,117 @@
+namespace flesh.ground
+
+/// A slope that climbs toward the east by one in ten.
+priv fn slope() -> Vec<marrow.Bones> {
+    let out: Vec<marrow.Bones> = [marrow.Bones {}]
+    out[0].ground.origin_x = -10.0
+    out[0].ground.origin_z = -10.0
+    out[0].ground.cell = 1.0
+    out[0].ground.count_x = 21
+    out[0].ground.count_z = 21
+    for k in 0u64..441 { out[0].ground.heights[k] = (k % 21).to_f32() * 0.1 }
+    out
+}
+
+priv fn walker(x: f32, z: f32, clock: f32) -> marrow.Beat {
+    let b = marrow.Beat { dt: 0.016, time: clock.to_f64() }
+    b.run.clock = clock
+    b.bun = marrow.Bun { at: math.Vec3.new(x, 1.0, z), grounded: true, footing: .Sand }
+    b
+}
+
+@tag("native")
+test "his paws press the sand in turn, on both sides of his way, and tilt with the ground" {
+    let bones = slope()
+    let p: Vec<Prints> = [Prints { limit: 60 }]
+    let film: Vec<flesh.Film> = [flesh.Film.new()]
+    for i in 0..101 { p[0].update(mut film[0], walker(0.0, i.to_f32() * 0.05 - 4.0, i.to_f32() * 0.016), bones[0]) }
+    // A print every 0.2 m, since he covers 0.05 m in a beat.
+    assert p[0].used == 25 && p[0].next == 25
+    for i in 0u64..25 {
+        let row = [p[0].rows[i * 8 + k] for k in 0u64..8]
+        let side = if i % 2 == 0 { 1.0f32 } else { -1.0 }
+        assert std.f32.abs(row[0] - side * 0.052) < 0.001 && std.f32.abs(row[1] - 1.004 - row[0] * 0.1) < 0.001
+        let up = math.Quat { x: row[4], y: row[5], z: row[6], w: row[7] }.mul_vec3(math.Vec3.Y)
+        assert std.f32.abs(up.x + up.y * 0.1) < 0.001 && std.f32.abs(up.z) < 0.001
+    }
+}
+
+@tag("native")
+test "no print on wood, in water or in the air, and none from the run before" {
+    let bones = slope()
+    let p: Vec<Prints> = [Prints { limit: 60 }]
+    let film: Vec<flesh.Film> = [flesh.Film.new()]
+    for i in 0..60 {
+        let b = walker(0.0, i.to_f32() * 0.1 - 4.0, i.to_f32() * 0.016)
+        if i < 20 { b.bun.support = 3 } else if i < 40 { b.bun.wade = 0.1 } else { b.bun.grounded = false }
+        p[0].update(mut film[0], b, bones[0])
+    }
+    assert p[0].used == 0
+    for i in 60..80 { p[0].update(mut film[0], walker(0.0, i.to_f32() * 0.1 - 4.0, i.to_f32() * 0.016), bones[0]) }
+    assert p[0].used > 5
+    p[0].update(mut film[0], walker(0.0, 0.0, 0.0), bones[0])
+    assert p[0].used == 0
+}
+
+test "every face of a lump looks outward" {
+    let d = die()
+    assert d.len() == 648
+    for i in 0u64..108 {
+        let at = math.Vec3.new(d[i * 6], d[i * 6 + 1], d[i * 6 + 2])
+        let n = math.Vec3.new(d[i * 6 + 3], d[i * 6 + 4], d[i * 6 + 5])
+        assert std.f32.abs(at.length() - 1.0) < 0.0001 && std.f32.abs(at.dot(n) - 0.79465) < 0.0001
+    }
+}
+
+@tag("native")
+test "sand flies back past him with a stroke, and all of it comes down" {
+    let y: Vec<Spray> = [Spray {}]
+    let film: Vec<flesh.Film> = [flesh.Film.new()]
+    let beat = walker(0.0, 0.0, 1.0)
+    beat.deed_count = 1
+    beat.deeds[0] = marrow.Deed { what: .Scoop, at: beat.bun.at }
+    y[0].update(mut film[0], beat)
+    assert y[0].live == 70
+    // He looks south, so it flies north.
+    for i in 0u64..70 { assert y[0].grains[i].speed[2] < 0.0 }
+    beat.deeds[0].what = .Dug
+    for _ in 0..4 { y[0].update(mut film[0], beat) }
+    assert y[0].live == GRAINS
+    beat.deed_count = 0
+    for _ in 0..80 { y[0].update(mut film[0], beat) }
+    assert y[0].live == 0
+}
+
+@tag("native")
+test "a whirl on the sand flicks some up all round, and none on grass, in the air or in calm" {
+    for (footing, grounded, calm, some) in [
+        (marrow.Footing.Soil, true, false, true), (marrow.Footing.Grass, true, false, false)
+        (marrow.Footing.Sand, false, false, false), (marrow.Footing.Sand, true, true, false)
+    ] {
+        let y: Vec<Spray> = [Spray {}]
+        let film: Vec<flesh.Film> = [flesh.Film.new()]
+        let beat = walker(0.0, 0.0, 1.0)
+        beat.bun.grounded = grounded
+        beat.calm = calm
+        beat.deed_count = 1
+        beat.deeds[0] = marrow.Deed { what: .Whirl, footing, at: beat.bun.at }
+        y[0].update(mut film[0], beat)
+        assert (y[0].live > 0) == some
+    }
+}
+
+test "a lighter quality keeps the latest prints, and none of them twice" {
+    let old = Prints { limit: 9, used: 9, next: 4 }
+    for i in 0u64..9 { old.rows[i * 8 + 3] = ((i + 5) % 9).to_f32() }
+    let new = Prints { limit: 4 }
+    new.carry(old)
+    for i in 0u64..4 { assert new.rows[i * 8 + 3] == (5 + i).to_f32() }
+    assert new.used == 4 && new.next == 0
+    // Fewer than there is room for stay in their order, and the next goes behind them.
+    let few = Prints { limit: 9, used: 3, next: 3 }
+    for i in 0u64..3 { few.rows[i * 8 + 3] = i.to_f32() + 1.0 }
+    let wide = Prints { limit: 6 }
+    wide.carry(few)
+    for i in 0u64..3 { assert wide.rows[i * 8 + 3] == i.to_f32() + 1.0 }
+    assert wide.used == 3 && wide.next == 3
+}

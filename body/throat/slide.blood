@@ -1,0 +1,46 @@
+/// The long note of a slide on ice: it swells and rises with speed, leans with the bend, and ends in a spray where the ice does.
+namespace throat
+
+/// Bun's speed on the longest slide, in m/s, how much of it he loses in a second when he brakes, and seconds between two sprays.
+priv const FASTEST: f64 = 11.5
+priv const BRAKING: f64 = 6.0
+priv const APART: f64 = 0.7
+
+@repr(C) @derive(Copy)
+priv struct Slide {
+    /// How much of the note is heard, 0 to 1, how high, from which side and how bright.
+    amount: f64 = 0.0
+    rate: f64 = 0.8
+    pan: f64 = 0.0
+    cutoff: f64 = 2500.0
+    speed: f64 = 0.0
+    /// How fast speed is being lost, smoothed.
+    losing: f64 = 0.0
+    /// Speed of the slide he was in on the last frame, or 0.
+    was: f64 = 0.0
+    wait: f64 = 0.0
+}
+
+/// Moves the note on by a frame. Gives how strong a spray begins now, 0 for none.
+priv fn glide(mut s: Slide, bun: marrow.Bun, dt: f64) -> f64 {
+    let speed = bun.speed.to_f64()
+    let turning = std.f64.abs(bun.turn_rate.to_f64())
+    let fast = std.f64.clamp(speed / FASTEST, 0.0, 1.0)
+    // A dog standing on ice makes no sound, and one creeping over it only a whisper.
+    let wanted = if bun.sliding { std.f64.smoothstep(0.5, 4.5, speed) * lerp(0.4, 1.0, fast) } else { 0.0 }
+    s.amount = ease(s.amount, wanted, if wanted > s.amount { 5.0 } else { 7.0 }, dt)
+    s.rate = ease(s.rate, lerp(0.8, 1.28, fast), 3.5, dt)
+    s.pan = ease(s.pan, if bun.sliding { std.f64.clamp(-bun.turn_rate.to_f64() * 0.32, -0.55, 0.55) } else { 0.0 }, 4.0, dt)
+    // Paws that turn across their way bite harder than paws that only run along.
+    s.cutoff = ease(s.cutoff, 1800.0 + 7000.0 * fast + 3500.0 * std.f64.clamp(turning * 0.5, 0.0, 1.0), 5.0, dt)
+    if dt > 0.0 { s.losing = ease(s.losing, if bun.sliding && s.was > 0.0 { (s.speed - speed) / dt } else { 0.0 }, 12.0, dt) }
+    s.speed = speed
+    s.wait = std.f64.max(0.0, s.wait - dt)
+    // Off the ice into the snow, or braking on it. A jump out of a slide leaves nothing behind.
+    let into = s.was > 3.0 && !bun.sliding && bun.grounded && bun.footing != .Ice
+    let braking = bun.sliding && speed > 2.0 && s.losing > BRAKING
+    let strength = if s.wait == 0.0 && (into || braking) { std.f64.clamp(s.was / 9.0, 0.25, 1.0) } else { 0.0 }
+    if strength > 0.0 { s.wait = APART }
+    s.was = if bun.sliding { speed } else { 0.0 }
+    strength
+}

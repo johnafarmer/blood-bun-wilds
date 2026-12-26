@@ -1,0 +1,42 @@
+/// Pictures whose device is gone before they are.
+namespace arteries
+
+test "a picture from before a loss is nobody's business, whether it opens or not" {
+    let album = Album { all: 23 }
+    let good = album.ask().to_i32()
+    let bad = album.ask().to_i32()
+    album.forget()
+    assert album.hear(-bad) == .Nothing
+    assert album.hear(good) == .Nothing
+    assert album.come == 0
+    // One that is still wanted does count when it fails.
+    let wanted = album.ask().to_i32()
+    assert album.hear(-wanted) == .Spoiled
+}
+
+test "no number is given out twice while its answer is awaited, however many devices are lost" {
+    let album = Album { all: 23 }
+    let oldest: Vec<u32> = []
+    for _ in 0..4 {
+        while album.wants_more() { oldest.push(album.ask()) }
+        album.forget()
+    }
+    assert oldest.len() == 4 * 23
+    for i in 0..oldest.len() { for k in 0..i { assert oldest[i] != oldest[k] } }
+    // Every number is out, so the fifth set waits for answers.
+    assert !album.wants_more()
+    for code in oldest { assert album.hear(code.to_i32()) == .Nothing }
+    assert album.wants_more()
+}
+
+test "each picture counts once" {
+    let album = Album { all: 23 }
+    let codes: Vec<i32> = []
+    while album.wants_more() { codes.push(album.ask().to_i32()) }
+    for i in 0..codes.len() {
+        assert !album.has_all()
+        assert album.hear(codes[i]) == .Open(i)
+        assert album.hear(codes[i]) == .Nothing
+    }
+    assert album.has_all()
+}

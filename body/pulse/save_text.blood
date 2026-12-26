@@ -1,0 +1,75 @@
+/// A save as text, in the order and to the letter the game has always written it, so any version can read any other.
+namespace pulse
+
+pub fn Save.write(s: Save) -> str {
+    let out = "{\"version\":1"
+    write_bests(mut out, s.first, true)
+    out.push(",\"promptsLearned\":[")
+    for i in 0..s.prompts.len() {
+        if i > 0 { out.push(",") }
+        out.push(std.json.encode(s.prompts[i]))
+    }
+    out.push("],\"settings\":{")
+    write_settings(mut out, s.settings)
+    out.push("}")
+    if !s.worlds.is_empty() {
+        out.push(",\"worlds\":{")
+        for i in 0..s.worlds.len() {
+            if i > 0 { out.push(",") }
+            out.push("\"${s.worlds[i].name}\":{")
+            write_bests(mut out, s.worlds[i].bests, false)
+            out.push("}")
+        }
+        out.push("}")
+    }
+    if !s.last_world.is_empty() { out.push(",\"lastWorld\":\"${s.last_world}\"") }
+    write_scraps(mut out, s.rest)
+    out.push("}")
+    out
+}
+
+priv fn write_bests(mut out: str, bests: Bests, follows: bool) {
+    if follows { out.push(",") }
+    out.push("\"bestTime\":")
+    if bests.time is .Some(time) { write_number(mut out, time) } else { out.push("null") }
+    out.push(",\"mostBerries\":${bests.berries},\"goldenFound\":[")
+    for i in 0..bests.golden.len() {
+        if i > 0 { out.push(",") }
+        out.push("${bests.golden[i]}")
+    }
+    out.push("]")
+    write_scraps(mut out, bests.rest)
+}
+
+priv fn write_settings(mut out: str, s: Settings) {
+    let usual = Settings {}
+    out.push("\"master\":")
+    write_number(mut out, within_range(.Some(s.master), usual.master, 0.0, 1.0))
+    out.push(",\"music\":")
+    write_number(mut out, within_range(.Some(s.music), usual.music, 0.0, 1.0))
+    out.push(",\"sound\":")
+    write_number(mut out, within_range(.Some(s.sound), usual.sound, 0.0, 1.0))
+    out.push(",\"lookSpeed\":")
+    write_number(mut out, within_range(.Some(s.look_speed), usual.look_speed, 0.25, 4.0))
+    out.push(",\"invert\":${s.invert},\"quality\":\"${name_of(s.quality)}\",\"reducedMotion\":${s.less_motion}")
+    out.push(",\"biggerText\":${s.bigger_text},\"leftHanded\":${s.left_handed}")
+    write_scraps(mut out, s.rest)
+}
+
+priv fn name_of(quality: Quality) -> str {
+    match quality { .Auto => "auto", .Low => "low", .Medium => "medium", .High => "high", .Ultra => "ultra" }
+}
+
+/// The shortest digits that read back as the same number, and no point after a whole one.
+priv fn write_number(mut out: str, x: f64) {
+    if std.f64.fract(x) == 0.0 && x < 1000000000.0 { out.push("${x.to_u64()}") } else { out.push(std.json.encode(x)) }
+}
+
+priv fn write_scraps(mut out: str, scraps: Vec<Scrap>) {
+    for i in 0..scraps.len() {
+        out.push(",")
+        out.push(std.json.encode(scraps[i].key))
+        out.push(":")
+        out.push(scraps[i].raw)
+    }
+}

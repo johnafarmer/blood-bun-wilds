@@ -1,0 +1,228 @@
+/// The frame block is a flat stream in the lent memory. Each shadow takes its
+/// first 32 floats, with the lens replaced by that cascade's view of the world.
+namespace flesh
+
+@repr(C) @derive(Copy)
+pub struct Budget {
+    pub cascades: u32 = 1
+    pub resolution: u32 = 1024
+    pub ends: [f32; 4] = [21.0, 0.0, 0.0, 0.0]
+    pub reach: f32 = 35.0
+    pub density: f32 = 0.3
+    pub shells: u32 = 6
+    pub motion: bool = false
+}
+
+@repr(C)
+pub struct Film {
+    pub tape: veins.Tape = veins.Tape {}
+    priv sight: Sight = Sight {}
+    priv budget: Budget = Budget {}
+    priv width: u32 = 0
+    priv height: u32 = 0
+    priv block: [f32; 280] = [0.0; 280]
+    pub curtains: Curtains = Curtains {}
+    priv hearth: Hearth = Hearth {}
+    priv evening: Evening = Evening {}
+    priv cast: [[f32; 32]; 4] = [[0.0; 32]; 4]
+    priv air: [f32; 4] = [0.0; 4]
+    priv windows: [Window; 5] = [Window {}; 5]
+    priv lens: marrow.Lens = marrow.Lens {}
+    priv starts: [u64; 5] = [0; 5]
+    priv scissor: u64 = 0
+    /// Where on the tape the picture is copied for the water: from here to there.
+    priv copies: [u64; 2] = [0; 2]
+    /// Where the northern lights are drawn, whether they are now, and whether they were out in the last beat.
+    priv lights: [u64; 2] = [0; 2]
+    priv shining: bool = false
+    priv lit: bool = true
+    /// Two endings trade the pictures they read and write on alternate beats.
+    priv endings: [u64; 2] = [0; 2]
+    priv all: bool = true
+    priv turn: u64 = 0
+    priv phase: u64 = 0
+    priv ready: bool = false
+    /// The recording is new, so its picture of the beat before is empty.
+    priv stale: bool = false
+}
+
+/// An empty one, for a bench. The page lends its own.
+pub fn Film.new() -> Film { Film {} }
+
+fn put(mut words: [f32], i: u64, v: math.Vec4) {
+    words[i] = v.x
+    words[i + 1] = v.y
+    words[i + 2] = v.z
+    words[i + 3] = v.w
+}
+
+priv fn matrix(mut words: [f32], i: u64, m: math.Mat4) {
+    put(mut words, i, m.x_axis)
+    put(mut words, i + 4, m.y_axis)
+    put(mut words, i + 8, m.z_axis)
+    put(mut words, i + 12, m.w_axis)
+}
+
+priv fn remember(mut w: [f32]) {
+    for i in 0..16 { w[48 + i] = w[32 + i] }
+    for i in 0..8 { w[180 + i] = w[20 + i] }
+    w[188] = w[19]
+}
+
+priv fn fill(mut w: [f32], beat: marrow.Beat, day: light.Day, steady: math.Mat4, clip: math.Mat4, budget: Budget) {
+    let lens = beat.lens
+    matrix(mut w, 0, clip)
+    put(mut w, 16, lens.eye.extend(beat.time.to_f32()))
+    let wind = if beat.calm { math.Vec4 {} } else { beat.wind.toward.scale(beat.wind.speed).extend(beat.wind.gust) }
+    put(mut w, 20, wind)
+    // Grass gives way to him, and farther out while he whirls.
+    let whirl = if beat.calm { 0.0f32 } else { std.f32.sin(std.f32.PI * beat.bun.spin) }
+    put(mut w, 24, beat.bun.at.extend(0.55 + 0.7 * whirl))
+    put(mut w, 28, beat.bun.velocity.extend(if beat.calm { 1.0 } else { 0.0 }))
+    matrix(mut w, 32, steady)
+    matrix(mut w, 64, clip.try_inverse() ?? math.Mat4.IDENTITY)
+    for i in 0..4 { w[144 + i] = budget.ends[i] }
+    put(mut w, 148, day.sun.extend(0.0))
+    put(mut w, 152, day.color.extend(day.exposure))
+    put(mut w, 156, day.zenith.extend(day.sky_light))
+    put(mut w, 160, day.horizon.extend(day.coat))
+    put(mut w, 164, day.bounce.extend(day.motes))
+    put(mut w, 168, day.haze.extend(day.density))
+    put(mut w, 172, math.Vec4.new(day.mist, day.most, lens.near, lens.far))
+    w[178] = 1.0 / budget.resolution.to_f32()
+    w[179] = budget.cascades.to_f32()
+    w[190] = budget.reach
+    w[191] = lens.closeness
+}
+
+/// Call after a cut, as well as on a new recording. Still pictures start with no motion.
+pub fn Film.cut(mut f: Film) {
+    f.ready = false
+    f.phase = 0
+    f.turn = 0
+}
+
+/// Goes on from the light, the lens and the evening of another recording. Its own pictures are empty yet, so everything is drawn at first.
+pub fn Film.carry(mut f: Film, old: Film) {
+    f.block = old.block
+    f.curtains = old.curtains.clone()
+    f.hearth = old.hearth.clone()
+    f.evening = old.evening
+    f.lens = old.lens
+    f.phase = old.phase
+    f.turn = old.turn
+    f.ready = old.ready
+    f.stale = true
+}
+
+/// The far layers share one texture. Use the central 1152 and 896 texels
+/// of the high tier's square, keeping an unscaled window for culling.
+priv fn portion(b: Budget, i: u64) -> f32 {
+    if b.cascades != 3 || i == 0 { 1.0 } else if i == 1 { 0.9 } else { 0.7 }
+}
+
+/// The same fit bounds the casters and puts their silhouettes on the map.
+pub fn Budget.fit_sun(b: Budget, lens: marrow.Lens, sun: math.Vec3, i: u64) -> math.Mat4 {
+    let near = if i == 0 { lens.near } else { b.ends[i - 1] }
+    light.cascade(lens, sun, near, b.ends[i], b.resolution.to_f32() * portion(b, i))
+}
+
+priv fn sunlight(mut f: Film, lens: marrow.Lens, sun: math.Vec3) {
+    let count = f.budget.cascades.to_u64()
+    f.turn = (f.turn + 1) % std.num.max(2, count - 1)
+    for i in 0..count {
+        if !f.all && i > 0 && i != f.turn + 1 { continue }
+        let scale = portion(f.budget, i)
+        let fit = f.budget.fit_sun(lens, sun, i)
+        f.windows[i + 1] = window(fit)
+        let rows = fit.transpose()
+        rows.x_axis = rows.x_axis.scale(scale)
+        rows.y_axis = rows.y_axis.scale(scale)
+        let clip = rows.transpose()
+        if i == 0 && f.scissor != 0 {
+            let side = f.budget.resolution.to_f32()
+            // Even distant casters need only shade the visible part of the
+            // near map, through the overlap. Mist samples the second map.
+            let end = f.budget.ends[0]
+            let far = f.budget.ends[count - 1] - lens.near
+            let stop = end + lens.near + 0.125 * end * end / far
+            let rect = light.footprint(clip, lens, stop, side, f.width, f.height)
+            f.tape.words[f.scissor] = rect.x.to_f64()
+            f.tape.words[f.scissor + 1] = rect.y.to_f64()
+            f.tape.words[f.scissor + 2] = rect.z.to_f64()
+            f.tape.words[f.scissor + 3] = rect.w.to_f64()
+        }
+        matrix(mut f.block, 80 + 16 * i, clip)
+        matrix(mut f.cast[i], 0, clip)
+        for j in 16..32 { f.cast[i][j] = f.block[j] }
+    }
+}
+
+/// The lens eases out during a run. Keep the distant maps on their turns
+/// while the change in the width of the view is less than one shadow texel.
+priv fn zoomed(before: f32, now: f32, size: u32) -> bool {
+    if before == now { return false }
+    let width = std.f32.tan(before * 0.5)
+    std.f32.abs(std.f32.tan(now * 0.5) - width) * size.to_f32() >= width
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Film.update(mut f: Film, beat: marrow.Beat, bones: marrow.Bones, plan: marrow.LightPlan) {
+    let zones = bones.zones[0..bones.zone_count.to_u64()]
+    let day = light.daylight(plan, zones, beat, if f.ready { f.block[155] } else { 0.0 })
+    let steady = light.camera(beat.lens)
+    let clip = if f.budget.motion { light.jitter(steady, f.phase, f.width, f.height) } else { steady }
+    let lens = beat.lens
+    let crop = lens.crop.sub(f.lens.crop)
+    f.all = !f.ready || f.stale || f.lens.eye.distance_sq(lens.eye) > 1.0 || zoomed(f.lens.fov, lens.fov, f.budget.resolution)
+        || f.lens.aspect != lens.aspect || f.lens.near != lens.near || f.lens.far != lens.far || crop.dot(crop) > 0.0
+    f.lens = lens
+    if f.ready { remember(mut f.block) }
+    fill(mut f.block, beat, day, steady, clip, f.budget)
+    if f.hearth.on { f.night(beat) } else { f.hearth.has_evening = false }
+    // Once more after they have gone, and the picture is black.
+    let out = f.block[207] > 0.002
+    f.shining = out || f.lit
+    f.lit = out
+    if !f.ready { remember(mut f.block) }
+    f.block[151] = f.phase.to_f32()
+    f.block[176] = f.width.to_f32()
+    f.block[177] = f.height.to_f32()
+    f.block[189] = if f.ready && !f.stale { 1.0 } else { 0.0 }
+    f.stale = false
+    f.air[0] = if plan.open_air { 1.0 } else { 0.0 }
+    f.air[1] = portion(f.budget, 1)
+    f.windows[0] = window(steady)
+    sunlight(mut f, beat.lens, day.sun)
+    trim_chunks(mut f.sight, mut f.tape, f.windows, beat.lens.eye)
+    if f.budget.motion { f.phase = (f.phase + 1) % 8 }
+    f.ready = true
+}
+
+/// Draw nearby feet every beat. Distant maps take turns and keep their own
+/// projections until redrawn. A cut or a large camera step refreshes them all.
+pub fn Film.run(f: Film) -> bool needs { veins.Page } {
+    let count = f.budget.cascades.to_u64()
+    if f.all || count == 1 { return f.run_from(0) }
+    let layer = f.turn + 1
+    if !veins.Page.run(f.tape.words[0..f.starts[1]]) { return false }
+    if layer < count && !veins.Page.run(f.tape.words[f.starts[layer]..f.starts[layer + 1]]) { return false }
+    f.run_from(f.starts[count])
+}
+
+/// Skip the water copy when nobody would look at it. The still picture
+/// has one ending, already on the same stretch of tape.
+priv fn Film.run_from(f: Film, start: u64) -> bool needs { veins.Page } {
+    let from = start
+    if f.lights[1] > f.lights[0] && !f.shining {
+        if !veins.Page.run(f.tape.words[from..f.lights[0]]) { return false }
+        from = f.lights[1]
+    }
+    if f.sight.clear && !f.sight.wanted {
+        if !veins.Page.run(f.tape.words[from..f.copies[0]]) { return false }
+        from = f.copies[1]
+    }
+    if !f.budget.motion { return veins.Page.run(f.tape.words[from..f.tape.used]) }
+    if f.phase % 2 == 1 { return veins.Page.run(f.tape.words[from..f.endings[1]]) }
+    veins.Page.run(f.tape.words[from..f.endings[0]]) && veins.Page.run(f.tape.words[f.endings[1]..f.tape.used])
+}

@@ -1,0 +1,79 @@
+/// The pressure points: everything on the page that can be pressed, by number, and which menu row each one sits in.
+/// The page carries the number in `data-point`, so an event comes home as a number and never as a word.
+namespace skin
+
+/// A world's button is its place on the title.
+priv const WORLDS_MOST: u32 = 8
+priv const PLAY: u32 = 8
+priv const TITLE_SETTINGS: u32 = 9
+priv const RESUME: u32 = 10
+priv const CHECKPOINT: u32 = 11
+priv const RESTART: u32 = 12
+priv const PAUSE_SETTINGS: u32 = 13
+priv const PAUSE_TITLE: u32 = 14
+priv const MASTER: u32 = 15
+priv const MUSIC: u32 = 16
+priv const SOUND: u32 = 17
+priv const LOOK: u32 = 18
+priv const INVERT: u32 = 19
+/// Five in a row, one for each picture.
+priv const PICTURE: u32 = 20
+priv const LESS_MOTION: u32 = 25
+priv const BIGGER_TEXT: u32 = 26
+priv const LEFT_HANDED: u32 = 27
+priv const BACK: u32 = 28
+priv const AGAIN: u32 = 29
+priv const ENDING_TITLE: u32 = 30
+/// These two sit in no menu.
+priv const SKIP: u32 = 31
+priv const PAUSE_MARK: u32 = 32
+priv const POINTS: u32 = 33
+/// Nothing that can be pressed.
+priv const NOWHERE: u32 = 63
+
+@repr(u8) @derive(Copy, Eq)
+priv enum Screen { None, Loading, Title, Pause, Settings, Ending }
+
+priv fn screen_name(screen: Screen) -> str {
+    match screen { .None => "none", .Loading => "loading", .Title => "title", .Pause => "pause", .Settings => "settings", .Ending => "ending" }
+}
+
+priv fn is_menu(screen: Screen) -> bool { screen != .None && screen != .Loading }
+
+/// What the rows hold right now: how many worlds there are to pick from, which of them is open, which picture is chosen, and whether Bun
+/// is out on a wave, where there is no checkpoint to go back to.
+@derive(Copy)
+priv struct Shown { worlds: u32 = 0, open: u32 = 0, picture: u32 = 0, rides: bool = false }
+
+priv fn row_count(screen: Screen, shown: Shown) -> u32 {
+    match screen {
+        .None | .Loading => 0
+        .Title => if shown.worlds > 0 { 3 } else { 2 }
+        .Pause => if shown.rides { 4 } else { 5 }
+        .Settings => 10
+        .Ending => 2
+    }
+}
+
+/// What takes the focus in a row. A group of choices answers with the chosen one.
+priv fn point_in(screen: Screen, row: u32, shown: Shown) -> u32 {
+    match screen {
+        .None | .Loading => NOWHERE
+        .Title => {
+            if shown.worlds == 0 { PLAY + row } else if row == 0 { shown.open } else { PLAY + row - 1 }
+        }
+        .Pause => RESUME + row + if shown.rides && row > 0 { 1 } else { 0 }
+        .Ending => AGAIN + row
+        .Settings => {
+            if row < 5 { MASTER + row } else if row == 5 { PICTURE + shown.picture } else { LESS_MOTION + row - 6 }
+        }
+    }
+}
+
+/// The row a point sits in, or `NOWHERE` when it is on another screen.
+priv fn row_of(screen: Screen, point: u32, shown: Shown) -> u32 {
+    if point < WORLDS_MOST { return if screen == .Title { 0 } else { NOWHERE } }
+    if screen == .Settings && point >= PICTURE && point < LESS_MOTION { return 5 }
+    for row in 0..row_count(screen, shown) { if point_in(screen, row, shown) == point { return row } }
+    NOWHERE
+}

@@ -1,0 +1,232 @@
+/// A romp: the merry friend is set down on one spot, may do what he likes there for a while, and somebody looks after him all the time.
+namespace friends
+
+/// A spot to romp about, and what is there.
+pub struct Playground { pub name: str, pub at: math.Vec3 }
+
+/// What came of all the romps in one world.
+pub struct Romps {
+    pub spots: u64 = 0
+    pub steps: u64 = 0
+    pub whirls: u64 = 0
+    pub extras: u64 = 0
+    pub falls: u64 = 0
+    /// Times he came home to Rahn while he was at it.
+    pub homes: u64 = 0
+    /// The deepest his middle ever was in the ground or in something solid, and the furthest he was outside the map, in meters.
+    pub inside: f64 = 0.0
+    pub outside: f64 = 0.0
+    /// Where he got stuck or was squeezed into the ground, each place once.
+    pub wedges: Vec<Spot> = []
+    /// Whatever else should never be, in words.
+    pub wrong: Vec<str> = []
+}
+
+/// Under an overhang he can be squeezed a little into rising ground, but never for this many steps.
+priv const SINKS: f64 = 0.12
+priv const LONG: u32 = 60
+/// The middle of him, over his paws.
+priv const BELLY: f64 = 0.24
+/// The least room round his middle where he is set down.
+priv const ROOM: f64 = 0.2
+/// Whoever can get this far from where he is, one way or another, is not stuck.
+priv const FREE: f64 = 1.0
+
+priv fn above(land: Land, x: f64, y: f64, z: f64) -> math.Vec3 { math.Vec3 { x: x.to_f32(), y: (std.f64.max(y, land.height(x, z)) + 0.15).to_f32(), z: z.to_f32() } }
+
+/// Every place of a world: along the path and beside it, on every solid and at its edges, in every water, on whatever drifts, at the
+/// spouts and mounds, and all round Rahn.
+pub fn playgrounds(land: Land) -> Vec<Playground> {
+    let out: Vec<Playground> = []
+    let bones = land.world()
+    let put = 0.0
+    let i: u64 = 0
+    while i < land.points() {
+        if land.miles[i] >= put {
+            put += 3.0
+            let p = land.point(i)
+            out.push(Playground { name: "path at ${fixed(land.miles[i], 0)} m", at: above(land, p.x, p.y, p.z) })
+            for k in 0..4 {
+                let turn = k.to_f64() * PI / 2.0 + land.miles[i]
+                let (x, z) = (p.x + std.f64.sin(turn) * 5.0, p.z + std.f64.cos(turn) * 5.0)
+                out.push(Playground { name: "beside the path at ${fixed(land.miles[i], 0)} m", at: above(land, x, -100.0, z) })
+            }
+        }
+        i += 1
+    }
+    for k in 0..bones.solid_count.to_u64() {
+        let s = bones.solids[k]
+        let tall = std.f32.abs(s.axis_x.y) * s.half.x + std.f32.abs(s.axis_y.y) * s.half.y + std.f32.abs(s.axis_z.y) * s.half.z + s.radius
+        let side = s.axis_x.scale(s.half.x + s.radius)
+        for (name, x, z) in [("on", 0.0f32, 0.0f32), ("at the edge of", side.x, side.z)] {
+            out.push(Playground { name: "$name solid $k", at: math.Vec3 { x: s.center.x + x, y: s.center.y + tall + 0.1, z: s.center.z + z } })
+        }
+    }
+    for k in 0..bones.water_count.to_u64() {
+        for b in 0..bones.waters[k].bends.to_u64() {
+            let w = bones.waters[k].line[b]
+            out.push(Playground { name: "water $k", at: above(land, w.x.to_f64(), -100.0, w.z.to_f64()) })
+        }
+    }
+    for k in 0..bones.spout_count.to_u64() { out.push(Playground { name: "spout $k", at: bones.spouts[k].at.add(math.Vec3 { y: 0.2 }) }) }
+    for k in 0..bones.mound_count.to_u64() { out.push(Playground { name: "mound $k", at: bones.mounds[k].at.add(math.Vec3 { y: 0.4 }) }) }
+    let goal = Spot.of(bones.goal.at)
+    for k in 0..24 {
+        let turn = k.to_f64() * PI / 12.0
+        let away = bones.goal.radius.to_f64() + 0.4 + (k % 4).to_f64()
+        out.push(Playground { name: "beside Rahn", at: above(land, goal.x + std.f64.sin(turn) * away, goal.y, goal.z + std.f64.cos(turn) * away) })
+    }
+    out
+}
+
+/// How far a point is outside the map.
+priv fn off_map(g: paws.Place, at: Spot) -> f64 {
+    let far_x = std.f64.max(g.origin_x.to_f64() - at.x, at.x - g.origin_x.to_f64() - (g.count_x.to_f64() - 1.0) * g.cell.to_f64())
+    let far_z = std.f64.max(g.origin_z.to_f64() - at.z, at.z - g.origin_z.to_f64() - (g.count_z.to_f64() - 1.0) * g.cell.to_f64())
+    std.f64.max(0.0, std.f64.max(far_x, far_z))
+}
+
+/// Somebody who looks after him in one world. The logs are set down once and drift on through all of the romps.
+pub struct Minder { priv game: pulse.Outing, priv yard: Vec<paws.Yard> }
+
+pub fn Minder.new(land: Land) -> Minder {
+    let yard: Vec<paws.Yard> = [paws.Yard.new()]
+    let game = pulse.Outing.new()
+    game.open(land.world(), land.floor, mut yard[0])
+    Minder { game, yard }
+}
+
+priv fn press(mut game: pulse.Outing, land: Land, yard: paws.Yard, want: marrow.Intent) {
+    game.wish(marrow.Wish { stick: math.Vec2 { x: -want.x, y: want.z }, jump: want.jump, dash: want.dash, spin: want.spin }, 0.0)
+    game.step(land.world(), land.floor, yard)
+}
+
+/// Lets him romp about one spot for so many steps.
+pub fn Minder.watch(mut w: Minder, land: Land, ground: Playground, mut merry: Merry, steps: u32, mut out: Romps) {
+    w.game.start(land.world(), land.floor)
+    w.game.set_him_down(land.floor, ground.at, 0.0)
+    // Some of these spots are inside a rock or under the ground. Nobody could be there.
+    let begin = Spot.of(ground.at)
+    if w.room(land, begin) < ROOM || land.height(begin.x, begin.z) - begin.y > 0.0 { return }
+    out.spots += 1
+    let squeezed: u32 = 0
+    for i in 0..steps {
+        let phase = w.game.rules.run.phase
+        press(mut w.game, land, w.yard[0], merry.next(w.game.bun.stance, 1.0))
+        out.steps += 1
+        for k in 0..w.game.rules.deed_count.to_u64() {
+            match w.game.rules.deeds[k].what {
+                .Whirl => out.whirls += 1
+                .Extra => out.extras += 1
+                .Fell => out.falls += 1
+                _ => ()
+            }
+        }
+        w.game.rules.deed_count = 0
+        if w.game.rules.run.phase == .Delivery {
+            out.homes += 1
+            return w.stay_with_rahn(land, ground, mut merry, mut out)
+        }
+        if phase != .Playing || w.game.rules.run.phase != .Playing { continue }
+        let at = Spot.of(w.game.bun.stance.at)
+        if !std.f64.is_finite(at.x + at.y + at.z) { return out.wrong.push("${ground.name}: he is nowhere at all after $i steps") }
+        let inside = -w.room(land, at)
+        out.inside = std.f64.max(out.inside, inside)
+        let off = off_map(w.game.place(land.world()), at)
+        out.outside = std.f64.max(out.outside, off)
+        squeezed = if inside > SINKS { squeezed + 1 } else { 0 }
+        if squeezed == LONG { out.mark(at) }
+    }
+    if w.game.rules.run.phase == .Playing && !w.is_free(land) { out.mark(Spot.of(w.game.bun.stance.at)) }
+}
+
+/// Meters from the middle of him to the nearest thing, below zero inside it.
+pub fn Minder.room(w: Minder, land: Land, at: Spot) -> f64 { w.yard[0].probe(w.game.place(land.world()), at.x, at.y + BELLY, at.z) }
+
+/// Tries every way out, at a run, with every jump he has and with a dash. It is only thought through, and he stays where he is.
+priv fn Minder.is_free(w: Minder, land: Land) -> bool {
+    let from = Spot.of(w.game.bun.stance.at)
+    for k in 0..16 {
+        let game = w.game.clone()
+        let turn = k.to_f64() * PI / 8.0
+        for i in 0..480 {
+            press(mut game, land, w.yard[0], marrow.Intent { x: std.f64.sin(turn).to_f32(), z: std.f64.cos(turn).to_f32(), jump: i % 40 > 5, dash: i % 90 > 70 })
+            if game.rules.run.phase != .Playing || far(Spot.of(game.bun.stance.at), from) > FREE { return true }
+        }
+    }
+    false
+}
+
+/// He has come home in the middle of a whirl. From here on it is Rahn's time: however much he presses the button, nothing but the
+/// homecoming happens, all of it, at its own pace, and in the end he whirls no more.
+priv fn Minder.stay_with_rahn(mut w: Minder, land: Land, ground: Playground, mut merry: Merry, mut out: Romps) {
+    let steps: u32 = 0
+    while w.game.rules.run.phase == .Delivery && steps < 4000 {
+        steps += 1
+        press(mut w.game, land, w.yard[0], marrow.Intent { spin: merry.twirl() })
+        for k in 0..w.game.rules.deed_count.to_u64() {
+            let what = w.game.rules.deeds[k].what
+            if (what == .Whirl && steps <= ONE_MORE) || (what == .Extra && steps <= ONE_MORE + HANDED_LATE) { continue }
+            if what == .Whirl || what == .Extra || what == .Jump || what == .Hop { out.wrong.push("${ground.name}: he did ${what_word(what)} $steps steps after coming home") }
+        }
+        w.game.rules.deed_count = 0
+    }
+    if steps != HOMECOMING { out.wrong.push("${ground.name}: the homecoming took $steps steps") }
+    for _ in 0..240 { press(mut w.game, land, w.yard[0], marrow.Intent { spin: merry.twirl() }) }
+    let s = w.game.bun.stance
+    if w.game.rules.run.phase != .Done || s.spin != 0.0 { out.wrong.push("${ground.name}: he still whirls beside Rahn") }
+    w.game.rules.deed_count = 0
+}
+
+/// Pressed again in the middle of a whirl, the next one still follows, so one may begin this many steps after he is home.
+priv const ONE_MORE: u32 = 54
+/// And its jump may come this much after it began.
+priv const HANDED_LATE: u32 = 18
+/// Steps from coming home to the end.
+priv const HOMECOMING: u32 = 1920
+
+/// Romps about a whole world, on every playground with so many moods.
+pub fn romp(land: Land, moods: u32, steps: u32, whirls: bool) -> Romps needs { std.tasks.Tasks } {
+    let grounds = playgrounds(land)
+    let shares: Vec<u64> = []
+    for i in 0..SHARES { shares.push(i) }
+    let parts = std.tasks.par_map(shares, { share =>
+        let (out, minder) = (Romps {}, Minder.new(land))
+        let i = share
+        while i < grounds.len() {
+            for mood in 0..moods {
+                let merry = Merry.new(i.to_u32() * 31 + mood)
+                merry.whirls = whirls
+                minder.watch(land, grounds[i], mut merry, steps, mut out)
+            }
+            i += SHARES
+        }
+        out
+    })
+    let all = Romps {}
+    for part in parts { all.add(part) }
+    all
+}
+
+priv const SHARES: u64 = 16
+
+pub fn Romps.mark(mut r: Romps, at: Spot) { if !r.wedges.any({ o => far(o, at) < 1.0 }) { r.wedges.push(at) } }
+
+priv fn Romps.add(mut a: Romps, b: Romps) {
+    a.spots += b.spots
+    a.steps += b.steps
+    a.whirls += b.whirls
+    a.extras += b.extras
+    a.falls += b.falls
+    a.homes += b.homes
+    a.inside = std.f64.max(a.inside, b.inside)
+    a.outside = std.f64.max(a.outside, b.outside)
+    for at in b.wedges { a.mark(at) }
+    for line in b.wrong { a.wrong.push(line.clone()) }
+}
+
+pub fn Romps.tell(r: Romps) -> str {
+    "${r.spots} romps, ${r.steps} steps, whirls ${r.whirls}, extra jumps ${r.extras}, falls ${r.falls}, home ${r.homes}, deepest in the ground or a solid ${fixed(r.inside, 3)} m, off the map ${fixed(r.outside, 1)} m, stuck in ${r.wedges.len()} places, wrong ${r.wrong.len()}\n"
+}
+
+priv fn what_word(what: marrow.What) -> str { if what == .Whirl { "a whirl" } else if what == .Extra { "the extra" } else { "a jump" } }

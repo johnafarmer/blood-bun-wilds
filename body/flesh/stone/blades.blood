@@ -1,0 +1,92 @@
+/// The turf on the cliffs ends in a fringe of single blades of grass, modeled as part of the rock. Here they are told from it, so the wind
+/// can bend them as it bends the grass that grows beside them.
+namespace flesh.stone
+
+/// A blade has two points at its foot, two halfway up and one at its tip.
+priv const POINTS: u64 = 5
+
+/// Points of different faces meet where they agree to the millimeter.
+fn spot(p: Loose) -> (i32, i32, i32) {
+    let at = p.at.scale(1000.0)
+    (std.f32.round(at.x).to_i32(), std.f32.round(at.y).to_i32(), std.f32.round(at.z).to_i32())
+}
+
+priv fn root(mut up: Vec<u32>, i: u32) -> u32 {
+    let k = i
+    while up[k.to_u64()] != k {
+        up[k.to_u64()] = up[up[k.to_u64()].to_u64()]
+        k = up[k.to_u64()]
+    }
+    k
+}
+
+/// How wide a blade is drawn, beside how wide it was modeled: there it is a wedge. How much lower it begins to
+/// bend. And how far its tip hangs over and down, as shares of its height.
+priv const SLENDER: f32 = 0.4
+priv const SOONER: f32 = 0.7
+priv const OVER: f32 = 0.22
+priv const DOWN: f32 = 0.1
+
+/// What the points of one thing have in common. `count` goes past a blade's five for anything that is none.
+@derive(Copy)
+priv struct Thing { count: u64 = 0, foot: f32 = std.f32.INFINITY, top: f32 = std.f32.NEG_INFINITY, low: math.Vec4 = math.Vec4 {}, mid: math.Vec4 = math.Vec4 {}, tip: math.Vec3 = math.Vec3 {} }
+
+/// Meters above the foot that still count as the foot, and below the tip as the tip.
+priv const HAIR: f32 = 0.01
+
+/// Finds the blades and draws them slender and bent over. For every point of one it writes down how many meters it stands above its foot, as
+/// a share of one meter. Everything else gets none.
+fn find_blades(mut points: Vec<Loose>, corners: [u32]) {
+    // Everything that hangs together is one thing.
+    let up: Vec<u32> = [i.to_u32() for i in 0..points.len()]
+    let known = Map.new<(i32, i32, i32), u32>()
+    let first: Vec<bool> = [false for _ in 0..points.len()]
+    for i in 0..points.len() {
+        points[i].slack = 0
+        if known.lookup(spot(points[i])) is .Some(k) { up[i] = k } else {
+            known.insert(spot(points[i]), i.to_u32())
+            first[i] = true
+        }
+    }
+    for t in 0..corners.len() / 3 {
+        let a = root(mut up, corners[t * 3])
+        for k in 1u64..3 {
+            let b = root(mut up, corners[t * 3 + k])
+            up[b.to_u64()] = a
+        }
+    }
+    let owner: Vec<u64> = [root(mut up, i.to_u32()).to_u64() for i in 0..points.len()]
+    let things: Vec<Thing> = [Thing {} for _ in 0..points.len()]
+    for i in 0..points.len() {
+        let t = things[owner[i]]
+        // Bare rock is never a blade.
+        t.count += if points[i].uv.x < 0.9 { POINTS + 1 } else if first[i] { 1 } else { 0 }
+        t.foot = std.num.min(t.foot, points[i].at.y)
+        t.top = std.num.max(t.top, points[i].at.y)
+        things[owner[i]] = t
+    }
+    for i in 0..points.len() {
+        let t = things[owner[i]]
+        if t.count != POINTS || !first[i] { continue }
+        let at = points[i].at
+        if at.y < t.foot + HAIR { t.low = t.low.add(at.extend(1.0)) } else if at.y > t.top - HAIR { t.tip = at } else { t.mid = t.mid.add(at.extend(1.0)) }
+        things[owner[i]] = t
+    }
+    for i in 0..points.len() {
+        let t = things[owner[i]]
+        if t.count != POINTS || t.low.w != 2.0 || t.mid.w != 2.0 { continue }
+        let at = points[i].at
+        if at.y > t.top - HAIR {
+            let lean = math.Vec3.new(t.tip.x - t.low.x * 0.5, 0.0, t.tip.z - t.low.z * 0.5).normalize_or_zero()
+            let tall = t.top - t.foot
+            points[i].at = at.add(lean.scale(tall * OVER)).sub(math.Vec3 { y: tall * DOWN })
+        } else {
+            let foot = t.low.truncate().scale(0.5)
+            let is_foot = at.y < t.foot + HAIR
+            let middle = if is_foot { foot } else { t.mid.truncate().scale(0.5) }
+            let to = if is_foot { foot } else { foot.lerp(middle, SOONER) }
+            points[i].at = to.add(at.sub(middle).scale(SLENDER))
+        }
+        points[i].slack = snorm16(points[i].at.y - t.foot)
+    }
+}

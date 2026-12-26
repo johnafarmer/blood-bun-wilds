@@ -1,0 +1,176 @@
+/// The berries on Bun's way: they turn in the air, leap when he takes them, and fly out of the sand when he digs. All of them are for Rahn.
+namespace flesh.life
+
+/// Where each look begins in the instance stream: near blue ones and golden ones, then far blue ones and golden ones. Every berry of a world
+/// fits into either far look, and one that finds no room up close is drawn as from afar.
+priv const ROW: u64 = 12
+priv const STARTS: [u64; 5] = [0, 64, 96, 288, 480]
+priv const HALO_ROW: u64 = 6
+/// Seconds a berry takes to vanish once it is Bun's.
+priv const LEAP: f64 = 0.235
+
+@repr(C)
+pub struct Berries {
+    priv rows: [f32; 5760] = [0.0; 5760]
+    priv halos: [f32; 1152] = [0.0; 1152]
+    /// Where each was drawn last, how large, its spin and the way it faced.
+    priv past: [[f32; 6]; 192] = [[0.0; 6]; 192]
+    priv drawn: [bool; 192] = [false; 192]
+    priv yaw: [f32; 192] = [0.0; 192]
+    priv taken_at: [f64; 192] = [-1.0; 192]
+    priv looks: [u32; 4] = [0; 4]
+    priv glow: u32 = 0
+    /// Meters to where the near look ends, already stretched for the tier, and to the last berry.
+    priv near: f32 = 0.0
+    priv reach: f32 = 0.0
+}
+
+/// One berry this beat, before it is known whether anybody sees it.
+@derive(Copy)
+priv struct Bloom { at: math.Vec3, burst: f32, lift: f32, spin: f32, glows: bool }
+
+/// Where a berry is and how far its leap has come, or nothing when there is none to see.
+priv fn Berries.bloom(mut b: Berries, i: u64, beat: marrow.Beat, home: math.Vec3) -> Option<Bloom> {
+    let spin = b.yaw[i] + if beat.calm { 0.0 } else { beat.time.to_f32() * 0.91 }
+    let bob = if beat.calm { 0.0 } else { 0.021 * std.f32.sin(beat.time.to_f32() * 2.2 + b.yaw[i]) }
+    if !beat.run.taken[i] {
+        b.taken_at[i] = -1.0
+        if !beat.run.hidden[i] { return .Some(Bloom { at: home, burst: 1.0, lift: bob, spin, glows: true }) }
+        for f in beat.dig.flying[0..beat.dig.flying_count.to_u64()] {
+            if f.id.to_u64() == i { return .Some(Bloom { at: f.at, burst: 1.0, lift: bob, spin, glows: false }) }
+        }
+        return .None
+    }
+    if beat.calm { return .None }
+    if b.taken_at[i] < 0.0 {
+        for deed in beat.deeds[0..beat.deed_count.to_u64()] {
+            if deed.what is .Berry | .Golden && deed.id.to_u64() == i { b.taken_at[i] = beat.time }
+        }
+    }
+    let since = beat.time - b.taken_at[i]
+    if b.taken_at[i] < 0.0 || since > LEAP { return .None }
+    let t = (since / LEAP).to_f32()
+    let burst = (1.0 + 0.47 * std.f32.sin(t * std.f32.PI)) * (1.0 - t * t)
+    .Some(Bloom { at: home, burst, lift: since.to_f32() * 1.03, spin, glows: true })
+}
+
+/// Before `Film.update`, because it counts them.
+@budget(max_heap_allocs: 0)
+pub fn Berries.update(mut b: Berries, mut film: flesh.Film, beat: marrow.Beat, bones: marrow.Bones) {
+    let eye = beat.lens.eye
+    let view = flesh.window(flesh.light.camera(beat.lens))
+    let counts: [u64; 4] = [0; 4]
+    let halos: u64 = 0
+    for i in 0..bones.berry_count.to_u64() {
+        let shown = b.bloom(i, beat, bones.berries[i].at)
+        let was = b.drawn[i]
+        b.drawn[i] = false
+        let .Some(bloom) = shown else { continue }
+        let d = eye.distance(bloom.at)
+        if d >= b.reach || !flesh.admits(view, flesh.Chunk { center: bloom.at, radius: 0.45 }, eye) { continue }
+        let golden = bones.berries[i].golden
+        let at = math.Vec3 { y: bloom.at.y + bloom.lift, ..bloom.at }
+        // A berry that passes the lens shrinks away, and its glow with it. A far one is a little larger, to read across a jump.
+        let lens = marrow.smoothstep(0.6, 1.0, eye.distance(at))
+        let size = bloom.burst * lens * (1.0 + std.f32.min(0.88, d * 0.06))
+        let face = std.f32.atan2(eye.x - bloom.at.x, eye.z - bloom.at.z)
+        let now = [at.x, at.y, at.z, size, bloom.spin, face]
+        let before = if was { b.past[i] } else { now }
+        b.past[i] = now
+        b.drawn[i] = true
+        let visible = 1.0 - marrow.smoothstep(b.reach * 0.86, b.reach, d)
+        let near = std.f32.min(visible, 1.0 - marrow.smoothstep(b.near * 0.94, b.near, d))
+        let first: f32 = 0.0
+        for look in 0u64..2 {
+            // The next look grows before this one shrinks.
+            let share = if look == 0 { near } else { visible - near }
+            let slot = look * 2 + if golden { 1 } else { 0 }
+            if share <= 0.0 { continue }
+            if STARTS[slot] + counts[slot] >= STARTS[slot + 1] {
+                near = 0.0
+                continue
+            }
+            let grown = std.f32.min(std.f32.min(1.0, share * 2.0), visible)
+            if first == 0.0 { first = grown }
+            let row = [
+                now[0], now[1], now[2], now[3] * grown, before[0], before[1], before[2], before[3] * grown
+                now[4], now[5], before[4], before[5]
+            ]
+            let start = (STARTS[slot] + counts[slot]) * ROW
+            for k in 0..ROW { b.rows[start + k] = row[k] }
+            counts[slot] += 1
+        }
+        if !bloom.glows { continue }
+        let strength = (if golden { 0.36f32 } else { 0.14 }) * (1.0 - marrow.smoothstep(b.reach * 0.81, b.reach, d))
+        let halo = [at.x, at.y, at.z, size * first * (if golden { 0.3f32 } else { 0.224 }), strength, if golden { 1.0 } else { 0.0 }]
+        for k in 0..HALO_ROW { b.halos[halos * HALO_ROW + k] = halo[k] }
+        halos += 1
+    }
+    for slot in 0u64..4 { if b.looks[slot] > 0 { film.instances(b.looks[slot], counts[slot].to_u32()) } }
+    if b.glow > 0 { film.instances(b.glow, halos.to_u32()) }
+}
+
+/// `pieces` is the bag with everything the world is put together from. `leaves`, taken as color, and `relief` are the two pictures of its
+/// plants, and `sprigs` is what was sown, which says how each berry hangs.
+pub fn Berries.add(mut b: Berries, mut t: flesh.Tray, mut tape: veins.Tape, pieces: bank.Bag, mut tray: bank.Tray, leaves: arteries.Picture, relief: arteries.Picture, sprigs: [marrow.Sprig]) needs { veins.Page } fails { bank.Spoiled } {
+    let punnet = Punnet {}
+    for look in 0u64..2 { for golden in [false, true] { pick(mut punnet, pieces, mut tray, look, golden)? } }
+    b.hang(mut t, mut tape, punnet, leaves, relief, sprigs)
+}
+
+/// The same, each with two green leaves and twice as large, to be found at once from a fast board on red water. Only the picture of the
+/// coast's plants has a leaf for them.
+pub fn Berries.add_leafed(mut b: Berries, mut t: flesh.Tray, mut tape: veins.Tape, pieces: bank.Bag, mut tray: bank.Tray, leaves: arteries.Picture, relief: arteries.Picture, sprigs: [marrow.Sprig]) needs { veins.Page } fails { bank.Spoiled } {
+    let punnet = Punnet {}
+    for look in 0u64..2 {
+        for golden in [false, true] {
+            pick(mut punnet, pieces, mut tray, look, golden)?
+            leaf_out(mut punnet, if look == 0 { 7 } else { 4 }, if golden { 1.17 } else { 1.0 })
+        }
+    }
+    for i in 0..punnet.corners.len() { if i % 10 < 3 { punnet.corners[i] *= 2.0 } }
+    b.hang(mut t, mut tape, punnet, leaves, relief, sprigs)
+}
+
+priv fn Berries.hang(mut b: Berries, mut t: flesh.Tray, mut tape: veins.Tape, punnet: Punnet, leaves: arteries.Picture, relief: arteries.Picture, sprigs: [marrow.Sprig]) needs { veins.Page } {
+    for s in sprigs { if s.berry >= 0 { b.yaw[s.berry.to_u64()] = s.yaw } }
+    b.drawn = [false; 192]
+    b.reach = t.budget.reach
+    b.near = punnet.until * (0.32 + 0.68 * t.budget.density) * (if t.budget.reach > 100.0 { 1.26 } else { 1.0 })
+
+    let s = t.surface
+    let variant = t.budget.motion
+    let shapes = s.floats(.Vertex, punnet.corners)
+    let order = s.indices(punnet.order)
+    let rows = s.buffer(.Vertex, b.rows.len().to_u32() * 4)
+    s.stream(mut tape, rows, b.rows)
+    let p = s.pipeline(berry.pour(if variant { .Moving } else { .Still }), move arteries.Style { depth: .Write, colors: t.colors() }, move [
+        skin_layout()
+        arteries.Layout { stride: 48, instance: true, lanes: [
+            arteries.Attribute { location: 3 }, arteries.Attribute { location: 4, offset: 16 }, arteries.Attribute { location: 5, offset: 32 }
+        ] }
+    ])
+    let world = t.group(p, .Solid)
+    let paint = p.group(1, move arteries.Paint { images: [leaves, relief] })
+    let drops: Vec<flesh.Drop> = []
+    for slot in 0u64..4 {
+        b.looks[slot] = t.flow()
+        let mesh = p.mesh(move [arteries.Stream { buffer: shapes }, arteries.Stream { buffer: rows, offset: (STARTS[slot] * ROW * 4).to_u32() }], .Some(order))
+        drops.push(flesh.Drop { batch: arteries.Batch { mesh, groups: [world.clone(), paint.clone()] }, draw: punnet.draws[slot], chunk: flesh.Chunk { flow: b.looks[slot] } })
+    }
+    t.add(.Solid, move p, move drops)
+    b.add_glow(mut t, mut tape)
+}
+
+priv fn Berries.add_glow(mut b: Berries, mut t: flesh.Tray, mut tape: veins.Tape) needs { veins.Page } {
+    let s = t.surface
+    let halos = s.buffer(.Vertex, b.halos.len().to_u32() * 4)
+    s.stream(mut tape, halos, b.halos)
+    let style = arteries.Style { depth: .Read, blend: .Add, colors: t.colors() }
+    let p = s.pipeline(halo.pour(if t.budget.motion { .Moving } else { .Still }), move style, move [
+        arteries.Layout { stride: 24, instance: true, lanes: [arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 16 }] }
+    ])
+    b.glow = t.flow()
+    let batch = arteries.Batch { mesh: p.mesh(move [arteries.Stream { buffer: halos }], .Some(s.indices([0, 1, 2, 2, 1, 3]))), groups: [t.group(p, .Clear)] }
+    t.add(.Clear, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: 6 }, chunk: flesh.Chunk { flow: b.glow } }])
+}

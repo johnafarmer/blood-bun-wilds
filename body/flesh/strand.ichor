@@ -1,0 +1,31 @@
+// What the coast's stones share: a tile laid on from whichever side a pixel faces, and the marks the tide leaves.
+use bay
+use side
+
+struct Laid { tint: vec3, lean: vec3, rough: f32 }
+// The side a pixel takes: one of the three is 1 and the others 0. With it, its place on the tile and how that runs across the screen.
+struct Side { pick: vec3, at: vec2, dx: vec2, dy: vec2 }
+
+// Beds of rock run down the tile as they do down the wall.
+fn flatten(p: vec3, pick: vec3) -> vec2 { vec2(p.z, -p.y) * pick.x + p.xz * pick.y + vec2(p.x, -p.y) * pick.z }
+
+// Neighboring pixels may pick different sides, so the footprint comes from the world. `bend` slides the tile, or its repeat would show.
+fn side_of(world: vec3, pick: vec3, bend: vec2, size: f32) -> Side {
+    let slide = if pick.y > 0.5 { bend } else { bend.yx }
+    Side {
+        pick: pick, at: (flatten(world, pick) + slide) / size
+        dx: flatten(dpdx(world), pick) / size, dy: flatten(dpdy(world), pick) / size
+    }
+}
+
+fn lay(l: Layer, s: Side) -> Laid {
+    let a = l.relief.x
+    let b = l.relief.y
+    Laid { tint: l.tint, rough: l.relief.z, lean: vec3(0, -b, a) * s.pick.x + vec3(a, 0, b) * s.pick.y + vec3(a, -b, 0) * s.pick.z }
+}
+
+// Noise that changes down a wall as well as along it.
+fn cloudy(noise: texture, p: vec3, x: f32, z: f32, span: f32) -> vec3 { noise.sample((p.xz + p.y * vec2(x, z)) / span).rgb }
+
+// 1 below the nearest waterline, fading out half a meter above it. `tide` is that line's height and how near the water is.
+fn tide_mark(y: f32, tide: vec2, patches: f32) -> f32 { (1 - smoothstep(0.02, 0.5, y - tide.x + (patches - 0.5) * 0.3)) * tide.y }

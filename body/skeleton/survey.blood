@@ -1,0 +1,51 @@
+/// Looks a whole world over once, while the game is built, and writes down what is needed to sow any part of it again.
+namespace skeleton
+
+/// Sows a world in the order it was first sown, row after row over the whole land, to learn which die every row of every bed begins with
+/// and how much comes up there.
+pub fn Plot.mark(mut plot: Plot, field: Field) {
+    let west = std.f64.floor(field.soil.origin.x / BED)
+    let north = std.f64.floor(field.soil.origin.z / BED)
+    let trays: Vec<Tray> = [Tray.new() for _ in 0..(std.f64.ceil(field.high.x / BED) - west).to_u64()]
+    let marks: Vec<u32> = [0 for _ in 0..trays.len() * ROWS]
+    for band in 0..(std.f64.ceil(field.high.z / BED) - north).to_u64() {
+        let z = (north + band.to_f64() + 0.5) * BED
+        for c in 0..trays.len() { trays[c].lay(field, Spot { x: (west + c.to_f64() + 0.5) * BED, z }, BED / 2.0) }
+        for row in 0..ROWS {
+            for c in 0..trays.len() {
+                marks[c * ROWS + row] = plot.dice.mark()
+                trays[c].dice = plot.dice
+                trays[c].sow_row(field, row)
+                plot.dice = trays[c].dice
+                // A bed gets its number as soon as something could have stood in it.
+                if trays[c].touched { let _ = plot.bed((west + c.to_f64() + 0.5) * BED, z) }
+            }
+        }
+        for c in 0..trays.len() {
+            if !trays[c].touched { continue }
+            let i = plot.bed((west + c.to_f64() + 0.5) * BED, z)
+            plot.reach(i, trays[c].low, trays[c].high)
+            plot.furrows[i].wild = trays[c].wild.len()
+            for row in 0..ROWS { plot.furrows[i].marks[row] = marks[c * ROWS + row] }
+        }
+    }
+}
+
+/// Numbers the beds that hold anything, and gives each its place in the long list: first what was set down in it, then what grows wild.
+pub fn SeedBag.number_beds(mut bag: SeedBag, plot: Plot) {
+    let from: u64 = 0
+    for furrow in plot.furrows {
+        let set = furrow.set.len()
+        let wild = furrow.wild + furrow.sprouts.len()
+        if set + wild == 0 { continue }
+        bag.beds.push(marrow.Bed {
+            x: furrow.x.to_f32(), z: furrow.z.to_f32(), low: furrow.low.to_f32(), high: furrow.high.to_f32()
+            from: from.to_u32(), set: set.to_u32(), wild: wild.to_u32()
+        })
+        from += set + wild
+        if bag.world is .Forest | .Coast { for mark in furrow.marks { bag.marks.push(mark) } }
+        for sprig in furrow.set { bag.set.push(SetDown.of(sprig)) }
+        bag.sprouted.push(furrow.sprouts.len().to_u32())
+        for sprout in furrow.sprouts { bag.sprouts.push(sprout) }
+    }
+}

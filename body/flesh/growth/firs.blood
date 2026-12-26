@@ -1,0 +1,63 @@
+/// Each low bough lets go of its snow once. A drift settles back only
+/// after enough time has passed and the lens is well away.
+namespace flesh.growth
+
+fn fir(name: str) -> bool {
+    name == "fir-snow-a" || name == "fir-snow-b" || name == "fir-bowed" || name == "fir-skirt"
+        || name == "pine-tall" || name == "fir-small" || name == "fir-far"
+}
+
+fn frosted(name: str) -> bool {
+    name == "willow-shoots" || name == "seedhead-frosted" || name == "grass-frosted"
+        || name == "bracken-dry" || name == "juniper" || name == "berry-bush"
+}
+
+fn load_bough(mut plant: Plant, name: str) {
+    if name == "fir-bowed" { plant.shake = 3.6 }
+    else if name == "fir-small" { plant.shake = 0.9 }
+    else if !plant.tree { plant.shake = 0.6 }
+    plant.cone = if name == "fir-snow-a" { 16.0 } else if name == "fir-snow-b" { 11.0 }
+        else if name == "fir-far" { 18.0 } else if name == "pine-tall" { 22.0 } else { 0.0 }
+}
+
+// Keep zero for a fresh load, even at the first beat.
+fn shake(mut when: f32, s: marrow.Sprig, beat: marrow.Beat, distance: f32, reach: f32) {
+    let now = beat.time.to_f32() + 1.0
+    if when > 0.0 {
+        if now - when > 40.0 && distance > 30.0 { when = 0.0 }
+        return
+    }
+    let gap = s.at.sub(beat.bun.at)
+    let radius = reach * s.size
+    if beat.bun.speed < 0.8 || gap.y.abs() > 1.6 || gap.x * gap.x + gap.z * gap.z > radius * radius { return }
+    when = now
+}
+
+fn age(g: Growth, c: Candidate) -> f32 {
+    let when = g.shaken[c.root.to_u64()]
+    if when == 0.0 { -1.0 } else { std.num.min(1.0, g.last.to_f32() + 1.0 - when) }
+}
+
+/// One plume for the snow in the air. The low bough hangs along its own +z.
+@repr(C) @derive(Copy)
+pub struct Puff {
+    pub at: math.Vec3 = math.Vec3 {}
+    pub around: f32 = 0.0
+    pub rise: f32 = 0.0
+    /// Meters a second they all set off with. None for snow that only falls.
+    pub push: math.Vec3 = math.Vec3 {}
+    pub scatter: f32 = 0.0
+    pub count: u32 = 0
+    pub size: f32 = 0.0
+    pub life: f32 = 0.0
+}
+
+fn puff(s: marrow.Sprig, bowed: bool) -> Puff {
+    if !bowed {
+        let at = s.at.add(math.Vec3.Y.scale(0.35 * s.size))
+        return Puff { at, around: 0.16, rise: 0.12, scatter: 0.4, count: 6, size: 0.035, life: 0.8 }
+    }
+    let (a, b) = std.f32.sin_cos(s.yaw)
+    let at = s.at.add(math.Vec3.new(a * 3.0, 2.1, b * 3.0).scale(s.size))
+    Puff { at, around: 1.0, rise: 0.7, scatter: 0.5, count: 90, size: 0.1, life: 1.9 }
+}

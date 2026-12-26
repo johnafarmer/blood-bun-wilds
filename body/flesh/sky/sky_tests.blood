@@ -1,0 +1,139 @@
+/// Holds the painted sky against the one that hung there before.
+namespace flesh.sky
+
+@tag("native")
+test "clouds and watersheds dry into the very same picture" {
+    provide { std.sys.SystemFs } {
+        let lines = std.sys.Fs.read_text("body/flesh/sky/fixtures/forest.sky")?.lines()
+        let first = lines[0].split(" ")
+        let seed = std.num.parse_u64(first[1])?.to_u32()
+        let pictures = [clouds(seed), ridges(seed ^ 9175, .Some(std.num.parse_f64(first[2])?))]
+        let at: u64 = 0
+        for line in lines[1..lines.len()] {
+            let words = line.split(" ")
+            if words[0] == "picture" {
+                at = if words[1] == "clouds" { 0 } else { 1 }
+                assert pictures[at].len() == std.num.parse_u64(words[2])?
+                let sum: u64 = 0
+                for byte in pictures[at] { sum += byte.to_u64() }
+                assert sum == std.num.parse_u64(words[3])?
+                continue
+            }
+            let i = std.num.parse_u64(words[1])?
+            for c in 0u64..4 { assert pictures[at][i + c].to_u64() == std.num.parse_u64(words[2 + c])? }
+        }
+    }
+}
+
+@tag("native")
+test "the coast's heaps are piled up ball by ball as before" {
+    provide { std.sys.SystemFs } {
+        let bytes: Vec<u8> = []
+        for line in std.sys.Fs.read_text("body/flesh/sky/fixtures/coast.sky")?.lines() {
+            let words = line.split(" ")
+            if words[0] == "heaps" {
+                bytes = heaps(std.num.parse_u64(words[1])?.to_u32())
+                let sum: u64 = 0
+                for byte in bytes { sum += byte.to_u64() }
+                assert bytes.len() == std.num.parse_u64(words[2])? && sum == std.num.parse_u64(words[3])?
+                continue
+            }
+            let i = std.num.parse_u64(words[1])?
+            for c in 0u64..4 { assert bytes[i + c].to_u64() == std.num.parse_u64(words[2 + c])? }
+        }
+    }
+}
+
+@tag("native")
+test "the mountains stand where they stood, tree by tree" {
+    provide { std.sys.SystemFs } {
+        let bytes: Vec<u8> = []
+        let odd: u64 = 0
+        let seen: u64 = 0
+        for line in std.sys.Fs.read_text("body/flesh/sky/fixtures/peaks.sky")?.lines() {
+            let words = line.split(" ")
+            if words[0] == "ranges" {
+                let r = Ranges.new(std.num.parse_u64(words[1])?.to_u32())
+                while !r.step() {}
+                bytes = std.mem.take(mut r.pixels)
+                assert bytes.len() == std.num.parse_u64(words[2])?
+                let sum: f64 = 0.0
+                for byte in bytes { sum += byte.to_f64() }
+                assert std.f64.abs(sum - std.num.parse_f64(words[3])?) < 0.00001 * sum
+                continue
+            }
+            let i = std.num.parse_u64(words[1])?
+            seen += 1
+            for c in 0u64..4 { if bytes[i + c].to_u64() != std.num.parse_u64(words[2 + c])? { odd += 1 } }
+        }
+        // A sine or a power may differ in its last bit, and a byte may tip over it.
+        assert seen > 500 && odd * 200 < seen
+    }
+}
+
+@tag("native")
+test "without a river the hills close the valley and leave it dry" {
+    let dry = ridges(7, .None)
+    let water: u64 = 0
+    for i in 0..dry.len() / 4 { water += dry[4 * i + 2].to_u64() }
+    assert water == 0
+}
+
+test "clouds drift with the wind and hold still in a pause" {
+    let sky = ForestSky {}
+    let beat = marrow.Beat { dt: 0.5, wind: marrow.Wind { speed: 2.0 } }
+    sky.update(beat)
+    assert std.f32.abs(sky.drift[0] - 0.0016) < 0.000001 && sky.drift[1] == 0.0
+    beat.paused = true
+    sky.update(beat)
+    assert std.f32.abs(sky.drift[0] - 0.0016) < 0.000001
+}
+
+/// The six places of the mountains, a hundred meters each.
+priv fn six_places() -> Vec<marrow.Bones> {
+    let world: Vec<marrow.Bones> = [marrow.Bones { zone_count: 6 }]
+    for i in 0u32..6 { world[0].zones[i.to_u64()] = marrow.Zone { name: i, from: i.to_f32() * 100.0, to: i.to_f32() * 100.0 + 100.0 } }
+    world
+}
+
+@tag("native")
+test "snow falls thick by the cabin, and the far view over the lake is clear" {
+    let world = six_places()
+    let sky = PeaksSky {}
+    mark_snow(mut sky, world[0])
+    assert sky.amount(-5.0) == 0.36 && sky.amount(50.0) == 0.36
+    assert std.f32.abs(sky.amount(220.0) - 0.42) < 0.0001
+    assert sky.amount(335.0) == 0.0 && sky.amount(450.0) == 0.0
+    assert sky.amount(550.0) == 1.0 && sky.amount(900.0) == 1.0
+}
+
+@tag("native")
+test "flakes sink and drift with the wind, less for a calm player and not at all in a pause" {
+    let film = flesh.Film.new()
+    let sky = PeaksSky { flow: 1, flakes: 1000 }
+    let beat = marrow.Beat { dt: 0.5, wind: marrow.Wind { speed: 2.0 } }
+    sky.update(mut film, beat)
+    assert std.f32.abs(sky.fallen[0] - 0.5) < 0.0001 && std.f32.abs(sky.fallen[1] + 0.425) < 0.0001 && sky.fallen[3] == 0.5
+    beat.paused = true
+    sky.update(mut film, beat)
+    // In a pause no flake was anywhere else a beat ago.
+    assert sky.fallen[3] == 0.5 && sky.fallen[7] == 0.5 && sky.fallen[5] == sky.fallen[1]
+    beat.paused = false
+    beat.calm = true
+    sky.update(mut film, beat)
+    assert std.f32.abs(sky.fallen[0] - 0.5) < 0.0001 && sky.fallen[3] == 0.75
+}
+
+@tag("native")
+test "eleven thin sheets make each of the five curtains" {
+    let film = flesh.Film.new()
+    let (points, order) = sheets_of(film.curtains)
+    assert points.len() == 11 * 5 * 72 * 9 * 7 && order.len() == 11 * 5 * 71 * 8 * 6
+    let most: u32 = 0
+    for k in order { most = std.num.max(most, k) }
+    assert most.to_u64() < points.len() / 7
+    // Together the sheets hold all the light there is.
+    let share = 0.0
+    for (_, part) in DEPTHS { share += part }
+    assert std.f64.abs(share - 1.0) < 0.000001
+}

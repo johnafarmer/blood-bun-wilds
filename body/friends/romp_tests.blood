@@ -1,0 +1,44 @@
+namespace friends
+
+priv fn romps_about(world: skeleton.World) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } fails { NoWay } {
+    let land = open_land(world)?
+    let r = romp(land, 12, 720, true)
+    for line in r.wrong { std.sys.Stdio.eprintln(line) }
+    assert r.wrong.is_empty() && r.spots > 1500 && r.homes > 5
+    // Where the ground ends he comes back.
+    assert r.outside < 0.01
+    // He really did whirl all the time, and got his extra jumps.
+    assert r.whirls > r.spots * 5 && r.extras > r.spots
+    // Nowhere is he ever stuck. There is no list of places where he may be, and there will be none.
+    for at in r.wedges { std.test.fail_msg("he is stuck in ${world.id()} at ${fixed(at.x, 1)}, ${fixed(at.y, 1)}, ${fixed(at.z, 1)}") }
+}
+
+@tag("native") @timeout(secs: 300)
+test "whirling on every rock, in every water and beside Rahn in the forest, he never falls through nor stirs the nap" { provide { std.sys.Host, std.tasks.PoolTasks } { romps_about(.Forest)? } }
+
+@tag("native") @timeout(secs: 300)
+test "the same by the sea, on the spouts and the mounds" { provide { std.sys.Host, std.tasks.PoolTasks } { romps_about(.Coast)? } }
+
+@tag("native") @timeout(secs: 300)
+test "the same in the mountains, on the ice and in the snow" { provide { std.sys.Host, std.tasks.PoolTasks } { romps_about(.Peaks)? } }
+
+@tag("native") @timeout(secs: 300)
+test "whoever whirls all the way and romps on every meadow still comes home" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for world in [skeleton.World.Forest, skeleton.World.Coast, skeleton.World.Peaks] {
+            for visit in invite(open_land(world)?, Guest { skill: .Good, merry: true }, 3) { assert visit.finished && visit.whirls > 150 && visit.extras > 15 }
+        }
+    }
+}
+
+@tag("native")
+test "somebody who knows the jump after a whirl gets over a wall that a hop does not clear" {
+    let wall = log_across(12.0)
+    wall.half.y = 1.3
+    wall.center.y = 1.3
+    let land = field(.Some(wall))?
+    // Ten meters past the wall.
+    assert !go_out(land, Guest { most: 6.0 }).stretches[2].reached
+    let visit = go_out(land, Guest { most: 6.0, whirls: true })
+    assert visit.stretches[2].reached && visit.extras == 1 && visit.places[0].hop == 2
+}

@@ -1,0 +1,33 @@
+namespace flesh.swell
+
+test "beads travel out, fall under their own weight and disappear" {
+    let luck = math.Vec3.new(0.82, 0.34, 0.3)
+    let start = dew.flight(0.0, luck)
+    let up = dew.flight(0.16, luck)
+    let down = dew.flight(0.38, luck)
+    assert start.z == 0.0 && up.z > 0.0 && dew.flight(0.54, luck).z == 0.0
+    assert up.x > start.x && down.x > up.x
+    assert up.y > start.y && down.y < up.y
+}
+
+test "a shake follows both ears and leaves no movement behind for the next one" {
+    let sea = Sea {}
+    let film = flesh.Film.new()
+    let pose = dogs.Pose { place: math.Mat4.IDENTITY }
+    pose.coat.ear_fold = math.Vec3.new(0.1, 0.32, 0.26)
+    pose.coat.fringe_left = 0.02
+    sea.update(math.Vec4 {}, math.Mat4.IDENTITY, false)
+    sea.shake(mut film, 0.1, pose)
+    assert sea.drops[0] > 0.11 && sea.drops[4] < -0.09
+    for i in 0..12 { assert sea.drops[i] == sea.drops[i + 12] }
+    pose.place = math.Mat4.from_translation(math.Vec3.Z)
+    sea.shake(mut film, 0.3, pose)
+    assert sea.drops[2] > sea.drops[14] + 0.9 && sea.drops[6] > sea.drops[18] + 0.9
+    sea.shake(mut film, 0.0, pose)
+    assert sea.drops[3] == 0.0
+    sea.shake(mut film, 0.2, pose)
+    assert sea.drops[2] == sea.drops[14]
+    sea.cut()
+    sea.update(math.Vec4 {}, math.Mat4.IDENTITY, false)
+    assert sea.drops[3] == 0.0
+}

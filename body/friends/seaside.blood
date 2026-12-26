@@ -1,0 +1,96 @@
+/// A day at the sea: one friend rides the whole wave, and it is told how it was.
+namespace friends
+
+/// What came of it.
+@derive(Copy)
+pub struct Day {
+    pub home: bool = false
+    /// Seconds from the first wave to the sand.
+    pub time: f64 = 0.0
+    pub had: u32 = 0
+    pub berries: u32 = 0
+    pub airs: u32 = 0
+    pub splashes: u32 = 0
+    /// Baths in the foam, how often it was at his tail, the least seconds from one bath to the next, and how often the curl closed over him
+    /// outside the long barrel.
+    pub washes: u32 = 0
+    pub warned: u32 = 0
+    pub peace: f64 = 1000.0
+    pub closed: u32 = 0
+    /// Seconds until the first of them.
+    pub first: f64 = 0.0
+    under: bool = false
+    last: f64 = -1000.0
+    /// Every bit of the ride's end, folded into one number.
+    pub mark: u64 = 0
+    /// The most the board turned in one step, in degrees, and the most the speed changed in one, in meters a second.
+    pub turned: f32 = 0.0
+    /// The same while he spins.
+    pub whirled: f32 = 0.0
+    pub jolted: f32 = 0.0
+    /// The least room between the board and the water in the whole ride.
+    pub dry: f32 = 100.0
+    /// Meters from where the board should come to rest, and from the middle of the quilt.
+    pub from_rest: f32 = 0.0
+    pub from_quilt: f32 = 0.0
+    pub taken: [bool; 160] = [false; 160]
+}
+
+priv fn folded(sum: u64, x: f64) -> u64 { (sum ^ x.to_bits()).wrapping_mul(1099511628211) }
+
+priv fn Day.see(mut d: Day, t: rush.Trip, before: rush.Seat) {
+    d.see_the_curl(t)
+    let s = t.ride.seat(1.0)
+    let least = std.f32.min(before.crown.dot(s.crown), before.nose.dot(s.nose))
+    let turned = std.f32.acos(std.f32.clamp(least, -1.0, 1.0)) * 180.0 / std.f32.PI
+    if t.ride.is_spinning() || t.ride.since_spun() >= 0.0 && t.ride.since_spun() < 1.0 { d.whirled = std.f32.max(d.whirled, turned) } else { d.turned = std.f32.max(d.turned, turned) }
+    if !s.flying && !before.flying { d.jolted = std.f32.max(d.jolted, std.f32.abs(s.speed - before.speed)) }
+    // In the froth the board goes under for a moment, and that is the joke.
+    if t.ride.on != .Sand && !t.ride.is_washed() { d.dry = std.f32.min(d.dry, rush.clearance(s.at, s.up, t.ride.tide()).height) }
+    match t.ride.did {
+        .Launched => d.airs += 1
+        .Splashed => d.splashes += 1
+        .Warned => d.warned += 1
+        .Washed => {
+            d.washes += 1
+            d.peace = std.f64.min(d.peace, t.clock - d.last)
+            d.last = t.clock
+        }
+        _ => {}
+    }
+}
+
+/// Counts how often it is a tunnel over him, where it need not be one.
+priv fn Day.see_the_curl(mut d: Day, t: rush.Trip) {
+    let ahead = t.ride.tide().front - t.ride.along.to_f32()
+    if ahead > 13.0 && !d.under && (t.ride.along < rush.INSIDE.to_f64() || t.ride.along > rush.HOMEWARD.to_f64() + 80.0) {
+        d.closed += 1
+        d.under = true
+        if d.first == 0.0 { d.first = t.clock }
+    }
+    if ahead < 4.0 { d.under = false }
+}
+
+/// Rides until the board lies on the sand, or five minutes are over.
+pub fn surf(who: Surfer, seed: u32, low: bool) -> Day {
+    let (t, p, d) = (rush.Trip.new(), Paddler.new(who, seed, low), Day {})
+    t.start(0.0)
+    for _ in 0u64..120 * 300 {
+        if t.ride.home { break }
+        let before = t.ride.seat(1.0)
+        t.ride.wish(p.press(t))
+        t.step()
+        d.see(t, before)
+    }
+    d.home = t.ride.home
+    d.time = t.clock
+    d.had = t.course.had
+    d.berries = t.course.count
+    d.taken = t.course.taken
+    let end = t.ride.seat(1.0)
+    d.from_rest = end.at.sub(rush.REST).length()
+    d.from_quilt = end.at.sub(rush.QUILT).length()
+    d.mark = 14695981039346656037
+    for x in [t.ride.along, t.ride.up, t.clock, end.at.x.to_f64(), end.at.y.to_f64(), t.course.had.to_f64()] { d.mark = folded(d.mark, x) }
+    d
+}

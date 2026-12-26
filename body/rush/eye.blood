@@ -1,0 +1,123 @@
+/// The eye behind the board. On the water it rides the wave itself, so it can no more go under than he can. For the air it comes round to
+/// the calm side and opens wider, to have both him and the place where he comes down. In the barrel it stays low with the mouth in view.
+///
+/// It is in no hurry. A hard turn moves him about in the picture first, and the look comes after, never faster than `TURN`.
+namespace rush
+
+/// Never nearer to the water than this, in meters.
+pub const DRY: f32 = 0.42
+/// The fastest the look turns, in radians a second: 58 degrees. With less motion it is under half of that.
+pub const TURN: f64 = 1.01
+pub const CALM_TURN: f64 = 0.49
+/// How soon the look comes after him.
+priv const LOOKS: f64 = 6.0
+priv const CALM_LOOKS: f64 = 3.2
+
+/// All it remembers from one picture to the next.
+@repr(C)
+pub struct Eye {
+    /// Where it is, across the wave and up. Along, it hangs at a distance behind him.
+    x: Drawn = Drawn {}
+    y: Drawn = Drawn {}
+    back: Drawn = Drawn {}
+    /// Where it looks: left of straight along the wave, and up.
+    yaw: Drawn = Drawn {}
+    pitch: Drawn = Drawn {}
+    /// 0 on the water, 1 in the air, and 1 under the roof of the barrel.
+    air: Drawn = Drawn {}
+    roof: Drawn = Drawn {}
+    wide: Drawn = Drawn {}
+    tilt: Drawn = Drawn {}
+    ready: bool = false
+}
+
+pub fn Eye.new() -> Eye { Eye {} }
+
+/// The next picture starts right behind him.
+pub fn Eye.cut(mut e: Eye) { e.ready = false }
+
+/// Which way one thing lies from another.
+@derive(Copy)
+priv struct Way { yaw: f64, pitch: f64 }
+
+priv fn way_to(from: math.Vec3, at: math.Vec3) -> Way {
+    let d = at.sub(from)
+    let (x, y, z) = (d.x.to_f64(), d.y.to_f64(), d.z.to_f64())
+    Way { yaw: std.f64.atan2(x, z), pitch: std.f64.atan2(y, std.f64.hypot(x, z)) }
+}
+
+/// One picture. With `calm` the horizon stays level, the lens as wide as it is, and the look turns half as much.
+pub fn Eye.follow(mut e: Eye, seat: Seat, tide: wave.Tide, dt: f64, calm: bool, mut lens: marrow.Lens) {
+    let first = !e.ready
+    e.ready = true
+    let step = if first { 1000.0 } else { std.f64.clamp(dt, 0.0, 0.1) }
+    let under = wave.slice(seat.along, tide)
+    // It sets out after him at once when he takes off, and takes its time to settle again.
+    let air = e.air.to(if seat.flying { 1.0 } else { 0.0 }, if seat.flying { 7.0 } else { 4.0 }, step)
+    let roof = e.roof.to(soft(1.9, 3.6, under.roll.to_f64()), 2.5, step)
+    // The curl comes from behind. While it is on its way over him the eye makes room and lifts its look, so the lip slides in from above.
+    let gap = (tide.front - seat.along).to_f64()
+    let coming = soft(-14.0, -3.0, gap) * (1.0 - soft(6.0, 17.0, gap)) * (1.0 - air) * (if calm { 0.4 } else { 1.0 })
+    let washed = seat.washed.to_f64()
+    // In the bath, and for the hello after it, the eye comes closer and minds him alone.
+    let near_him = std.f64.max(washed, seat.hello.to_f64())
+    let shot = if calm { 0.0 } else { seat.shot.to_f64() }
+
+    // On the water: behind him, a little lower on the wall than he is, so it looks up at him and along the wave.
+    let far = 2.6 + 0.05 * seat.speed.to_f64() - 0.2 * roof + (if calm { 1.4 } else { 0.0 }) + 1.1 * coming - (if calm { 0.4 } else { 0.9 }) * near_him + 0.4 * shot
+    let back = e.back.to(mix(far, if calm { 4.2 } else { 2.8 }, air), 3.0, step)
+    let along = seat.along - back.to_f32()
+    let low = std.f64.max(seat.up.to_f64() * 0.62, seat.up.to_f64() - 2.2) + 0.15
+    let spot = perch(along, mix(low, mix(low, 1.7, 0.5), roof).to_f32(), tide)
+    let on = spot.at.add(spot.out.scale(mix(0.95, 0.85, roof).to_f32())).add(math.Vec3 { y: (0.25 + 0.35 * washed).to_f32() })
+    // In the air: out over the calm side, about as high as he is, and a little ahead of his rise and fall.
+    let off = math.Vec3 { x: seat.at.x - 1.7, y: std.f32.max(seat.at.y + 0.35 + 0.19 * seat.rise, 1.6) }
+    let x = e.x.to(mix(on.x.to_f64(), off.x.to_f64(), air), 6.0, step)
+    let y = e.y.to(mix(on.y.to_f64(), off.y.to_f64(), air), mix(5.5, 10.0, air), step)
+    let eye = math.Vec3 { x: x.to_f32(), y: y.to_f32(), z: along }
+    let above = over(eye, low.to_f32(), tide)
+    if above.height < DRY * 2.0 {
+        // It comes to a stop over the water softly, as if on a cushion.
+        let h = std.f32.max(above.height, 0.0)
+        eye = eye.add(perch(along, above.up, tide).out.scale(DRY + h * h / (4.0 * DRY) - above.height))
+    }
+    lens.eye = eye
+
+    // It looks between him and where he is going: along the wave, or down to where he lands.
+    let ahead = perch(seat.along + 5.0, mix(seat.up.to_f64(), 1.6, 0.35).to_f32(), tide)
+    let him = way_to(eye, seat.at.add(math.Vec3 { y: 0.25 }))
+    let there = way_to(eye, ahead.at.add(ahead.out.scale(0.5)).lerp(seat.goal, air.to_f32()))
+    // With less motion it looks along the wave, a little down, wherever he is.
+    if calm { there = way_to(math.Vec3 {}, math.Vec3 { x: ahead.along.x, y: -0.12, z: ahead.along.z }) }
+    let on = 0.5 - 0.25 * near_him
+    let yaw = mix(him.yaw, there.yaw, on)
+    let pitch = mix(him.pitch, there.pitch, mix(on, 0.49, air)) + 0.1 * coming
+    e.turn(yaw, pitch, calm, step, first)
+
+    let roll = if calm { 0.0 } else { (0.05 * seat.turning.to_f64() + 0.05 * std.f32.clamp(-seat.crown.x, 0.0, 1.0).to_f64()) * (1.0 - air) * (1.0 - washed) }
+    let tilt = e.tilt.to(roll, 4.0, step)
+    lens.look = math.Quat.from_rotation_y((e.yaw.now + std.f64.PI).to_f32()).mul(math.Quat.from_rotation_x(e.pitch.now.to_f32())).mul(math.Quat.from_rotation_z(tilt.to_f32()))
+    let wide = 56.0 + (if calm { 8.0 } else { 9.0 * soft(9.0, 16.0, seat.speed.to_f64()) * (1.0 - air) + 15.0 * air }) + 6.0 * roof + 7.0 * coming * (1.0 - near_him) + 8.0 * shot - 6.0 * near_him
+    lens.fov = opened(e.wide.to(wide, 2.5, step) * std.f64.PI / 180.0, lens.aspect.to_f64()).to_f32()
+    lens.closeness = 0.0
+}
+
+/// On a tall screen the lens opens up and down, so that as much of the wave stays in sight to both sides.
+priv fn opened(wide: f64, aspect: f64) -> f64 {
+    if !(aspect > 0.0) || aspect >= 1.5 { return wide }
+    std.f64.min(2.0 * std.f64.atan(std.f64.tan(wide * 0.5) * 1.5 / aspect), 1.6)
+}
+
+/// Brings the look round. It starts and stops softly, and a wild turn does not make it wild.
+priv fn Eye.turn(mut e: Eye, yaw: f64, pitch: f64, calm: bool, dt: f64, first: bool) {
+    let (was_yaw, was_pitch) = (e.yaw.now, e.pitch.now)
+    let rate = if calm { CALM_LOOKS } else { LOOKS }
+    let (a, b) = (e.yaw.to(yaw, rate, dt) - was_yaw, e.pitch.to(pitch, rate, dt) - was_pitch)
+    if first || dt <= 0.0 { return }
+    let most = (if calm { CALM_TURN } else { TURN }) * dt
+    let far = std.f64.hypot(a, b)
+    if far <= most { return }
+    let share = most / far
+    e.yaw = Drawn { now: was_yaw + a * share, going: a * share / dt }
+    e.pitch = Drawn { now: was_pitch + b * share, going: b * share / dt }
+}

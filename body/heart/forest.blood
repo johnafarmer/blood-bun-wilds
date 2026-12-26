@@ -1,0 +1,66 @@
+/// What the forest is drawn with, apart from what every world has. It is recorded one part after the other, and brought up to date once a
+/// frame.
+namespace heart
+
+@repr(C)
+struct Forest {
+    ridges: flesh.ground.Ridges
+    crumbs: flesh.ground.Crumbs
+    woods: flesh.growth.Woodland
+    creek: flesh.water.Creek
+    flock: flesh.life.Flock
+    sky: flesh.sky.ForestSky
+    motes: flesh.life.Motes
+}
+
+/// How many parts there are. The first few are the water, which goes before the dogs.
+const Forest.PARTS: u32 = 11
+const Forest.WET: u32 = 2
+
+/// The place where leaves come down thick, and what share of them falls elsewhere.
+priv const CANOPY: u32 = 3
+priv const FEW_LEAVES: f32 = 0.12
+
+/// One more piece of one part. True once that part is whole. What stands on the ground comes before the ground, so it saves what lies behind
+/// it. The sky fills the gaps that are left.
+fn Forest.record(mut f: Forest, part: u32, mut land: Grounds, mut l: Loom, mut film: flesh.Film, yarn: Yarn, paint: Paints, bones: marrow.Bones, stock: Stock) -> bool
+    needs { veins.Page } fails { bank.Spoiled } {
+    let bag = bank.open(yarn.from.shapes)?
+    let place = place_of(yarn.tier)
+    match part {
+        0 => return l.spring.step(bones, bag, flesh.water.forest_water(), l.tray[0].budget)
+        1 => f.creek.add(mut l.tray[0], mut film.tape, bones, bag, flesh.water.forest_water(), l.spring)
+        2 => return land.growth.step(mut l.tray[0], mut film.tape, bag, paint.leaves, stock.sprigs, mut l.planting)?
+        3 => f.woods.add(mut l.tray[0], paint.woods, stock.stands, stock.cards)?
+        4 => if stock.pile is .Some(pile) && stock.shore is .Some(shore) {
+            land.stone.add_forest(mut l.tray[0], mut film, pile, shore, flesh.stone.thrift(yarn.tier), paint.stone)
+        }
+        5 => if stock.weave is .Some(weave) { f.ridges.add(mut l.tray[0], mut film, weave, paint.ground[0]) }
+        6 => f.crumbs.add(mut l.tray[0], mut film, flesh.ground.STREWN[place], paint.ground[0])
+        7 => land.soil.add_forest(mut l.tray[0], mut film, stock.crust, flesh.ground.SPREADS[place], paint.ground)
+        8 => f.flock.add(mut l.tray[0], mut film.tape, bones, bag, stock.wings)
+        9 => f.sky.add(mut l.tray[0], mut film.tape, stock.heavens)
+        _ => f.motes.add(mut l.tray[0], mut film.tape, bones)
+    }
+    true
+}
+
+/// Once a frame, before the film runs.
+fn Forest.update(mut f: Forest, mut land: Grounds, mut film: flesh.Film, life: Life, stock: Stock, strewer: u64) needs { veins.Page } {
+    let beat: view marrow.Beat = life.beat
+    let bones: view marrow.Bones = life.bones
+    let scenery = f.woods.update(mut film, beat.lens, stock.stands, stock.cards)
+    land.growth.update(mut film, beat, stock.beds, stock.sprigs, sun_of(life), scenery)
+    f.creek.update(mut film, beat, bones)
+    f.flock.update(mut film, beat, bones)
+    f.sky.update(beat)
+    f.motes.update(mut film, beat, bones, if beat.zone == CANOPY { 1.0 } else { FEW_LEAVES })
+    film.update(beat, bones, life.plan)
+    land.stone.update(mut film, beat)
+    f.ridges.update(mut film, beat.lens)
+    std.hot.with_box_mut<flesh.ground.Strewer, ()>(strewer) { hands => f.crumbs.update(mut film, mut hands, beat.lens) }
+    land.soil.update(mut film, beat.lens)
+}
+
+/// Its place in the tables that go from low to ultra.
+fn place_of(tier: flesh.Tier) -> u64 { match tier { .Low => 0, .Medium => 1, .High => 2, .Ultra => 3 } }

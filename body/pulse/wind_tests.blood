@@ -1,0 +1,23 @@
+namespace pulse
+
+test "the wind keeps its side, and a gust rises faster than it goes" {
+    let gusts: u64 = 0
+    let last: f32 = 0.0
+    let rose: f64 = 0.0
+    for i in 0..1200 {
+        let wind = wind_at(i.to_f64() / 10.0)
+        assert std.f32.abs(std.f32.atan2(wind.toward.x, wind.toward.z) - 0.55) < 0.35
+        assert wind.gust >= 0.0 && wind.gust <= 1.0 && wind.speed > 0.7
+        if wind.gust > 0.0 && last == 0.0 {
+            gusts += 1
+            rose = i.to_f64()
+        }
+        if wind.gust < last && rose > 0.0 {
+            assert i.to_f64() - rose < 13.0
+            rose = 0.0
+        }
+        last = wind.gust
+    }
+    // Two minutes hold somewhere between one every 14 s and one every 6.
+    assert gusts >= 8 && gusts <= 20
+}

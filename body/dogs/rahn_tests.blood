@@ -1,0 +1,58 @@
+namespace dogs
+
+fn visit(name: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Torn } {
+    let skeleton = Skeleton {}
+    assert read_bones(std.sys.Fs.read("body/dogs/fixtures/rahn.bones")?, mut skeleton)?
+    assert skeleton.is_rahn()
+    let visit = Visit.read(std.sys.Fs.read("body/dogs/fixtures/$name.visit")?)?
+    let rahn = Rahn {}
+    visit.prepare(mut rahn, skeleton)
+    let beat = marrow.Beat {}
+    let worst = Stray {}
+    let before = std.perf.heap_allocs()
+    for frame in 0..visit.frames {
+        visit.tell(frame, mut beat)
+        rahn.update(beat)
+        if visit.has_bones(frame) {
+            let .Some(stray) = visit.stray(frame, rahn, skeleton) else { return false }
+            worst.widen(stray)
+        }
+    }
+    // Not one of his breaths asks for memory.
+    assert std.perf.heap_allocs() == before
+    worst.is_close()
+}
+
+test "the quilt gives most under Rahn and not at all at its edge" {
+    let under = hollow_at(0.28, 0.278)
+    let edge = hollow_at(-1.0, -0.8)
+    assert under.height < 0.6 && under.light < 0.5
+    assert edge.height == 1.0 && edge.light == 1.0
+}
+
+@tag("native")
+test "Rahn naps in the sun, wakes up to his berry and makes room for Bun, on every path" {
+    provide { std.sys.Host } { for name in ["forest", "coast", "peaks"] { assert visit(name)? } }
+}
+
+@tag("native")
+test "Bun is just as welcome with nothing at all" {
+    provide { std.sys.Host } { assert visit("empty")? }
+}
+
+@tag("native")
+test "Bun walks round Rahn, stands before him and curls up at his side as he did in the first version" {
+    provide { std.sys.Host } {
+        let walks = unpack(std.sys.Fs.read("body/dogs/fixtures/home.walks")?)?
+        let score: [f32; 9] = [0.0, 1.25, 3.0, 4.25, 6.0, 8.25, 10.5, 12.25, 16.0]
+        let r = std.bytes.Reader.new(walks)
+        while !r.is_empty() {
+            let goal = marrow.Haven { at: next_vec3(mut r)?, heading: next_f32(mut r)?, ..marrow.Haven {} }
+            let from = next_vec3(mut r)?
+            let facing = next_f32(mut r)?
+            let bun = Homecoming.at(goal, from, facing, next_f32(mut r)?, score)
+            assert bun.at == next_vec3(mut r)?
+            assert std.f32.abs(bun.heading - next_f32(mut r)?) < 0.000001
+        }
+    }
+}

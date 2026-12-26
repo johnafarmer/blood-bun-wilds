@@ -1,0 +1,76 @@
+/// What the page keeps for a player, and how the menus read it. The save belongs to the page's storage, never to this memory. Each time it
+/// is read afresh, changed and written back, so another window with the game open loses nothing. A browser that keeps nothing still lets
+/// everybody play.
+namespace skin
+
+@repr(C) @derive(Copy)
+pub struct Keep {
+    priv store: u32 = 0
+    /// Turns the page's text into bytes.
+    priv scribe: u32 = 0
+}
+
+/// Call it before anything that clears the needle's tray.
+pub fn Keep.open(mut k: Keep) needs { veins.Page } {
+    k.store = veins.get(veins.WINDOW, "localStorage")
+    k.scribe = veins.new("TextEncoder", [])
+}
+
+pub fn Keep.read(k: Keep) -> pulse.Save needs { veins.Page } {
+    let mark = veins.Page.mark()
+    let kept = if k.store == 0 { 0 } else { veins.call(k.store, "getItem", [veins.text(pulse.SAVE_SLOT)]) }
+    let text = k.spell(kept)
+    veins.Page.drain(mark)
+    pulse.Save.read(text)
+}
+
+pub fn Keep.write(k: Keep, save: pulse.Save) needs { veins.Page } {
+    if k.store == 0 { return }
+    let mark = veins.Page.mark()
+    veins.send(k.store, "setItem", [veins.text(pulse.SAVE_SLOT), veins.text(save.write())])
+    veins.Page.drain(mark)
+}
+
+/// Words of the page's, in this memory. Nothing for 0.
+pub fn Keep.spell(k: Keep, words: u32) -> str needs { veins.Page } {
+    if words == 0 { return "" }
+    let bytes = veins.call(k.scribe, "encode", [veins.at(words)])
+    let copy: Vec<u8> = [0 for _ in 0..veins.Page.number(veins.get(bytes, "length")).to_u64()]
+    veins.send(veins.MEMORY, "set", [veins.at(bytes), veins.Page.bytes(copy).to_f64()])
+    std.text.from_utf8_lossy(copy)
+}
+
+/// A prompt was learned. True to its name in the save, and written only when that is news.
+pub fn Keep.learn(k: Keep, lesson: Lesson) needs { veins.Page } {
+    let save = k.read()
+    if save.learn(lesson.id()) { k.write(save) }
+}
+
+/// Writes down what the player has just changed in the settings.
+pub fn Keep.settle(k: Keep, s: Settings) needs { veins.Page } {
+    let save = k.read()
+    settle_in(mut save.settings, s)
+    k.write(save)
+}
+
+/// The settings of a save, as the menus show them.
+pub fn shown_settings(s: pulse.Settings) -> Settings {
+    Settings {
+        master: s.master, music: s.music, sound: s.sound, look_speed: s.look_speed, invert: s.invert
+        quality: match s.quality { .Auto => .Auto, .Low => .Low, .Medium => .Medium, .High => .High, .Ultra => .Ultra }
+        less_motion: s.less_motion, bigger_text: s.bigger_text, left_handed: s.left_handed
+    }
+}
+
+/// Only what a player can change. Whatever else the save holds stays as it is.
+priv fn settle_in(mut to: pulse.Settings, s: Settings) {
+    to.master = s.master
+    to.music = s.music
+    to.sound = s.sound
+    to.look_speed = s.look_speed
+    to.invert = s.invert
+    to.quality = match s.quality { .Auto => .Auto, .Low => .Low, .Medium => .Medium, .High => .High, .Ultra => .Ultra }
+    to.less_motion = s.less_motion
+    to.bigger_text = s.bigger_text
+    to.left_handed = s.left_handed
+}

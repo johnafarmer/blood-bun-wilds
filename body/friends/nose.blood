@@ -1,0 +1,119 @@
+/// Following his nose: where on the path he is, a point a little further on to go for, and a heading that turns toward it smoothly.
+namespace friends
+
+/// Radians a second his heading turns toward the path.
+priv const TURN: f64 = 14.0
+/// Meters to the point he goes for, from a slow walk to a dash.
+priv const AHEAD_SLOW: f64 = 0.75
+priv const AHEAD_BY_SPEED: f64 = 0.085
+priv const AHEAD_MOST: f64 = 1.7
+/// The least he looks ahead on ice, and how much stick he gives for each m/s of drift.
+priv const AHEAD_ON_ICE: f64 = 1.2
+priv const COUNTER: f64 = 0.35
+
+@derive(Copy)
+pub struct Nose {
+    /// The nearest point of the path, how far along it is, how far he is from it, and its height.
+    pub cursor: u64 = 0
+    pub s: f64 = 0.0
+    pub away: f64 = 0.0
+    pub path_y: f64 = 0.0
+    pub heading: f64 = 0.0
+    /// Somewhere else he wants to go first, straight there.
+    pub lured: bool = false
+    pub lure: Spot = Spot {}
+    /// Where to, on the ground plane. Length 0 to 1.
+    pub x: f64 = 0.0
+    pub z: f64 = 0.0
+    /// The furthest he can steer for, in meters, and how far he looks ahead on ice, in seconds.
+    priv ahead: f64 = 2.0
+    priv ice_ahead: f64 = 0.5
+}
+
+priv fn nearest_of(land: Land, x: f64, z: f64, from: u64, to: u64, best: u64) -> (u64, f64) {
+    let found = best
+    let near = std.f64.INFINITY
+    for i in from..to {
+        let p = land.point(i)
+        let dx = p.x - x
+        let dz = p.z - z
+        let d = dx * dx + dz * dz
+        if d < near {
+            near = d
+            found = i
+        }
+    }
+    (found, near)
+}
+
+/// Finds out where on the path he is now. Looks close by first. Further than 3 m off means somebody set him down elsewhere.
+pub fn Nose.sniff(mut n: Nose, land: Land, x: f64, z: f64) {
+    let from = if n.cursor > 16 { n.cursor - 16 } else { 0 }
+    let (close, near) = nearest_of(land, x, z, from, std.num.min(land.points(), n.cursor + 65), n.cursor)
+    if near > 9.0 {
+        let (anywhere, _) = nearest_of(land, x, z, 0, land.points(), 0)
+        close = anywhere
+    }
+    n.take(land, close, x, z)
+}
+
+priv fn Nose.take(mut n: Nose, land: Land, cursor: u64, x: f64, z: f64) {
+    let p = land.point(cursor)
+    n.cursor = cursor
+    n.s = land.miles[cursor]
+    n.away = flat(p.x - x, p.z - z)
+    n.path_y = p.y
+}
+
+/// Starts over from wherever he was set down.
+pub fn Nose.wake(mut n: Nose, land: Land, x: f64, z: f64, heading: f64) {
+    let (cursor, _) = nearest_of(land, x, z, 0, land.points(), 0)
+    n.take(land, cursor, x, z)
+    n.heading = heading
+    n.lured = false
+    n.lure = Spot {}
+    n.stay()
+}
+
+priv fn Nose.stay(mut n: Nose) {
+    n.x = 0.0
+    n.z = 0.0
+}
+
+/// Turns toward the point ahead and says where to push the stick. `drift` is how unsteady his hand is just now, in radians.
+pub fn Nose.lead(mut n: Nose, land: Land, stance: marrow.Stance, drift: f64 = 0.0) {
+    let at = Spot.of(stance.at)
+    let speed = speed_of(stance)
+    let dx = n.lure.x - at.x
+    let dz = n.lure.z - at.z
+    if n.lured {
+        if flat(dx, dz) < 0.18 { return n.stay() }
+    } else {
+        let ahead = std.f64.min(clamp(AHEAD_SLOW + std.f64.max(0.0, speed) * AHEAD_BY_SPEED, AHEAD_SLOW, AHEAD_MOST), n.ahead)
+        if stance.sliding { ahead = std.f64.max(AHEAD_ON_ICE, speed * n.ice_ahead) }
+        let from = land.miles[n.cursor]
+        let target = n.cursor
+        while target < land.points() - 1 && land.miles[target + 1] - from < ahead { target += 1 }
+        let p = land.point(target)
+        dx = p.x - at.x
+        dz = p.z - at.z
+    }
+    let long = flat(dx, dz)
+    if long < 0.0001 { return n.stay() }
+    if stance.sliding {
+        // The stick asks for the change: where he should be going, less where the slide is taking him.
+        let drift_x = (dx / long) * speed - stance.velocity.x.to_f64()
+        let drift_z = (dz / long) * speed - stance.velocity.z.to_f64()
+        dx = dx / long + drift_x * COUNTER
+        dz = dz / long + drift_z * COUNTER
+    }
+    let left = std.f64.atan2(dx, dz) + drift - n.heading
+    while left > PI { left -= PI * 2.0 }
+    while left < -PI { left += PI * 2.0 }
+    let most = TURN * STEP
+    let turned = clamp(left, -most, most)
+    n.heading += turned
+    let push = clamp(1.0 - std.f64.abs(left - turned) * 0.35, 0.45, 1.0)
+    n.x = std.f64.sin(n.heading) * push
+    n.z = std.f64.cos(n.heading) * push
+}

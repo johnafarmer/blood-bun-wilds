@@ -1,0 +1,172 @@
+// Where the tail digs in, one fan of pale water rises into the sun and falls shut.
+use rush.wave
+use clear
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+material { tide: vec4, board: vec4, marks: [vec4; 32], landing: vec4, lip: vec4, eddies: texture }
+varying { point: vec4, dry: f32 }
+output { color: vec4, velocity: vec4 if MOTION }
+
+@both fn digging(turn: f32) -> f32 { smoothstep(0.065, 0.86, abs(turn)) }
+
+// How hard the rail digs in around one mark, with two neighbors on each side. Where the board changes its mind or leaves the water the
+// fan thins out over a few marks and never ends in a line.
+fn turned(at: i32) -> f32 {
+    let sum = 0.0
+    let least = 1.0
+    for i in 0..5 {
+        let mark = material.marks[clamp(at + i32(i) - 2, 0, 31)].w
+        let share = 3 - abs(f32(i) - 2)
+        if mark > 0 { sum += (mark - 2) * share } else { least -= share * 0.25 }
+    }
+    sum / 9 * saturate(least)
+}
+
+// Mist blows out along the tube. Stagger the columns in world space so
+// the next gust rolls into view instead of travelling with the eye.
+struct Mist { clip: vec4, stain: vec4, dry: f32 }
+
+fn windblown(id: i32, corner: vec2, tide: Tide) -> Mist {
+    let z = floor(material.marks[0].y * 7) + f32(id) - 32
+    let luck = vec3(scattered(z + 721), scattered(z + 632), scattered(z + 199))
+    let along = (z + luck.x) / 7
+    let cut = slice(along, tide)
+    let edge = face(cut.long, cut)
+    let gust = smoothstep(1.7, 3.65, cut.roll) * (1 - smoothstep(4.1, 4.8, cut.roll))
+    let turn = fract(luck.y + tide.time * (0.65 + 0.36 * luck.z))
+    let alive = smoothstep(0, 0.19, turn) * (1 - smoothstep(0.44, 1, turn))
+    // At the seam where the lip meets the floor it kicks back into the tube.
+    let breaks = smoothstep(3.9, 4.7, cut.roll) * (1 - smoothstep(0.05, 1.1, edge.y))
+    let gusting = tide.surge * (1 - frame.reduced * 0.73) * gust
+    let drift = vec3(mix(-0.84, 0.96, breaks) * turn, turn * (1.84 * luck.x - turn * 1.56), (4.3 + 4.2 * gusting) * turn)
+    let world = vec3(edge.x + cut.aside, max(edge.y, 0.07) + cut.lift, along) + drift
+    let fade = smoothstep(1.7, 3.2, distance(frame.eye, world)) * (1 - smoothstep(20, 29, distance(frame.eye, world)))
+    // Keep the bright part of the plume. A single smooth fall to zero
+    // reaches its half-light radius without drawing a wide, nearly clear skirt.
+    let size = (0.22 + (0.83 + 0.45 * gusting) * turn) * (0.5 + luck.z) * fade * 0.84
+    let right = normalize(vec3(frame.steady[0].x, frame.steady[1].x, frame.steady[2].x))
+    let above = normalize(vec3(frame.steady[0].y, frame.steady[1].y, frame.steady[2].y))
+    let spray = alive * (0.064 + 0.37 * gust + 0.72 * breaks + 0.32 * gusting) * smoothstep(0.82, 1.52, cut.roll)
+    let stain = vec4(corner, spray * (1 - frame.reduced * 0.65), 2 + luck.x)
+    let at = world + (right * corner.x + above * corner.y) * size
+    // Let the mist clear before the swell cuts through it, even as the plume blows ahead.
+    let floor = slice(at.z, tide).lift
+    Mist { clip: frame.clip * vec4(at, 1), stain: stain, dry: (at.y - floor) / (0.21 + 0.36 * size) }
+}
+
+fn vertex() -> vec4 {
+    let index = if vertex.index > 2 { 6 - vertex.index } else { vertex.index }
+    let corner = vec2(f32(index >> 1), f32(index & 1)) * 2 - 1
+    let id = i32(vertex.instance)
+    let v = material.tide
+    let tide = Tide { time: v.x, front: v.y, foam: v.z, seed: v.w, surge: material.lip.z, parts: material.lip.y, opens: material.lip.x }
+    varying.point = vec4(0)
+    varying.dry = 0
+    if id >= 31 * 29 {
+        let cloud = windblown(id - 31 * 29, corner, tide)
+        varying.point = cloud.stain
+        varying.dry = cloud.dry
+        return cloud.clip
+    }
+    let pair = id % 31
+    let kind = id / 31
+    let drop = kind >= 6
+    let crown = kind >= 26
+    let a = material.marks[pair]
+    let b = if crown { material.landing } else { material.marks[pair + 1] }
+    let old = material.tide.x - b.x
+    let gap = !drop && (a.w <= 0 || a.x - b.x > 0.1)
+    if gap || b.w <= 0 || old > 0.56 || (frame.reduced > 0 && kind >= 11 && kind != 26) {
+        return vec4(0, 0, 2, 1)
+    }
+    let late = drop || corner.y > 0
+    let mark = if late { b } else { a }
+    let turn = if crown { mark.w - 2 } else { turned(if late { pair + 1 } else { pair }) }
+    let thrust = if crown { mark.w } else { digging(turn) }
+    let age = material.tide.x - mark.x
+    let alive = (1 - smoothstep(0.045, 0.47, age)) * (1 - 0.48 * frame.reduced)
+    let across = (f32(kind) * 2 + corner.x + 1) / 6 - 1
+    let fan = 0.14 + age * (1.9 + thrust * 3.8)
+    let up = mark.z - turn * (0.125 + age * 1.24) + across * fan
+    let z = mark.y
+    let high = 0.015 + age * 0.071
+    let size = 0.0
+    varying.point = vec4(across, mark.y, alive * (0.014 + 1.87 * sqrt(thrust)), 0)
+    if drop {
+        let seed = floor(b.x * 120) * 131 + f32(kind) + if crown { f32(pair * 3) } else { 0.0 }
+        let luck = vec3(scattered(seed), scattered(seed + 2891), scattered(seed + 173))
+        let sec = max(0, age - luck.z * 0.031)
+        let toss = (0.89 + luck.x * 2.45) * (0.68 + 0.49 * thrust)
+        let reach = (luck.y - 0.5) * 2
+        up = mark.z - turn * (0.14 + sec * 1.7) + reach * (0.09 + sec * (1.0 + 3.5 * thrust))
+        z -= luck.z * 0.19 + sec * luck.x * 1.35
+        if crown {
+            let angle = (f32(pair) + luck.y) * (2 * PI / 31)
+            let distance = 0.31 + sec * (1.36 + 2.2 * luck.z)
+            up = mark.z + distance * cos(angle)
+            z = mark.y + (distance + 0.33) * sin(angle) + sec * (2.3 + 4.7 * luck.x)
+            toss = (1.2 + luck.z * 2.26) * (0.65 + 0.71 * thrust)
+        }
+        high = 0.01 + sec * (toss - sec * 5.35)
+        size = (0.004 + 0.019 * pow(luck.z, 4)) * smoothstep(-0.004, 0.03, high) * (0.7 + 0.48 * thrust)
+        varying.point = vec4(corner, alive * (0.018 + 1.24 * sqrt(thrust)), 1)
+    }
+    let cut = slice(z, tide)
+    up = min(up, cut.long)
+    let steep = steepness(up, cut)
+    let base = face(up, cut) + vec2(cut.aside, cut.lift)
+    let world = vec3(base + high * vec2(-sin(steep), cos(steep)), z)
+    let right = normalize(vec3(frame.steady[0].x, frame.steady[1].x, frame.steady[2].x))
+    let above = normalize(vec3(frame.steady[0].y, frame.steady[1].y, frame.steady[2].y))
+    frame.clip * vec4(world + (right * corner.x + above * corner.y) * size, 1)
+}
+
+// Light added to one pixel, with the fold and the fine spark both in the water's own coordinates.
+@both fn sunlit(point: vec4, fold: f32, spark: f32) -> vec4 {
+    let p = point.xy
+    let pale = vec3(1.06, 0.79, 0.72)
+    if point.w > 0 {
+        let radius = dot(p, p)
+        let glint = p - vec2(0.3, 0.52)
+        let lens = p + vec2(0.18, 0.54)
+        let gleam = exp(-dot(glint, glint) * 13) + 0.55 * exp(-dot(lens, lens) * 22)
+        let rim = smoothstep(0.55, 0.97, radius)
+        let light = pale * (0.13 + 1.31 * rim) + vec3(4.2, 3.92, 3.41) * gleam
+        return vec4(light, (1 - smoothstep(0.89, 1, radius)) * point.z)
+    }
+    let soft = 1 - smoothstep(0.06, 0.98, abs(p.x))
+    let glow = 0.08 + 0.32 * smoothstep(0.29, 0.83, fold)
+    let gleam = smoothstep(0.55, 0.97, spark)
+    // Thin water tears along its own folds.
+    let body = soft * point.z
+    vec4(pale * glow + vec3(1.87, 1.61, 1.02) * gleam, body * smoothstep(0.12, 0.9, body + (fold - 0.5) * 1.1))
+}
+
+// No hard intersection where the spray meets the water.
+@both fn haze_at(height: f32) -> f32 { smoothstep(0, 1, height) }
+
+fn fragment() {
+    let point = varying.point
+    let p = point.xy
+    let fold = 0.0
+    let spark = 0.0
+    if point.w == 0 {
+        let wide = material.eddies.sample_level(p * vec2(0.18, 0.32), 0).rg
+        let fine = material.eddies.sample_level(p * vec2(0.43, 1.97) + wide * 0.124, 0).rg
+        fold = wide.y * 0.55 + fine.x * 0.45
+        spark = (wide.x * 0.45 + fine.y * 0.55) * (1 - frame.reduced)
+    }
+    let light = vec4(0)
+    if point.w >= 2 {
+        let haze = material.eddies.sample_level(p * 0.31 + point.w, 0).r
+        let soft = 1 - smoothstep(0.02, 1, dot(p, p))
+        light = vec4(1.65, 0.83, 0.52, soft * point.z * haze * haze_at(varying.dry))
+    } else { light = sunlit(point, fold, spark) }
+    output.color = light
+    if MOTION { output.velocity = vec4(0) }
+}

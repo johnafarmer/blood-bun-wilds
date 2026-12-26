@@ -1,0 +1,174 @@
+/// The tasting. Puts every shader of the corpus into one page, has a real browser draw each of them with both kinds of graphics, and
+/// reports what it spat out. `ichor --taste PAGE.html [BROWSER FLAG..]`. Without a browser it only writes the page, to be carried to a
+/// machine with a better card, and `ichor --taste --read DUMP.html` reports what a browser gave back there.
+namespace ichor.taste
+
+priv const CORPUS: str = "body/ichor/corpus"
+
+pub fn serve(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    let sips = args[0] == "--sip"
+    if args.len() < (if sips { 3 } else { 2 }) {
+        std.sys.Stdio.eprintln("Usage: ichor --taste PAGE.html [BROWSER FLAG..], or ichor --sip PAGE.html FOLDER [BROWSER]")
+        return 2
+    }
+    let rest = args.slice(1, args.len())
+    try { if sips { serve_sip(rest)? } else { sit_down(rest)? } } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("Nothing came out of `$path`.")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("The corpus is not text.")
+            1
+        },
+        wound => {
+            std.sys.Stdio.eprintln(wound.text())
+            1
+        },
+    }
+}
+
+priv fn sit_down(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, ichor.Wound } {
+    if args[0] == "--read" && args.len() == 2 { return report(std.sys.Fs.read_text(args[1])?) }
+    std.sys.write_text(args[0], page()?)?
+    if args.len() == 1 { 0 } else { report(drink(args)?) }
+}
+
+/// The page, whole in one file, so it can be opened anywhere.
+priv fn page() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, ichor.Wound } {
+    let out = "<!doctype html><meta charset=\"utf-8\"><title>Tasting</title><pre>Still pouring.</pre><script>\nconst STAINS = [\n"
+    let shelf = ichor.read_shelf(CORPUS)?
+    for source in ichor.read_folder(CORPUS)? {
+        let flask = ichor.compile(source, shelf)?
+        for cut in flask.cuts { push_stain(mut out, cut.stain, flask.cups) }
+    }
+    out.push("];\n")
+    out.push(std.sys.Fs.read_text("body/ichor/taste.js")?)
+    out.push("</script>\n")
+    out
+}
+
+priv fn drink(args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let here = std.os.env("PWD") ?? "."
+    let cmd = std.sys.command(args[1])
+    for i in 2..args.len() { cmd.args.push(args[i].clone()) }
+    for flag in ["--headless", "--mute-audio", "--dump-dom"] { cmd.args.push(flag.clone()) }
+    cmd.args.push(if args[0].starts_with("/") { "file://${args[0]}" } else { "file://$here/${args[0]}" })
+    cmd.timeout_ns = 180_000_000_000
+    let said = std.sys.run_bytes(cmd, 16_777_216)?
+    std.text.from_utf8_slice(said.stdout)?
+}
+
+/// Prints one line for each shader. 0 when all of them went down and look the same twice.
+priv fn report(dom: str) -> u8 needs { std.sys.Stdio } {
+    let good: u64 = 0
+    let bad: u64 = 0
+    let on = false
+    for line in dom.lines() {
+        if line.starts_with("END") { break }
+        if on {
+            let words = line.split(" ")
+            if words[0] == "good" {
+                // How far apart the worst lane is, and how many pixels are more than 2 of 255 apart.
+                let same = words[3] == "0"
+                if same { good += 1 } else { bad += 1 }
+                std.sys.Stdio.eprintln("${if same { "  clotted " } else { "  SPLIT   " }} ${words[1]}: worst ${words[2]}/255, ${words[3]} pixels off, ${words[4]} colors")
+            } else if words[0] == "grid" {
+                if agrees(words) { good += 1 } else { bad += 1 }
+            } else if words[0] == "card" {
+                std.sys.Stdio.eprintln(line)
+            } else {
+                bad += 1
+                std.sys.Stdio.eprintln("  SPAT OUT ${line[words[0].len()..line.len()]}")
+            }
+        }
+        if line.ends_with("BEGIN") { on = true }
+    }
+    std.sys.Stdio.eprintln(if good + bad == 0 { "The browser gave nothing back. It bled out before the first sip." } else { "$good went down well, $bad did not." })
+    if bad == 0 && good > 0 { 0 } else { 1 }
+}
+
+/// Holds every answer of the card against the Blood twin of the same function. `words` are `grid`, who answered, and the bytes.
+priv fn agrees(words: Vec<str>) -> bool needs { std.sys.Stdio } {
+    let worst: [f32; 4] = [0.0; 4]
+    for y in 0u64..64 {
+        for x in 0u64..64 {
+            let cell = math.Vec2 { x: x.to_f32(), y: y.to_f32() }
+            let at = math.Vec2 { x: cell.x * 0.37 - 11.0, y: cell.y * 0.37 - 11.0 }
+            let time = cell.x * 0.11
+            let sea = ichor.corpus.swell.swell(at, time)
+            let here = [
+                sea.height, sea.slope.y
+                ichor.corpus.swell.gust(math.Vec3 { x: at.x, y: cell.y * 0.08, z: at.y }, math.Vec3 { x: 1.2, z: 0.4 }, time)
+                ichor.corpus.swell.medley(math.Vec3 { x: at.x * 0.25, y: cell.y * 0.05 - 1.5, z: at.y * 0.3 }, x.to_i32() / 2 - 10)
+            ]
+            for i in 0..4 { worst[i] = std.f32.max(worst[i], std.f32.abs(here[i] - answer(words[i + 2], y * 64 + x))) }
+        }
+    }
+    let good = for w in worst { if !(w < 0.0001) { break false } } else { true }
+    let far = [std.text.fmt_f32_sci(w, 1) for w in worst]
+    std.sys.Stdio.eprintln("${if good { "  clotted " } else { "  SPLIT   " }} Blood and ${words[1]}: height ${far[0]}, slope ${far[1]}, gust ${far[2]}, medley ${far[3]} apart at worst, over 4096 places")
+    good
+}
+
+/// The number pixel `i` wrote out in bytes.
+priv fn answer(hex: str, i: u64) -> f32 {
+    let n: u32 = 0
+    for b in 0u64..3 {
+        for h in 0u64..2 { n = n | (std.enc.hex_nibble(hex.byte(i * 8 + b * 2 + h)) ?? 0).to_u32() << (b * 8 + 4 - h * 4).to_u32() }
+    }
+    n.to_f32() / 262144.0 - 32.0
+}
+
+priv fn push_stain(mut out: str, s: stain.Stain, cups: Vec<ichor.Cup>) {
+    out.push("{ name: \"${s.name}\", cuts: ${s.cuts}, canvas: ${s.canvas},\n  wgsl: ${std.json.encode(s.wgsl)},\n  vert: ${std.json.encode(s.vert)},\n  frag: ${std.json.encode(s.frag)},\n  blocks: [")
+    for i in 0..s.blocks.len() {
+        let b = s.blocks[i]
+        out.push("{ name: \"${b.name}\", group: ${b.group}, binding: ${b.binding}, size: ${b.size}, bytes: \"${filling(cups[i])}\" }, ")
+    }
+    out.push("],\n  textures: [")
+    for t in s.textures {
+        let shape = match t.shape { .Flat => 0u64, .Layers => 1, .Cube => 2, .Volume => 3 }
+        let sample = match t.sample { .Smooth => 0u64, .Raw => 1, .Depth => 2, .Compare => 3, .Whole => 4 }
+        let sampler = match t.sampler { .Some(b) => "$b", .None => "null" }
+        out.push("{ name: \"${t.name}\", group: ${t.group}, binding: ${t.binding}, sampler: $sampler, shape: $shape, sample: $sample }, ")
+    }
+    out.push("],\n  inputs: [${lanes(s.inputs)}],\n  outputs: [${lanes(s.outputs)}] },\n")
+}
+
+priv fn lanes(all: Vec<stain.Lane>) -> str {
+    let out = ""
+    for l in all {
+        let kind = match l.kind { .Float => 0u64, .Int => 1, .Uint => 2 }
+        out.push("{ location: ${l.location}, kind: $kind, width: ${l.width} }, ")
+    }
+    out
+}
+
+/// Something to drink from every cup: a small turn for a matrix, 1 for a whole number, and a different share for each other lane.
+priv fn filling(cup: ichor.Cup) -> str {
+    let bytes = std.bytes.Bytes.new()
+    for sip in cup.sips {
+        while bytes.len() < sip.at.to_u64() { bytes.push_byte(0) }
+        for one in 0..std.num.max(sip.kind.count, 1) {
+            if sip.kind.count > 0 { while bytes.len() % 16 != 0 { bytes.push_byte(0) } }
+            if sip.kind.base == .Matrix {
+                for x in 0..sip.kind.width { for y in 0u32..4 { push_float(mut bytes, turned(x, y)) } }
+            } else {
+                for lane in 0..sip.kind.width {
+                    if sip.kind.base == .Float { push_float(mut bytes, 0.3 + ((sip.at / 4 + lane * 3 + one) % 7).to_f32() * 0.1) } else { bytes.push_u32_le(1) }
+                }
+            }
+        }
+    }
+    while bytes.len() < cup.size.to_u64() { bytes.push_byte(0) }
+    let out = ""
+    for i in 0..bytes.len() { std.text.push_hex_u64(mut out, bytes.view_of()[i].to_u64(), 2) }
+    out
+}
+
+priv fn turned(x: u32, y: u32) -> f32 {
+    if x == y { if x < 2 { 0.9 } else { 1.0 } } else if x == 0 && y == 1 { 0.15 } else if x == 1 && y == 0 { -0.15 } else if x == 3 && y == 0 { 0.05 } else { 0.0 }
+}
+
+priv fn push_float(mut b: std.bytes.Bytes, x: f32) { b.push_u32_le(x.to_bits()) }

@@ -1,0 +1,139 @@
+/// Points and turns, in f64. A planted paw is pinned to a spot hundreds of meters from the origin and held there to a hundredth of a
+/// millimeter, which is finer than an f32 can say so far out.
+namespace dogs
+
+/// A point, a direction or a distance, in meters.
+@repr(C) @derive(Copy)
+pub struct Spot { pub x: f64 = 0.0, pub y: f64 = 0.0, pub z: f64 = 0.0 }
+
+const UP: Spot = Spot { x: 0.0, y: 1.0, z: 0.0 }
+
+@inline pub fn Spot.new(x: f64, y: f64, z: f64) -> Spot { Spot { x, y, z } }
+
+@inline pub fn Spot.of(v: math.Vec3) -> Spot { Spot { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() } }
+
+@inline pub fn Spot.to_vec3(a: Spot) -> math.Vec3 { math.Vec3 { x: a.x.to_f32(), y: a.y.to_f32(), z: a.z.to_f32() } }
+
+@inline pub fn Spot.plus(a: Spot, b: Spot) -> Spot { Spot { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+@inline pub fn Spot.minus(a: Spot, b: Spot) -> Spot { Spot { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+@inline pub fn Spot.times(a: Spot, by: f64) -> Spot { Spot { x: a.x * by, y: a.y * by, z: a.z * by } }
+
+/// `a`, and `by` times `b` on top.
+@inline pub fn Spot.along(a: Spot, b: Spot, by: f64) -> Spot { Spot { x: a.x + b.x * by, y: a.y + b.y * by, z: a.z + b.z * by } }
+
+/// Part of the way from `a` to `b`.
+@inline pub fn Spot.toward(a: Spot, b: Spot, share: f64) -> Spot { a.along(b.minus(a), share) }
+
+@inline pub fn Spot.dot(a: Spot, b: Spot) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+@inline pub fn Spot.length(a: Spot) -> f64 { std.f64.sqrt(a.dot(a)) }
+
+/// The same way, one meter long. No distance at all stays none.
+@inline pub fn Spot.unit(a: Spot) -> Spot {
+    let length = a.length()
+    if length > 0.0 { a.times(1.0 / length) } else { a }
+}
+
+@inline pub fn Spot.turned(a: Spot, by: Turn) -> Spot {
+    let x = 2.0 * (by.y * a.z - by.z * a.y)
+    let y = 2.0 * (by.z * a.x - by.x * a.z)
+    let z = 2.0 * (by.x * a.y - by.y * a.x)
+    Spot {
+        x: a.x + by.w * x + by.y * z - by.z * y
+        y: a.y + by.w * y + by.z * x - by.x * z
+        z: a.z + by.w * z + by.x * y - by.y * x
+    }
+}
+
+/// A rotation, as a unit quaternion.
+@repr(C) @derive(Copy)
+pub struct Turn { pub x: f64 = 0.0, pub y: f64 = 0.0, pub z: f64 = 0.0, pub w: f64 = 1.0 }
+
+/// Models store their turns in f32. This one is a whole turn again.
+@inline pub fn Turn.of(q: math.Quat) -> Turn { Turn { x: q.x.to_f64(), y: q.y.to_f64(), z: q.z.to_f64(), w: q.w.to_f64() }.unit() }
+
+@inline pub fn Turn.unit(q: Turn) -> Turn {
+    let by = 1.0 / std.f64.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    Turn { x: q.x * by, y: q.y * by, z: q.z * by, w: q.w * by }
+}
+
+@inline pub fn Turn.back(q: Turn) -> Turn { Turn { x: -q.x, y: -q.y, z: -q.z, w: q.w } }
+
+/// `b` first, then `a`.
+@inline pub fn Turn.after(a: Turn, b: Turn) -> Turn {
+    Turn {
+        x: a.x * b.w + a.w * b.x + a.y * b.z - a.z * b.y
+        y: a.y * b.w + a.w * b.y + a.z * b.x - a.x * b.z
+        z: a.z * b.w + a.w * b.z + a.x * b.y - a.y * b.x
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+
+/// Around `y`, the way a heading grows.
+pub fn Turn.heading(angle: f64) -> Turn {
+    let (s, c) = std.f64.sin_cos(angle / 2.0)
+    Turn { x: 0.0, y: s, z: 0.0, w: c }
+}
+
+/// Roll about z first, then pitch about x, then yaw about y.
+pub fn Turn.from_angles(pitch: f64, yaw: f64, roll: f64) -> Turn {
+    let (s1, c1) = std.f64.sin_cos(pitch / 2.0)
+    let (s2, c2) = std.f64.sin_cos(yaw / 2.0)
+    let (s3, c3) = std.f64.sin_cos(roll / 2.0)
+    Turn {
+        x: s1 * c2 * c3 + c1 * s2 * s3
+        y: c1 * s2 * c3 - s1 * c2 * s3
+        z: c1 * c2 * s3 - s1 * s2 * c3
+        w: c1 * c2 * c3 + s1 * s2 * s3
+    }
+}
+
+/// Turns about z first, then y, then x: how a berry rolls along.
+pub fn Turn.tumbled(x: f64, y: f64, z: f64) -> Turn {
+    let (s1, c1) = std.f64.sin_cos(x / 2.0)
+    let (s2, c2) = std.f64.sin_cos(y / 2.0)
+    let (s3, c3) = std.f64.sin_cos(z / 2.0)
+    Turn {
+        x: s1 * c2 * c3 + c1 * s2 * s3
+        y: c1 * s2 * c3 - s1 * c2 * s3
+        z: c1 * c2 * s3 + s1 * s2 * c3
+        w: c1 * c2 * c3 - s1 * s2 * s3
+    }
+}
+
+/// The shortest turn from one direction to another. Both are one meter long.
+pub fn Turn.between(from: Spot, to: Spot) -> Turn {
+    let w = from.dot(to) + 1.0
+    // Straight back the other way there is no shortest turn. Any will do, so long as it is always the same one.
+    let q = if w < 0.00000001 {
+        if std.f64.abs(from.x) > std.f64.abs(from.z) { Turn { x: -from.y, y: from.x, z: 0.0, w: 0.0 } }
+        else { Turn { x: 0.0, y: -from.z, z: from.y, w: 0.0 } }
+    } else {
+        Turn { x: from.y * to.z - from.z * to.y, y: from.z * to.x - from.x * to.z, z: from.x * to.y - from.y * to.x, w }
+    }
+    q.unit()
+}
+
+/// The matrix that turns and then moves, for a shader.
+pub fn matrix(at: Spot, turn: Turn) -> math.Mat4 {
+    let x2 = turn.x + turn.x
+    let y2 = turn.y + turn.y
+    let z2 = turn.z + turn.z
+    let xx = turn.x * x2
+    let xy = turn.x * y2
+    let xz = turn.x * z2
+    let yy = turn.y * y2
+    let yz = turn.y * z2
+    let zz = turn.z * z2
+    let wx = turn.w * x2
+    let wy = turn.w * y2
+    let wz = turn.w * z2
+    math.Mat4.from_cols(
+        math.Vec4 { x: (1.0 - (yy + zz)).to_f32(), y: (xy + wz).to_f32(), z: (xz - wy).to_f32(), w: 0.0 },
+        math.Vec4 { x: (xy - wz).to_f32(), y: (1.0 - (xx + zz)).to_f32(), z: (yz + wx).to_f32(), w: 0.0 },
+        math.Vec4 { x: (xz + wy).to_f32(), y: (yz - wx).to_f32(), z: (1.0 - (xx + yy)).to_f32(), w: 0.0 },
+        math.Vec4 { x: at.x.to_f32(), y: at.y.to_f32(), z: at.z.to_f32(), w: 1.0 },
+    )
+}

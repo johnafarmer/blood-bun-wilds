@@ -1,0 +1,24 @@
+/// Sticks: a round place in the middle where nothing happens, then a curve, so small pushes stay small.
+namespace nerves
+
+priv const QUIET: f64 = 0.14
+priv const MOVE_CURVE: f64 = 1.6
+/// Higher than for moving, so a small tilt is a gentle turn.
+priv const LOOK_CURVE: f64 = 2.0
+
+@derive(Copy)
+priv struct Push { x: f64 = 0.0, y: f64 = 0.0 }
+
+/// Length 0 to 1, whatever the stick says.
+priv fn shape(x: f64, y: f64, curve: f64) -> Push {
+    let long = std.f64.hypot(x, y)
+    if long <= QUIET { return Push {} }
+    let pushed = std.f64.pow(std.f64.min(1.0, (long - QUIET) / (1.0 - QUIET)), curve)
+    Push { x: x / long * pushed, y: y / long * pushed }
+}
+
+/// Two devices at once are no faster than one.
+priv fn within_one(x: f64, y: f64) -> Push {
+    let long = std.f64.hypot(x, y)
+    if long > 1.0 { Push { x: x / long, y: y / long } } else { Push { x, y } }
+}

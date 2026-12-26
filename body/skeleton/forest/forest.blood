@@ -1,0 +1,36 @@
+/// The forest: six places along one bending path, from the meadow to Rahn's nap under the oak.
+namespace skeleton
+
+priv fn forest_treads() -> Vec<(f64, marrow.Footing)> {
+    [(0.0, .Grass), (90.0, .Gravel), (190.0, .Moss), (390.0, .Rock), (460.0, .Grass)]
+}
+
+priv fn scaffold_forest() -> Scaffold fails { Fracture } {
+    let falls = Falls.new()
+    let spine = forest_spine(falls)
+    let soil = forest_soil(spine, falls)
+    let b = Scaffold.new(spine, soil)
+    build_meadow(mut b)
+    build_creek(mut b)
+    build_boulders(mut b)
+    build_canopy(mut b)
+    build_waterfall(mut b, falls)
+    build_clearing(mut b)
+    // The last ones, so every berry before them keeps its number.
+    hang_whirl_berries(mut b)
+    b.fallen = .Some(b.laid.clone())
+    make_room(mut b)?
+    for i in 0..b.havens.len() { b.place("berry-bush", b.havens[i].at, Pose { yaw: b.havens[i].heading }) }
+    b
+}
+
+priv fn forest_ends(b: Scaffold) -> Ends {
+    Ends {
+        seed: FOREST_SEED
+        spawn: Rest { at: b.ground(b.beside(1.2)), heading: b.heading(1.2), radius: 0.0 }
+        nap: Rest { at: b.ground(b.beside(QUILT_S, QUILT_LEFT)), heading: b.heading(QUILT_S), radius: QUILT_NEAR }
+        floor: -5.5
+        ends: [90.0, 190.0, 290.0, 390.0, 460.0, b.spine.stepped]
+        treads: forest_treads()
+    }
+}

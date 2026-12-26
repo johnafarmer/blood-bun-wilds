@@ -1,0 +1,39 @@
+/// The open sea of the coast. It is poured once while loading as a sheet round the eye. Then every beat only the slices in view are let
+/// through.
+namespace flesh.water
+
+@repr(C) @derive(Copy)
+pub struct Sea {
+    priv tap: u32 = 0
+    /// Corners in one slice.
+    priv slice: u32 = 0
+}
+
+/// The sheet is always round the eye, so only the way the lens looks counts.
+@budget(max_heap_allocs: 0)
+priv fn update_sea(sea: Sea, mut film: flesh.Film, beat: marrow.Beat) {
+    if sea.tap == 0 { return }
+    let (first, count) = slices_in(beat.lens)
+    film.turn(sea.tap, 0, flesh.Spurt { first: first * sea.slice, count: count * sea.slice })
+}
+
+priv fn add_sea(mut sea: Sea, mut t: flesh.Tray, mut film: flesh.Film, bay: flesh.Soundings, lent: flesh.Shallows, bubbly: arteries.Picture) needs { veins.Page } {
+    let tier = step_of(t.budget)
+    let s = t.surface
+    let images: Vec<arteries.Picture> = [lent.chart, lent.net, bubbly]
+    if t.budget.motion {
+        let behind = t.behind_water()
+        images.push(t.picture(behind.color))
+        images.push(arteries.Picture { texture: behind.depth, sampler: s.sampler(arteries.Filter { smooth: false }) })
+    }
+    let cut = if !t.budget.motion { surface.Cut.Low } else if tier < 2 { surface.Cut.Medium } else if tier == 2 { surface.Cut.High } else { surface.Cut.Ultra }
+    let style = arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }
+    let p = s.pipeline(surface.pour(cut), move style, move [arteries.Layout { stride: 12, lanes: [arteries.Attribute { location: 0 }] }])
+    let sheet = fan(tier)
+    let mesh = p.mesh(move [arteries.Stream { buffer: s.floats(.Vertex, sheet.points) }], .Some(s.indices(sheet.order)))
+    let paint = arteries.Paint { blocks: [s.floats(.Uniform, bay.words())], images: images }
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Clear), p.group(1, move paint)] }
+    sea.tap = film.tap()
+    sea.slice = sheet.slice
+    t.add(.Clear, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: sheet.slice }, tap: sea.tap }])
+}

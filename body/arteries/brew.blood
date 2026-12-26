@@ -1,0 +1,78 @@
+/// Pipelines made off to the side. A shader takes a card's driver many milliseconds, and a page that waits for each stands still that long.
+/// Ask for this once per device. From then on `Surface.pipeline` gives out a pipeline that may be bound, batched and recorded at once, but
+/// a tape with it may only run when `Pipeline.steep` says that it is ready.
+namespace arteries
+
+@derive(Copy, Eq)
+pub enum Steep {
+    Waiting
+    Ready
+    Spoiled
+    /// WebGL2: the shaders are fine, and the card had no room left for what they draw into.
+    Cramped
+}
+
+pub fn Surface.brew_aside(mut s: Surface) needs { veins.Page } {
+    s.brew = veins.list()
+    if s.device == 0 { s.aside = extension(s.context, "KHR_parallel_shader_compile") != 0 }
+}
+
+/// Gives up every pipeline that is on its way, whether it was asked after or not. None of them takes its place any more.
+pub fn Surface.spill(mut s: Surface) needs { veins.Page } {
+    s.batch += 1
+    if s.brew != 0 { veins.set(s.brew, "length", 0.0) }
+}
+
+/// Clears the tray down to `first` for a new recording. The places above it are given out again, so whatever was still to come for one of
+/// them is given up. Never drain a tray with places for pipelines on it in any other way.
+pub fn Surface.drain(mut s: Surface, first: u32) needs { veins.Page } {
+    s.spill()
+    if s.brew >= first { s.brew = 0 }
+    veins.Page.drain(first)
+}
+
+/// WebGPU: asks for a `BREWED` once all that is on its way by now has come. False when nothing is.
+pub fn Surface.steep(s: Surface) -> bool needs { veins.Page } {
+    if s.brew == 0 || s.device == 0 { return false }
+    let mark = veins.Page.mark()
+    defer veins.Page.drain(mark)
+    let cups = veins.call(s.brew, "splice", [0.0])
+    if veins.Page.number(veins.get(cups, "length")) == 0.0 { return false }
+    veins.send(cups, "push", [s.batch.to_f64()])
+    veins.wait(veins.call(veins.get(veins.WINDOW, "Promise"), "allSettled", [veins.at(cups)]), BREWED.to_u32())
+    true
+}
+
+/// On a `BREWED`: puts each pipeline in the place kept for it. False when they were given up meanwhile.
+pub fn Surface.pour(s: Surface) -> bool needs { veins.Page } {
+    let mark = veins.Page.mark()
+    defer veins.Page.drain(mark)
+    let count = veins.Page.number(veins.get(veins.EVENT, "length")).to_u32()
+    if count == 0 || veins.Page.number(cup(count - 1, "value")) != s.batch.to_f64() { return false }
+    for i in 0..count / 2 {
+        let pipe = cup(2 * i + 1, "value")
+        if pipe != 0 { veins.place(veins.Page.number(cup(2 * i, "value")).to_u32(), pipe) }
+        else { veins.send(veins.get(veins.WINDOW, "console"), "error", [veins.at(cup(2 * i + 1, "reason"))]) }
+    }
+    true
+}
+
+priv fn cup(i: u32, part: str) -> u32 needs { veins.Page } { veins.get(veins.get(veins.EVENT, "$i"), part) }
+
+/// Whether a tape with this pipeline may run. Never waits. On WebGPU ask after `pour`, and one that is still missing then will not come.
+pub fn Pipeline.steep(mut p: Pipeline) -> Steep needs { veins.Page } {
+    if p.ready { return .Ready }
+    let s = p.surface
+    if s.device != 0 {
+        p.ready = veins.is_filled(p.id)
+        return if p.ready { .Ready } else { .Spoiled }
+    }
+    let gl = s.context
+    let mark = veins.Page.mark()
+    defer veins.Page.drain(mark)
+    if s.aside && veins.Page.number(veins.call(gl, "getProgramParameter", [veins.at(p.id), 37297.0])) == 0.0 { return .Waiting }
+    if !is_linked(gl, p.id, p.ink) { return .Spoiled }
+    locations(gl, p.id, p.ink)
+    p.ready = true
+    .Ready
+}

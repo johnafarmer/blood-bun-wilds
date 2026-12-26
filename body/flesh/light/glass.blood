@@ -1,0 +1,110 @@
+/// Two tiny tables, independent of the place and the color of the day.
+/// Build once at load. No cube faces to filter when a new sky comes into view.
+namespace flesh.light
+
+priv fn channel(x: f32) -> u8 { (marrow.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+/// Evenly spaced in the first coordinate, bit-reversed in the second.
+priv fn turn(i: u32) -> f32 {
+    let fraction: f32 = 0.0
+    let step = std.f32.PI
+    let bits = i
+    while bits > 0 {
+        if bits & 1 == 1 { fraction += step }
+        bits >>= 1
+        step *= 0.5
+    }
+    std.f32.cos(fraction)
+}
+
+/// Both tables, four bytes to a cell. A row costs less than a millisecond, so whoever has little time takes `step` after `step`.
+pub struct Glass {
+    /// 16 by 16.
+    pub gloss: Vec<u8> = []
+    /// 128 by 32.
+    pub blur: Vec<u8> = []
+    turns: Vec<f32> = []
+}
+
+pub fn Glass.whole() -> Glass {
+    let g = Glass {}
+    while !g.step() {}
+    g
+}
+
+/// One more row. True once both tables are whole.
+pub fn Glass.step(mut g: Glass) -> bool {
+    if g.blur.len() == 128 * 32 * 4 { return true }
+    if g.turns.is_empty() { g.turns = [turn(i) for i in 0u32..4096] }
+    let y = g.gloss.len() / 64
+    if y < 16 {
+        g.gloss_row(y)
+        return false
+    }
+    g.blur_row(g.blur.len() / 512)
+    g.blur.len() == 128 * 32 * 4
+}
+
+/// Integrate GGX at the center of each cell. Split the response into the
+/// part tinted by the material and the white reflection along its rim.
+priv fn Glass.gloss_row(mut g: Glass, y: u64) {
+    let v = (y.to_f32() + 0.5) / 16.0
+    let side = std.f32.sqrt(1.0 - v * v)
+    for x in 0..16 {
+        let r = (x.to_f32() + 0.5) / 16.0
+        let a = r * r * r * r
+        let gv = std.f32.sqrt(a + (1.0 - a) * v * v)
+        let scale: f32 = 0.0
+        let bias: f32 = 0.0
+        for i in 0u32..4096 {
+            let u = (i.to_f32() + 0.5) / 4096.0
+            let h = std.f32.sqrt((1.0 - u) / (1.0 - u + a * u))
+            let vh = v * h + side * std.f32.sqrt(1.0 - h * h) * g.turns[i.to_u64()]
+            let l = 2.0 * vh * h - v
+            if l <= 0.0 { continue }
+            let gl = std.f32.sqrt(a + (1.0 - a) * l * l)
+            let weight = 2.0 * l * vh / (h * (l * gv + v * gl))
+            let f = 1.0 - vh
+            let rim = f * f * f * f * f
+            scale += (1.0 - rim) * weight
+            bias += rim * weight
+        }
+        g.gloss.push(channel(scale / 4096.0))
+        g.gloss.push(channel(bias / 4096.0))
+        g.gloss.push(0)
+        g.gloss.push(255)
+    }
+}
+
+/// The vault is symmetric about up and its halo about the sun. Integrate
+/// each separately, then mix the weights with the current colors in Ichor.
+priv fn Glass.blur_row(mut g: Glass, y: u64) {
+    let r = y.to_f32() / 31.0
+    let a = r * r * r * r
+    for x in 0..128 {
+        let c = x.to_f32() * (2.0 / 127.0) - 1.0
+        let s = std.f32.sqrt(1.0 - c * c)
+        let total: f32 = 0.0
+        let sky: f32 = 0.0
+        let top: f32 = 0.0
+        let halo: f32 = 0.0
+        for i in 0u32..128 {
+            let u = (i.to_f32() + 0.5) / 128.0
+            let l = 2.0 * (1.0 - u) / (1.0 - u + a * u) - 1.0
+            if l <= 0.0 { continue }
+            let h = c * l + s * std.f32.sqrt(1.0 - l * l) * g.turns[i.to_u64()]
+            let above = marrow.smoothstep(-0.17, 0.18, h)
+            let d = std.num.max(h, 0.0)
+            let d4 = d * d * d * d
+            let d8 = d4 * d4
+            total += l
+            sky += above * l
+            top += std.f32.pow(d, 0.55) * above * l
+            halo += d8 * d8 * d8 * l
+        }
+        g.blur.push(channel(sky / total))
+        g.blur.push(channel(top / total))
+        g.blur.push(channel(halo / total))
+        g.blur.push(255)
+    }
+}

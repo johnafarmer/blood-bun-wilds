@@ -1,0 +1,76 @@
+/// Drifters: logs and rafts on their way there and back, forever. Where they are depends on the step alone, so a run is always the
+/// same, and the picture and the paws read the same place.
+namespace pulse
+
+priv const FEW: u64 = 16
+/// The numbers of their solids begin here, so none is ever taken for one that stays.
+priv const FIRST_ID: i32 = 1000000
+
+@repr(C) @derive(Copy)
+pub struct Drift {
+    count: u32 = 0
+    solid_count: u32 = 0
+    solids: [marrow.Solid; 32] = [marrow.Solid {}; 32]
+    /// Where each drifter was after the last two steps.
+    before: [math.Vec3; 16] = [math.Vec3 {}; 16]
+    pub now: [math.Vec3; 16] = [math.Vec3 {}; 16]
+}
+
+/// One of his own, for somebody who wants to know where the logs will be before they are there.
+pub fn Drift.new() -> Drift { Drift {} }
+
+pub fn rewind_drift(mut d: Drift, bones: marrow.Bones) {
+    d.count = bones.drifter_count
+    d.solid_count = 0
+    for i in 0..d.count.to_u64() {
+        for k in 0..bones.drifters[i].solids {
+            let slot = d.solid_count.to_u64()
+            d.solids[slot] = bones.solids[(bones.drifters[i].solids_from + k).to_u64()]
+            d.solids[slot].id = FIRST_ID + d.solid_count.to_i32()
+            d.solid_count += 1
+        }
+    }
+    move_drift(mut d, bones, 0)
+    d.before = d.now
+}
+
+pub fn adrift(d: Drift) -> [marrow.Solid] from { d } { d.solids[0..d.solid_count.to_u64()] }
+
+pub fn move_drift(mut d: Drift, bones: marrow.Bones, step: u32) {
+    d.before = d.now
+    let slot: u64 = 0
+    for i in 0..d.count.to_u64() {
+        let from = bones.drifters[i].placed.at
+        let (at, velocity) = drift_at(bones.drifters[i], step.to_f64() * STEP)
+        d.now[i] = at
+        for k in 0..bones.drifters[i].solids {
+            let home = bones.solids[(bones.drifters[i].solids_from + k).to_u64()].center
+            d.solids[slot].center = math.Vec3 { x: moved(home.x, from.x, at.x), y: moved(home.y, from.y, at.y), z: moved(home.z, from.z, at.z) }
+            d.solids[slot].velocity = velocity
+            slot += 1
+        }
+    }
+}
+
+priv fn moved(home: f32, from: f32, to: f32) -> f32 { (home.to_f64() - from.to_f64() + to.to_f64()).to_f32() }
+
+/// Straight there and back, easing to a stop at both ends.
+priv fn drift_at(drifter: marrow.Drifter, time: f64) -> (math.Vec3, math.Vec3) {
+    let a = drifter.placed.at
+    let b = drifter.to
+    let cycle = time / drifter.period.to_f64() + drifter.phase.to_f64()
+    let half = (cycle - std.f64.floor(cycle)) * 2.0
+    let out = half <= 1.0
+    let t = if out { half } else { half - 1.0 }
+    let eased = t * t * (3.0 - 2.0 * t)
+    let share = if out { eased } else { 1.0 - eased }
+    let pace = 6.0 * t * (1.0 - t) * 2.0 / drifter.period.to_f64() * if out { 1.0 } else { -1.0 }
+    let dx = b.x.to_f64() - a.x.to_f64()
+    let dy = b.y.to_f64() - a.y.to_f64()
+    let dz = b.z.to_f64() - a.z.to_f64()
+    (beside(a, dx * share, dy * share, dz * share), math.Vec3 { x: (dx * pace).to_f32(), y: (dy * pace).to_f32(), z: (dz * pace).to_f32() })
+}
+
+priv fn show_drift(d: Drift, bones: marrow.Bones, left: f32, mut beat: marrow.Beat) {
+    for i in 0..bones.drifter_count.to_u64() { beat.drifters[i] = d.before[i].lerp(d.now[i], left) }
+}

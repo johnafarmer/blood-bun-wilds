@@ -1,0 +1,53 @@
+/// Once all the way round to his left, for the joy of it. His speed, his steering and his heading know nothing of it.
+///
+/// Off the ground it is good for something as well: the first one gives him one more jump, on top of the hop he has. Landing takes back
+/// what he did not use, and the next air begins afresh.
+namespace paws
+
+/// Steps in a whirl: 0.45 s.
+priv const WHIRL: u32 = 54
+/// A whirl begun this many steps before he leaves the ground still counts for the air, just as a jump may be a little early.
+priv const EARLY: u32 = 18
+
+@repr(C) @derive(Copy)
+priv struct Whirl {
+    /// The step of it he is in, from 1, or 0.
+    step: u32 = 0
+    held: bool = false
+    /// Pressed while he was still in one, so another follows.
+    again: bool = false
+    /// This one can still give him a jump.
+    counts: bool = false
+    /// It has been given, until he lands.
+    given: bool = false
+}
+
+/// After the jump, so that both buttons at once are a jump with a whirl in it.
+priv fn whirl(mut p: Paws, asked: bool) {
+    if asked && !p.whirl.held { p.whirl.again = true }
+    p.whirl.held = asked
+    if p.whirl.step > 0 { p.whirl.step = if p.whirl.step < WHIRL { p.whirl.step + 1 } else { 0 } }
+    if p.whirl.step == 0 {
+        p.whirl.counts = p.whirl.again
+        if p.whirl.again {
+            p.whirl.again = false
+            p.whirl.step = 1
+            did(mut p, .Whirl)
+        }
+    }
+    p.stance.spin = p.whirl.step.to_f32() / WHIRL.to_f32()
+    if !p.whirl.counts { return }
+    if p.stance.grounded {
+        if p.whirl.step > EARLY { p.whirl.counts = false }
+        return
+    }
+    p.whirl.counts = false
+    if p.whirl.given { return }
+    p.whirl.given = true
+    p.stance.hops_left += 1
+    did(mut p, .Extra)
+}
+
+priv fn whirl_bits(w: Whirl) -> u32 {
+    w.step * 16 + bit(w.held, 1) + bit(w.again, 2) + bit(w.counts, 4) + bit(w.given, 8)
+}

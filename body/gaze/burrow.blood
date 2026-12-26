@@ -1,0 +1,133 @@
+/// Where the camera goes inside a tunnel: low behind Bun, along the tunnel's own floor, and up only if a bank at the mouth is in the
+/// way. Squeezing a lens down a vein is delicate work.
+namespace gaze
+
+/// Camera height above the tunnel floor, and the spring rate over sills and dips in it.
+priv const TUNNEL_LOW: f64 = 0.75
+priv const TUNNEL_HEIGHT_RATE: f64 = 10.0
+priv const TUNNEL_BACK_STEP: f64 = 0.2
+/// Meters behind Bun along the line: where the passage bends, in a tight one, and at most.
+priv const TUNNEL_NEAREST: f64 = 0.9
+priv const TUNNEL_CLOSE_DIST: f64 = 1.45
+priv const TUNNEL_DIST: f64 = 2.2
+/// Half width that keeps the camera close behind, and the extra meters behind for each meter more.
+priv const TUNNEL_HALF_ROOM: f64 = 0.45
+priv const TUNNEL_ROOM_GAIN: f64 = 4.25
+/// Seconds a bend may hide him before the camera looks for another place.
+priv const TUNNEL_BLIND: f64 = 0.25
+priv const TUNNEL_RAISE_STEP: f64 = 0.15
+priv const TUNNEL_RAISE_MAX: f64 = 1.2
+priv const TUNNEL_MIN_FREE: f64 = 1.35
+priv const TUNNEL_CLEAR_MARGIN: f64 = 0.02
+priv const TUNNEL_CEIL_MARGIN: f64 = 0.08
+
+@repr(C)
+priv struct Burrow {
+    /// Whether the two held numbers mean anything yet.
+    held: bool = false
+    held_y: f64 = 0.0
+    height: Spring = Spring {}
+    held_back: f64 = 0.0
+    back: Spring = Spring {}
+    /// Seconds Bun has been out of sight round a bend.
+    blind: f64 = 0.0
+}
+
+/// An arm from the middle of Bun's body, how long it is, and how much of it is free.
+@derive(Copy)
+priv struct Arm { arm: Spot = Spot {}, len: f64 = 0.0, free: f64 = 0.0 }
+
+/// A height for the camera, and whether it has room there.
+@derive(Copy)
+priv struct Stand { y: f64 = 0.0, ok: bool = false }
+
+/// Height for the camera at a spot in or before the tunnel. `ground` is where Bun stands or will land.
+priv fn height_at<F: Feeler>(s: Sense<F>, t: Tunnel, x: f64, z: f64, ground: f64) -> Stand {
+    let cut = section_at(s, x, ground + PIVOT_Y, z)
+    let covered = std.f64.is_finite(cut.ceiling)
+    // Before the mouth the camera already comes to the height of the tunnel's own floor.
+    let y = (if covered { cut.floor } else { std.f64.max(cut.floor, t.floor) }) + TUNNEL_LOW
+    let lid = if covered { cut.ceiling } else if t.center > ground { 2.0 * t.center - ground } else { std.f64.INFINITY }
+    y = over_water(s, x, std.f64.min(y, lid - CLEAR - TUNNEL_CEIL_MARGIN), z)
+    if room(s, Spot { x, y, z }) >= CLEAR { return Stand { y, ok: true } }
+    // Over a sill or the ledge Bun just left, but not through the roof.
+    let up = y
+    while up < std.f64.min(y + TUNNEL_RAISE_MAX, t.roof - CLEAR) {
+        up += TUNNEL_RAISE_STEP
+        if room(s, Spot { x, y: up, z }) >= CLEAR { return Stand { y: up, ok: true } }
+    }
+    Stand { y, ok: false }
+}
+
+/// The arm for a camera in the tunnel, blended with `open`, the one it would have outside.
+priv fn burrow_aim<F: Feeler>(mut b: Burrow, s: Sense<F>, t: Tunnel, dt: f64, him: Spot, ground: f64, yaw: f64, open: Arm) -> Arm {
+    let line_yaw = along_line(t, yaw)
+    // Bun is under the roof, and not just out of it.
+    let inside = t.inside && t.under
+    let body = above(him, PIVOT_Y)
+    let px = std.f64.cos(line_yaw)
+    let pz = -std.f64.sin(line_yaw)
+    let middle = Spot { y: t.center, ..him }
+    let side_a = trace(s, middle, Spot { x: px, z: pz }, 3.0, TRACE_R, true)
+    let side_b = trace(s, middle, Spot { x: -px, z: -pz }, 3.0, TRACE_R, true)
+    let half_room = std.f64.min(side_a, side_b) + TRACE_R
+    let roomy = TUNNEL_CLOSE_DIST + (half_room - TUNNEL_HALF_ROOM) * TUNNEL_ROOM_GAIN
+    let back = std.f64.min(TUNNEL_DIST, std.f64.max(TUNNEL_CLOSE_DIST, roomy))
+    let fx = std.f64.sin(line_yaw)
+    let fz = std.f64.cos(line_yaw)
+    let out = if inside { 0.0 } else { (him.x - t.line_x) * fx + (him.z - t.line_z) * fz }
+    let at_x = if inside { him.x } else { t.line_x + fx * out }
+    let at_z = if inside { him.z } else { t.line_z + fz * out }
+    let fresh = dt <= 0.0 || !b.held
+    if inside || fresh {
+        let first = height_at(s, t, at_x - fx * back, at_z - fz * back, ground)
+        b.held = true
+        b.held_back = back
+        b.held_y = first.y
+        // Where the way in bends or drops, the wall is right behind Bun: come in closer than that.
+        let found = first.ok
+        let d = back - TUNNEL_BACK_STEP
+        while !found && d >= TUNNEL_NEAREST {
+            let next = height_at(s, t, at_x - fx * d, at_z - fz * d, ground)
+            if next.ok {
+                found = true
+                b.held_back = d
+                b.held_y = next.y
+            }
+            d -= TUNNEL_BACK_STEP
+        }
+    }
+    let held_back = b.held_back
+    let held_y = b.held_y
+    if fresh {
+        rest(mut b.back, held_back)
+        rest(mut b.height, held_y)
+    }
+    let far = pull(mut b.back, held_back, TUNNEL_HEIGHT_RATE, dt, HEIGHT_PACE)
+    let y = pull(mut b.height, held_y, TUNNEL_HEIGHT_RATE, dt, HEIGHT_PACE)
+    let deep = measured(s, body, minus(Spot { x: at_x - fx * far, y, z: at_z - fz * far }, body))
+    let both = measured(s, body, mix(open.arm, deep.arm, t.blend))
+
+    // Coming in or leaving, the mouth may cut the line for a moment; only the place itself must be free.
+    let to = plus(body, both.arm)
+    let loose = room(s, body) > 0.0
+    let seen = t.blend < 1.0 || (loose && both.free < EDGE_NEAR) ||
+        in_sight(s, Spot { y: body.y - PIVOT_Y + SIGHT_UP, ..body }, to, SIGHT_R)
+    b.blind = if seen { 0.0 } else { b.blind + dt }
+    let blink = loose && dt > 0.0 && b.blind < TUNNEL_BLIND
+    if (!inside || seen || blink) && slide_clear(s, mut to, TRACE_R, SLIDE_MOST) {
+        let arm = minus(to, body)
+        let len = size(arm)
+        return Arm { arm, len, free: len }
+    }
+    if both.free < TUNNEL_MIN_FREE {
+        if deep.free >= open.free && deep.free > both.free + 0.05 { return deep }
+        if open.free > deep.free && open.free > both.free + 0.05 { return open }
+    }
+    both
+}
+
+priv fn measured<F: Feeler>(s: Sense<F>, body: Spot, arm: Spot) -> Arm {
+    let len = size(arm)
+    Arm { arm, len, free: trace_arm(s, body, arm, len, TRACE_R + TUNNEL_CLEAR_MARGIN) }
+}

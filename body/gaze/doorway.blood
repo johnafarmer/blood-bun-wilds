@@ -1,0 +1,71 @@
+/// How the camera comes into a room for the delivery: through the doorway, from wherever the player had it, and round the two dogs.
+/// It wipes its feet first.
+namespace gaze
+
+/// Meters kept from the frame of the doorway, and in front of the wall where the camera lines up with it.
+priv const DOOR_ROOM: f64 = 0.5
+priv const DOOR_APPROACH: f64 = 0.85
+/// Meters kept from everything solid on the way.
+priv const WAY_ROOM: f64 = 0.12
+
+priv fn leg_distance(p: Spot, a: Spot, b: Spot) -> f64 {
+    let d = minus(b, a)
+    let len2 = dot(d, d)
+    let t = clamp(dot(minus(p, a), d) / (if len2 == 0.0 { 1.0 } else { len2 }), 0.0, 1.0)
+    size(minus(minus(p, a), times(d, t)))
+}
+
+/// What a camera still has to pass on the way in to a shot, or none when it is in the room already. `him` is what it looks at now.
+/// Once under way it keeps to the rest of the way inside the room too.
+priv fn way_in(bones: marrow.Bones, den: Den, eye: Spot, him: Spot, shot: Spot, under_way: bool) -> Option<Stops> {
+    if !den.there { return .None }
+    let goal = spot_of(bones.goal.at)
+    let yaw = bones.goal.heading.to_f64() + den.turn
+    let p = rotated(minus(eye, goal), -yaw)
+    let stops = Stops {}
+    // A shot may rest right on the box's edge, which is still well inside the wall.
+    let edge = 0.1
+    if p.x > den.low.x - edge && p.x < den.high.x + edge && p.z > den.low.z - edge && p.z < den.high.z + edge {
+        if !under_way { return .None }
+        // Go on from the leg it is on.
+        let all: [Spot; 4] = [den.door, den.way[0], den.way[1], rotated(minus(shot, goal), -yaw)]
+        let leg: u64 = 0
+        let best = std.f64.INFINITY
+        for i in 0..3u64 {
+            let gap = leg_distance(p, all[i], all[i + 1])
+            if gap < best {
+                best = gap
+                leg = i
+            }
+        }
+        for i in leg..2 { add_stop(mut stops, plus(goal, rotated(den.way[i], yaw))) }
+        return .Some(stops)
+    }
+    if p.z > den.door.z + 0.05 {
+        // The follow camera has a line to Bun. Where that comes through the doorway, so can the camera, clear of the frame.
+        let to = rotated(minus(him, goal), -yaw)
+        let share = std.f64.min(1.0, (p.z - den.door.z) / std.f64.max(0.01, p.z - to.z))
+        let wide = std.f64.max(0.0, den.door_x - DOOR_ROOM)
+        let high = std.f64.max(0.0, den.door_y - DOOR_ROOM)
+        let x = clamp(p.x + (to.x - p.x) * share, den.door.x - wide, den.door.x + wide)
+        let y = clamp(p.y + (to.y - p.y) * share, den.door.y - high, den.door.y + high)
+        // It may be close along the wall, beside the door or over it, so it swings out before the opening first.
+        let lined_up = p.z < den.door.z + DOOR_APPROACH && std.f64.abs(p.x - x) < 0.3 && std.f64.abs(p.y - y) < 0.3
+        if !lined_up { add_stop(mut stops, plus(goal, rotated(Spot { x, y, z: den.door.z + DOOR_APPROACH }, yaw))) }
+        add_stop(mut stops, plus(goal, rotated(Spot { x, y, z: den.door.z }, yaw)))
+    }
+    for i in 0..2u64 { add_stop(mut stops, plus(goal, rotated(den.way[i], yaw))) }
+    .Some(stops)
+}
+
+/// Whether the camera keeps clear of everything solid on the way from `eye` through these points to the shot.
+priv fn way_is_clear<F: Feeler>(s: Sense<F>, eye: Spot, via: Stops, shot: Spot) -> bool {
+    let way = Way {}
+    lay(mut way, eye, via, shot)
+    let steps = std.f64.ceil(way.length / 0.06).to_u32()
+    // The first steps lead away from where the camera already is, however close that was.
+    for i in 2..steps + 1 {
+        if room(s, way_at(way, i.to_f64() / steps.to_f64())) < WAY_ROOM { return false }
+    }
+    true
+}

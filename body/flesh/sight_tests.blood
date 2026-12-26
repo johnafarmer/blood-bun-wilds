@@ -1,0 +1,89 @@
+namespace flesh
+
+test "one valve feeds a changing stream through the lens and the sun" {
+    let film = Film {}
+    let views = [window(math.Mat4.IDENTITY); 2]
+    for i in 0..2 {
+        watch_chunk(mut film.sight, Chunk { flow: 1 }, i, 0, i.to_u32())
+    }
+    for count in [17u32, 0, 3] {
+        film.instances(1, count)
+        trim_chunks(mut film.sight, mut film.tape, views, math.Vec3.ZERO)
+        assert film.tape.words[0] == count.to_f64() && film.tape.words[1] == count.to_f64()
+        film.casters(1, 0, count / 2)
+        trim_chunks(mut film.sight, mut film.tape, views, math.Vec3.ZERO)
+        assert film.tape.words[0] == count.to_f64() && film.tape.words[1] == (count / 2).to_f64()
+    }
+}
+
+test "a patch behind the camera still casts a shadow, then leaves both windows" {
+    let lens = marrow.Lens {}
+    let sun = math.Vec3.new(0.0, 0.6, 0.8)
+    let clip = light.camera(lens)
+    let shade = light.cascade(lens, sun, lens.near, 21.0, 1024.0)
+    let windows = [window(clip), window(shade)]
+    let patch = Chunk { center: math.Vec3.new(0.0, 3.0, 2.0), radius: 1.0 }
+    let s = Sight {}
+    let tape = veins.Tape {}
+    watch_chunk(mut s, patch, 0, 7, 0)
+    watch_chunk(mut s, patch, 1, 7, 1)
+    trim_chunks(mut s, mut tape, windows, lens.eye)
+    assert tape.words[0] == 0.0 && tape.words[1] == 7.0
+    let away = math.Mat4.from_translation(math.Vec3.new(300.0, 0.0, 0.0))
+    trim_chunks(mut s, mut tape, [window(clip.mul(away)), window(shade.mul(away))], lens.eye)
+    assert tape.words[0] == 0.0 && tape.words[1] == 0.0
+    trim_chunks(mut s, mut tape, windows, lens.eye)
+    assert tape.words[1] == 7.0
+}
+
+test "a drop stays while its rim crosses the lens or its distance limit" {
+    let lens = marrow.Lens { aspect: 1.0, fov: std.f32.PI * 0.5, far: 75.0 }
+    let w = window(light.camera(lens))
+    let c = Chunk { center: math.Vec3.new(11.0, 0.0, -10.0), radius: 1.0 }
+    assert admits(w, c, lens.eye)
+    c.center.x = 12.0
+    assert !admits(w, c, lens.eye)
+    c.center = math.Vec3.new(0.0, 0.0, -10.5)
+    c.reach = 10.0
+    assert admits(w, c, lens.eye)
+    c.center.z = -11.1
+    assert !admits(w, c, lens.eye)
+    c.reach = 0.0
+    assert admits(w, c, lens.eye)
+    c.center.z = -77.0
+    assert !admits(w, c, lens.eye)
+}
+
+test "a tap turns one draw to another stretch of the mesh, in either order of numbers" {
+    let film = Film {}
+    let tap = film.tap()
+    film.turn(tap, 0, Spurt { count: 9 })
+    film.sight.taps[0][0] = 5
+    film.turn(tap, 0, Spurt { first: 30, count: 9, instances: 2 })
+    assert film.tape.words[4] == 9.0 && film.tape.words[5] == 2.0 && film.tape.words[6] == 30.0
+    film.turn(tap, 0, Spurt {})
+    assert film.tape.words[5] == 0.0
+    // WebGL2 wants count, kind, start in bytes and instances. 5125 stands for corners of four bytes, 5123 for two.
+    film.sight.bytes = true
+    for (kind, start) in [(5125.0f64, 120.0f64), (5123.0, 60.0)] {
+        film.tape.words[3] = kind
+        film.turn(tap, 0, Spurt { first: 30, count: 9 })
+        assert film.tape.words[2] == 9.0 && film.tape.words[4] == start && film.tape.words[5] == 1.0
+    }
+}
+
+test "the picture is only copied for water that somebody sees" {
+    let lens = marrow.Lens {}
+    let windows = [window(light.camera(lens))]
+    let s = Sight {}
+    let tape = veins.Tape {}
+    watch_chunk(mut s, Chunk { center: math.Vec3.new(0.0, 0.0, -5.0), radius: 1.0 }, 0, 1, 0)
+    trim_chunks(mut s, mut tape, windows, lens.eye)
+    assert !s.clear
+    watch_chunk(mut s, Chunk { center: math.Vec3.new(0.0, 0.0, 9.0), radius: 1.0, through: true }, 1, 1, 0)
+    trim_chunks(mut s, mut tape, windows, lens.eye)
+    assert s.clear && !s.wanted
+    s.valves[1].chunk.center.z = -9.0
+    trim_chunks(mut s, mut tape, windows, lens.eye)
+    assert s.wanted
+}

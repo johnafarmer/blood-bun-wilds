@@ -1,0 +1,229 @@
+/// Holds the creek against the one that ran here before.
+namespace flesh.water
+
+priv fn read(word: str) -> f64 fails { std.Malformed } { std.num.parse_f64(word)? }
+
+/// The pebbles, the sheet, the spray or the mist: as many rows, and every column adds up to the same.
+priv fn hold_sum(words: [str], bones: marrow.Bones, kit: skeleton.Kit) needs { std.test.Asserts } fails { std.Malformed, std.Overflow, skeleton.Fracture } {
+    let plan = forest_water()
+    let waters = bones.waters[0..bones.water_count.to_u64()]
+    let falls = [descent(w, waters) for w in waters if is_fall(w)]
+    let rows: Vec<f32> = []
+    if words[1] == "pebbles" {
+        let bed: Vec<Bed> = [Bed {}]
+        strew(mut bed[0], bones, plan)
+        for i in 0..bed[0].count.to_u64() { for f in bed[0].stones[i] { rows.push(f) } }
+    } else if words[1] == "sheet" { rows = sheets(bones, falls, 2).points } else if words[1] == "mist" { rows = mist(bones.seed, falls, 1.0) } else {
+        let known: Vec<(u32, (f64, f64, f64))> = []
+        for (name, size) in plan.anvils { known.push((kit.number(name)?, size)) }
+        rows = spray_of(bones.seed, falls, anvils_of(bones, known), 1.0)
+    }
+    let count = std.num.parse_u64(words[2])?
+    let wide = words.len() - 3
+    assert rows.len() == count * wide
+    for k in 0..wide {
+        let sum = 0.0
+        for i in 0..count { sum += rows[i * wide + k].to_f64() }
+        assert std.f64.abs(sum - read(words[3 + k])?) < 0.0005 * count.to_f64()
+    }
+}
+
+@tag("native")
+test "the creek runs in its old bed, point by point, and the ripples are the same to the byte" {
+    provide { std.sys.SystemFs } {
+        let kit = skeleton.Kit {}
+        for family in skeleton.World.Forest.kits() { kit.add(std.sys.Fs.read_text("assets/$family/kit.json")?)? }
+        let world: Vec<marrow.Bones> = [marrow.Bones {}]
+        skeleton.World.Forest.raise(kit, mut world[0])?
+        let known: Vec<(u32, f64)> = []
+        for (name, size) in forest_water().stones { known.push((kit.number(name)?, size)) }
+        let map: Vec<u8> = []
+        let r = Ribbon {}
+        for line in std.sys.Fs.read_text("body/flesh/water/fixtures/forest.creek")?.lines() {
+            let words = line.split(" ")
+            if words[0] == "ripples" {
+                map = ripples(std.num.parse_u64(words[1])?.to_u32())
+                let sum: u64 = 0
+                for byte in map { sum += byte.to_u64() }
+                assert sum == std.num.parse_u64(words[2])?
+            } else if words[0] == "texel" {
+                let i = std.num.parse_u64(words[1])?
+                for c in 0u64..4 { assert map[i + c].to_u64() == std.num.parse_u64(words[2 + c])? }
+            } else if words[0] == "ribbon" {
+                r = ribbon(world[0], stones_of(world[0], known), std.num.parse_u64(words[1])?)
+                let points = std.num.parse_u64(words[2])?
+                assert r.points.len() == points * RIBBON_ROW && r.order.len() == std.num.parse_u64(words[3])?
+                for k in 0..RIBBON_ROW {
+                    let sum = 0.0
+                    for i in 0..points { sum += r.points[i * RIBBON_ROW + k].to_f64() }
+                    assert std.f64.abs(sum - read(words[4 + k])?) < 0.0005 * points.to_f64()
+                }
+            } else if words[0] == "sum" {
+                hold_sum(words, world[0], kit)?
+            } else {
+                let i = std.num.parse_u64(words[1])?
+                for k in 0..RIBBON_ROW { assert std.f64.abs(r.points[i * RIBBON_ROW + k].to_f64() - read(words[2 + k])?) < 0.002 }
+            }
+        }
+        // Every corner is drawn, and once.
+        let next: u32 = 0
+        for reach in r.reaches {
+            assert reach.draw.first == next
+            next += reach.draw.count
+        }
+        assert next.to_u64() == r.order.len()
+    }
+}
+
+/// A pool one meter deep in flat ground, with a log on it.
+priv fn pool() -> Vec<marrow.Bones> {
+    let world: Vec<marrow.Bones> = [marrow.Bones { seed: 3, water_count: 1 }]
+    world[0].ground.count_x = 2
+    world[0].ground.count_z = 2
+    world[0].ground.cell = 100.0
+    world[0].ground.origin_x = -50.0
+    world[0].ground.origin_z = -50.0
+    world[0].waters[0].flow = .Pool
+    world[0].waters[0].bends = 1
+    world[0].waters[0].line[0] = math.Vec4.new(0.0, 1.0, 0.0, 5.0)
+    world
+}
+
+priv fn rings_out(w: Wake) -> u64 {
+    let n: u64 = 0
+    for r in w.rings { if r.age < 1.0 { n += 1 } }
+    n
+}
+
+@tag("native")
+test "Bun leaves rings while he wades and none on dry land" {
+    let world = pool()
+    let film = flesh.Film.new()
+    let w = Wake { feeding: 100.0 }
+    let beat = marrow.Beat { dt: 0.016 }
+    beat.bun.speed = 2.0
+    beat.bun.velocity.z = 2.0
+    for _ in 0..30 { update_wake(mut w, mut film, [], beat, world[0]) }
+    assert rings_out(w) == 0
+    beat.bun.wade = 0.2
+    beat.bun.at.y = 0.8
+    for _ in 0..30 { update_wake(mut w, mut film, [], beat, world[0]) }
+    assert rings_out(w) >= 3
+    for r in w.rings { if r.age < 1.0 { assert (r.at.y - 1.0).abs() < 0.001 } }
+}
+
+@tag("native")
+test "a splash throws drops that come down as rings on the water" {
+    let world = pool()
+    let film = flesh.Film.new()
+    let w = Wake { feeding: 100.0 }
+    let beat = marrow.Beat { dt: 0.016, deed_count: 1 }
+    beat.deeds[0] = marrow.Deed { what: .Splash, at: math.Vec3.new(1.0, 0.6, 0.0), speed: 5.0 }
+    update_wake(mut w, mut film, [], beat, world[0])
+    beat.deed_count = 0
+    assert rings_out(w) == 1
+    let flying: u64 = 0
+    for d in w.drops { if d.life > 0.0 { flying += 1 } }
+    assert flying == 24
+    for _ in 0..45 { update_wake(mut w, mut film, [], beat, world[0]) }
+    assert rings_out(w) > 5
+    for d in w.drops { assert d.life <= 0.0 }
+}
+
+@tag("native")
+test "a floating log rocks on both sides when he lands on it, and nowhere else" {
+    let world = pool()
+    let film = flesh.Film.new()
+    let w = Wake { feeding: 100.0 }
+    let log = Log { z: 1.0, half: 1.28, radius: 0.32 }
+    let beat = marrow.Beat { dt: 0.016, deed_count: 1 }
+    beat.drifters[0] = math.Vec3.new(0.0, 0.7, 0.0)
+    beat.deeds[0] = marrow.Deed { what: .Land, footing: .Wood, at: math.Vec3.new(0.05, 1.34, 0.4), speed: 4.0 }
+    update_wake(mut w, mut film, [log], beat, world[0])
+    assert rings_out(w) == 2 && w.rings[0].at.x == -0.32 && w.rings[1].at.x == 0.32
+    beat.deeds[0].at.x = 3.0
+    update_wake(mut w, mut film, [log], beat, world[0])
+    assert rings_out(w) == 2
+}
+
+@tag("native")
+test "the pebbles nearest to the lens come first, and never too many" {
+    let bed: Vec<Bed> = [Bed { most: 5, heap_count: 3 }]
+    for i in 0u64..3 {
+        bed[0].heaps[i] = Heap { x: 8.0 - i.to_f32() * 4.0, from: i.to_u32() * 4, count: 4 }
+        for j in 0u64..4 { bed[0].stones[i * 4 + j][0] = 8.0 - i.to_f32() * 4.0 }
+    }
+    pick_stones(mut bed[0], math.Vec3 {})
+    assert bed[0].there == 5 && bed[0].rows[0] == 0.0 && bed[0].rows[4 * PEBBLE_ROW] == 4.0
+}
+
+priv fn gush_on(mut s: Spouts, mut beat: marrow.Beat, beats: u64) {
+    for _ in 0..beats {
+        beat.time += 0.05
+        update_spouts(mut s, beat)
+    }
+}
+
+test "a spout's foam comes with the water, dries after it, and is fresh again in a new run" {
+    let s = Spouts { count: 1 }
+    calm_spouts(mut s)
+    let beat = marrow.Beat { dt: 0.05, time: 1.0 }
+    gush_on(mut s, mut beat, 200)
+    assert s.state[3] < 0.01 && s.state[0] == 0.0
+    beat.gushes.each[0] = marrow.Gush { stage: .Warning, through: 0.5 }
+    gush_on(mut s, mut beat, 1)
+    assert s.state[1] == 0.5
+    beat.gushes.each[0] = marrow.Gush { stage: .Open, through: 0.5, water: 3.0 }
+    gush_on(mut s, mut beat, 40)
+    assert s.state[0] == 3.0 && s.state[3] > 0.99 && s.state[1] < 0.01
+    beat.paused = true
+    let run = s.state[2]
+    gush_on(mut s, mut beat, 5)
+    assert s.state[2] == run
+    beat.time = 0.0
+    update_spouts(mut s, beat)
+    assert s.state[0] == 0.0 && s.state[3] == 1.0
+}
+
+priv fn open_sea() -> Vec<marrow.Bones> {
+    let world: Vec<marrow.Bones> = [marrow.Bones {}]
+    world[0].ground.count_x = 40
+    world[0].ground.count_z = 40
+    for i in 0u64..1600 { world[0].ground.heights[i] = -2.0 }
+    world
+}
+
+@tag("native")
+test "a ring on the sea rides the wave under it, one in a pool stays where it is" {
+    let world = open_sea()
+    let tides = flesh.still_tides()
+    tides[0].keep(flesh.soundings(world[0]))
+    let w = Wake { rings_there: 2 }
+    let time = 0.0f32
+    while tides[0].height(world[0], 20.0, 20.0, time) < 0.01 { time += 0.1 }
+    w.ring_rows[0] = 20.0
+    w.ring_rows[2] = 20.0
+    w.ring_rows[9] = 20.0
+    w.ring_rows[10] = 0.4
+    w.ring_rows[11] = 20.0
+    ride_waves(mut w, tides[0], world[0], time)
+    assert w.ring_rows[1] == tides[0].height(world[0], 20.0, 20.0, time) && w.ring_rows[10] == 0.4 && w.ring_rows[16] == 0.0
+}
+
+@tag("native")
+test "a whirl in the shallows throws drops, and one on dry land none" {
+    for (wade, wet) in [(0.15f32, true), (0.0f32, false)] {
+        let world = pool()
+        let film = flesh.Film.new()
+        let w = Wake { feeding: 100.0, stride: 10.0 }
+        let beat = marrow.Beat { dt: 0.016, deed_count: 1 }
+        beat.bun.wade = wade
+        beat.bun.grounded = true
+        beat.bun.at = math.Vec3.new(1.0, 0.85, 0.0)
+        beat.deeds[0] = marrow.Deed { what: .Whirl, at: beat.bun.at }
+        update_wake(mut w, mut film, [], beat, world[0])
+        let flying: u64 = 0
+        for d in w.drops { if d.life > 0.0 { flying += 1 } }
+        assert (flying > 6) == wet
+    }
+}

@@ -1,0 +1,182 @@
+/// Bun on ice: he pushes off, steers, coasts and lets a bank carry him. None of it runs on sure footing,
+/// where there is no slide in his feet.
+/// One rounding for each operation, in the order written.
+namespace paws
+
+priv const TINY: f32 = 0.0001
+/// Facing this far round from where he should, he picks a side to turn to.
+priv const BEHIND: f32 = -0.9
+/// Slower than this he has nowhere to look but where he looks.
+priv const STILL: f32 = 0.3
+
+/// Ice takes the grip at once. It comes back over a moment, and in the air nothing changes.
+priv fn ease_grip(mut p: Paws, slip: f32) {
+    if !p.stance.grounded { return }
+    if slip >= p.slide {
+        p.slide = slip
+    } else {
+        p.slide = p.slide - p.tune.ice_grip * p.tune.dt
+        if p.slide < slip { p.slide = slip }
+    }
+}
+
+/// His speed and his facing with some slide in his feet. `from` is the speed the step began with. Between
+/// sure footing and ice he gets a share of each, so grip comes back without a jolt.
+priv fn slide(mut p: Paws, now: Now, from: math.Vec3) {
+    // The push of a dash dies away to the pace he had, or to a good run. One begun off the ice brings none.
+    if p.dash_keep < p.tune.ice_run { p.dash_keep = p.tune.ice_run }
+    if !p.stance.dashing {
+        let to = if p.stance.grounded { slide_over(p, now, from) } else { slide_through_air(p, now, from) }
+        let v = p.stance.velocity
+        if p.slide < 1.0 {
+            p.stance.velocity.x = v.x + (to.x - v.x) * p.slide
+            p.stance.velocity.z = v.z + (to.y - v.z) * p.slide
+        } else {
+            p.stance.velocity.x = to.x
+            p.stance.velocity.z = to.y
+            p.turning = false
+        }
+    }
+    p.stance.facing = slide_facing(p, now)
+}
+
+/// Turns a slide toward the stick and keeps its speed. Lets go as the stick comes round behind.
+priv fn steer(p: Paws, now: Now, v: math.Vec2, speed: f32, ux: f32, uz: f32, along: f32) -> math.Vec2 {
+    if !(speed > TINY) { return v }
+    let cos = along / speed
+    let side_x = ux - cos * (v.x / speed)
+    let side_z = uz - cos * (v.y / speed)
+    let hold = if cos < 0.0 { 1.0 + cos } else { 1.0 }
+    let turn = p.tune.ice_steer * speed * (hold * now.stick_len) * p.tune.dt
+    let x = v.x + side_x * turn
+    let z = v.y + side_z * turn
+    let turned = root(x, z)
+    if !(turned > 0.0) { return math.Vec2 { x, y: z } }
+    let keep = speed / turned
+    math.Vec2 { x: x * keep, y: z * keep }
+}
+
+/// One step over ice.
+priv fn slide_over(p: Paws, now: Now, from: math.Vec3) -> math.Vec2 {
+    let tune = p.tune
+    let dt = tune.dt
+    let n = p.stance.normal
+    let wanted = tune.ice_run * now.stick_len * now.pace
+    let v = math.Vec2 { x: from.x, y: from.z }
+    if now.stick_len > 0.0 {
+        let ux = now.stick.x / now.stick_len
+        let uz = now.stick.y / now.stick_len
+        let along = from.x * ux + from.z * uz
+        v = steer(p, now, v, root(from.x, from.z), ux, uz, along)
+        // Paws push toward the stick, hard from a stop and not at all once he goes that fast.
+        let push = (wanted - along) * tune.ice_ease
+        if push < 0.0 { push = 0.0 }
+        if push > tune.ice_push { push = tune.ice_push }
+        let gain = push * dt
+        v = math.Vec2 { x: v.x + ux * gain, y: v.y + uz * gain }
+    }
+    // The slope pulls.
+    let pull = tune.gravity_fall * n.y * dt
+    v = math.Vec2 { x: v.x + n.x * pull, y: v.y + n.z * pull }
+    rub(p, now, v, wanted)
+}
+
+/// Rubbing: a little with the stick let go, more and more above the top speed, and what a dash gave dying away.
+priv fn rub(p: Paws, now: Now, v: math.Vec2, wanted: f32) -> math.Vec2 {
+    let tune = p.tune
+    let n = p.stance.normal
+    let up = if n.y > 0.0 { (v.x * n.x + v.y * n.z) / n.y } else { 0.0 }
+    let pace = std.f32.sqrt(v.x * v.x + v.y * v.y + up * up)
+    if pace <= 0.0 { return math.Vec2 {} }
+    let lost: f32 = 0.0
+    if now.stick_len < 1.0 && pace > wanted {
+        // Never below the pace the stick asks for, so the smallest push gets him moving.
+        lost = tune.ice_drag * (1.0 - now.stick_len) * tune.dt
+        let spare = pace - wanted
+        if lost > spare { lost = spare }
+    }
+    let over = pace - tune.ice_top
+    if over > 0.0 { lost = lost + over * over * tune.ice_top_drag * tune.dt }
+    if p.dash_wait > 0.0 && pace > p.dash_keep {
+        let share = tune.dt / p.dash_wait
+        if share > 1.0 { share = 1.0 }
+        lost = lost + (pace - p.dash_keep) * share
+    }
+    let left = pace - lost
+    if left < 0.0 { left = 0.0 }
+    if left > tune.dash_speed { left = tune.dash_speed }
+    let scale = left / pace
+    math.Vec2 { x: v.x * scale, y: v.y * scale }
+}
+
+/// One step through the air after leaving ice. The speed stays and the stick bends the flight.
+priv fn slide_through_air(p: Paws, now: Now, from: math.Vec3) -> math.Vec2 {
+    let tune = p.tune
+    let x = from.x - p.carry.x
+    let z = from.z - p.carry.y
+    let speed = root(x, z)
+    let left = speed
+    if now.stick_len > 0.0 {
+        let wanted = tune.run_speed * now.pace
+        if speed > wanted { wanted = speed }
+        let dx = now.stick.x / now.stick_len * wanted - x
+        let dz = now.stick.y / now.stick_len * wanted - z
+        let len = root(dx, dz)
+        let most = tune.air_accel * now.stick_len * tune.dt
+        let share = if len > most { most / len } else { 1.0 }
+        x = x + dx * share
+        z = z + dz * share
+        left = root(x, z)
+    } else {
+        left = left - tune.ice_air_drag * tune.dt
+        if left < 0.0 { left = 0.0 }
+    }
+    if p.dash_wait > 0.0 && left > p.dash_keep {
+        left = left - tune.glide_drag * tune.dt
+        if left < p.dash_keep { left = p.dash_keep }
+    }
+    let now_goes = root(x, z)
+    let scale = if now_goes > 0.0 { left / now_goes } else { 0.0 }
+    math.Vec2 { x: p.carry.x + x * scale, y: p.carry.y + z * scale }
+}
+
+/// He faces the way he slides and leans toward the stick. Slow, he faces the stick.
+priv fn slide_facing(p: Paws, now: Now) -> math.Vec2 {
+    let tune = p.tune
+    let face = p.stance.facing
+    let x = p.stance.velocity.x * p.slide
+    let z = p.stance.velocity.z * p.slide
+    if now.stick_len > 0.0 {
+        let lean = tune.ice_lean + tune.run_speed * (1.0 - p.slide)
+        x = x + now.stick.x / now.stick_len * lean
+        z = z + now.stick.y / now.stick_len * lean
+    }
+    let len = root(x, z)
+    if len < STILL { return face }
+    let to_x = x / len
+    let to_z = z / len
+    let share = tune.ice_face * tune.dt + (1.0 - p.slide)
+    if share > 1.0 { share = 1.0 }
+    if face.x * to_x + face.y * to_z < BEHIND {
+        let side = face.y * to_x - face.x * to_z
+        let way = if side < 0.0 { -share } else { share }
+        x = face.x + face.y * way
+        z = face.y - face.x * way
+    } else {
+        x = face.x + (to_x - face.x) * share
+        z = face.y + (to_z - face.y) * share
+    }
+    let size = root(x, z)
+    if size <= TINY { face } else { math.Vec2 { x: x / size, y: z / size } }
+}
+
+/// What to multiply a slide by when the slope under it changes from `was` to `n`, so a bank keeps his pace.
+priv fn over_bend(v: math.Vec3, was: math.Vec3, n: math.Vec3) -> f32 {
+    if was.y <= 0.0 || n.y <= 0.0 { return 1.0 }
+    let flat = v.x * v.x + v.z * v.z
+    let rose = (v.x * was.x + v.z * was.z) / was.y
+    let rises = (v.x * n.x + v.z * n.z) / n.y
+    let now = flat + rises * rises
+    if now <= 0.0 { return 1.0 }
+    std.f32.sqrt((flat + rose * rose) / now)
+}

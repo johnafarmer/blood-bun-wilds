@@ -1,0 +1,106 @@
+/// The front door. From the folder with `workspace.blood`:
+///
+///   blood run --release friends.main -- --world forest --skill new --runs 40
+///
+/// asks forty friends over and tells how they got on.
+namespace friends
+
+priv const HELP: str = r#"Friends come over and play a whole world.
+
+  --world NAME     forest, coast or peaks (forest)
+  --skill NAME     child, new, good or perfect (perfect)
+  --runs N         how many of them come, each with a number of their own (1)
+  --seed N         the first one's number (0)
+  --care WHAT      berries, golden, hurry, high, whirls or merry. Say it again for more
+  --brief yes      one line for each of them, for comparing
+  --map FILE       draws the world for the first version of the game, and nobody plays
+"#
+
+pub fn world_called(name: str) -> skeleton.World fails { NoWay } {
+    for world in [skeleton.World.Forest, skeleton.World.Coast, skeleton.World.Peaks] { if world.id() == name { return world } }
+    fail NoWay { why: "No world called $name.\n\n$HELP" }
+}
+
+priv fn skill_called(name: str) -> Skill fails { NoWay } {
+    for skill in SKILLS { if skill.name() == name { return skill } }
+    fail NoWay { why: "Nobody plays like $name.\n\n$HELP" }
+}
+
+/// Raises a world out of the pieces the art tool wrote down.
+pub fn open_land(world: skeleton.World) -> Land needs { std.sys.Fs } fails { NoWay } {
+    let kit = skeleton.Kit {}
+    for family in world.kits() {
+        let text = std.sys.Fs.read_text("assets/$family/kit.json") catch { _ => fail NoWay { why: "The pieces called $family are not where they should be" } }
+        kit.add(text) catch { _ => fail NoWay { why: "The pieces called $family cannot be read" } }
+    }
+    Land.raise(world, kit)?
+}
+
+/// Asks this many friends over, as many at once as there is room for.
+pub fn invite(land: Land, first: Guest, runs: u32) -> Vec<Visit> needs { std.tasks.Tasks } {
+    let guests: Vec<Guest> = []
+    for i in 0..runs { guests.push(Guest { seed: first.seed + i, ..first }) }
+    std.tasks.par_map(guests, { guest => go_out(land, guest) })
+}
+
+priv struct Wishes { world: skeleton.World, guest: Guest, runs: u32, brief: bool, map: str }
+
+priv fn number(text: str) -> u32 fails { NoWay } { (std.num.parse_u64(text) ?? fail NoWay { why: "$text is not a number" }).to_u32() }
+
+priv fn listen_to(args: [str]) -> Wishes fails { NoWay } {
+    let w = Wishes { world: .Forest, guest: Guest {}, runs: 1, brief: false, map: "" }
+    let i: u64 = 0
+    while i < args.len() {
+        if i + 1 >= args.len() { fail NoWay { why: HELP.clone() } }
+        let said = args[i + 1].clone()
+        match args[i] {
+            "--world" => w.world = world_called(said)?
+            "--skill" => w.guest.skill = skill_called(said)?
+            "--runs" => w.runs = std.num.max(1u32, number(said)?)
+            "--seed" => w.guest.seed = number(said)?
+            "--brief" => w.brief = said == "yes"
+            "--map" => w.map = said
+            "--care" => {
+                match said {
+                    "berries" => w.guest.berries = true
+                    "golden" => w.guest.golden = true
+                    "hurry" => w.guest.hurries = true
+                    "whirls" => w.guest.whirls = true
+                    "merry" => w.guest.merry = true
+                    "high" => w.guest.plans.high = true
+                    _ => fail NoWay { why: "Nobody cares for $said.\n\n$HELP" }
+                }
+            }
+            _ => fail NoWay { why: HELP.clone() }
+        }
+        i += 2
+    }
+    w
+}
+
+priv fn visit(w: Wishes) -> bool needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { NoWay, std.sys.IoError } {
+    let land = open_land(w.world)?
+    if !w.map.is_empty() {
+        std.sys.Fs.write(w.map, std.bytes.Bytes.into_vec(land.map()))?
+        return true
+    }
+    let visits = invite(land, w.guest, w.runs)
+    let text = if w.brief { brief(visits) } else if w.runs == 1 { story(visits[0], w.world) } else { diary(visits, w.world) }
+    std.sys.Stdio.write_out(text)?
+    visits.all { o => o.finished }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try { if visit(listen_to(std.os.args())?)? { 0 } else { 1 } } catch {
+            NoWay { why } => {
+                std.sys.Stdio.eprintln(why)
+                2
+            }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("$path: $kind")
+                2
+            }
+        }
+    }
+}

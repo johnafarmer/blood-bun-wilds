@@ -1,0 +1,257 @@
+/// What the page fetches for the heart. First the ledger, which says what every bag is called today, then the bags the title waits for.
+///
+/// A bag is put down in one call and opened in a later one, so nobody reads a bag that is still being poured. It stays until the world
+/// changes, because a new graphics device wants its shapes and pictures again.
+namespace heart
+
+/// Each takes two event codes, the answer and all of it: the ledger first, then the shelves.
+const FIRST_BAG: i32 = 1 << 20
+const BAGS: u64 = 11
+/// What was asked for in one world and comes in another is nobody's any more, however late it comes. So each world that is entered has a
+/// stretch of codes of its own, and none is given out twice. There are enough for one world a second, for a year. What
+/// comes after them belongs to the sounds.
+priv const STRETCH: i32 = 32
+/// The title waits for the first four. The others follow once it is up, and the game goes on without any that never comes.
+priv const TITLE_BAGS: u64 = 4
+priv const TRIES: u32 = 3
+
+/// The shelves, and what stands on them.
+const LAND: u64 = 0
+const SHAPES: u64 = 1
+const PICTURES: u64 = 2
+const BUN: u64 = 3
+const RAHN: u64 = 4
+const PAWS: u64 = 5
+const MEADOW: u64 = 6
+const NOTES: u64 = 7
+const SOUNDS: u64 = 8
+const LATER: u64 = 9
+/// What is heard on the second half of the way. In one bag with the first half it would hold up a slow page for too long when it comes.
+const LAST: u64 = 10
+
+/// What the ledger calls the bag a world wants on a shelf.
+priv fn bag_name(shelf: u64, world: str) -> str {
+    match shelf {
+        LAND => "$world-land"
+        SHAPES => world.clone()
+        PICTURES => "$world-pictures"
+        BUN => "bun"
+        RAHN => "rahn"
+        PAWS => "paws"
+        MEADOW => "meadow-sounds"
+        NOTES => "notes"
+        SOUNDS => "$world-sounds"
+        LATER => "$world-later"
+        _ => "$world-last"
+    }
+}
+
+@repr(C) @derive(Copy)
+priv struct Shelf {
+    /// Where the bag is kept, once all of it is here.
+    key: u64 = 0
+    /// How large the ledger says it is, and how often it was asked for.
+    bytes: f64 = 0.0
+    asked: u32 = 0
+    lost: bool = false
+}
+
+@repr(C)
+struct Larder {
+    ledger: Shelf = Shelf {}
+    /// The ledger was read, and all it names was asked for.
+    read: bool = false
+    shelves: [Shelf; 11] = [Shelf {}; 11]
+    /// The world they are for, by its place in the title, and how many were entered before it.
+    world: u32 = 0
+    turn: i32 = 0
+    /// Something would not come, however often it was asked for.
+    gave_up: bool = false
+}
+
+/// What went wrong comes back under the opposite sign.
+priv fn unsigned(code: i32) -> i32 { if code < 0 { -code } else { code } }
+
+/// Says what is wrong with a bag, and that it will not do.
+fn turn_away(e: bank.Spoiled) -> bool needs { veins.Page } {
+    veins.send(veins.get(1, "console"), "error", [veins.text("Bad blood in a bag: $e")])
+    false
+}
+
+fn is_bag(code: i32) -> bool { unsigned(code) >= FIRST_BAG && unsigned(code) < throat.DECODED }
+
+/// The first of the two codes for the ledger, counted as 0, or for a shelf, counted from 1.
+fn Larder.code_for(l: Larder, what: u64) -> u32 { (FIRST_BAG + l.turn * STRETCH + 2 * what.to_i32()).to_u32() }
+
+/// What a code is about: the ledger's answer as 0 and all of it as 1, and two more for each shelf. None when it was given out in another
+/// world.
+fn Larder.what_of(l: Larder, code: i32) -> Option<u64> {
+    let i = unsigned(code) - FIRST_BAG
+    if i / STRETCH == l.turn { .Some((i % STRETCH).to_u64()) } else { .None }
+}
+
+/// Clears the shelves for another world. The dogs' baskets stay, since both of them live in all three.
+fn Larder.leave(mut l: Larder, world: u32) {
+    for i in 0..BAGS {
+        if l.shelves[i].key != 0 {
+            if i == BUN || i == RAHN { continue }
+            std.hot.box_drop<Vec<u8>>(l.shelves[i].key)
+        }
+        l.shelves[i] = Shelf {}
+    }
+    l.world = world
+    l.turn += 1
+    l.read = false
+    l.gave_up = false
+}
+
+fn Larder.open(mut l: Larder) needs { veins.Page } {
+    l.ledger.asked += 1
+    // The bags are kept for good. Only the ledger has to be fresh each time.
+    let fresh = veins.object()
+    veins.name(fresh, "cache", "no-cache")
+    veins.wait(veins.call(1, "fetch", [veins.text("./bags/ledger.txt"), veins.at(fresh)]), l.code_for(0))
+}
+
+fn Larder.has_mail(l: Larder) -> bool { l.ledger.key != 0 && !l.read }
+
+fn Larder.has(l: Larder, shelf: u64) -> bool { l.shelves[shelf].key != 0 }
+
+/// The ledger does not know it, or it was asked for as often as anything is. It will not come.
+fn Larder.lost(l: Larder, shelf: u64) -> bool { l.shelves[shelf].lost }
+
+fn Larder.lose(mut l: Larder, shelf: u64) { l.shelves[shelf].lost = true }
+
+/// Whatever was in it is where it belongs. The bag can go, and will not come again.
+fn Larder.use_up(mut l: Larder, shelf: u64) {
+    std.hot.box_drop<Vec<u8>>(l.shelves[shelf].key)
+    l.shelves[shelf].key = 0
+    l.lose(shelf)
+}
+
+/// Nobody has to wait for it, one way or the other.
+fn Larder.is_settled(l: Larder, shelf: u64) -> bool { l.has(shelf) || l.lost(shelf) }
+
+/// The title is up, so the rest is asked for: what is heard once play begins, and Rahn, and after those what may come on the way.
+fn Larder.go_on(mut l: Larder) needs { veins.Page } {
+    // From `LATER` on each waits until all the sounds before it are here.
+    let heard = true
+    for i in TITLE_BAGS..BAGS {
+        if i > PAWS && !l.is_settled(i - 1) { heard = false }
+        if l.shelves[i].asked > 0 || l.lost(i) || i >= LATER && !heard { continue }
+        std.hot.with_box<Vec<u8>, ()>(l.ledger.key) { text => l.again(text, i) }
+    }
+}
+
+/// The ledger lies still by now. Asks for what the title waits for.
+fn Larder.open_mail(mut l: Larder) needs { veins.Page } {
+    l.read = true
+    std.hot.with_box<Vec<u8>, ()>(l.ledger.key) { text => l.order(text) }
+}
+
+fn Larder.order(mut l: Larder, text: [u8]) needs { veins.Page } {
+    let ledger = bank.open_ledger(text) catch {
+        e => {
+            let _ = turn_away(e)
+            return l.give_up("The ledger")
+        }
+    }
+    l.take_stock(ledger)
+    if l.missing() is .Some(name) { return l.give_up(name) }
+    for i in 0..TITLE_BAGS { if !l.has(i) { l.again(text, i) } }
+}
+
+/// What the ledger says about each shelf. A bag it does not name, or not for this world, will never come.
+fn Larder.take_stock(mut l: Larder, ledger: bank.Ledger) {
+    let world = id_of(l.world)
+    let names: Vec<str> = [bag_name(i, world) for i in 0..BAGS]
+    for s in mut l.shelves { s.lost = true }
+    let at: u64 = 0
+    while ledger.next(mut at) is .Some(e) {
+        if !e.feeds(world) { continue }
+        for i in 0..BAGS {
+            if !std.slice.eq(e.name, names[i]) { continue }
+            l.shelves[i].bytes = e.bytes.to_f64()
+            l.shelves[i].lost = false
+        }
+    }
+}
+
+/// The first bag the title cannot do without and will not get.
+fn Larder.missing(l: Larder) -> Option<str> {
+    for i in 0..TITLE_BAGS { if l.lost(i) { return .Some(bag_name(i, id_of(l.world))) } }
+    .None
+}
+
+fn Larder.fetch(mut l: Larder, i: u64, e: bank.Entry) needs { veins.Page } {
+    l.shelves[i].asked += 1
+    // The browser holds the bag against its seal and turns away any other.
+    let sealed = veins.object()
+    veins.name(sealed, "integrity", std.text.from_utf8_lossy(e.seal))
+    veins.name(sealed, "cache", bank.cache_for(l.shelves[i].asked))
+    let file = "./bags/${std.text.from_utf8_lossy(e.file)}"
+    veins.wait(veins.call(1, "fetch", [veins.text(file), veins.at(sealed)]), l.code_for(i + 1))
+}
+
+/// One event of something on its way.
+fn Larder.hear(mut l: Larder, code: i32) needs { veins.Page } {
+    let .Some(what) = l.what_of(code) else { return }
+    let shelf = what / 2
+    if code < 0 { return l.spilled(shelf) }
+    if what % 2 == 0 {
+        if veins.Page.number(veins.get(veins.EVENT, "ok")) == 0.0 { l.spilled(shelf) }
+        else { veins.wait(veins.call(veins.EVENT, "arrayBuffer", []), (code + 1).to_u32()) }
+        return
+    }
+    let bytes = veins.new("Uint8Array", [veins.at(veins.EVENT)])
+    let bag = Vec.zeroed_u8(veins.Page.number(veins.get(bytes, "length")).to_u64())
+    veins.send(veins.MEMORY, "set", [veins.at(bytes), veins.Page.bytes(bag).to_f64()])
+    let key = std.hot.box_new(move bag)
+    if shelf == 0 { l.ledger.key = key } else { l.shelves[shelf - 1].key = key }
+}
+
+/// What did not come is asked for again, and again, and then the page can say so.
+fn Larder.spilled(mut l: Larder, shelf: u64) needs { veins.Page } {
+    if shelf == 0 { return if l.ledger.asked < TRIES { l.open() } else { l.give_up("The ledger") } }
+    let i = shelf - 1
+    // The ending goes on without Rahn if his basket never comes, and the world without its sounds.
+    if l.shelves[i].asked >= TRIES {
+        l.lose(i)
+        if i < TITLE_BAGS { l.give_up(bag_name(i, id_of(l.world))) }
+        return
+    }
+    std.hot.with_box<Vec<u8>, ()>(l.ledger.key) { text => l.again(text, i) }
+}
+
+fn Larder.again(mut l: Larder, text: [u8], i: u64) needs { veins.Page } {
+    let ledger = bank.open_ledger(text) catch {
+        e => {
+            let _ = turn_away(e)
+            return
+        }
+    }
+    let name = bag_name(i, id_of(l.world))
+    let at: u64 = 0
+    while ledger.next(mut at) is .Some(e) { if std.slice.eq(e.name, name) { l.fetch(i, e) } }
+}
+
+fn Larder.give_up(mut l: Larder, what: str) needs { veins.Page } {
+    l.gave_up = true
+    veins.send(veins.get(1, "console"), "error", [veins.text("$what never made it to the heart. Reload to try a fresh one.")])
+}
+
+fn Larder.is_full(l: Larder) -> bool {
+    for s in l.shelves[0..TITLE_BAGS] { if s.key == 0 { return false } }
+    true
+}
+
+/// The share of the title's bytes that is here, 0 to 1. A bag counts once all of it has come.
+fn Larder.part(l: Larder) -> f64 {
+    let here: f64 = 0.0
+    let all: f64 = 0.0
+    for s in l.shelves[0..TITLE_BAGS] {
+        all += s.bytes
+        if s.key != 0 { here += s.bytes }
+    }
+    if all > 0.0 { here / all } else { 0.0 }
+}

@@ -1,0 +1,31 @@
+// Only how far away a piece is, drawn before any of it is lit. Two looks that trade places are told apart here already, so the surface
+// can be skipped wherever something stands in front.
+use pose
+use motion
+use fringe
+
+// Blades of grass along its edge bend in the wind.
+choice BLADES = false
+variants {
+    stiff: BLADES = false
+    blades: BLADES = true
+}
+
+input {
+    at: vec4, normal: vec4, uv: vec2, tone: vec2
+    foot: vec4, turn: vec4, sheet: vec4, before: vec4, corner: vec4
+}
+varying { shown: f32 }
+
+@invariant fn vertex() -> vec4 {
+    let p = turned(input.turn.xyz, input.corner.xyz + input.at.xyz * input.turn.w)
+    let world = input.foot.xyz + squash(p, input.before.w)
+    if BLADES { if input.at.w > 0 && frame.reduced < 0.5 { world += ruffle(world, input.at.w, frame.wind, frame.gust, frame.time) } }
+    varying.shown = input.foot.w
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let shown = varying.shown
+    if !dissolve(pixel.at, if shown < 0 { -shown } else { 0 }, if shown < 0 { 1 } else { shown }) { discard }
+}

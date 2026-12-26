@@ -1,0 +1,110 @@
+/// Rahn's bowl: cream clay with a teal rim, full of blueberries once Bun has let them go. It stands on the quilt between the two of them, where
+/// nobody steps when Bun comes round to lie down.
+namespace flesh.instep
+
+/// Where it stands in Rahn's own frame, and how far over it: the batting of the quilt holds it up.
+const STANDS: math.Vec3 = math.Vec3 { x: -0.36, y: 0.004, z: 0.8 }
+/// It holds a good handful: this much larger than its outline says.
+priv const ROOMY: f32 = 1.4
+/// Bun's mouth as he lets go, in the same frame.
+priv const MOUTH: math.Vec3 = math.Vec3 { x: -0.3, y: 0.2, z: 0.84 }
+
+/// Half of it cut through: meters from the middle and up, from under the foot round the rim to the middle inside. The last number is the glaze:
+/// 0 bare foot, 1 cream, 2 teal.
+priv const OUTLINE: [(f32, f32, f32); 17] = [
+    (0.0, 0.003, 0.0), (0.036, 0.003, 0.0), (0.041, 0.0, 0.0), (0.045, 0.004, 0.0), (0.047, 0.009, 1.0), (0.064, 0.019, 1.0), (0.077, 0.034, 1.0)
+    (0.0835, 0.05, 1.0), (0.0855, 0.0535, 2.0), (0.0865, 0.064, 2.0), (0.0845, 0.069, 2.0), (0.081, 0.07, 2.0), (0.078, 0.067, 2.0), (0.076, 0.055, 1.0)
+    (0.066, 0.031, 1.0), (0.042, 0.016, 1.0), (0.0, 0.012, 1.0)
+]
+priv const TURNS: u32 = 40
+
+/// How the berries lie in it: around the middle, how high, and which way each has rolled.
+priv const HEAP: [(f32, f32, f32); 8] = [
+    (0.047, 0.0, 0.045), (0.047, 1.257, 0.045), (0.047, 2.513, 0.045), (0.047, 3.77, 0.045), (0.047, 5.027, 0.045)
+    (0.021, 0.5, 0.075), (0.022, 2.7, 0.076), (0.023, 4.6, 0.074)
+]
+priv const FRUIT: f32 = 0.52
+/// Seconds from one berry to the next, and how long each falls.
+priv const APART: f32 = 0.13
+priv const FALLS: f32 = 0.34
+
+@repr(C)
+struct Bowl { treats: flesh.life.Treats, within: math.Mat4 }
+
+/// Eight numbers to a point: where it is, which way it looks, its glaze, and how open it lies.
+priv fn turn_clay(place: math.Mat4) -> (Vec<f32>, Vec<u32>) {
+    let points: Vec<f32> = []
+    let corners: Vec<u32> = []
+    let rings = OUTLINE.len()
+    for i in 0..rings {
+        let (r, y, glaze) = OUTLINE[i]
+        let (r0, y0, _) = OUTLINE[if i > 0 { i - 1 } else { 0 }]
+        let (r1, y1, _) = OUTLINE[std.num.min(i + 1, rings - 1)]
+        // Square to the outline, away from the clay.
+        let out = math.Vec2.new(y1 - y0, r0 - r1).normalize_or_zero()
+        let inside = i > 11
+        let open = if inside { 0.35 + 0.65 * marrow.smoothstep(0.012, 0.067, y) } else { 0.4 + 0.6 * marrow.smoothstep(0.0, 0.03, y) }
+        for k in 0..=TURNS {
+            let (sin, cos) = std.f32.sin_cos(6.2831853 * k.to_f32() / TURNS.to_f32())
+            // Thrown by hand: a hair out of round.
+            let round = r * (1.0 + 0.012 * std.f32.sin(6.2831853 * 2.0 * k.to_f32() / TURNS.to_f32() + 0.7))
+            let at = place.transform_point3(math.Vec3.new(sin * round, y, cos * round))
+            let look = place.transform_vector3(math.Vec3.new(sin * out.x, out.y, cos * out.x)).normalize_or_zero()
+            for v in [at.x, at.y, at.z, look.x, look.y, look.z, glaze, open] { points.push(v) }
+            if i + 1 == rings || k == TURNS { continue }
+            let a = i.to_u32() * (TURNS + 1) + k
+            let b = a + TURNS + 1
+            for c in [a, a + 1, b, b, a + 1, b + 1] { corners.push(c) }
+        }
+    }
+    (points, corners)
+}
+
+fn Bowl.add(mut b: Bowl, mut t: flesh.Tray, mut film: flesh.Film, bag: bank.Bag, leaves: flesh.growth.Leaves, noise: arteries.Picture, rahn: math.Mat4) needs { veins.Page } fails { bank.Spoiled } {
+    b.within = rahn
+    let place = rahn.mul(math.Mat4.from_translation(STANDS)).mul(math.Mat4.from_scale(math.Vec3.splat(ROOMY)))
+    let (points, corners) = turn_clay(place)
+    let clay = t.surface.floats(.Vertex, points)
+    let order = t.surface.indices(corners)
+    let chunk = flesh.Chunk { center: place.transform_point3(math.Vec3 { y: 0.035 }), radius: 0.16, reach: 45.0 }
+    for pass in [flesh.Pass.Shadow, .Solid] {
+        let lit = pass == .Solid
+        let style = arteries.Style { depth: .Write }
+        let layout = arteries.Layout { stride: 32, lanes: [arteries.Attribute { location: 0 }] }
+        if lit {
+            style.colors = t.colors()
+            layout.lanes.push(arteries.Attribute { location: 1, offset: 12 })
+            layout.lanes.push(arteries.Attribute { location: 2, offset: 24 })
+        }
+        let p = t.surface.pipeline(if lit { bowl.pour(if t.budget.motion { .Moving } else { .Still }) } else { flesh.stone.slate.pour() }, move style, move [layout])
+        let groups: Vec<arteries.Group> = [t.group(p, pass)]
+        if lit { groups.push(p.group(1, move arteries.Paint { images: [noise] })) }
+        let batch = arteries.Batch { mesh: p.mesh(move [arteries.Stream { buffer: clay }], .Some(order)), groups }
+        t.add(pass, move p, move [flesh.Drop { batch, chunk, draw: arteries.Draw { count: corners.len().to_u32() } }])
+    }
+    let tray = bank.Tray.new()
+    b.treats.add_leafed(mut t, mut film.tape, bag, mut tray, leaves.color, leaves.relief)?
+}
+
+/// Where a berry is so long after Bun let the first one go, in Rahn's frame, or nothing while he still has it.
+fn fall_of(i: u64, since: f32) -> Option<math.Mat4> {
+    let t = (since - i.to_f32() * APART) / FALLS
+    if t <= 0.0 { return .None }
+    let (out, turn, y) = HEAP[i]
+    let rest = STANDS.add(math.Vec3.new(std.f32.sin(turn) * out, y, std.f32.cos(turn) * out).scale(ROOMY))
+    let u = std.num.min(t, 1.0)
+    // Up a little over the rim and down into the bowl, with one small hop.
+    let at = MOUTH.lerp(rest, u)
+    at.y = MOUTH.y + (rest.y - MOUTH.y) * u * u + 0.05 * u * (1.0 - u)
+    if t > 1.0 && t < 1.6 { at.y += 0.012 * std.f32.sin((t - 1.0) / 0.6 * std.f32.PI) }
+    let roll = math.Quat.from_rotation_y(turn * 1.7 + i.to_f32()).mul(math.Quat.from_rotation_x(0.35 * std.f32.sin(turn * 3.0) + 5.0 * (1.0 - u)))
+    .Some(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(FRUIT), roll, at))
+}
+
+/// `berries` is how many he brought. Eight fill the bowl, and he shares out whatever he has.
+@budget(max_heap_allocs: 0)
+fn Bowl.update(mut b: Bowl, mut film: flesh.Film, berries: u32, since: f32) {
+    let fruit: [dogs.Fruit; 8] = [dogs.Fruit {}; 8]
+    for i in 0..std.num.min(berries, 8).to_u64() { if fall_of(i, since) is .Some(place) { fruit[i] = dogs.Fruit { shown: true, place } } }
+    b.treats.update(mut film, b.within, fruit)
+}

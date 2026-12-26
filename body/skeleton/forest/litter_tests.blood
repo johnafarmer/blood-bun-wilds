@@ -1,0 +1,58 @@
+/// Holds the forest's litter and the shade beside its pieces against what they were: `fixtures/forest.litter`.
+namespace skeleton
+
+/// The way a leaf or pebble is turned and stretched: where its own right, up and forward go.
+priv fn hold_crumb(mut a: Checkup, i: u64, got: marrow.Crumb, words: [str]) fails { std.Malformed } {
+    let n = numbers(words, 1)?
+    let turned = math.Mat3.from_quat(got.turn)
+    let x = turned.mul_vec3(math.Vec3 { x: got.wide })
+    let y = turned.mul_vec3(math.Vec3 { y: got.size })
+    let z = turned.mul_vec3(math.Vec3 { z: got.size })
+    a.hold_place("right of crumb", i, x, n[0..3])
+    a.hold_place("up of crumb", i, y, n[3..6])
+    a.hold_place("front of crumb", i, z, n[6..9])
+    a.hold_place("crumb", i, got.at, n[9..12])
+    a.hold("light of crumb", i, got.light, n[12], HAIR)
+    a.hold_same("crumb", i, got.second == (n[13] == 1.0))
+}
+
+@tag("native")
+test "leaves and pebbles lie where they fell" {
+    provide { std.sys.Host } {
+        let kit = read_kit(.Forest)?
+        let bones: Vec<marrow.Bones> = [marrow.Bones {}]
+        World.Forest.raise(kit, mut bones[0])?
+        let field = Field.unpack(World.Forest.seeds(kit)?.to_bytes(), bones[0].ground)?
+        let litter = Litter.new(field, bones[0])
+        let a = Checkup { seen: [] }
+        let leaves: Vec<marrow.Crumb> = []
+        let pebbles: Vec<marrow.Crumb> = []
+        let i: u64 = 0
+        let text = std.text.from_utf8(std.compress.gzip.decompress(std.sys.Fs.read("body/skeleton/fixtures/forest.litter")?, 100_000_000)?)?
+        for line in text.lines() {
+            let words = line.split(" ")
+            if words[0] == "shade" {
+                let at = std.num.parse_u64(words[1])?
+                a.hold("shade", at, litter.shade.heights[at], std.num.parse_f64(words[2])?, HAIR)
+            } else if words[0] == "squares" {
+                // Nine squares round one, row by row.
+                let crumbs: Vec<marrow.Crumb> = []
+                let x = std.num.parse_i64(words[1])?.to_i32()
+                let z = std.num.parse_i64(words[2])?.to_i32()
+                let around: [i32; 3] = [-1, 0, 1]
+                for dz in around {
+                    for dx in around { litter.strew(field, x + dx, z + dz, mut crumbs) }
+                }
+                leaves = [c for c in crumbs if c.leaf]
+                pebbles = [c for c in crumbs if !c.leaf]
+                a.hold_same("squares", 0, leaves.len() == std.num.parse_u64(words[3])? && pebbles.len() == std.num.parse_u64(words[4])?)
+                i = 0
+            } else if words[0] == "leaf" || words[0] == "pebble" {
+                let found = if words[0] == "leaf" { leaves[i] } else { pebbles[i - leaves.len()] }
+                hold_crumb(mut a, i, found, words)?
+                i += 1
+            }
+        }
+        a.read_out()
+    }
+}

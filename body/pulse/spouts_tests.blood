@@ -1,0 +1,103 @@
+namespace pulse
+
+priv const SPOUT: marrow.Spout = marrow.Spout { radius: 0.8, height: 4.0, period: 4.0 }
+
+priv fn wet_rock(phase: f32) -> Table {
+    let t = Table.new()
+    t.bones[0].spouts[0] = marrow.Spout { phase, ..SPOUT }
+    t.bones[0].spout_count = 1
+    t.start()
+    t
+}
+
+/// Bun as the water carries him: only up and down, with the pull of the earth on him, and the rock to stand on.
+priv fn bob(mut t: Table, steps: u64) -> (f32, Vec<marrow.Deed>) {
+    let highest: f32 = 0.0
+    let deeds: Vec<marrow.Deed> = []
+    for _ in 0..steps {
+        let intent = marrow.Intent {}
+        let lift = t.pulse[0].before(t.bones[0], t.stride.stance, mut intent)
+        let speed = lift ?? (t.stride.stance.velocity.y - 20.0 / 120.0)
+        t.stride.stance.at.y += speed / 120.0
+        t.stride.stance.velocity.y = speed
+        t.stride.stance.grounded = t.stride.stance.at.y <= 0.0
+        if t.stride.stance.grounded {
+            t.stride.stance.at.y = 0.0
+            t.stride.stance.velocity.y = 0.0
+        }
+        if t.stride.stance.at.y > highest { highest = t.stride.stance.at.y }
+        for deed in t.step() { deeds.push(deed) }
+    }
+    (highest, deeds)
+}
+
+test "a spout warns for a second, stands open for 1.2, and is calm for the rest of its beat" {
+    assert gush_at(SPOUT, 0.0).stage == .Warning
+    assert gush_at(SPOUT, 0.99).stage == .Warning && gush_at(SPOUT, 0.99).water == 0.0
+    assert gush_at(SPOUT, 1.01).stage == .Open
+    assert gush_at(SPOUT, 2.1).stage == .Open && gush_at(SPOUT, 2.1).water > 3.9
+    assert gush_at(SPOUT, 2.21).stage == .Calm
+    assert gush_at(SPOUT, 3.0).water == 0.0
+    assert gush_at(SPOUT, 4.5).stage == .Warning && gush_at(SPOUT, 4.5).through == 0.5
+}
+
+test "the water eases in, runs, hangs without a jolt, and then drops away" {
+    let last: f64 = 0.0
+    let speed: f64 = 0.0
+    for step in 1..145 {
+        let now = water_height(4.0, step.to_f64() / 120.0)
+        assert std.f64.abs((now - last) * 120.0 - speed) < 0.4
+        speed = (now - last) * 120.0
+        last = now
+    }
+    assert last > 3.9
+    for step in 155..200 {
+        let now = water_height(4.0, step.to_f64() / 120.0)
+        assert now < last || now == 0.0
+        last = now
+    }
+    assert last == 0.0
+}
+
+test "whoever waits on the ring is lifted to the top, whenever he came" {
+    for phase in [0.0f32, 0.1, 0.35, 0.8] {
+        let t = wet_rock(phase)
+        let (highest, deeds) = bob(mut t, 960)
+        assert highest > 3.85 && highest < 4.15
+        assert has(deeds, .Ride) && !deeds[0].flag
+    }
+}
+
+test "a well-timed jump goes about a meter higher, and it is told" {
+    let t = wet_rock(0.0)
+    let _ = bob(mut t, 90)
+    t.did(.Jump)
+    let (highest, deeds) = bob(mut t, 300)
+    assert highest > 4.8 && highest < 5.2
+    assert only(deeds, .Ride)[0].flag
+}
+
+test "beside the ring, in a dash or on the title the water leaves him alone" {
+    for i in 0..3 {
+        let t = wet_rock(0.0)
+        if i == 0 { t.stride.stance.at.x = 1.1 }
+        if i == 1 { t.stride.stance.dashing = true }
+        if i == 2 { t.pulse[0].to_title(t.bones[0], .Rock) }
+        for _ in 0..480 {
+            let intent = marrow.Intent {}
+            assert t.pulse[0].before(t.bones[0], t.stride.stance, mut intent) is .None
+            assert !has(t.step(), .Ride)
+        }
+    }
+}
+
+test "every stage is told once, near him or not" {
+    let t = wet_rock(0.0)
+    t.stride.stance.at.x = 20.0
+    let told: Vec<marrow.What> = []
+    for _ in 0..500 {
+        let _ = t.press(marrow.Intent {})
+        for deed in t.told() { told.push(deed.what) }
+    }
+    assert told == [.SpoutOpens, .SpoutCalms, .SpoutWarns]
+}

@@ -1,0 +1,88 @@
+/// Poured by ichor from `swell.ichor`. Change the source, never this file: it heals over.
+namespace ichor.corpus.swell
+
+@repr(C) @derive(Copy)
+pub struct Swell {
+    pub height: f32
+    pub slope: math.Vec2
+}
+
+priv const WAVES: [math.Vec4; 3] = [math.Vec4 { x: 0.8, y: 0.6, z: 7.3, w: 0.31 }, math.Vec4 { x: (-0.28), y: 0.96, z: 3.1, w: 0.12 }, math.Vec4 { x: 0.96, y: (-0.28), z: 1.7, w: 0.05 }]
+
+/// `swell`, as the card works it out.
+@overflow(wrap)
+pub fn swell(at: math.Vec2, time: f32) -> Swell {
+    let out: Swell = Swell { height: 0.0, slope: math.Vec2 { x: 0.0, y: 0.0 } }
+    let i_end: i32 = 3
+    for i in 0i32..i_end {
+        let wave: math.Vec4 = WAVES[i.to_u64()]
+        let pitch: f32 = (6.2831855 / wave.z)
+        let part: math.Vec2 = math.Vec2 { x: wave.x, y: wave.y }
+        let phase: f32 = (((at.x * part.x + at.y * part.y) * pitch) - (time * std.f32.sqrt((9.81 * pitch))))
+        out.height += (std.f32.sin(phase) * wave.w)
+        let part_2: f32 = ((std.f32.cos(phase) * wave.w) * pitch)
+        out.slope = math.Vec2 { x: out.slope.x + (wave.x * part_2), y: out.slope.y + (wave.y * part_2) }
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn hash(seed: u32) -> f32 {
+    let state: u32 = ((seed * 747796405) + 2891336453)
+    let word: u32 = (((state >> ((state >> 28) + 4)) ^ state) * 277803737)
+    (((word >> 22) ^ word).to_f32() / 4294967300.0)
+}
+
+/// `gust`, as the card works it out.
+@overflow(wrap)
+pub fn gust(at: math.Vec3, wind: math.Vec3, time: f32) -> f32 {
+    let part: math.Vec2 = math.Vec2 { x: at.x, y: at.z }
+    let part_2: math.Vec2 = math.Vec2 { x: wind.x, y: wind.z }
+    let along: f32 = (((part.x * part_2.x + part.y * part_2.y) * 0.36) - (time * 1.93))
+    let cell: u32 = (std.f32.floor(along).to_i32() + 1000).to_u32()
+    let part_3: f32 = along
+    let share: f32 = std.f32.smoothstep(0.0, 1.0, (part_3 - std.f32.floor(part_3)))
+    let part_4: f32 = share
+    let part_5: f32 = hash(cell)
+    let part_6: f32 = hash((cell + 1))
+    let calm: f32 = (part_5 * (1.0 - part_4) + part_6 * part_4)
+    if (std.f32.sqrt((wind.x * wind.x + wind.y * wind.y + wind.z * wind.z)) < 0.01) {
+        return 0.0
+    }
+    let edge: f32 = (if (at.y > 2.0) {
+        (1.0 - std.f32.clamp(((at.y - 2.0) / 3.0), 0.0, 1.0))
+    } else {
+        1.0
+    })
+    std.f32.max((calm * edge), 0.05)
+}
+
+/// `medley`, as the card works it out.
+@overflow(wrap)
+pub fn medley(p: math.Vec3, n: i32) -> f32 {
+    let part: math.Vec3 = math.Vec3 { x: (p.x + 0.1), y: (p.y + 2.0), z: (p.z + 0.3) }
+    let part_2: f32 = std.f32.sqrt((part.x * part.x + part.y * part.y + part.z * part.z))
+    let view_: math.Vec3 = math.Vec3 { x: (part.x / part_2), y: (part.y / part_2), z: (part.z / part_2) }
+    let part_3: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    let side: math.Vec3 = math.Vec3 { x: (view_.y * part_3.z - view_.z * part_3.y), y: (view_.z * part_3.x - view_.x * part_3.z), z: (view_.x * part_3.y - view_.y * part_3.x) }
+    let part_4: math.Vec3 = math.Vec3 { x: (-view_.x), y: (-view_.y), z: (-view_.z) }
+    let part_5: math.Vec3 = math.Vec3 { x: p.x, y: 1.0, z: 0.2 }
+    let part_6: f32 = std.f32.sqrt((part_5.x * part_5.x + part_5.y * part_5.y + part_5.z * part_5.z))
+    let part_7: math.Vec3 = math.Vec3 { x: (part_5.x / part_6), y: (part_5.y / part_6), z: (part_5.z / part_6) }
+    let back: math.Vec3 = math.Vec3 { x: (part_4.x - 2.0 * (part_4.x * part_7.x + part_4.y * part_7.y + part_4.z * part_7.z) * part_7.x), y: (part_4.y - 2.0 * (part_4.x * part_7.x + part_4.y * part_7.y + part_4.z * part_7.z) * part_7.y), z: (part_4.z - 2.0 * (part_4.x * part_7.x + part_4.y * part_7.y + part_4.z * part_7.z) * part_7.z) }
+    let part_8: f32 = p.z
+    let gap: math.Vec3 = math.Vec3 { x: p.x - view_.x, y: p.y - view_.y, z: p.z - view_.z }
+    let sum: f32 = ((((((if p.x < 0.2 { 0.0 } else { 1.0 }) + (if part_8 > 0.0 { 1.0 } else if part_8 < 0.0 { -1.0 } else { 0.0 })) + std.f32.abs(p.y)) + std.f32.sqrt((gap.x * gap.x + gap.y * gap.y + gap.z * gap.z))) + back.y) + side.x)
+    sum += (((((std.f32.pow((std.f32.abs(p.x) + 0.1), 1.7) + std.f32.exp((-std.f32.abs(p.y)))) + std.f32.exp2((p.x * 0.3))) + std.f32.log2((std.f32.abs(p.z) + 1.0))) + std.f32.asin((p.x * 0.3))) + std.f32.atan2(p.z, (p.x + 3.0)))
+    let row: [f32; 4] = [std.f32.ceil(p.x), std.f32.round_ties_even(p.y), (p.z % 0.7), std.f32.min(p.x, p.y)]
+    let i_end: i32 = (n % 4)
+    for i in 0i32..=i_end {
+        let part_9: f32 = row[i.to_u64()]
+        sum += (part_9 * 0.25)
+    }
+    let q: math.Vec3 = p
+    q.y *= 0.5
+    let bits: i32 = ((n & 6) | ((n << 1) ^ 5))
+    let far: math.Vec2 = math.Vec2 { x: (std.f32.max(q.y, q.z) * 0.1), y: (std.f32.max(0.1, q.x) * 0.1) }
+    ((((sum + ((((bits + std.num.clamp(n, (-2), 2)) + ((n - 7) % 3)) + (n / 2)).to_f32() * 0.1)) + far.x) + std.f32.clamp(far.y, 0.0, 1.0)) + (if ((n > 3) || (!((p.x > 0.0) && (p.y > 0.0)))) { 1.0 } else { 0.0 }))
+}

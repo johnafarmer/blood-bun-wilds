@@ -1,0 +1,190 @@
+/// All that is drawn, and the pictures it is painted with. It is made again for a new graphics device or another setting, from the bags in
+/// the larder, and the run never notices.
+namespace heart
+
+/// The places every world gives the same pictures: the leaves with their relief, and the far woods where there are any.
+const LEAVES: u64 = 2
+const RELIEF: u64 = 3
+const WOODS: u64 = 4
+/// The most pictures any world is painted with.
+const PHOTOS: u64 = 32
+/// Pixels along a side of each cover.
+priv const COVER_SIDE: u32 = 768
+
+/// What every world stands on. These are large, and all three worlds have them in the same memory.
+@repr(C)
+struct Grounds {
+    stone: flesh.stone.Stone
+    soil: flesh.ground.Land
+    growth: flesh.growth.Growth
+}
+
+/// One recording: what it draws, what that needs from beat to beat, and what it made on the card.
+@repr(C)
+struct Scene {
+    film: flesh.Film
+    /// What there is of the world itself: what all three stand on, and what only one of them has.
+    land: Grounds
+    forest: Forest
+    coast: Coast
+    peaks: Peaks
+    berries: flesh.life.Berries
+    coat: flesh.coat.Coat
+    /// Rahn on his quilt, once his basket is here.
+    home: flesh.coat.Home
+    /// The box with the tray it was recorded with.
+    tray: u64
+    /// All that it made on the card, and where its stretch of the page's tray ends while the other one is at work.
+    kin: [u32; 2]
+    top: u32
+    /// The setting it was made for, and how many of its pixels go into one of the page's.
+    tier: flesh.Tier
+    ratio: f64
+    /// The next piece of the recording, and of Rahn's part when that is made later.
+    step: u32
+    guest: u32
+    /// It was recorded for the device there is.
+    shown: bool
+}
+
+/// The pictures everything is painted with. Every recording hangs the same.
+@repr(C)
+struct Gallery {
+    photos: [arteries.Picture; 32]
+    /// Several pictures of the land in one, once the first of them has come.
+    stacks: [arteries.Picture; 2]
+    album: arteries.Album
+}
+
+/// The device is gone, and every picture with it.
+fn Gallery.forget(mut g: Gallery) {
+    for i in 0u64..2 { g.stacks[i].sampler = 0 }
+    g.album.forget()
+}
+
+/// Another world is on its way, with so many pictures of its own.
+fn Gallery.leave(mut g: Gallery, world: u32) {
+    g.forget()
+    g.album.all = photos_of(world).len().to_u32()
+}
+
+/// The device is gone, and all that was made on it. Nothing on the page's tray is left to be asked for.
+fn Scene.forget(mut s: Scene) {
+    if s.tray != 0 { std.hot.with_box_mut<Vec<flesh.Tray>, ()>(s.tray) { kept => kept.clear() } }
+    s.kin = [0; 2]
+    s.top = 0
+    s.begin_again()
+}
+
+/// Records everything anew, from the first piece on.
+fn Scene.begin_again(mut s: Scene) {
+    s.step = 0
+    s.guest = 0
+    s.shown = false
+}
+
+/// A recording begins.
+fn Scene.set_up(mut s: Scene, tier: flesh.Tier, ratio: f64, kin: [u32; 2]) {
+    s.tier = tier
+    s.ratio = ratio
+    s.kin = kin
+    s.guest = 0
+}
+
+/// Another world is on its way. Nothing of the last one is kept.
+fn Scene.leave(mut s: Scene) {
+    s.forget()
+}
+
+/// Gets the next picture ready for the browser, in as many calls as it takes. False when a bag is no good.
+fn Gallery.ask(mut g: Gallery, larder: Larder, kiln: u64) -> bool needs { veins.Page } {
+    let i = g.album.asked.to_u64()
+    let all = photos_of(larder.world)
+    let until = now() + PATIENCE
+    std.hot.with_box<Vec<u8>, bool>(larder.shelves[if i < LEAVES { BUN } else { PICTURES }].key) { bytes =>
+        std.hot.with_box_mut<Kiln, bool>(kiln) { k => k.develop(bytes, all[i], i, until, mut g.album) != .Spoiled }
+    }
+}
+
+/// One picture is open. It goes to the card, and its bytes go home.
+fn Gallery.hang(mut g: Gallery, i: u64, world: u32, mut surface: arteries.Surface) needs { veins.Page } {
+    let photo = photos_of(world)[i]
+    if photo.layer is .Some(layer) { return g.lay(photo.color, layer, mut surface) }
+    g.photos[i] = if i == 0 { flesh.coat.locks_picture(mut surface) }
+        else if i == 1 { flesh.coat.pile_picture(mut surface) }
+        else { surface.bitmap(arteries.Photo { color: photo.color, repeat: photo.repeat }) }
+}
+
+/// All covers of the land are as large as the first.
+priv fn Gallery.lay(mut g: Gallery, color: bool, layer: u32, mut surface: arteries.Surface) needs { veins.Page } {
+    let k: u64 = if color { 0 } else { 1 }
+    if g.stacks[k].sampler == 0 {
+        g.stacks[k] = surface.stack(COVER_SIDE, COVER_SIDE, flesh.ground.COVERS.len().to_u32(), arteries.Photo { color, repeat: true })
+    }
+    surface.bitmap_into(g.stacks[k], layer)
+}
+
+/// The recording is whole, and its tray stays for as long as it is in use.
+fn Scene.keep(mut s: Scene, move fresh: Vec<flesh.Tray>) {
+    if s.tray == 0 { s.tray = std.hot.box_new(Vec.new<flesh.Tray>()) }
+    std.hot.with_box_mut<Vec<flesh.Tray>, ()>(s.tray) { kept => std.mem.swap(mut kept, mut fresh) }
+}
+
+/// What was made on a tray beside comes to the one in use, and the passes are recorded with it.
+fn Scene.take_in(mut s: Scene, move more: Vec<flesh.Tray>) needs { veins.Page } {
+    std.hot.with_box_mut<Vec<flesh.Tray>, ()>(s.tray) { kept =>
+        for tray in move std.mem.take(mut more) { kept[0].join(move tray) }
+        kept[0].record(mut s.film)
+    }
+}
+
+/// The page has another size, and everything else is as it was.
+fn Scene.fit(mut s: Scene, surface: arteries.Surface) needs { veins.Page } {
+    std.hot.with_box_mut<Vec<flesh.Tray>, ()>(s.tray) { kept => for tray in mut kept { tray.fit(mut s.film, surface) } }
+}
+
+/// One more piece of one part of a world. True once that part is whole.
+fn Scene.record(mut s: Scene, world: u32, part: u32, mut l: Loom, gallery: Gallery, yarn: Yarn, bones: marrow.Bones, stock: Stock) -> bool
+    needs { veins.Page } fails { bank.Spoiled } {
+    let paint = Paints.of(world, gallery.photos, gallery.stacks)
+    match world {
+        1 => s.coast.record(part, mut s.land, mut l, mut s.film, yarn, paint, bones, stock)?
+        2 => s.peaks.record(part, mut s.land, mut l, mut s.film, yarn, paint, bones, stock)?
+        _ => s.forest.record(part, mut s.land, mut l, mut s.film, yarn, paint, bones, stock)?
+    }
+}
+
+/// The parts of a world, and how many of them are its water. Those go before the dogs.
+fn parts_of(world: u32) -> u32 { match world { 1 => Coast.PARTS, 2 => Peaks.PARTS, _ => Forest.PARTS } }
+fn wet_of(world: u32) -> u32 { match world { 1 => Coast.WET, 2 => Peaks.WET, _ => Forest.WET } }
+
+/// The way a world's light falls right now.
+fn sun_of(life: Life) -> math.Vec3 {
+    flesh.light.daylight(life.plan, life.bones.zones[0..life.bones.zone_count.to_u64()], life.beat, 0.0).sun
+}
+
+/// Where the quilt lies.
+fn quilt_of(bones: marrow.Bones, bag: bank.Bag) -> Option<marrow.Placed> {
+    let .Some(piece) = bag.piece_named("quilt") else { return .None }
+    for i in 0..bones.placed_count.to_u64() { if bones.placed[i].piece.to_u64() == piece { return .Some(bones.placed[i]) } }
+    .None
+}
+
+/// One frame, once both dogs know how they lie or stand. False when the device would not have it.
+fn Scene.draw(mut s: Scene, life: Life, pose: dogs.Pose, rahn: Option<view dogs.Rahn>, world: u32, stock: Stock, strewer: u64) -> bool needs { veins.Page } {
+    let beat: view marrow.Beat = life.beat
+    if life.cut {
+        s.film.cut()
+        s.coat.cut()
+        s.home.cut()
+    }
+    s.coat.update(pose)
+    if rahn is .Some(r) { s.home.update(mut s.film, r) }
+    s.berries.update(mut s.film, beat, life.bones)
+    match world {
+        1 => s.coast.update(mut s.land, mut s.film, life, stock)
+        2 => if !s.peaks.update(mut s.land, mut s.film, life, stock) { return false }
+        _ => s.forest.update(mut s.land, mut s.film, life, stock, strewer)
+    }
+    s.film.run()
+}

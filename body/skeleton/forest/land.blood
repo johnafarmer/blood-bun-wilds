@@ -1,0 +1,175 @@
+/// The forest's land: one winding path of 520 m, flat shelves with short climbs, steep valley walls, a high shelf for the canopy and a
+/// cliff at the falls.
+namespace skeleton
+
+priv const FOREST_SEED: u32 = 6192
+priv const FOREST_LENGTH: f64 = 520.3
+/// Meters of land kept round the path.
+priv const FOREST_MARGIN: f64 = 86.0
+/// Where the straight walk along the cliff top ends.
+priv const CANOPY_END: f64 = 384.0
+
+/// Flat shelves with short climbs. No climb rolls on for more than 9 m.
+priv const SHELVES: [(f64, f64); 29] = [
+    (0.0, 0.0), (35.0, 0.0), (41.0, -1.0), (62.0, -1.0), (68.0, -2.0), (90.0, -2.0), (95.0, -3.0), (190.0, -3.0), (194.0, -2.0)
+    (202.0, -2.0), (204.5, -0.9), (214.0, -0.9), (221.0, 0.3), (233.0, 0.3), (236.5, 1.6), (248.5, 1.6), (255.5, 3.0), (266.5, 3.0)
+    (271.0, 4.4), (281.0, 4.4), (290.0, 9.0), (292.0, 10.0), (357.0, 10.0), (358.3, 17.0), (396.4, 17.0), (397.4, 3.8), (458.0, 3.8)
+    (464.0, 4.0), (540.0, 4.0)
+]
+
+/// Meters of valley floor to Bun's right and to his left. The path wanders across it, so the two trade room from place to place.
+priv const FLOOR_WIDTHS: [(f64, f64, f64); 20] = [
+    (0.0, 41.0, 23.0), (45.0, 42.0, 24.0), (90.0, 26.0, 31.0), (140.0, 21.0, 36.0), (190.0, 37.0, 28.0), (240.0, 41.0, 29.0)
+    (290.0, 28.0, 23.0), (340.0, 25.0, 24.0), (390.0, 16.0, 30.0), (395.0, 16.0, 30.0), (398.0, 27.0, 30.0), (412.0, 34.0, 30.0)
+    (421.0, 36.0, 14.0), (429.0, 34.0, 14.0), (438.0, 30.0, 30.0), (446.0, 29.0, 32.0), (460.0, 24.0, 32.0), (490.0, 24.0, 52.0)
+    (520.0, 25.0, 51.0), (540.0, 25.0, 51.0)
+]
+
+/// How wide the valley floor is at `s`: to Bun's left when `side` is above zero, else to his right.
+priv fn floor_width(s: f64, side: f64) -> f64 {
+    for i in 1..FLOOR_WIDTHS.len() {
+        let (from, right, left) = FLOOR_WIDTHS[i - 1]
+        let (to, next_right, next_left) = FLOOR_WIDTHS[i]
+        if s > to { continue }
+        let t = smoothstep(0.0, 1.0, (s - from) / (to - from))
+        return if side >= 0.0 { lerp(left, next_left, t) } else { lerp(right, next_right, t) }
+    }
+    if side >= 0.0 { 51.0 } else { 25.0 }
+}
+
+// ---- the path
+
+/// A soft push that is strongest at `middle` and gone a few times `width` away.
+priv fn nudge(s: f64, middle: f64, width: f64) -> f64 {
+    let u = (s - middle) / width
+    exp(-(u * u))
+}
+
+/// 1 from `from` to `to`, easing to 0 over 3 m outside them.
+priv fn held(s: f64, from: f64, to: f64) -> f64 { smoothstep(from - 3.0, from, s) * (1.0 - smoothstep(to, to + 3.0, s)) }
+
+/// The way the path runs at `s`, in radians left of north.
+priv fn forest_turn(s: f64) -> f64 {
+    let calm = std.f64.max(
+        smoothstep(282.0, 292.0, s) * (1.0 - smoothstep(386.0, 396.0, s))
+        std.f64.max(held(s, 213.0, 222.0), held(s, 248.0, 256.0))
+    )
+    let turn = (0.4 * sin(s * 0.125 + 0.25) + 0.24 * sin(s * 0.29 + 1.1)) * (1.0 - 0.92 * calm)
+    // Shoulders that hide each place until Bun is round them.
+    let shoulders: [(f64, f64, f64); 7] = [
+        (82.0, 8.0, 0.8), (100.0, 7.0, -0.62), (181.0, 8.0, 0.75), (200.0, 7.0, -0.68), (281.0, 8.0, 0.7), (300.0, 7.0, -0.5)
+        (393.0, 6.0, 0.5)
+    ]
+    for (middle, width, strength) in shoulders { turn += strength * nudge(s, middle, width) }
+    // The last stretch curves gently toward the oak.
+    turn + 0.16 * sin((s - 460.0) * 0.065) * smoothstep(455.0, 470.0, s)
+}
+
+priv fn walk_forest(falls: Falls, target: f64) -> Spine {
+    let at = Spot { z: 12.0 }
+    let s = 0.0
+    let control: Vec<Point> = []
+    while s < target - 0.000000001 {
+        if std.f64.abs(s - FALLS_FROM) < 0.000001 {
+            // The way past the falls has a line of its own, and ends where the clearing begins.
+            for i in 0..falls.line.len() / 2 { control.push(falls.line[i * 2].at(0.0)) }
+            at = falls.line[falls.line.len() - 1]
+            s = FALLS_TO
+        }
+        if std.f64.abs(s * 2.0 - std.f64.round(s * 2.0)) < 0.000001 { control.push(at.at(0.0)) }
+        let stride = std.f64.min(0.25, target - s)
+        let turn = forest_turn(s + stride / 2.0)
+        at = Spot { x: at.x - sin(turn) * stride, z: at.z - cos(turn) * stride }
+        s += stride
+    }
+    control.push(at.at(0.0))
+    Spine.through(control, 0.25)
+}
+
+/// Walks the path again and again until it is as long as it should be, to the last digit: then shaping one place never turns a tree in
+/// another.
+priv fn forest_spine(falls: Falls) -> Spine {
+    let target = FOREST_LENGTH
+    let spine = walk_forest(falls, target)
+    for _ in 0..8 {
+        let short = FOREST_LENGTH - spine.length
+        if std.f64.abs(short) < 0.000000001 { break }
+        target += short
+        spine = walk_forest(falls, target)
+    }
+    spine
+}
+
+// ---- the ground
+
+/// The rolling floor, the stepped slopes and the far rim that keeps Bun in the valley.
+priv fn forest_height(spine: Spine, falls: Falls, x: f64, z: f64) -> f64 {
+    let p = Spot { x, z }
+    let near = spine.along(x, z)
+    let s = near.s
+    let on = spine.at(s)
+    let way = spine.way(s)
+    let left = (x - on.x) * way.z - (z - on.z) * way.x
+    // The edge of the cliff parts high ground from low, whichever stretch of the path is nearer.
+    let by_cliff = s > 360.0
+    let back = if by_cliff { falls.back(p) } else { std.f64.INFINITY }
+    let on_top = by_cliff && back > 0.0
+    let below = by_cliff && back < 0.0
+    let base = if on_top { CLIFF_TOP } else if by_cliff && s <= FALLS_TO { VALLEY_FLOOR } else { through(SHELVES, s) }
+
+    // Below the edge the valley floor reaches past the narrower shelf of the cliff top.
+    let half = floor_width(if below { std.f64.max(s, 400.0) } else { s }, left)
+    let wall = s
+    let past = std.f64.max(0.0, std.f64.abs(left) - half - 0.35)
+    if on_top && s > FALLS_FROM {
+        // The cliff top starts from the canopy's west wall, so the two meet without a step, and widens toward the edge, where the
+        // rock faces are only as high as its flat top.
+        wall = CANOPY_END
+        past = std.f64.max(0.0, spine.at(wall).x - x - floor_width(wall, 1.0) - 14.0 * (1.0 - smoothstep(2.0, 20.0, back)) - 0.35)
+    }
+
+    // Hummocks and hollows of half a meter to two, held flat near the path and over the first meters of the floor's shoulder.
+    let flat = smoothstep(3.0, 12.0, near.away)
+    let creek = if on_top { graze_line(p, falls.creek) } else { 0.0 }
+    if on_top { flat *= smoothstep(2.0, 9.0, creek) * smoothstep(1.0, 6.0, back) }
+    let h = base + forest_roll(x, z) * flat
+    // The cliff top rounds off to the height of the rock faces.
+    if on_top && back < 4.0 { h -= 0.3 * (1.0 - smoothstep(0.5, 4.0, back)) * smoothstep(1.4, 2.6, creek) }
+    if below && s < 456.0 { h = falls.bowl(h, p, s, left) }
+    if below { h += (CLIFF_TOP - h) * falls.brow_share(p, back) }
+    if past > 0.0 { h + valley_wall(wall, left, past) } else { h }
+}
+
+priv fn forest_roll(x: f64, z: f64) -> f64 {
+    let broad = Grain { seed: FOREST_SEED + 19, scale: 26.0, layers: 2 }
+    let middling = Grain { seed: FOREST_SEED, scale: 18.0, layers: 3 }
+    let fine = Grain { seed: FOREST_SEED + 7, scale: 5.0, layers: 2 }
+    broad.at(x, z) * 1.35 + middling.at(x, z) * 0.55 + fine.at(x, z) * 0.22
+}
+
+/// How far the valley's side has climbed `past` meters beyond the floor: a slope, a shoulder, a steeper slope and the far rim.
+priv fn valley_wall(s: f64, side: f64, past: f64) -> f64 {
+    let sway = if side >= 0.0 { 0.8 } else { 2.3 }
+    let degree = std.f64.PI / 180.0
+    let lower = 23.0 + 3.0 * sin(s * 0.023 + sway)
+    let shoulder = 4.5 + 1.4 * sin(s * 0.037 + sway * 1.7)
+    let gentle = std.f64.tan((20.0 + 4.0 * sin(s * 0.031 + sway)) * degree)
+    let steep = std.f64.tan((31.0 + 4.0 * sin(s * 0.029 + sway * 0.9)) * degree)
+    let peak = 32.0 + 7.0 * sin(s * 0.019 + sway * 0.6)
+
+    let shoulder_end = lower + shoulder
+    let upper = std.f64.max(8.0, peak - (lower * gentle + shoulder * 0.1)) / steep
+    let rise = std.f64.min(past, lower) * gentle * smoothstep(0.0, 2.2, past)
+    rise += clamp(past - lower, 0.0, shoulder) * 0.1
+    rise += clamp(past - shoulder_end, 0.0, upper) * steep
+    rise + std.f64.max(0.0, past - shoulder_end - upper) * 1.18
+}
+
+priv fn forest_soil(spine: Spine, falls: Falls) -> Soil {
+    let seen: Vec<Spot> = [p.spot() for p in spine.points]
+    let (low, high) = bounds(seen)
+    let origin = Spot { x: std.f64.floor(low.x - FOREST_MARGIN), z: std.f64.floor(low.z - FOREST_MARGIN) }
+    let count_x = std.f64.ceil(high.x + FOREST_MARGIN - origin.x).to_u64() + 1
+    let count_z = std.f64.ceil(high.z + FOREST_MARGIN - origin.z).to_u64() + 1
+    Soil.dig(origin, 1.0, count_x, count_z) { x, z => forest_height(spine, falls, x, z) }
+}

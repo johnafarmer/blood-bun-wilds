@@ -1,0 +1,97 @@
+/// The woods of the peaks between and behind the trees the level sets down, and the groves on the slopes beyond them.
+namespace skeleton
+
+/// How thick the woods stand in each place. The pinewood closes in.
+const WOODS: [f64; 6] = [0.62, 0.95, 1.45, 0.16, 0.7, 1.0]
+/// Big trees stand only where Bun cannot go: he would run through them. Saplings give way, so they stand anywhere. Meters from the path.
+const DEEP_WOODS: f64 = 27.0
+const WOODS_EDGE: f64 = 47.0
+const SAPLINGS: f64 = 6.5
+const WOODS_CELL: f64 = 3.1
+
+/// Is this open snow, gentle enough for a tree and off the water?
+priv fn takes_root(b: Scaffold, m: Mountain, x: f64, z: f64) -> bool {
+    let climb_x = b.soil.height(x + 1.0, z) - b.soil.height(x - 1.0, z)
+    let climb_z = b.soil.height(x, z + 1.0) - b.soil.height(x, z - 1.0)
+    if length_2(climb_x, climb_z) / 2.0 > 1.05 || !(m.footing(x, z) is .Snow) { return false }
+    for water in b.waters {
+        for (p, half) in water.line { if length_2(p.x - x, p.z - z) < half + 3.0 { return false } }
+    }
+    true
+}
+
+/// Fills the gaps between the level's trees with saplings, and the slopes behind them with firs.
+priv fn sow_woods(b: Scaffold, m: Mountain) -> Vec<Laid> {
+    let soil = b.soil
+    let dice = marrow.Seed.new(PEAKS_SEED ^ 4177)
+    let trees: Vec<Laid> = []
+    let taken: Vec<(Spot, f64)> = [(l.at.spot(), if starts_with_any(l.piece, ["fir-", "pine-"]) { 1.7 } else { 3.2 }) for l in b.laid]
+    for berry in b.berries { taken.push((berry.at.spot(), 2.4)) }
+    let end_x = soil.origin.x + (soil.count_x - 1).to_f64() * soil.cell
+    let end_z = soil.origin.z + (soil.count_z - 1).to_f64() * soil.cell
+    let z0 = soil.origin.z
+    while z0 < end_z {
+        let x0 = soil.origin.x
+        while x0 < end_x {
+            let x = std.f64.min(end_x, x0 + dice.next() * WOODS_CELL)
+            let z = std.f64.min(end_z, z0 + dice.next() * WOODS_CELL)
+            x0 += WOODS_CELL
+            let chance = dice.next()
+            let pick = dice.next()
+            let size = dice.next()
+            let yaw = dice.next() * 6.283
+            let near = b.spine.along(x, z)
+            if near.away < SAPLINGS || near.away > WOODS_EDGE || near.s >= b.spine.length { continue }
+            let grove = 0.5 + 0.5 * sin(x * 0.19 + sin(z * 0.13) * 2.1)
+            let deep = near.away > DEEP_WOODS
+            if chance > WOODS[peaks_place(near.s)] * (if deep { 0.62 } else { 0.2 + 0.2 * grove }) || !takes_root(b, m, x, z) { continue }
+            let room = if deep { 2.7 } else { 1.5 }
+            if is_taken(taken, Spot { x, z }, room) { continue }
+            taken.push((Spot { x, z }, room))
+            let y = soil.height(x, z)
+            if deep {
+                let piece = if pick < 0.42 { "fir-far" } else if pick < 0.74 { "fir-snow-b" } else if pick < 0.9 { "fir-snow-a" } else { "pine-tall" }
+                trees.push(Laid { piece, at: Point { x, y: y - 0.25, z }, pose: Pose { yaw, scale: 0.75 + size * 0.5 } })
+            } else {
+                // Bun runs among the near ones, so none there is tall enough to come between him and the lens.
+                let scale = std.f64.min(0.42 + size * size * 0.75, 0.2 + (near.away - SAPLINGS) * 0.05)
+                trees.push(Laid { piece: "fir-small", at: Point { x, y: y - 0.06, z }, pose: Pose { yaw, scale } })
+            }
+        }
+        z0 += WOODS_CELL
+    }
+    trees
+}
+
+priv fn is_taken(taken: [(Spot, f64)], p: Spot, room: f64) -> bool {
+    for (other, theirs) in taken {
+        // A look from the side first: nearly all of them are far off.
+        if std.f64.abs(other.x - p.x) < 3.3 && std.f64.abs(other.z - p.z) < 3.3 && other.to(p) < std.f64.max(room, theirs) { return true }
+    }
+    false
+}
+
+/// The number of the place `s` meters along the path.
+priv fn peaks_place(s: f64) -> u64 {
+    let place: u64 = 0
+    for end in [90.0f64, 190.0, 280.0, 380.0, 490.0] { if s >= end { place += 1 } }
+    place
+}
+
+/// Pictures of groves for the slopes beyond the last tree that is drawn, turned to the lens. Two trees in five stand for the grove round
+/// them.
+priv fn sow_groves(b: Scaffold, woods: [Laid]) -> Vec<Grove> {
+    let dice = marrow.Seed.new(PEAKS_SEED ^ 6151)
+    let groves: Vec<Grove> = []
+    let trees: Vec<Point> = [l.at for l in woods if l.piece != "fir-small"]
+    for l in b.laid { if l.piece == "fir-far" { trees.push(l.at) } }
+    for at in trees {
+        if dice.next() > 0.4 { continue }
+        let foot = at.up(-0.4).to_vec3()
+        let high = 11.0 + dice.next() * 6.0
+        let tile = if dice.next() < 0.5 { 2.0 } else { 3.0 }
+        let light = 0.82 + dice.next() * 0.3
+        groves.push(Grove { x: foot.x, y: foot.y, z: foot.z, high: high.to_f32(), tile, light: light.to_f32() })
+    }
+    groves
+}

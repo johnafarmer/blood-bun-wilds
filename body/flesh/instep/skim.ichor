@@ -1,0 +1,62 @@
+// The last of the sea, thin over the sand: clear red where it is deep, rose where one sees through it, and a line of pale foam in front.
+use light
+use motion
+use lap
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+input { at: vec3 }
+// How high the sea stands at the beach.
+material { sea: vec4, noise: texture }
+varying { world: vec3, ground: f32, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn vertex() -> vec4 {
+    let ground = input.at.y
+    // The sea rolls by a few centimeters from here to there. Above that it lies, or the swell would come through it.
+    let out = material.sea.x + mix(0.055, reach_of(input.at.xz), smoothstep(-0.3, -0.02, ground))
+    let world = vec3(input.at.x, max(ground + 0.004, out), input.at.z)
+    varying.world = world
+    varying.ground = ground
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(world, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let p = varying.world
+    let slide = frame.time * vec2(0.021, -0.034)
+    let slow = material.noise.sample(p.xz / 5.3 + slide * 0.4).rg
+    let quick = material.noise.sample(p.xz / 1.35 + slide).rg
+    let lace = material.noise.sample(p.xz / 0.47 - slide * 0.7).rg
+    let edge = material.sea.x + reach_of(p.xz) + (quick.x - 0.5) * 0.022 + (slow.x - 0.5) * 0.02
+    let deep = edge - varying.ground
+    let far = distance(p, frame.eye)
+    let tint = mix(vec3(0.5, 0.085, 0.058), vec3(0.21, 0.016, 0.018), smoothstep(0, 0.085, deep))
+    let bump = vec2(quick.x + lace.x * 0.4, quick.y + lace.y * 0.4) - 0.7
+    // The sea a few steps out takes only a little of the sky on itself, and so does this.
+    let n = normalize(vec3(bump.x * 0.2, 1, bump.y * 0.2))
+    let eye = normalize(frame.eye - p)
+    let mirror = pow(1 - saturate(dot(n, eye)), 4) * 0.34
+    let seen = reflect(-eye, n)
+    let sky = mix(vec3(0.77, 0.28, 0.16), frame.zenith, smoothstep(0, 0.57, seen.y))
+    let spark = pow(saturate(dot(seen, frame.sun)), 300)
+    let water = mix(tint * (0.75 + 0.5 * quick.y), sky, mirror) + frame.sun_color * (spark * 0.4)
+    // Foam gathers along the edge, and older foam is left behind it in a torn net.
+    let front = smoothstep(0, 0.006, deep) * (1 - smoothstep(0.012, 0.034, deep))
+    let net = smoothstep(0.53, 0.64, abs(lace.x - 0.5) * 0.7 + quick.y * 0.62) * (1 - smoothstep(0.03, 0.12, deep)) * 0.55
+    let foam = saturate(front * smoothstep(0.24, 0.5, quick.y + lace.y * 0.35) + net) * step(0, deep)
+    let pale = vec3(0.93, 0.75, 0.68) * (frame.horizon * 0.52 * frame.sky_light + frame.sun_color * 0.05)
+    let clear = 1 - exp(-max(deep, 0) * 26)
+    // The board floats on it. It comes in straight ahead, a little longer than he is and as wide as he stands.
+    let board = length((p.xz - frame.bun.xz) / vec2(0.35, 0.84))
+    let shown = max(clear, foam) * smoothstep(-0.42, -0.1, varying.ground) * (1 - smoothstep(90, 160, far)) * smoothstep(0.86, 1.12, board)
+    output.color = vec4(fog(mix(water, pale, foam), p), shown)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, shown) }
+}

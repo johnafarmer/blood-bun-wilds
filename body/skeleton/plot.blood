@@ -1,0 +1,103 @@
+/// The plot a world's plants are sown in: beds 16 m wide, numbered in the order something first stood in them. What was set down by hand
+/// goes in first.
+namespace skeleton
+
+const BED: f64 = 16.0
+
+/// A bed on its way to being numbered: what was set down in it, what its rows begin with and how much came up.
+struct Furrow {
+    x: f64
+    z: f64
+    low: f64 = std.f64.INFINITY
+    high: f64 = std.f64.NEG_INFINITY
+    set: Vec<marrow.Sprig> = []
+    marks: [u32; 16] = [0; 16]
+    wild: u64 = 0
+    sprouts: Vec<Sprout> = []
+}
+
+pub struct Plot {
+    furrows: Vec<Furrow> = []
+    priv numbers: Map<(i64, i64), u64>
+    dice: marrow.Seed
+}
+
+/// A plot with everything in it that was set down by hand and is drawn as a plant: the pieces of these families, less those whose names
+/// begin with one of `but`, and the berries.
+priv fn lay_out(b: Scaffold, kit: Kit, families: [str], seed: u32, but: [str]) -> Plot fails { Fracture } {
+    let plot = Plot { numbers: Map.new(), dice: marrow.Seed.new(seed) }
+    for laid in b.laid {
+        let piece = kit.number(laid.piece)?
+        if !is_one_of(kit.pieces[piece.to_u64()].family, families) || starts_with_any(laid.piece, but) { continue }
+        let haven = if laid.piece == "berry-bush" { nearest_rest(b.havens, laid.at) } else { -1 }
+        let pose = laid.pose
+        let mound = if laid.piece == "dig-mound" { mound_at(b.mounds, laid.at) } else { -1 }
+        plot.set_down(laid.at, marrow.Sprig {
+            at: laid.at.to_vec3(), yaw: pose.yaw.to_f32(), pitch: pose.pitch.to_f32(), roll: pose.roll.to_f32(), size: pose.scale.to_f32()
+            piece, haven, mound
+        })
+    }
+    let blue = kit.number("blueberry")?
+    let golden = kit.number("blueberry-golden")?
+    // The high ones have dice of their own, so whatever is sown after them grows where it always did.
+    let others = marrow.Seed.new(seed ^ 0x5b1)
+    for i in 0..b.berries.len() {
+        let berry = b.berries[i]
+        let yaw = (if i + b.high < b.berries.len() { plot.dice.next() } else { others.next() } * 6.28).to_f32()
+        plot.set_down(berry.at, marrow.Sprig { at: berry.at.to_vec3(), yaw, piece: if berry.golden { golden } else { blue }, berry: i.to_i32() })
+    }
+    plot
+}
+
+priv fn mound_at(mounds: [Heap], p: Point) -> i32 {
+    for i in 0..mounds.len() { if mounds[i].at.spot().to(p.spot()) < 0.5 { return i.to_i32() } }
+    -1
+}
+
+priv fn nearest_rest(havens: [Rest], p: Point) -> i32 {
+    let best = std.f64.INFINITY
+    let found: i32 = -1
+    for i in 0..havens.len() {
+        let away = havens[i].at.to(p)
+        if away < best {
+            best = away
+            found = i.to_i32()
+        }
+    }
+    found
+}
+
+/// The number of the bed a place lies in. It gets one when nothing has stood there yet.
+pub fn Plot.bed(mut plot: Plot, x: f64, z: f64) -> u64 {
+    let ix = std.f64.floor(x / BED)
+    let iz = std.f64.floor(z / BED)
+    let key = (ix.to_i64(), iz.to_i64())
+    if plot.numbers.get_cloned(key) is .Some(i) { return i }
+    let i = plot.furrows.len()
+    plot.numbers.insert(key, i)
+    plot.furrows.push(Furrow { x: (ix + 0.5) * BED, z: (iz + 0.5) * BED })
+    i
+}
+
+pub fn Plot.reach(mut plot: Plot, bed: u64, low: f64, high: f64) {
+    plot.furrows[bed].low = std.f64.min(plot.furrows[bed].low, low)
+    plot.furrows[bed].high = std.f64.max(plot.furrows[bed].high, high)
+}
+
+pub fn Plot.set_down(mut plot: Plot, at: Point, sprig: marrow.Sprig) {
+    let i = plot.bed(at.x, at.z)
+    plot.reach(i, at.y, at.y)
+    plot.furrows[i].set.push(sprig)
+}
+
+/// A wild plant that is packed as it stands. It says where, how it is turned, how large it is and how thick such plants
+/// stand. One a rock lies on is left out, but its bed keeps the room it would have had.
+pub fn Plot.sprout(mut plot: Plot, at: Point, piece: u32, yaw: f64, size: f64, density: f64, tint: f64, crushed: bool) {
+    let i = plot.bed(at.x, at.z)
+    plot.reach(i, at.y, at.y)
+    if crushed { return }
+    plot.furrows[i].sprouts.push(Sprout {
+        x: at.x.to_f32(), z: at.z.to_f32()
+        yaw: yaw.to_f32(), size: size.to_f32(), tint: tint.to_f32(), density: density.to_f32(), piece
+    })
+}

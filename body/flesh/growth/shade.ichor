@@ -1,0 +1,35 @@
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+input { corner: vec2, root: vec4, turn: vec4, strength: f32 }
+varying {
+    across: vec2, opacity: f32
+    now: vec4 if MOTION, before: vec4 if MOTION
+}
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn vertex() -> vec4 {
+    let q = input.turn
+    let p = vec3(input.corner.x, 0, input.corner.y) * (0.36 * input.root.w)
+    let near = p + 2 * cross(q.xyz, cross(q.xyz, p) + q.w * p)
+    varying.across = input.corner
+    varying.opacity = input.strength
+    let world = vec4(input.root.xyz + near, 1)
+    if MOTION {
+        varying.now = frame.steady * world
+        varying.before = frame.clip_before * world
+    }
+    frame.clip * world
+}
+
+fn fragment() {
+    let weight = max(1 - length(varying.across), 0)
+    let light = weight * (weight * 0.38 + 0.62)
+    let opacity = light * varying.opacity
+    output.color = vec4(0.009, 0.013, 0.003, opacity)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, opacity) }
+}

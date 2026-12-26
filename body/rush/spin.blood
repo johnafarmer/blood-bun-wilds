@@ -1,0 +1,52 @@
+/// Once around on the board, to the left, for the joy of it. On the water it costs nothing but the line for that moment. In the air it is a
+/// trick, and one that is done before he lands gives him a little speed.
+namespace rush
+
+/// Seconds for one turn, and how much of a hand's lean counts meanwhile.
+const ROUND: f64 = 0.8
+const LOOSELY: f64 = 0.35
+/// Meters a second for a trick well landed.
+priv const TRICK: f64 = 1.6
+/// The most the board may turn from one step to the next while he spins, in degrees.
+pub const MOST_SPIN: f32 = 7.5
+
+@repr(C) @derive(Copy)
+struct Whirl {
+    /// Seconds into the turn, or 0, and how far round the board was when it began.
+    time: f64 = 0.0
+    from: f64 = 0.0
+    /// One was done in this air.
+    trick: bool = false
+}
+
+pub fn Ride.is_spinning(r: Ride) -> bool { r.whirl.time > 0.0 }
+
+fn Ride.start_spin(mut r: Ride) {
+    if !r.round.press() || r.whirl.time > 0.0 || r.on == .Sand || r.dunked > 0.0 || r.is_washed() { return }
+    r.whirl.time = STEP
+    r.whirl.from = r.spin.now
+    r.spun_at = r.steps
+    r.spins += 1
+    r.did = .Spun
+}
+
+/// One step round. True while it goes on, and nothing else turns the board then.
+fn Ride.whirl_on(mut r: Ride) -> bool {
+    if r.whirl.time <= 0.0 { return false }
+    r.whirl.time += STEP
+    let t = r.whirl.time / ROUND
+    if t >= 1.0 {
+        r.spin = Drawn { now: r.whirl.from + std.f64.TAU }
+        r.whirl.time = 0.0
+        if r.on == .Air { r.whirl.trick = true }
+        return false
+    }
+    r.spin = Drawn { now: r.whirl.from + std.f64.TAU * soft(0.0, 1.0, t), going: std.f64.TAU * 6.0 * t * (1.0 - t) / ROUND }
+    true
+}
+
+/// He is down again. What the spin was worth, if it was done and he is dry.
+fn Ride.land_the_spin(mut r: Ride) {
+    if r.whirl.trick && r.did == .Landed { r.speed = std.f64.min(FASTEST, r.speed + TRICK) }
+    r.whirl = Whirl {}
+}

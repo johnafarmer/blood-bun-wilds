@@ -1,0 +1,173 @@
+/// Four plants sharing the damp places already sown along the path.
+namespace flesh.growth
+
+
+fn floor_tile(mut s: Shoot, base: math.Vec2, side: f32, which: u32) {
+    if which == 0 {
+        // Fern. The leaflets fold together at the end of the frond.
+        s.green = math.Vec3.new(87.0, 144.0, 44.0)
+        let at = base
+        for i in 0..22 {
+            let rise = i.to_f32()/22.0
+            let angle = -0.22 + 0.48*rise
+            let next = tip(at, angle, side*0.042)
+            blot(mut s, at, next, 1.35 - rise*0.69, 1.1, 0.0, false)
+            at = next
+            if i < 2 { continue }
+            let length = side*(0.23 + 0.69*rise)*(1.0-rise)
+            for sign in [-1.0f32, 1.0] {
+                let end = tip(at, angle+sign*(1.18-0.64*rise), length*(0.84+0.22*toss(mut s)))
+                blot(mut s, at, end, side*(0.032-0.017*rise), 0.72+rise*0.57, sign*0.58, false)
+            }
+        }
+        return
+    }
+    if which == 3 {
+        // Wood sorrel. Two soft lobes make the heart on each of three blades.
+        s.green = math.Vec3.new(99.0, 152.0, 54.0)
+        for i in 0..3 {
+            let angle = (i.to_f32()-1.0)*0.45
+            let top = tip(base, angle, side*(if i == 1 { 0.72 } else { 0.46 }))
+            blot(mut s, base, top, 1.0, 0.99, -0.2, false)
+            for turn in [-2.094f32, 0.0, 2.094] {
+                for sign in [-1.0f32, 1.0] {
+                    let end = tip(top, angle+turn+sign*0.31, side*0.21)
+                    blot(mut s, top, end, side*0.078, 0.92+angle*0.36, sign*0.63, false)
+                }
+            }
+        }
+        return
+    }
+    // A young beech carries leaves one by one. The bramble carries
+    // them in threes, on a smooth stem.
+    let young = which == 1
+    s.green = if young { math.Vec3.new(117.0, 152.0, 49.0) } else { math.Vec3.new(71.0, 103.0, 56.0) }
+    let at = base
+    for i in 0..9 {
+        let rise = (i+1).to_f32()/9.0
+        let sign = if i%2 == 0 { 1.0f32 } else { -1.0f32 }
+        let next = tip(at, sign*0.23, side*0.091)
+        blot(mut s, at, next, 1.72-rise, 0.95, 0.0, true)
+        at = next
+        if i < 1 { continue }
+        let angle = sign*(1.36 - 0.52*rise)
+        let bud = tip(at, angle, side*(0.14 - rise*0.09))
+        blot(mut s, at, bud, 0.93, 0.99, 0.0, true)
+        let n = if young { 1u32 } else { 3u32 }
+        for j in 0u32..n {
+            let turn = if young { 0.0f32 } else { (j.to_f32()-1.0)*1.02 }
+            let length = side*(0.21 - 0.072*rise + toss(mut s)*0.08)
+            let end = tip(bud, angle+turn, length)
+            blot(mut s, bud, end, length*0.28, 0.85+0.36*rise, sign*0.46, false)
+        }
+    }
+}
+
+fn understory(name: str) -> u32 {
+    match name {
+        "fern-a" => 1
+        "fern-b" => 2
+        "bracken" => 3
+        "ivy" | "moss-tuft" => 4
+        _ => 0
+    }
+}
+
+priv fn signed(x: f32) -> i16 {
+    std.f32.round(std.num.clamp(x, -32767.0, 32767.0)).to_i16()
+}
+
+fn fringe(mut tray: bank.Tray, shape: bank.Shape, patch: u32, rich: bool) {
+    let count = if patch == 4 { if rich { 3u32 } else { 1u32 } } else if rich { 7u32 } else { 3u32 }
+    let seed = marrow.Seed.new(217 * patch)
+    for i in 0u32..count {
+        let kind = if i < 2 { patch-1 } else { (patch + i) % 4 }
+        let length = [0.46f32, 0.62, 0.37, 0.16][kind.to_u64()] * (0.78 + seed.next().to_f32()*0.43)
+        let angle = (i+patch).to_f32()*2.4
+        let up = [0.49f32, 0.93, 0.52, 0.62][kind.to_u64()]
+        let across = math.Vec3.new(std.f32.cos(angle), 0.0, -std.f32.sin(angle))
+        let out = math.Vec3.new(-across.z, 0.0, across.x)
+        let rise = math.Vec3.Y.scale(up).add(out.scale((1.0-up*up).sqrt()))
+        let normal = rise.cross(across).scale(126.0)
+        let base = out.scale(if patch == 4 { 0.025 } else { 0.16 + seed.next().to_f32()*0.17 }).sub(math.Vec3.Y.scale(0.018))
+        let a = tray.scabs.len().to_u32()
+        let phase = (seed.next()*32000.0).to_i16()+1
+        for y in 0u32..2 {
+            for x in 0u32..2 {
+                let w = if y == 0 { 0.27f32 } else { 0.97f32 }
+                let pos = base.add(rise.scale(length*y.to_f32())).add(across.scale(w*(x.to_f32()-0.5)*length))
+                let local = pos.sub(math.Vec3.new(shape.from[0], shape.from[1], shape.from[2])).scale(32767.0/shape.span)
+                tray.scabs.push(bank.Scab {
+                    at: [signed(local.x), signed(local.y), signed(local.z), phase]
+                    normal: [normal.x.to_i8(), normal.y.to_i8(), normal.z.to_i8(), 0]
+                    uv: [((kind%2)*32768+x*32767).to_u16(), ((kind/2)*32768+(1-y)*32767).to_u16()]
+                    tone: if y == 0 { [30700, 0] } else { [62700, 57000] }
+                })
+            }
+        }
+        for j in [0u32, 2, 1, 1, 2, 3] { tray.wide_corners.push(a+j) }
+    }
+}
+
+// One more fork turns away from the stem on the nearest trees.
+fn second_flush(mut tray: bank.Tray, crown: Spread, rich: bool) {
+    let step = if rich { 2u64 } else { 5u64 }
+    for i in 0..crown.shoots.len() {
+        if i%step != 0 { continue }
+        let fan = crown.shoots[i]
+        let a = tray.scabs.len().to_u32()
+        let seed = marrow.Seed.new(fan[0].at[3].to_u32())
+        let turn = seed.next().to_f32() * 1.36 - 0.68
+        let s = std.f32.sin(turn)
+        let c = std.f32.cos(turn)
+        let size = 0.53 + 0.32*seed.next().to_f32()
+        let phase = (seed.next()*32000.0).to_i16()+1
+        let root = [0.0f32; 3]
+        for j in 0..3 {
+            root[j] = (fan[2].at[j].to_f32() + fan[3].at[j].to_f32())*0.5
+        }
+        for p in fan {
+            let v = p
+            let x = p.at[0].to_f32() - root[0]
+            let z = p.at[2].to_f32() - root[2]
+            v.at[0] = signed(root[0]+size*(x*c+z*s))
+            v.at[2] = signed(root[2]+size*(z*c-x*s))
+            v.at[1] = signed(root[1]+size*(p.at[1].to_f32()-root[1]) + p.tone[1].to_f32()*0.0026)
+            v.at[3] = phase
+            for j in 0..2 { v.uv[j] = v.uv[j] | 32768 }
+            tray.scabs.push(v)
+        }
+        for j in [0u32, 1, 2, 2, 1, 3] { tray.wide_corners.push(a+j) }
+    }
+}
+
+// A twig has three sides and either two or three lengths between
+// the parent and its tip. Keep the middle strip. At a few millimetres
+// across it reads as a line, and the leaves spend the other two sides.
+fn taper(mut tray: bank.Tray, roots: [u32], middle: bool) {
+    let count = [0u32 for _ in 0..roots.len()]
+    let low = [65535u32 for _ in 0..roots.len()]
+    let high = [0u32 for _ in 0..roots.len()]
+    for id in tray.wide_corners {
+        let root = roots[id.to_u64()].to_u64()
+        let x = tray.scabs[id.to_u64()].uv[0].to_u32()
+        low[root] = std.num.min(low[root], x)
+        high[root] = std.num.max(high[root], x)
+        count[root] += 1
+    }
+    let n = 0u64
+    for i in 0..tray.wide_corners.len()/3 {
+        let root = roots[tray.wide_corners[i*3].to_u64()].to_u64()
+        if count[root] == (if middle { 36u32 } else { 54u32 }) {
+            let outer = false
+            for j in 0..3 {
+                let x = tray.scabs[tray.wide_corners[i*3+j].to_u64()].uv[0].to_u32()
+                if x == low[root] || x == high[root] { outer = true }
+            }
+            if outer { continue }
+        }
+        for j in 0..3 { tray.wide_corners[n+j] = tray.wide_corners[i*3+j] }
+        n += 3
+    }
+    tray.wide_corners.truncate(n)
+}

@@ -1,0 +1,103 @@
+namespace flesh.ground
+
+test "the shade of a small fir ends under the boughs and keeps the deeper shade of a rock" {
+    let snow = skeleton.Soil.dig(skeleton.Spot { x: -2.0, z: -2.0 }, 0.25, 17, 17) { _, _ => 0.0 }
+    let sky = snow.shade([marrow.Solid { center: math.Vec3.new(-0.5, 0.1, 0.0), radius: 0.2 }])
+    let rock = sky.height(-0.5, 0.0)
+    shade_boughs(mut sky, snow, marrow.Placed {})
+    assert sky.height(-0.5, 0.0) == rock
+    assert sky.height(0.0, 0.0) < sky.height(0.5, 0.0)
+    assert sky.height(0.5, 0.0) < sky.height(0.75, 0.0)
+    assert sky.height(0.75, 0.0) < 1.0 && sky.height(1.0, 0.0) == 1.0
+    // Lifted onto an island, a tree casts nothing on the sheet below.
+    let ice = snow.shade([])
+    shade_boughs(mut ice, snow, marrow.Placed { at: math.Vec3.Y })
+    assert ice.height(0.0, 0.0) == 1.0
+}
+
+/// A field of snow 20 m each way, a little hill in one corner, and a round pond of ice 5 m wide in the middle.
+priv fn pond() -> Blanket {
+    let soil = skeleton.Soil.dig(skeleton.Spot { x: -10.0, z: -10.0 }, 0.5, 41, 41) { x, z => std.f64.max(0.0, x + z - 14.0) }
+    let ice: Vec<bool> = []
+    for k in 0u64..1681 {
+        let x = (k % 41).to_f64() * 0.5 - 10.0
+        let z = (k / 41).to_f64() * 0.5 - 10.0
+        ice.push(length(x, z) < 5.0)
+    }
+    let sharp: Vec<f32> = [if i { 1.0f32 } else { 0.0 } for i in ice]
+    let none: Vec<f32> = [0.0f32 for _ in 0..1681]
+    let dry: Vec<f32> = [-1.5f32 for _ in 0..1681]
+    Blanket { soil, ice, frozen: soften(soften(sharp, 1), 41), loose: none.clone(), away: none.clone(), inside: dry, water: none }
+}
+
+/// A way that passes the pond far off, or right through it.
+priv fn way(x: f64) -> skeleton.Floor {
+    let spine = skeleton.Spine.over(move [skeleton.Point { x, z: i.to_f64() - 30.0 } for i in 0..61], 60.0)
+    skeleton.Floor.Plain { spine, treads: [(0.0, .Snow)] }
+}
+
+test "the shore closes round the pond, with the ice on its right" {
+    let lines = pond().shorelines()
+    assert lines.len() == 1
+    let line = even(lines[0])
+    for i in 1..line.len() {
+        let a = line[i - 1]
+        let b = line[i]
+        assert std.f64.abs(length(a.x, a.z) - 5.0) < 0.35 && std.f64.abs(a.to(b) - 0.4) < 0.05
+        // North lies toward smaller z, so what is on the right as one walks is on this side.
+        assert (b.x - a.x) * -a.z + (b.z - a.z) * a.x > 0.0
+    }
+}
+
+test "a lip of snow hangs a hand out over the ice, and opens where the way goes through" {
+    let b = pond()
+    let lip = b.cornice(7, way(40.0))
+    let nearest = 9.0
+    for i in 0..lip.points.len() / 6 {
+        let far = length(lip.points[i * 6].to_f64(), lip.points[i * 6 + 2].to_f64())
+        if lip.points[i * 6 + 1] > 0.08 { nearest = std.f64.min(nearest, far) }
+        assert lip.points[i * 6 + 1] < 0.5
+    }
+    assert nearest > 4.5 && nearest < 5.0
+    let parted = b.cornice(7, way(0.0))
+    assert parted.corners.len() > 0 && parted.corners.len() < lip.corners.len()
+    for c in parted.corners { assert std.f32.abs(parted.points[c.to_u64() * 6]) > 1.4 }
+}
+
+test "every meter from the shore is counted" {
+    let shore = pond().to_shore()
+    assert shore[0] == 0.0 && std.f32.abs(shore[20 * 41 + 20] - 5.0) < 0.3
+}
+
+test "a deep edge bends down in one smooth slope, and brimful water lies level with its ice" {
+    let b = pond()
+    for k in 0u64..1681 {
+        let x = (k % 41).to_f64() * 0.5 - 10.0
+        b.inside[k] = std.f64.max(-1.5, x - 2.0).to_f32()
+        b.water[k] = -0.1
+        if x > 2.0 { b.soil.heights[k] = -0.6 }
+    }
+    let row = 20u64 * 41
+    let brim = Blanket { soil: skeleton.Soil { heights: b.soil.heights.clone(), origin: b.soil.origin, cell: 0.5, count_x: 41, count_z: 41 }, inside: b.inside.clone(), water: b.water.clone() }
+    brim.round()
+    assert brim.soil.heights[row + 25] == 0.0 && brim.water[row + 25] == 0.0
+    for w in mut b.water { w = -1.0 }
+    for k in 0u64..1681 { if b.soil.heights[k] < -0.5 { b.soil.heights[k] = -2.0 } }
+    b.round()
+    let before = 0.1f32
+    for i in 22u64..30 {
+        assert b.soil.heights[row + i] < before + 0.0001
+        before = b.soil.heights[row + i]
+    }
+    assert b.soil.heights[row + 25] > -1.0 && b.soil.heights[row + 25] < 0.0
+}
+
+test "the far hills never show through the ground near Bun" {
+    let soil = pond().soil
+    let h = hills(soil)
+    assert h.points.len() == 36 && h.corners.len() == 150
+    for p in h.points {
+        let k = p.at[1].to_u64() / 2 * 41 + p.at[0].to_u64() / 2
+        assert p.height == soil.heights[k] && p.deep <= soil.heights[k] - 1.0
+    }
+}

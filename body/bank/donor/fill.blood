@@ -1,0 +1,185 @@
+/// Fills a bag: rows into tables, squeezed shapes behind them, a label on the front.
+namespace bank
+
+pub struct Filling {
+    /// The dogs go in a basket.
+    pub basket: bool
+    names: Vec<u8>
+    shapes: Vec<u8>
+    pieces: Vec<u8>
+    looks: Vec<u8>
+    joints: Vec<u8>
+    pictures: Vec<u8>
+    sounds: Vec<u8>
+    flats: Vec<u8>
+    /// What is squeezed. Rows count from the start of this until the bag is closed.
+    rest: Vec<u8>
+    shape_of: Map<str, u64>
+}
+
+pub fn Filling.new(basket: bool) -> Filling {
+    Filling { basket, names: [], shapes: [], pieces: [], looks: [], joints: [], pictures: [], sounds: [], flats: [], rest: [], shape_of: Map.new() }
+}
+
+priv fn push_floats(mut row: Vec<u8>, values: [f32]) { for v in values { row.push_u32_le(v.to_bits()) } }
+
+/// Writes a name down once and gives back where it begins and how long it is.
+priv fn Filling.name(mut f: Filling, mut row: Vec<u8>, name: str) {
+    let at = f.names.len()
+    f.names.push_str(name)
+    row.push_u32_le(at.to_u32())
+    row.push_u32_le(name.len().to_u32())
+}
+
+/// Puts bytes behind the tables and writes down where.
+priv fn Filling.squeezed(mut f: Filling, mut row: Vec<u8>, part: [u8]) {
+    row.push_u32_le(f.rest.len().to_u32())
+    row.push_u32_le(part.len().to_u32())
+    let at = f.rest.len()
+    f.rest.resize_u8(at + part.len(), 0)
+    f.rest.copy_from_slice(at, part, 0, part.len())
+}
+
+pub fn Filling.add_shape(mut f: Filling, portion: Portion, frozen: Frozen) fails { Refused } {
+    if f.shape_of.contains(portion.name) { fail Refused { why: "two shapes are called ${portion.name}" } }
+    if portion.raw.corners.len() > MOST_CORNERS.to_u64() { fail Refused { why: "${portion.name} has more triangles than a bag is made for" } }
+    f.shape_of.insert(portion.name.clone(), f.shapes.len() / (SHAPE_WORDS * 4))
+    let row: Vec<u8> = []
+    f.name(mut row, portion.name)
+    f.squeezed(mut row, frozen.pressed.words)
+    f.squeezed(mut row, frozen.pressed.spill)
+    row.push_u32_le(frozen.points.to_u32())
+    row.push_u32_le(portion.raw.corners.len().to_u32())
+    row.push_u32_le(match portion.raw.make {
+        .Scab => 0
+        .Folding => 1
+        .Fluff => 2
+    })
+    row.push_u32_le(frozen.guesses)
+    row.push_u32_le(portion.steps[0] | portion.steps[1] << 16)
+    push_floats(mut row, portion.uv_from)
+    push_floats(mut row, portion.uv_span)
+    push_floats(mut row, portion.from)
+    push_floats(mut row, [portion.span])
+    push_floats(mut row, portion.ball)
+    row.push_u32_le(portion.steps[2])
+    f.shapes.append_copy(row)
+}
+
+pub fn Filling.add_piece(mut f: Filling, p: KitPiece) fails { Refused } {
+    let row: Vec<u8> = []
+    f.name(mut row, p.name)
+    row.push_u32_le((f.looks.len() / (LOOK_WORDS * 4)).to_u32())
+    row.push_u32_le(p.lods.len().to_u32())
+    push_floats(mut row, [p.bounds.center.x.to_f32(), p.bounds.center.y.to_f32(), p.bounds.center.z.to_f32(), p.bounds.radius.to_f32()])
+    f.pieces.append_copy(row)
+    for l in p.lods {
+        let .Some(shape) = f.shape_of.lookup(l.node) else { fail Refused { why: "${p.name} wants a shape called ${l.node}, and there is none" } }
+        f.looks.push_u32_le(shape.to_u32())
+        push_floats(mut f.looks, [l.until.to_f32()])
+    }
+}
+
+pub fn Filling.add_picture(mut f: Filling, p: Negative) {
+    let row: Vec<u8> = []
+    f.name(mut row, p.name)
+    f.squeezed(mut row, p.film)
+    let shades: [u8; 16] = [0; 16]
+    if p.veil is .Some(v) {
+        f.squeezed(mut row, v.words)
+        for k in 0..v.shades.len() { shades[k] = v.shades[k] }
+    } else { f.squeezed(mut row, []) }
+    row.push_u32_le(p.width)
+    row.push_u32_le(p.height)
+    row.push_u32_le(if p.veil is .Some(v) { v.shades.len().to_u32() } else { 0 })
+    for s in shades { row.push(s) }
+    f.pictures.append_copy(row)
+}
+
+pub fn Filling.add_sound(mut f: Filling, name: str, mp3: [u8]) {
+    let row: Vec<u8> = []
+    f.name(mut row, name)
+    f.squeezed(mut row, mp3)
+    f.sounds.append_copy(row)
+}
+
+/// Something flat: a world's bones, its ground, its light or its seeds. `size` is what it comes to when it is out.
+pub fn Filling.add_flat(mut f: Filling, name: str, pressed: Pressed, size: u64, guess: u32) {
+    let row: Vec<u8> = []
+    f.name(mut row, name)
+    f.squeezed(mut row, pressed.words)
+    f.squeezed(mut row, pressed.spill)
+    row.push_u32_le(size.to_u32())
+    row.push_u32_le(guess)
+    f.flats.append_copy(row)
+}
+
+/// The joints of a dog, in the order the coat counts them.
+pub fn Filling.add_joints(mut f: Filling, g: Glb) fails { Refused } {
+    if g.json.skins.len() != 1 { fail g.refuse("should have one set of joints") }
+    let skin = g.json.skins[0]
+    let bind = g.numbers(skin.inverseBindMatrices)?
+    if bind.wide != 16 || bind.rows() != skin.joints.len() { fail g.refuse("has joints that do not match its coat") }
+    let over: Vec<i32> = Vec.filled(g.json.nodes.len(), -1)
+    for i in 0..g.json.nodes.len() { for c in g.json.nodes[i].children { if c < over.len() { over[c] = i.to_i32() } } }
+    for i in 0..skin.joints.len() {
+        let number = skin.joints[i]
+        let node = g.json.nodes[number]
+        for s in node.scale { if (s - 1.0).abs() > 0.00001 { fail g.refuse("stretches its joint ${node.name}") } }
+        let row: Vec<u8> = []
+        f.name(mut row, node.name)
+        let parent: Option<u64> = if over[number] < 0 { .None } else { skin.joints.find_index({ j => j == over[number].to_u64() }) }
+        if parent.is_none() && over[number] >= 0 {
+            let above = g.json.nodes[over[number].to_u64()]
+            if above.translation != [0.0, 0.0, 0.0] || above.rotation != [0.0, 0.0, 0.0, 1.0] || above.scale != [1.0, 1.0, 1.0] { fail g.refuse("moves ${above.name}, which holds the joints but is none") }
+        }
+        row.push_u32_le(if parent is .Some(p) { p.to_u32() } else { 0xffffffff })
+        for v in node.translation { push_floats(mut row, [v.to_f32()]) }
+        for v in node.rotation { push_floats(mut row, [v.to_f32()]) }
+        for k in 0u64..16 { push_floats(mut row, [bind.values[16 * i + k].to_f32()]) }
+        f.joints.append_copy(row)
+    }
+}
+
+/// Ties the bag shut.
+pub fn Filling.close(move f: Filling) -> Vec<u8> {
+    let out: Vec<u8> = Vec.zeroed_u8(LABEL_BYTES)
+    // Rows first, where every number sits on a fourth byte, then names and the rest, which do not mind.
+    let tables: [(u64, u64); 9] = [(0, 0); 9]
+    let wide: [u64; 9] = [1, SHAPE_WORDS * 4, PIECE_WORDS * 4, LOOK_WORDS * 4, JOINT_WORDS * 4, PICTURE_WORDS * 4, SOUND_WORDS * 4, FLAT_WORDS * 4, 1]
+    for t in [1u64, 2, 3, 4, 5, 6, 7, 0, 8] {
+        let part: [u8] = match t {
+            0 => f.names
+            1 => f.shapes
+            2 => f.pieces
+            3 => f.looks
+            4 => f.joints
+            5 => f.pictures
+            6 => f.sounds
+            7 => f.flats
+            _ => f.rest
+        }
+        tables[t] = (part.len() / wide[t], out.len())
+        for b in part { out.push(b) }
+    }
+    // Now that it is known where the squeezed part begins, the rows that point into it can say so.
+    for t in [1u64, 5, 6, 7] {
+        for i in 0..tables[t].0 {
+            for k in [8u64, 16] {
+                // A sound is one piece, the others are two.
+                if t == 6 && k == 16 { continue }
+                let at = tables[t].1 + i * wide[t] + k
+                out.put_u32_le(at, std.bytes.load_u32_le(out, at) + tables[8].1.to_u32())
+            }
+        }
+    }
+    out.put_u32_le(0, LABEL)
+    out.put_u32_le(4, VERSION)
+    out.put_u32_le(8, if f.basket { 1 } else { 0 })
+    out.put_u32_le(12, out.len().to_u32())
+    for t in 0..TABLES {
+        out.put_u32_le(16 + t * 8, tables[t].0.to_u32())
+        out.put_u32_le(20 + t * 8, tables[t].1.to_u32())
+    }
+    out
+}

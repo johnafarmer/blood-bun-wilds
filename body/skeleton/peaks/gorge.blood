@@ -1,0 +1,97 @@
+/// Broken rock on the bare walls of the gorge. The level sets down every stone Bun can touch. The great faces across the drop he only ever
+/// sees, and as plain ground they would read as one smooth lump, so pieces of the same crag stand half sunk in them.
+namespace skeleton
+
+/// Nearest to the path a piece may stand, so that its shoulder never reaches a shelf, and the farthest worth drawing.
+const GORGE_NEAR: f64 = 4.8
+const GORGE_FAR: f64 = 48.0
+/// Room for each piece along the wall and up it. Less than its size, so they overlap and leave no lane.
+const GORGE_ALONG: f64 = 5.2
+const GORGE_UP: f64 = 5.4
+
+/// A spot on a face, the way out from it, how far it leans back for every meter up, and its turn in the draw.
+@derive(Copy)
+struct BareFace { at: Point, out: Spot, lean: f64, order: f64 }
+
+/// Can Bun be here? Not on a face, and not on the floor of the gorge, which brings him back long before.
+priv fn is_walkable(b: Scaffold, x: f64, z: f64) -> bool {
+    let climb_x = b.soil.height(x + 1.0, z) - b.soil.height(x - 1.0, z)
+    let climb_z = b.soil.height(x, z + 1.0) - b.soil.height(x, z - 1.0)
+    if length_2(climb_x, climb_z) / 2.0 > 0.95 { return false }
+    let last = b.spine.points.len() - 1
+    let i = (b.spine.along(x, z).s / b.spine.length * last.to_f64() + 0.5).to_u64()
+    b.soil.height(x, z) > b.path_point(std.num.min(last, i)).y - 6.0
+}
+
+priv fn bare_faces(b: Scaffold, mut dice: marrow.Seed) -> Vec<BareFace> {
+    let soil = b.soil
+    let found: Vec<BareFace> = []
+    for row in 0..(soil.count_z - 11) / 2 {
+        for column in 0..(soil.count_x - 11) / 2 {
+            let x = soil.origin.x + ((6 + column * 2).to_f64() + dice.next()) * soil.cell
+            let z = soil.origin.z + ((6 + row * 2).to_f64() + dice.next()) * soil.cell
+            let order = dice.next()
+            let dx = (soil.height(x - 1.5, z) - soil.height(x + 1.5, z)) / 3.0
+            let dz = (soil.height(x, z - 1.5) - soil.height(x, z + 1.5)) / 3.0
+            let steep = length_2(dx, dz)
+            if 1.0 / length_2(steep, 1.0) > 0.5 { continue }
+            let away = b.away(Spot { x, z })
+            if away <= GORGE_NEAR || away >= GORGE_FAR { continue }
+            found.push(BareFace { at: b.ground(Spot { x, z }), out: Spot { x: dx / steep, z: dz / steep }, lean: 1.0 / steep, order })
+        }
+    }
+    found.sort_by { a, b => a.order.cmp(b.order) }
+    found
+}
+
+priv fn dress_gorge(b: Scaffold, kit: Kit) -> Vec<SetDown> fails { Fracture } {
+    let dice = marrow.Seed.new(PEAKS_SEED ^ 881)
+    let faces = bare_faces(b, mut dice)
+    let taken: Vec<Point> = [
+        l.at.up((if l.piece == "crag-a" { 10.0 } else { 7.0 }) * l.pose.scale / 2.0) for l in b.laid if l.piece.starts_with("crag-")
+    ]
+    let dressing: Vec<SetDown> = []
+    for face in faces {
+        let piece = if dice.next() < 0.55 { "crag-a" } else { "crag-b" }
+        let scale = 0.9 + dice.next() * 0.55
+        let high = (if piece == "crag-a" { 10.0 } else { 7.0 }) * scale
+        let twist = (dice.next() - 0.5) * 0.36
+        let out = face.out
+        // Its top stays under the ground just behind the face, so nothing without a solid ever stands where Bun can walk.
+        let behind = std.f64.min(
+            b.soil.height(face.at.x - out.x * 3.0, face.at.z - out.z * 3.0), b.soil.height(face.at.x - out.x * 5.0, face.at.z - out.z * 5.0)
+        )
+        let top = std.f64.min(face.at.y + high * (0.3 + dice.next() * 0.3), behind - 0.35)
+        let middle = top - high / 2.0
+        // The face leans, so a lower piece stands farther out.
+        let shift = (face.at.y - middle) * face.lean + 0.15 * scale
+        let at = Point { x: face.at.x + out.x * shift, y: middle, z: face.at.z + out.z * shift }
+        if b.away(at.spot()) < GORGE_NEAR || shows_underfoot(b, at, out, scale, top) || is_dressed(taken, at, scale) { continue }
+        taken.push(at)
+        let yaw = std.f64.atan2(out.x, out.z) + twist
+        let foot = at.spot().at(top - high).to_vec3()
+        dressing.push(SetDown.of(marrow.Sprig { at: foot, yaw: yaw.to_f32(), size: scale.to_f32(), piece: kit.number(piece)? }))
+    }
+    dressing
+}
+
+/// Would the piece or its shoulders rise out of ground he can run on?
+priv fn shows_underfoot(b: Scaffold, at: Point, out: Spot, scale: f64, top: f64) -> bool {
+    for i in 0..9 {
+        let across = i.to_f64() - 4.0
+        for k in 0..5 {
+            let ahead = k.to_f64() - 2.0
+            let x = at.x + (out.z * across + out.x * ahead) * scale
+            let z = at.z + (out.z * ahead - out.x * across) * scale
+            if top > b.soil.height(x, z) - 0.1 && is_walkable(b, x, z) { return true }
+        }
+    }
+    false
+}
+
+priv fn is_dressed(taken: [Point], at: Point, scale: f64) -> bool {
+    for other in taken {
+        if other.spot().to(at.spot()) < GORGE_ALONG * scale && std.f64.abs(other.y - at.y) < GORGE_UP * scale { return true }
+    }
+    false
+}

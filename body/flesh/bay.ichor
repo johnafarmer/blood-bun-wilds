@@ -1,0 +1,114 @@
+// What lies on the coast's level land: sand, trodden earth and turf. The ground and the tops of the cliffs both ask here, by their place
+// in the world alone, so where a cliff takes over from the ground the cover runs on and no seam shows.
+use light
+
+struct Layer { tint: vec3, relief: vec3 }
+struct Land { broad: vec3, patches: vec3, fine: vec3 }
+
+// Slides a flat place by up to half a meter in slow curves, so a tile's repeat never lines up along the beach.
+fn meander(p: vec2) -> vec2 {
+    p + vec2(sin(p.y * 0.31 + sin(p.x * 0.13) * 1.4), sin(p.x * 0.27 + sin(p.y * 0.11) * 1.7)) * 0.52
+}
+
+// The same place turned across itself, so two scales of ripple never line up.
+fn crossing(p: vec2) -> vec2 { vec2(p.x * 0.53 - p.y * 0.848, p.x * 0.848 + p.y * 0.53) * 0.61 }
+
+// Which layer of the two stacks is which.
+const DRY_SAND = 0
+const WET_SAND = 1
+const SHINGLE = 2
+const TURF = 3
+const CAVE_ROCK = 4
+
+// Color and relief of one tile, `span` meters wide. Costs nothing where `weight` is 0. The relief is how far the normal leans, then how
+// rough it is. The footprint comes from outside, so a skipped tile leaves no seam at the edge of its patch.
+fn layer(colors: texture<layers>, reliefs: texture<layers>, kind: i32, at: vec2, dx: vec2, dy: vec2, span: f32, weight: f32) -> Layer {
+    let out = Layer { tint: vec3(0), relief: vec3(0) }
+    if weight > 0.004 {
+        let r = reliefs.sample_grad(at / span, kind, dx / span, dy / span).rgb
+        out = Layer { tint: colors.sample_grad(at / span, kind, dx / span, dy / span).rgb, relief: vec3(r.xy - 0.5, r.z) }
+    }
+    out
+}
+
+// The same for a tile with a picture of its own.
+fn sheet(color: texture, relief: texture, at: vec2, dx: vec2, dy: vec2, span: f32, weight: f32) -> Layer {
+    let out = Layer { tint: vec3(0), relief: vec3(0) }
+    if weight > 0.004 {
+        let r = relief.sample_grad(at / span, dx / span, dy / span).rgb
+        out = Layer { tint: color.sample_grad(at / span, dx / span, dy / span).rgb, relief: vec3(r.xy - 0.5, r.z) }
+    }
+    out
+}
+
+// Slow changes over the land, from the whole headland down to a few steps.
+fn lie(noise: texture, p: vec2) -> Land {
+    Land {
+        broad: noise.sample(p / 71).rgb
+        patches: noise.sample(p / 19 + vec2(0.37, 0.11)).rgb
+        fine: noise.sample(p / 3.1 + vec2(0.13, 0.71)).rgb
+    }
+}
+
+// The last lanes hold the small things caught in the lee and how strongly the ripples rise there.
+fn drift(colors: texture<layers>, reliefs: texture<layers>, at: vec2, dx: vec2, dy: vec2, weight: f32) -> Layer {
+    if weight <= 0.004 { return Layer { tint: vec3(0), relief: vec3(0) } }
+    let r = reliefs.sample_grad(at / 4.8, DRY_SAND, dx / 4.8, dy / 4.8)
+    let c = colors.sample_grad(at / 4.8, DRY_SAND, dx / 4.8, dy / 4.8)
+    let fleck = (2 * c.a - 1 - r.a) * 0.82
+    Layer { tint: c.rgb * (1 + fleck), relief: vec3((r.xy - 0.5) * r.a, 0.93) }
+}
+
+// Two scales of ripple, turned across each other and traded in broad patches.
+fn sand(colors: texture<layers>, reliefs: texture<layers>, bent: vec2, land: Land, weight: f32) -> Layer {
+    let field = smoothstep(0.4, 0.62, land.broad.r)
+    let dx = dpdx(bent)
+    let dy = dpdy(bent)
+    let across = crossing(bent)
+    let a = drift(colors, reliefs, bent, dx, dy, (1 - field) * weight)
+    let b = drift(colors, reliefs, across, dpdx(across), dpdy(across), field * weight)
+    let turned = vec2(b.relief.x * 0.53 + b.relief.y * 0.848, b.relief.y * 0.53 - b.relief.x * 0.848)
+    Layer {
+        tint: mix(a.tint, b.tint, field) * mix(vec3(0.97, 0.94, 0.88), vec3(1.1, 1.04, 0.95), land.broad.g)
+        relief: vec3(mix(a.relief.xy, turned, field), 0.93)
+    }
+}
+
+// Sand worn down to brown earth, as on the way over the headland.
+fn earth(dry: Layer, land: Land) -> Layer {
+    let dust = smoothstep(0.3, 0.75, land.patches.g * 0.56 + land.fine.b * 0.44)
+    Layer { tint: dry.tint * mix(vec3(0.38, 0.28, 0.19), vec3(0.76, 0.62, 0.5), dust), relief: vec3(dry.relief.xy * 0.3, 0.93) }
+}
+
+// Turf runs from cool green to dry gold in broad patches. `down` slides it along a face it hangs over.
+fn meadow(colors: texture<layers>, reliefs: texture<layers>, bent: vec2, down: vec2, land: Land, weight: f32) -> Layer {
+    let at = bent + down
+    let out = layer(colors, reliefs, TURF, at, dpdx(at), dpdy(at), 2.05, weight)
+    // Grass lies low on the pale dry hummocks. The hollows stay cool, with a little shade under their taller blades.
+    let warmth = smoothstep(0.39, 0.64, land.patches.r * 0.62 + land.broad.g * 0.21 + land.fine.b * 0.17)
+    let lift = smoothstep(0.31, 0.66, land.fine.g + (land.patches.b - 0.5) * 0.32)
+    out.tint *= mix(vec3(0.45, 0.78, 0.61), vec3(1.25, 1.09, 0.78), warmth) * (lift * 0.48 + 0.76)
+    out.relief = vec3(out.relief.xy + (land.fine.rg - 0.5) * 0.34, out.relief.z)
+    out
+}
+
+// How far each spot leaves the even line, so no cover ends in one.
+fn ragged(land: Land) -> f32 { (land.patches.r - 0.5) * 0.5 + (land.fine.r - 0.5) * 0.35 }
+
+// Where paws have worn the way through, by meters from its middle.
+fn worn_at(away: f32, land: Land) -> f32 { 1 - smoothstep(0.58, 1.34, away + ragged(land) * 2.12 + (land.fine.b - 0.5) * 0.41) }
+
+// How much turf stands, where `most` is all a place allows. The way and a few bald spots stay open.
+fn grown_at(land: Land, worn: f32, most: f32) -> f32 {
+    let bald = smoothstep(0.6, 0.77, land.patches.g * 0.63 + land.fine.r * 0.46)
+    smoothstep(0.41, 0.71, most * 1.4 + ragged(land) - worn * 1.18 - bald * 1.21)
+}
+
+// Pebbles in the open spots. On turf they show where paws and rain have worn it away.
+fn pebbles_at(land: Land, worn: f32) -> f32 { smoothstep(0.76, 0.96, land.patches.g * 0.7 + land.fine.r * 0.5 + worn * 0.16) }
+
+// Relief shows less from far off.
+fn relief_at(far: f32) -> f32 { (1 - smoothstep(5, 40, far)) * 1.1 + 0.5 }
+
+// Light and dark over all of it.
+fn dapple(land: Land) -> f32 { ((land.fine.b - 0.5) * 0.05 + 1) * (land.patches.r * 0.24 + 0.88) }

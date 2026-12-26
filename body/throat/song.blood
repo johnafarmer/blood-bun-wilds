@@ -1,0 +1,79 @@
+/// Written music, decided note by note: which round comes next, how each layer plays it, and when each note is due. It never loops.
+namespace throat
+
+/// One note of a song: seconds into its round, the recording it is played from and how far that is bent, and seconds until it is let go, or
+/// -1 when it rings out.
+@repr(C) @derive(Copy)
+priv struct Written { at: f64 = 0.0, sound: u32 = HUSH, rate: f64 = 1.0, gain: f64 = 0.0, pan: f64 = 0.0, held: f64 = -1.0 }
+
+/// Notes lying together in the book.
+@repr(C) @derive(Copy)
+priv struct Span { from: u32 = 0, to: u32 = 0 }
+
+priv const ROUNDS: u64 = 3
+priv const WAYS: u64 = 3
+
+@repr(C)
+priv struct Songbook {
+    /// Seconds in one round. All layers share them, so any of them fit together. 0 when nothing is written.
+    seconds: f64 = 0.0
+    rounds: u32 = 0
+    count: u32 = 0
+    notes: [Written; 1600] = [Written {}; 1600]
+    /// For each layer of each round, how many ways there are to play it, and then the ways.
+    counts: [u32; 36] = [0; 36]
+    ways: [Span; 108] = [Span {}; 108]
+    finale: Span = Span {}
+}
+
+/// Where the music stands.
+@repr(C) @derive(Copy)
+priv struct Singing {
+    seed: marrow.Seed = marrow.Seed.new(0)
+    /// Seconds since the music began at which this round started, and its number, or `HUSH` before the first.
+    start: f64 = 0.0
+    round: u32 = HUSH
+    /// For each layer, the notes still to come in the way it plays this round.
+    left: [Span; 12] = [Span {}; 12]
+    /// The way each layer played each round last time, or `HUSH`.
+    before: [u32; 36] = [HUSH; 36]
+}
+
+/// One of `count`, but never the one just had, unless there is no other.
+priv fn another(mut seed: marrow.Seed, count: u32, last: u32) -> u32 {
+    if count < 2 || last == HUSH { return (seed.next() * count.to_f64()).to_u32() }
+    let pick = (seed.next() * (count - 1).to_f64()).to_u32()
+    if pick >= last { pick + 1 } else { pick }
+}
+
+priv fn begin_round(mut s: Singing, book: Songbook, layers: u32, start: f64) {
+    s.start = start
+    // The first round is always the song's own opening.
+    s.round = if s.round == HUSH { 0 } else { another(mut s.seed, book.rounds, s.round) }
+    for i in 0..layers.to_u64() {
+        let slot = s.round.to_u64() * LAYERS + i
+        s.left[i] = Span {}
+        if book.counts[slot] == 0 { continue }
+        let way = another(mut s.seed, book.counts[slot], s.before[slot])
+        s.before[slot] = way
+        s.left[i] = book.ways[slot * WAYS + way.to_u64()]
+    }
+}
+
+/// The next note due before `until`, in seconds since the music began, with its layer and its time. A layer nobody hears gives its notes
+/// too, so a place joins the round where it stands.
+priv fn next_note(mut s: Singing, book: Songbook, layers: u32, until: f64) -> Option<(u32, Written, f64)> {
+    if s.round == HUSH { begin_round(mut s, book, layers, 0.0) }
+    loop {
+        for i in 0..layers {
+            let left = s.left[i.to_u64()]
+            if left.from == left.to { continue }
+            let note = book.notes[left.from.to_u64()]
+            if s.start + note.at >= until { continue }
+            s.left[i.to_u64()].from += 1
+            return .Some((i, note, s.start + note.at))
+        }
+        if until < s.start + book.seconds { return .None }
+        begin_round(mut s, book, layers, s.start + book.seconds)
+    }
+}

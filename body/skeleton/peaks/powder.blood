@@ -1,0 +1,42 @@
+/// Powder, 0 to 90 m. Down off the crest along the packed track, over snowed-in logs, with the crowns of the drifts beside it.
+namespace skeleton
+
+/// Rocks and logs that lie half snowed in: piece, meters along, to the left, turn and size.
+priv fn snowed_in(mut b: Scaffold, pieces: [(str, f64, f64, f64, f64)]) {
+    for (piece, s, side, yaw, scale) in pieces { b.rest(piece, s, side, Pose { yaw, scale }, 0.14) }
+}
+
+/// A log across the track, with a berry before it and an arc over it.
+priv fn log_across(mut b: Scaffold, piece: str, s: f64, top: f64, half: f64, side: f64, twist: f64) {
+    b.set(piece, s, side, track_height(s) - 0.12, Pose { yaw: std.f64.HALF_PI + twist })
+    b.berry_hop(s - 2.0, track_height(s), track_height(s))
+    b.level(s - half, track_height(s) + top - 0.12, s + half)
+}
+
+priv fn build_powder(mut b: Scaffold) {
+    berry_line(mut b, 6.0, 16.0, 5.0) { _ => 0.0 }
+    // The first fir. Its skirt opens toward the track. A golden berry lies in the hollow under it, and a blue one waits at the way in.
+    b.rest("fir-skirt", 13.5, -7.2, Pose { yaw: std.f64.HALF_PI })
+    let trunk = b.beside(13.5, -7.2)
+    let turn = b.heading(13.5) + std.f64.HALF_PI
+    b.golden(b.ground(trunk.step(turn, 0.8, 0.17)).up(0.26))
+    b.berry(b.ground(trunk.step(turn, 3.1, 0.0)).up(PEAKS_BERRY))
+
+    // The first log teaches the jump.
+    log_across(mut b, "log-snow-b", 26.0, 0.7, 0.5, 0.4, 0.12)
+    log_across(mut b, "log-snow-a", 41.0, 0.9, 0.7, -1.2, -0.2)
+    // A berry on the crown of every drift.
+    for (s, side, _, _) in CROWNS { b.snow_berry(s, side) }
+    // The track runs up to the lip of a big drift and off it, and the snow falls away below.
+    b.berry_hop(48.6, track_height(48.6), track_height(54.0))
+    b.snow_berry(63.0)
+    // The dip asks for a jump and forgives a miss: it is snow to the bottom.
+    b.berry_hop(DIP_S - 2.0, track_height(DIP_S - 2.0), track_height(DIP_S - 2.0))
+    b.bridge(DIP_S - 1.6, track_height(DIP_S - 1.6), DIP_S + 1.6, track_height(DIP_S + 1.6))
+    b.snow_haven(85.0, 2.6, 2.4)
+
+    snowed_in(mut b, [
+        ("snow-boulder-b", 20.0, 4.6, 0.4, 0.9), ("snow-boulder-a", 34.0, -5.6, 1.2, 1.0), ("snow-boulder-b", 47.0, -4.9, 2.2, 1.0)
+        ("snow-boulder-a", 66.0, 5.4, 0.3, 0.9), ("snow-boulder-a", 80.0, -5.8, 2.6, 1.05), ("log-snow-b", 60.0, -6.6, 0.7, 1.0)
+    ])
+}

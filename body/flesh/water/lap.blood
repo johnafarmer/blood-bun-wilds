@@ -1,0 +1,48 @@
+/// The pictures that everything wet on the coast is painted with, worked out before there is a card to put them on.
+namespace flesh.water
+
+pub struct Lap {
+    foaming: Foaming
+    rippling: Rippling
+    foam: flesh.Painting = flesh.Painting {}
+    ripples: flesh.Painting = flesh.Painting {}
+    /// Bed, arrival, openness and rock of the whole bay, as four half floats to a cell.
+    chart: Vec<u8> = []
+    /// The sheets of the rock pools, and how many of the world's waters were looked at.
+    pools: Vec<Sheet> = []
+    looked: u64 = 0
+}
+
+pub fn Lap.new(seed: u32) -> Lap { Lap { foaming: Foaming.new(seed), rippling: Rippling.new(1220) } }
+
+/// A little more of it. True once all of it is dry. It can be hung again and again after that.
+pub fn Lap.step(mut l: Lap, bones: marrow.Bones, bay: flesh.Soundings) -> bool {
+    if l.looked < bones.water_count.to_u64() {
+        let w = bones.waters[l.looked]
+        if is_rock_pool(w) { l.pools.push(sheet_of(bones, w)) }
+        l.looked += 1
+        return false
+    }
+    if l.chart.len() < bay.bed.len() * 8 {
+        bay.chart_row(mut l.chart)
+        return false
+    }
+    if l.foam.is_blank() {
+        if l.foaming.step() { l.foam = flesh.Painting.of(FOAM_SIDE, FOAM_SIDE, std.mem.take(mut l.foaming.pixels)) }
+        return false
+    }
+    if l.ripples.is_blank() {
+        if l.rippling.step() { l.ripples = flesh.Painting.of(RIPPLE_SIDE, RIPPLE_SIDE, std.mem.take(mut l.rippling.pixels)) }
+        return false
+    }
+    l.foam.step() && l.ripples.step()
+}
+
+/// Puts them on the card, once for a surface. `bay` is what they were made from.
+pub fn Lap.hang(l: Lap, s: arteries.Surface, bay: flesh.Soundings) -> flesh.Shallows needs { veins.Page } {
+    let chart = s.texture(arteries.Image { width: bay.wide.to_u32(), height: bay.deep.to_u32(), pigment: .Half })
+    s.fill(chart, 0, 0, l.chart)
+    // Water is nearly always seen from low down. Without the last of these its waves smear into gray a few steps away.
+    let seen = arteries.Filter { repeat: true, mipmaps: true, anisotropy: 4 }
+    flesh.Shallows { chart: arteries.Picture { texture: chart, sampler: s.sampler(arteries.Filter {}) }, net: l.ripples.hang_as(s, seen), foam: l.foam.hang_as(s, seen) }
+}

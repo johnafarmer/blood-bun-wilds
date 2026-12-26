@@ -1,0 +1,47 @@
+/// Once around, wherever he likes.
+namespace rush
+
+priv fn spin() -> marrow.Wish { marrow.Wish { spin: true } }
+
+@tag("native")
+test "on the water he goes once around to the left and has lost nothing but the moment" {
+    let (r, straight) = (Ride.new(), Ride.new())
+    r.start_at(0.0, 300.0)
+    straight.start_at(0.0, 300.0)
+    let (last, round) = (0.0f64, 0.0f64)
+    for i in 0..180 {
+        r.wish(if i < 6 { spin() } else { marrow.Wish {} })
+        r.step()
+        straight.wish(marrow.Wish {})
+        straight.step()
+        if i == 0 { assert r.did == .Spun && r.is_spinning() }
+        let step = off_by(r.spin.now - last, std.f64.TAU)
+        assert step > -0.0001
+        round += step
+        last = r.spin.now
+    }
+    assert std.f64.abs(round - std.f64.TAU) < 0.01 && !r.is_spinning() && r.spins == 1 && r.since_spun() > 1.0
+    assert std.f64.abs(r.speed - straight.speed) < 0.01 && r.dunked == 0.0
+}
+
+@tag("native")
+test "one done in the air is worth some speed, and one still turning at the water is the splash that he knows" {
+    for late in [false, true] {
+        let (r, plain) = (Ride.new(), Ride.new())
+        r.start_at(0.0, 700.0)
+        r.speed = 12.0
+        assert take_off(mut r)
+        plain.start_at(0.0, 700.0)
+        plain.speed = 12.0
+        assert take_off(mut plain)
+        while plain.on == .Air {
+            plain.wish(marrow.Wish {})
+            plain.step()
+        }
+        while r.on == .Air {
+            r.wish(if (late && r.lands_in() < 0.27) || (!late && r.fly.time > 0.2) { spin() } else { marrow.Wish {} })
+            r.step()
+        }
+        if late { assert r.did == .Splashed && r.dunked > 0.0 } else { assert r.did == .Landed && r.speed > plain.speed + 1.0 }
+    }
+}

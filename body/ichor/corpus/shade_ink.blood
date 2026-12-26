@@ -1,0 +1,98 @@
+/// Poured by ichor from `shade.ichor`. Change the source, never this file: it heals over.
+namespace ichor.corpus.shade
+
+// `frame` is filled by the struct poured from `lens.ichor`.
+
+/// What fills `material`: 16 bytes.
+@repr(C) @derive(Copy)
+pub struct Material {
+    pub cutoff: f32 = 0.0
+    pub gap_0: [u32; 3] = [0; 3]
+}
+
+@derive(Copy, Eq)
+pub enum Cut { Whole, WithHoles }
+
+pub fn pour(cut: Cut) -> stain.Stain {
+    match cut {
+        .Whole => pour_whole(),
+        .WithHoles => pour_with_holes(),
+    }
+}
+
+priv fn pour_whole() -> stain.Stain {
+    stain.Stain {
+        name: "shade.whole"
+        wgsl: r#"struct F{a:mat4x4f,}@group(0) @binding(0) var<uniform> f:F;
+fn c(d:vec3f)->vec4f{return f.a*vec4f(d,1.);}
+struct V{@builtin(position) p0:vec4f,}
+struct I{@location(0) a:vec3f,}
+@vertex fn vs(i:I)->V{var v:V;v.p0=c(i.a);return v;}
+@fragment fn fs(){}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;}f;
+layout(location=0) in vec3 i0;
+vec4 c(vec3 d){return f.a*vec4(d,1.);}
+void main(){gl_Position=c(i0);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+precision highp float;precision highp int;
+
+void main(){}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 64, stage: .Both }
+            stain.Block { name: "M", group: 1, binding: 0, size: 16, stage: .Both }
+        ]
+        inputs: [
+            stain.Lane { name: "at", location: 0, kind: .Float, width: 3 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}
+
+priv fn pour_with_holes() -> stain.Stain {
+    stain.Stain {
+        name: "shade.with_holes"
+        wgsl: r#"struct F{a:mat4x4f,}@group(0) @binding(0) var<uniform> f:F;
+struct M{a:f32,}@group(1) @binding(0) var<uniform> m:M;
+@group(1) @binding(1) var t0:texture_2d<f32>;@group(1) @binding(2) var s0:sampler;
+fn c(d:vec3f)->vec4f{return f.a*vec4f(d,1.);}
+struct V{@invariant @builtin(position) p0:vec4f,@location(0) a:vec2f,}
+struct I{@location(0) a:vec3f,@location(1) b:vec2f,}
+@vertex fn vs(i:I)->V{var v:V;v.a=i.b;v.p0=c(i.a);return v;}
+@fragment fn fs(v:V,@builtin(front_facing) q:bool){if(textureSample(t0,s0,v.a).w<m.a){discard;}}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;}f;
+invariant gl_Position;
+layout(location=0) in vec3 i0;layout(location=1) in vec2 i1;out vec2 v0;
+vec4 c(vec3 d){return f.a*vec4(d,1.);}
+void main(){v0=i1;gl_Position=c(i0);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform M{float a;}m;
+uniform highp sampler2D t0;
+in vec2 v0;
+void main(){if(texture(t0,v0).w<m.a){discard;}}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 64, stage: .Both }
+            stain.Block { name: "M", group: 1, binding: 0, size: 16, stage: .Both }
+        ]
+        textures: [
+            stain.Texture { name: "t0", group: 1, binding: 1, sampler: .Some(2), shape: .Flat, sample: .Smooth, stage: .Both }
+        ]
+        inputs: [
+            stain.Lane { name: "at", location: 0, kind: .Float, width: 3 }
+            stain.Lane { name: "uv", location: 1, kind: .Float, width: 2 }
+        ]
+        cuts: true
+        canvas: false
+    }
+}

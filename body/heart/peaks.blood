@@ -1,0 +1,74 @@
+/// What only the peaks have: the snow with its lips over the ice, the far groves, and the evening sky that comes over them.
+namespace heart
+
+@repr(C)
+struct Peaks {
+    drifts: flesh.ground.Drifts
+    /// What Bun leaves in the snow and on the ice.
+    trail: flesh.ground.Trail
+    /// What tells ice from snow, and his marks, both for the mirror on the ice.
+    lent: [arteries.Picture; 2]
+    /// Hares, snowbirds, an owl and the reindeer.
+    wild: flesh.life.Wild
+    sky: flesh.sky.PeaksSky
+    /// Snow in the air: off his paws, off a bough, off a hare.
+    flurry: flesh.sky.Flurry
+    evening: flesh.Evening
+    /// Its colors as the far woods read them.
+    air: [f32; 12]
+}
+
+const Peaks.PARTS: u32 = 9
+const Peaks.WET: u32 = 0
+
+/// One more piece of one part. True once that part is whole. The ground comes after what stands on it.
+fn Peaks.record(mut p: Peaks, part: u32, mut land: Grounds, mut l: Loom, mut film: flesh.Film, yarn: Yarn, paint: Paints, bones: marrow.Bones, stock: Stock) -> bool
+    needs { veins.Page } fails { bank.Spoiled } {
+    let .Some(snow) = stock.snow else { return true }
+    let zones = bones.zones[0..bones.zone_count.to_u64()]
+    match part {
+        // The sun, the fire and the lamps, for everything that is added after them.
+        0 => film.peaks(bones, bank.open(yarn.from.shapes)?)
+        1 => {
+            p.evening = flesh.Evening.over(zones)
+            return land.growth.step(mut l.tray[0], mut film.tape, bank.open(yarn.from.shapes)?, paint.leaves, stock.sprigs, mut l.planting, .Peaks)?
+        }
+        2 => flesh.growth.mountains(mut l.tray[0], mut film.tape, land.growth, stock.sprigs, paint.woods, stock.cards, p.air)
+        3 => if stock.pile is .Some(pile) {
+            land.stone.add_peaks(mut l.tray[0], mut film, pile, zones, flesh.stone.peaks_thrift(yarn.tier), paint.stone)
+        }
+        4 => {
+            let .Some(lent) = land.soil.step_peaks(mut p.drifts, mut p.trail, mut l.laying, mut l.tray[0], mut film, snow, zones, yarn.tier, paint.ground) else {
+                return false
+            }
+            p.lent = lent
+        }
+        5 => p.wild.add(mut l.tray[0], mut film.tape)
+        6 => p.flurry.add(mut l.tray[0], mut film.tape, bones.seed)
+        7 => return film.kindle(mut l.tray[0], mut l.fire, bones.seed, yarn.tier)
+        // It only fills the gaps that are left, and its snow falls in front of everything. The ice mirrors its lights.
+        _ => if stock.evening is .Some(evening) {
+            let lights = p.sky.add(mut l.tray[0], mut film, bones, evening)
+            let lent = flesh.water.Lent { footing: p.lent[0], marks: paint.water[0], ripple: paint.water[1], trail: p.lent[1], lights }
+            stock.rink.add(mut l.tray[0], snow.blanket, lent)
+        }
+    }
+    true
+}
+
+/// Once a frame, before the film runs. False when the device would not have it.
+fn Peaks.update(mut p: Peaks, mut land: Grounds, mut film: flesh.Film, life: Life, stock: Stock) -> bool needs { veins.Page } {
+    let beat: view marrow.Beat = life.beat
+    p.evening.follow(beat)
+    p.air = p.evening.now.words()
+    land.growth.update(mut film, beat, stock.beds, stock.sprigs, sun_of(life), stock.cards.len().to_u32() * 2)
+    p.wild.update(mut film, beat, life.bones, stock.floor)
+    p.flurry.update(mut film, beat, land.growth.powder[0..land.growth.puff_count.to_u64()], p.wild.puffs.each[0..p.wild.puffs.count.to_u64()])
+    p.sky.update(mut film, beat)
+    film.update(beat, life.bones, life.plan)
+    land.stone.update(mut film, beat)
+    if stock.snow is .Some(snow) { p.trail.update(beat, snow.blanket) }
+    land.soil.update(mut film, beat.lens)
+    p.drifts.update(mut film, beat)
+    p.trail.run()
+}

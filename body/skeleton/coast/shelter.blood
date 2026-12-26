@@ -1,0 +1,80 @@
+/// Rahn's place on the beach, planted by hand: deep grass and thrift behind the great trunk, thinning toward the sea so that the water and
+/// the low sun stay in the picture, and at the corners of the quilt a few shells and low leaves. Nothing tall stands on the side the
+/// cameras look from.
+namespace skeleton
+
+/// By the quilt: meters to its left and toward the way Bun came, which plant, and how large.
+const CORNERS: [(f64, f64, str, f64); 14] = [
+    (1.65, 1.25, "scallop", 1.5), (1.95, 0.8, "cockle", 1.3), (-1.5, 1.6, "scallop", 1.7), (-1.25, 1.95, "whelk", 0.7)
+    (0.5, 1.85, "cockle", 1.2), (1.8, 1.5, "sandwort", 1.9), (2.15, 1.15, "sandwort", 1.5), (-1.8, 1.35, "sandwort", 2.0)
+    (-2.1, 0.9, "sandwort", 1.6), (-1.9, 1.75, "sandwort", 1.4), (1.75, -0.9, "sandwort", 1.8), (2.1, -0.5, "sandwort", 1.5)
+    (-1.95, -0.7, "sandwort", 1.9), (2.3, -1.0, "scallop", 1.3)
+]
+/// At the foot of the trunk, where the wood keeps the wind off, close to the sand and never higher than the wood.
+const TRUNK_FOOT_PLANTS: [(f64, str, f64); 9] = [
+    (-3.3, "marram-short", 1.2), (-2.7, "sea-pink", 1.8), (-2.45, "sea-pink", 1.5), (-1.9, "marram-short", 0.9), (2.2, "sea-pink", 1.6)
+    (2.45, "sea-pink", 1.9), (2.9, "marram-short", 1.0), (3.3, "sea-pink", 1.5), (3.9, "marram-short", 0.8)
+]
+
+/// The trunk, the dice for this place, and everything that is needed to plant by it.
+struct Shelter { quilt: Laid, trunk: Laid, dice: marrow.Seed, rocks: Crush }
+
+pub fn Shelter.put(mut shelter: Shelter, b: Scaffold, kit: Kit, mut plot: Plot, piece: str, p: Spot, yaw: f64, size: f64, density: f64) fails { Fracture } {
+    let at = b.ground(p).up(-0.03)
+    let tint = plot.dice.next()
+    plot.sprout(at, kit.number(piece)?, yaw, size, density, tint, shelter.rocks.at(at, 0.2))
+}
+
+/// Behind the trunk its own way: `along` it, and `back` from its middle, away from the quilt.
+pub fn Shelter.behind(
+    mut shelter: Shelter, b: Scaffold, kit: Kit, mut plot: Plot, piece: str, along: f64, back: f64, size: f64, keep: f64
+) fails { Fracture } {
+    let yaw = if piece.starts_with("marram") { MARRAM_LEAN + (shelter.dice.next() - 0.5) * 0.7 } else { shelter.dice.next() * 6.28 }
+    let density = if shelter.dice.next() < 0.4 { 0.0 } else { keep }
+    shelter.put(b, kit, mut plot, piece, shelter.trunk.at.spot().step(shelter.trunk.pose.yaw, along, -back), yaw, size, density)?
+}
+
+priv fn plant_shelter(b: Scaffold, kit: Kit, rocks: Crush, mut plot: Plot) fails { Fracture } {
+    let shelter = Shelter {
+        quilt: find_laid(b, "quilt")?, trunk: find_laid(b, "drift-trunk-great")?, dice: marrow.Seed.new(COAST_SEED ^ 0x4a41), rocks: rocks.clone()
+    }
+    // From its roots on the land side to its worn end toward the sea.
+    let along: f64 = -5.4
+    while along < 4.4 {
+        // Tall on the land side. Past the middle it sinks, and at the worn end the sea is open.
+        let deep = 1.0 - smoothstep(-0.4, 3.2, along)
+        for row in 0..6 {
+            let back = 1.15 + row.to_f64() * 0.62 + shelter.dice.next() * 0.6
+            let at = along + (shelter.dice.next() - 0.5) * 0.4
+            if shelter.dice.next() > 0.35 + 0.65 * deep { continue }
+            // Flowers in front, on the crest of the sand, where they show over the wood. The grass stands behind them.
+            if row < 2 && deep > 0.15 && shelter.dice.next() < 0.7 {
+                let flower = if shelter.dice.next() < 0.82 { "sea-pink" } else { "sea-lavender" }
+                let size = 2.0 + shelter.dice.next() * 1.1
+                let keep = shelter.dice.next()
+                shelter.behind(b, kit, mut plot, flower, at, back - 0.1, size, keep)?
+            } else {
+                let tall = row >= 2 && deep > 0.3
+                let size = if tall { 1.05 + 0.5 * deep + shelter.dice.next() * 0.3 } else { 1.0 + shelter.dice.next() * 0.5 }
+                let keep = shelter.dice.next()
+                shelter.behind(b, kit, mut plot, if tall { "marram-tall" } else { "marram-short" }, at, back, size, keep)?
+            }
+        }
+        along += 0.17
+    }
+    for (along, piece, size) in TRUNK_FOOT_PLANTS {
+        let back = -0.95 - shelter.dice.next() * 0.12
+        shelter.behind(b, kit, mut plot, piece, along, back, size, 0.0)?
+    }
+    // The quilt faces the way Bun runs, so toward him is behind it.
+    for (left, toward, piece, size) in CORNERS {
+        let p = shelter.quilt.at.spot().step(shelter.quilt.pose.yaw, -toward, left)
+        let yaw = shelter.dice.next() * 6.28
+        shelter.put(b, kit, mut plot, piece, p, yaw, size, 0.0)?
+    }
+}
+
+priv fn find_laid(b: Scaffold, piece: str) -> Laid fails { Fracture } {
+    let .Some(i) = b.laid.find_index({ l => l.piece == piece }) else { fail Fracture.MissingPiece(piece.clone()) }
+    b.laid[i].clone()
+}

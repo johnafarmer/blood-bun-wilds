@@ -1,0 +1,197 @@
+namespace flesh.growth
+
+test "a climb keeps the trunk, then hands its shape to the ridge without a gap" {
+    let g = Growth {}
+    g.budget = flesh.Tier.High.budget()
+    g.plants[0] = Plant { looks: 4, tree: true, center: 6.0, radius: 8.0, range: 1.0 }
+    g.batches[0] = Batch { room: 1, triangles: 900, until: 10.0, casts: true }
+    g.batches[1] = Batch { room: 1, triangles: 80, until: 23.0, casts: true }
+    g.batches[2] = Batch { room: 1, triangles: 80, until: 45.0 }
+    g.batches[3] = Batch { room: 1, triangles: 2, last: true }
+    g.batch_count = 4
+    let beds = [marrow.Bed { x: 8.0, z: -8.0, set: 1 }]
+    let roots = [marrow.Sprig { at: math.Vec3 { z: -2.0 } }]
+    assert fit(mut g, roots) == 4
+    let b = marrow.Beat {}
+    b.lens.eye.y = 18.0
+    gather(mut g, b.lens, beds, roots, math.Vec3.Y)
+    fill(mut g, b, roots)
+    assert g.batches[0].count == 1
+    b.lens.eye = math.Vec3 { z: 22.0 }
+    gather(mut g, b.lens, beds, roots, math.Vec3.Y)
+    fill(mut g, b, roots)
+    assert g.batches[2].count == 1 && g.batches[1].count == 0
+    g.plants[0].landmark = true
+    fill(mut g, b, roots)
+    assert g.batches[0].count == 1 && g.batches[2].count == 0
+    b.lens.eye.z = 41.5
+    gather(mut g, b.lens, beds, roots, math.Vec3.Y)
+    fill(mut g, b, roots)
+    assert g.batches[2].count == 1 && g.batches[3].count == 1
+    assert g.poses[32] == 0.5 && g.poses[44] == 0.5
+    assert g.batches[2].reserved == 0 && g.batches[3].reserved == 0
+    b.lens.eye.z += 2.0
+    gather(mut g, b.lens, beds, roots, math.Vec3.Y)
+    fill(mut g, b, roots)
+    assert g.batches[2].count == 0 && g.batches[3].count == 1
+    // At an angle only the single card should turn toward the lens.
+    b.lens.eye.x = 6.0
+    gather(mut g, b.lens, beds, roots, math.Vec3.Y)
+    fill(mut g, b, roots)
+    assert g.poses[41] > 0.0
+    g.batches[3].triangles = 4
+    fill(mut g, b, roots)
+    assert g.poses[41] == 0.0
+}
+
+test "a tree outside the view casts nearby, while wild saplings stay with their bed" {
+    let g = Growth {}
+    g.budget = flesh.Tier.High.budget()
+    g.plants[0] = Plant { looks: 1, tree: true, center: 4.0, radius: 5.0, range: 1.0 }
+    g.batches[0] = Batch { casts: true }
+    let beds = [marrow.Bed { x: 8.0, z: -8.0, set: 2, wild: 1 }]
+    let roots = [
+        marrow.Sprig { at: math.Vec3.new(20.0, 0.0, -2.0) }
+        marrow.Sprig { at: math.Vec3.new(14.0, 0.0, -2.0) }
+        marrow.Sprig { at: math.Vec3.new(14.0, 0.0, -2.0), density: 0.1 }
+    ]
+    let lens = marrow.Lens {}
+    let sun = math.Vec3.new(2.0, 1.0, 0.0)
+    gather(mut g, lens, beds, roots, sun)
+    assert g.waiting == 1 && g.line[0].root == 1
+    assert g.line[0].hidden == 0
+    lens.look = math.Quat.from_rotation_y(-1.0)
+    gather(mut g, lens, beds, roots, sun)
+    assert g.waiting == 3
+    assert g.line[1].hidden == 0
+}
+
+test "a shadow thins when its tree leaves the view and a turn can bring it back" {
+    let g = Growth {}
+    g.budget = flesh.Tier.High.budget()
+    g.plants[0] = Plant { looks: 4, tree: true, center: 4.0, radius: 5.0 }
+    let beds = [marrow.Bed { x: 8.0, z: -8.0, set: 1 }]
+    let roots = [marrow.Sprig { at: math.Vec3.new(20.0, 0.0, -2.0) }]
+    let ahead = marrow.Lens {}
+    let side = marrow.Lens { look: math.Quat.from_rotation_y(-1.0) }
+    gather(mut g, side, beds, roots, math.Vec3.Y)
+    assert g.waiting == 1 && g.line[0].hidden == 0
+    g.shade_step = 0.5
+    gather(mut g, ahead, beds, roots, math.Vec3.Y)
+    assert g.waiting == 1 && g.line[0].hidden > 0 && g.line[0].hidden < 65535
+    gather(mut g, side, beds, roots, math.Vec3.Y)
+    assert g.line[0].hidden == 0
+    gather(mut g, ahead, beds, roots, math.Vec3.Y)
+    gather(mut g, ahead, beds, roots, math.Vec3.Y)
+    assert g.waiting == 0
+}
+
+test "a shadow can give up its allowance before it leaves the path" {
+    let g = Growth {}
+    g.budget = flesh.Tier.High.budget()
+    g.plants[0] = Plant { looks: 4, tree: true, center: 4.0, radius: 5.0 }
+    g.plants[1] = Plant { first: 4, looks: 1, range: 1.0, radius: 0.5 }
+    g.batches[0] = Batch { room: 1, triangles: 900, until: 10.0, casts: true }
+    g.batches[1] = Batch { room: 1, triangles: 80, until: 23.0, casts: true }
+    g.batches[2] = Batch { room: 1, triangles: 80, until: 45.0 }
+    g.batches[3] = Batch { room: 1, triangles: 2, last: true }
+    g.batches[4] = Batch { room: 1, triangles: 12, last: true }
+    g.batch_count = 5
+    let beds = [marrow.Bed { x: 8.0, z: -8.0, set: 2 }]
+    let roots = [marrow.Sprig { at: math.Vec3 { z: -14.0 } }, marrow.Sprig { at: math.Vec3 { z: -4.0 }, piece: 1 }]
+    assert fit(mut g, roots) == 5
+    let beat = marrow.Beat {}
+    gather(mut g, beat.lens, beds, roots, math.Vec3.Y)
+    fill(mut g, beat, roots)
+    assert g.batches[1].count == 1 && g.poses[21] == 0.0
+    g.shade_step = 0.5
+    // Leave room for the same middle shape but only its color draw.
+    fill(mut g, beat, roots, 1399890)
+    assert g.batches[1].count == 1 && g.batches[2].count == 0
+    assert g.poses[21] > 0.49 && g.poses[21] < 0.51
+    let left = g.triangles
+    let draws = g.calls
+    fill(mut g, beat, roots, 1399890)
+    assert g.batches[1].count == 0 && g.batches[2].count == 1
+    assert g.triangles == left && g.calls == draws
+    fill(mut g, beat, roots)
+    assert g.batches[1].count == 1 && g.poses[21] > 0.49 && g.poses[21] < 0.51
+}
+
+test "a tuft at the edge holds its place without giving the next tree an extra shadow" {
+    let g = Growth {}
+    g.budget = flesh.Tier.High.budget()
+    let grass = Plant { looks: 1, range: 1.0, center: 0.5, radius: 0.5 }
+    let tree = Plant { first: 1, looks: 2, tree: true }
+    g.plants[0] = grass
+    g.batches[0] = Batch { room: 1, triangles: 20, layered: layered("grass-short", grass, 0, true) }
+    g.batches[1] = Batch { room: 1, triangles: 20, casts: true, layered: layered("beech-a", tree, 0, true) }
+    g.batches[2] = Batch { room: 1, triangles: 20 }
+    let beds = [marrow.Bed { x: 8.0, z: -8.0, wild: 1 }]
+    let roots = [marrow.Sprig { at: math.Vec3.new(3.8, 0.0, -2.0), density: 0.1 }]
+    gather(mut g, marrow.Lens {}, beds, roots, math.Vec3.Y)
+    assert g.waiting == 1
+    let outside = g.line[0].hidden > 0
+    g.triangles = 125
+    g.calls = 12
+    assert claim(mut g, grass, 0, outside).is_none()
+    assert claim(mut g, tree, 0).is_some()
+    assert g.batches[0].count == 0
+    assert g.batches[1].count == 0 && g.batches[2].count == 1
+}
+
+test "a spray curls around its own fixed edge even when a trunk lies between its points" {
+    let points = [
+        bank.Scab { at: [3, 5, 0, 0], tone: [0, 400] }
+        bank.Scab { at: [1, 0, 0, 0] }
+        bank.Scab { at: [7, 8, 0, 0] }
+        bank.Scab { at: [5, 0, 0, 0] }
+        bank.Scab { at: [3, 1, 0, 0], tone: [0, 800] }
+        bank.Scab { at: [5, 8, 0, 0] }
+        bank.Scab { at: [4, 9, 0, 0] }
+    ]
+    let out = sprays(points, [0, 1, 3, 2, 5, 6, 4, 3, 1, 4, 0, 1, 5, 6, 2], 32767.0)
+    assert out[0] == 0.0 && out[1] == 5.0
+    assert out[3] == -2.0 && out[9] == 2.0
+    assert out[6] == 0.0 && out[7] == 0.0 && out[13] == 1.0
+}
+
+test "the ridge outlasts the meadow and an unmoved view keeps its upload" {
+    let woods = Woodland { reach: 30.0 }
+    let stands = [
+        marrow.Stand { middle: math.Vec3 { z: -50.0 }, radius: 2.0, count: 1 }
+        marrow.Stand { middle: math.Vec3 { z: -50.0 }, radius: 2.0, near: true, from: 1, count: 1 }
+        marrow.Stand { middle: math.Vec3 { z: -10.0 }, radius: 2.0, near: true, from: 2, count: 1 }
+        marrow.Stand { middle: math.Vec3 { z: -107.0 }, radius: 2.0, from: 3, count: 1 }
+    ]
+    let cards = [marrow.Card { tile: 2.0 }, marrow.Card { tile: 9.0 }, marrow.Card { tile: 8.0 }, marrow.Card { tile: 6.0 }]
+    let lens = marrow.Lens {}
+    let (n, initial) = arrange(mut woods, lens, stands, cards)
+    assert n == 2 && initial && woods.cards[3] == 8.0 && woods.cards[15] == 2.0
+    let (_, same) = arrange(mut woods, lens, stands, cards)
+    assert !same
+    lens.eye.z = -2.0
+    let (longer, added) = arrange(mut woods, lens, stands, cards)
+    assert longer == 3 && added && woods.first == 2 && woods.cards[27] == 6.0
+    woods.source = 800.0
+    woods.stream.used = 9
+    woods.keeps_rows = true
+    upload_cards(mut woods, longer)
+    assert woods.stream.words[5] == 96.0 && woods.stream.words[7] == 896.0 && woods.stream.words[8] == 48.0
+    woods.keeps_rows = false
+    upload_cards(mut woods, longer)
+    assert woods.stream.words[5] == 0.0 && woods.stream.words[7] == 800.0 && woods.stream.words[8] == 144.0
+    lens.eye.z = -26.0
+    let (count, changed) = arrange(mut woods, lens, stands, cards)
+    assert count == 3 && changed && woods.first == 0 && woods.cards[3] == 9.0 && woods.cards[15] == 2.0
+    // Both stands farther back are still in their slots.
+    woods.keeps_rows = true
+    upload_cards(mut woods, count)
+    assert woods.stream.words[7] == 800.0 && woods.stream.words[8] == 48.0
+    lens.look = math.Quat.from_rotation_y(std.f32.PI)
+    let (back, turned) = arrange(mut woods, lens, stands, cards)
+    assert back == 1 && turned && woods.cards[3] == 8.0
+    lens.look = math.Quat.IDENTITY
+    let (again, returned) = arrange(mut woods, lens, stands, cards)
+    assert again == 3 && returned && woods.cards[27] == 6.0
+}

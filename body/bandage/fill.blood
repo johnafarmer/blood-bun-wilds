@@ -1,0 +1,22 @@
+/// Has the bank fill the bags that go in the build. It is a program of its own, and says what every bag came to.
+namespace bandage
+
+/// Something that has no place in a build.
+pub struct Unfit { pub why: str }
+
+/// Every bag of every world, with their ledger. False when the bank turned something away, which it says itself.
+priv fn fill(out: str) -> bool needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = std.sys.command("env")
+    cmd.args = ["-u", "BLOOD_TOOLCHAIN_ACTIVE", "blood", "run", "--release", "bank.main", "--", "assets", "$out/bags"]
+    try {
+        let done = std.sys.Process.run(cmd)?
+        std.sys.Stdio.eprintln(done.stdout.trim())
+        true
+    } catch {
+        std.sys.Nonzero { output } => {
+            std.sys.Stdio.eprintln("${output.stdout}${output.stderr}")
+            false
+        }
+        _ => ?
+    }
+}

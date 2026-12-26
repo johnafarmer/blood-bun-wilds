@@ -1,0 +1,30 @@
+// Tiles laid on stone, snow and ice from whichever side a pixel faces.
+use light
+use motion
+
+// Blending all three sides would read everything three times. Where two are close each pixel picks one by chance, and smoothing over time
+// melts the picks together. One of the three is 1 and the others 0.
+fn by_chance(n: vec3, at: vec2) -> vec3 {
+    let w = pow(abs(n), vec3(6))
+    let p = at + frame.phase * 5.588 + 71
+    let dice = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))) * (w.x + w.y + w.z)
+    if dice < w.x { vec3(1, 0, 0) } else if dice < w.x + w.y { vec3(0, 1, 0) } else { vec3(0, 0, 1) }
+}
+
+// Without smoothing over time, the nearest side outright.
+fn by_side(n: vec3) -> vec3 {
+    let w = abs(n)
+    if w.x >= w.y && w.x >= w.z { vec3(1, 0, 0) } else if w.y >= w.z { vec3(0, 1, 0) } else { vec3(0, 0, 1) }
+}
+
+// Where a surface curls away inside a pixel, its shine spreads.
+fn curl(n: vec3) -> f32 {
+    let bend = max(abs(dpdx(n)), abs(dpdy(n)))
+    max(max(bend.x, bend.y), bend.z)
+}
+
+// The flat face of the triangle, looking at the lens.
+fn face_of(world: vec3) -> vec3 {
+    let n = normalize(cross(dpdx(world), dpdy(world)))
+    n * sign(dot(n, frame.eye - world))
+}

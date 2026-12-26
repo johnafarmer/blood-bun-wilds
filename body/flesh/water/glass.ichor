@@ -1,0 +1,58 @@
+// Looking into water: how far away what stands behind it is, and what the surface mirrors. Every water lends the copy of the picture it
+// is drawn over.
+use frame
+
+// How many looks a mirrored ray takes, and whether each covers two by two pixels.
+choice STEPS = 0
+choice COARSE = false
+
+fn meters(depth: f32) -> f32 { frame.near * frame.far / (frame.far - depth * (frame.far - frame.near)) }
+
+fn meters_at(depth: texture<depth>, uv: vec2) -> f32 {
+    meters(depth.load(ivec2(clamp(uv * frame.size, vec2(0), frame.size - 1)), 0))
+}
+
+fn on_screen(p: vec4) -> vec2 { p.xy / p.w * vec2(0.5, -0.5) + 0.5 }
+
+// Which way is right and which is up in the picture.
+fn picture_right() -> vec3 { normalize(vec3(frame.steady[0].x, frame.steady[1].x, frame.steady[2].x)) }
+fn picture_up() -> vec3 { normalize(vec3(frame.steady[0].y, frame.steady[1].y, frame.steady[2].y)) }
+
+fn tap(uv: vec2) -> vec2 {
+    let grid = frame.size * 0.5
+    if COARSE { (floor(uv * grid) + 0.5) / grid } else { uv }
+}
+
+// A straight ray that starts inside the picture only leaves it once. Keep one hit, since
+// averaging across an edge would draw a stripe of fur over the water.
+fn trace(depth: texture<depth>, from: vec4, way: vec4) -> vec4 {
+    let best = vec4(0)
+    for i in 1..=STEPS {
+        let weight = 1 - f32(i) * 0.025
+        // Even a perfect hit farther along cannot outweigh this one.
+        if best.z >= weight { return best }
+        let stride = 14 * pow(f32(i) / f32(STEPS), 2.45)
+        let p = from + way * stride
+        if p.w <= max(max(abs(p.x), abs(p.y)), 0.05) { return best }
+        let uv = tap(on_screen(p))
+        let gap = p.w - meters_at(depth, uv)
+        let near = smoothstep(-0.04, 0.055, gap) * (1 - smoothstep(0.08 + stride * 0.11, 0.23 + stride * 0.36, gap))
+        if near * weight > best.z { best = vec4(uv, near * weight, stride) }
+    }
+    best
+}
+
+fn mirrored(behind: texture, depth: texture<depth>, world: vec3, ray: vec3, sky: vec3) -> vec3 {
+    let from = frame.clip * vec4(world, 1)
+    let way = frame.clip * vec4(ray, 0)
+    let hit = trace(depth, from, way)
+    if hit.z == 0 { return sky }
+    let place = hit.xy
+    let edge = saturate(min(1 - place, place) / 0.07)
+    let guess = world + ray * hit.w
+    let deep = from.w + way.w * hit.w
+    let actual = frame.eye + (guess - frame.eye) * (meters_at(depth, place) / deep)
+    // Bun's own back is nearest to the lens and never what the water sees.
+    let clear = smoothstep(0.55, 0.77, length((actual - frame.bun.xyz) * vec3(1, 0.58, 1)))
+    mix(sky, min(behind.sample_level(place, 0).rgb, 1.7), hit.z * min(edge.x, edge.y) * clear)
+}

@@ -1,0 +1,18 @@
+use caster
+input { point: vec3, normal: vec3, foot: vec4 }
+varying { world: vec3, normal: vec3 }
+
+fn vertex() -> vec4 {
+    let p = input.foot.xyz + input.point * input.foot.w
+    varying.world = p
+    varying.normal = input.normal
+    frame.clip * vec4(p, 1)
+}
+
+fn fragment() {
+    let p = varying.world
+    let sun = normalize(transpose(frame.clip)[2].xyz)
+    let lane = p.x * 0.31 + p.z * 0.23
+    let rim = (sin(4.4 * p.y + lane * 7) * 0.5 + 0.5) * 0.42 + sin(11.3 * p.y + lane * 19) * 0.09 + 0.06
+    if abs(dot(normalize(varying.normal), sun)) <= rim { discard }
+}

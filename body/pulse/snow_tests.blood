@@ -1,0 +1,107 @@
+namespace pulse
+
+priv fn dog(speed: f32) -> Stride {
+    let stride = Stride { footing: .Snow }
+    stride.stance.grounded = true
+    stride.stance.velocity.z = speed
+    stride
+}
+
+priv const FAR: marrow.Haven = marrow.Haven { at: math.Vec3 { x: 0.0, y: 0.0, z: 400.0 }, radius: 1.45 }
+
+/// Runs on in a straight line for some steps. Gives how many shakes began.
+priv fn run_on(mut s: Shake, mut stride: Stride, steps: u64, powder: f32, door: Option<math.Vec3>) -> u64 {
+    let begun: u64 = 0
+    for _ in 0..steps {
+        let before = s.through()
+        stride.stance.at.z += stride.stance.velocity.z / 120.0
+        s.step(stride, true, powder, FAR, door)
+        if before == 0.0 && s.through() > 0.0 { begun += 1 }
+    }
+    begun
+}
+
+/// Fresh out of deep snow, and standing still.
+priv fn snowy() -> (Shake, Stride) {
+    let s = Shake {}
+    let stride = dog(5.0)
+    let _ = run_on(mut s, mut stride, 60, 0.2, .None)
+    stride.stance.velocity.z = 0.0
+    (s, stride)
+}
+
+test "loose snow slows him as water that deep does, and never on top of the water" {
+    let still = dog(0.0).stance
+    assert pace_at(still, 1.0, 0.0) == 1.0
+    for depth in [0.05f32, 0.16, 0.26, 0.4] { assert pace_at(still, 1.0, depth) == wade_pace(depth.to_f64()).to_f32() }
+    assert pace_at(still, 0.62, 0.26) == 0.62
+    assert pace_at(still, 0.8, 0.0) == 0.8
+}
+
+test "only what is round his legs slows him: not in a jump, on a log or in a slide" {
+    for i in 0..3 {
+        let stance = dog(3.0).stance
+        if i == 0 { stance.grounded = false }
+        if i == 1 { stance.support = 4 }
+        if i == 2 { stance.sliding = true }
+        assert snow_round(stance, 0.26) == 0.0 && pace_at(stance, 1.0, 0.26) == 1.0
+    }
+}
+
+test "coming into snow at a run, he keeps most of his pace for the next step" {
+    assert std.f32.abs(pace_at(dog(6.5).stance, 1.0, 0.3) - 0.9846) < 0.0001
+}
+
+test "after a run through loose snow he shakes once when he stops, for a second and a quarter" {
+    let (s, stride) = snowy()
+    assert run_on(mut s, mut stride, 140, 0.0, .None) == 0
+    assert run_on(mut s, mut stride, 6, 0.0, .None) == 1
+    let last = s.through()
+    let steps: u64 = 0
+    while s.through() > 0.0 {
+        assert s.through() >= last
+        last = s.through()
+        steps += 1
+        let _ = run_on(mut s, mut stride, 1, 0.0, .None)
+    }
+    assert last > 0.98 && steps > 140 && steps < 152
+    assert run_on(mut s, mut stride, 600, 0.0, .None) == 0
+}
+
+test "with no snow on him there is no shake, and running on ends one at once" {
+    let clean = Shake {}
+    let stride = dog(0.0)
+    assert run_on(mut clean, mut stride, 600, 0.0, .None) == 0
+    let (s, stopped) = snowy()
+    let _ = run_on(mut s, mut stopped, 160, 0.0, .None)
+    assert s.through() > 0.0
+    stopped.stance.velocity.z = 5.0
+    let _ = run_on(mut s, mut stopped, 1, 0.0, .None)
+    assert s.through() == 0.0
+}
+
+test "never on ice, in water, in the air, on the way back from a fall, or beside the quilt" {
+    for i in 0..5 {
+        let (s, stride) = snowy()
+        if i == 0 { stride.footing = .Ice }
+        if i == 1 { stride.footing = .Water }
+        if i == 2 { stride.stance.grounded = false }
+        let goal = if i == 3 { marrow.Haven { at: stride.stance.at, radius: 1.45 } } else { FAR }
+        for _ in 0..400 {
+            s.step(stride, i != 4, 0.0, goal, .None)
+            assert s.through() == 0.0
+        }
+    }
+}
+
+test "a runner shakes on his way up to the door, and whoever stops in the doorway shakes there, once each" {
+    let door: Option<math.Vec3> = .Some(math.Vec3 { x: 0.0, y: 0.0, z: 20.0 })
+    let s = Shake {}
+    let stride = dog(6.5)
+    assert run_on(mut s, mut stride, 385, 0.0, door) == 1
+    assert s.through() == 0.0
+    stride.stance.velocity.z = 0.0
+    assert run_on(mut s, mut stride, 60, 0.0, door) == 1
+    let _ = run_on(mut s, mut stride, 200, 0.0, door)
+    assert run_on(mut s, mut stride, 600, 0.0, door) == 0
+}

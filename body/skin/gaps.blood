@@ -1,0 +1,131 @@
+/// Choosing a world: gaps in the leaves of the title's shade, each looking out on another place. The open gap is the one the leaves
+/// have parted around. Opening one is only looking: nothing loads until Play.
+namespace skin
+
+/// What the title knows about one world.
+@repr(C) @derive(Copy)
+pub struct Card {
+    /// Its place in `worlds()`.
+    pub world: u32 = 0
+    pub berries: u32 = 0
+    pub golden: u32 = 0
+    pub golden_total: u32 = 0
+    /// The fastest trip. Less than zero before the first finish.
+    pub seconds: f64 = -1.0
+}
+
+priv const WIDE: f64 = 300.0
+priv const TALL: f64 = 250.0
+priv const TURNS: u64 = 14
+
+priv fn rounded(x: f64) -> f64 { std.f64.signum(x) * std.f64.pow(std.f64.abs(x), 0.62) }
+
+/// The way out from the middle of a gap: rounder than a page, squarer than an egg, so little of the picture is lost.
+priv fn rim(turn: f64, reach: f64) -> (f64, f64) {
+    (
+        WIDE / 2.0 + rounded(std.f64.cos(turn)) * (WIDE / 2.0 - 14.0) * reach,
+        TALL / 2.0 + rounded(std.f64.sin(turn)) * (TALL / 2.0 - 12.0) * reach
+    )
+}
+
+/// A soft uneven outline, closed, through points around the rim.
+priv fn outline(mut seed: marrow.Seed) -> str {
+    let points: Vec<(f64, f64)> = []
+    for i in 0..TURNS { points.push(rim(i.to_f64() / TURNS.to_f64() * std.f64.PI * 2.0, 0.93 + seed.next() * 0.1)) }
+    let out = "M"
+    push_point(mut out, points[0].0, points[0].1)
+    for i in 0..TURNS {
+        let before = points[(i + TURNS - 1) % TURNS]
+        let from = points[i]
+        let to = points[(i + 1) % TURNS]
+        let after = points[(i + 2) % TURNS]
+        out.push("C")
+        push_point(mut out, from.0 + (to.0 - before.0) / 6.0, from.1 + (to.1 - before.1) / 6.0)
+        out.push(" ")
+        push_point(mut out, to.0 - (after.0 - from.0) / 6.0, to.1 - (after.1 - from.1) / 6.0)
+        out.push(" ")
+        push_point(mut out, to.0, to.1)
+    }
+    out.push("Z")
+    out
+}
+
+/// Leaves rooted around the rim between two turns. `lean` 0 points at the picture, 1 along the rim.
+@derive(Copy)
+priv struct Fronds { from: f64, to: f64, count: u64, length: f64, reach: f64, lean: f64 }
+
+priv fn push_fronds(mut out: str, class: str, f: Fronds, mut seed: marrow.Seed) {
+    let leaves = ""
+    let ribs = ""
+    for i in 0..f.count {
+        let (x, y) = rim(f.from + (i.to_f64() + 0.2 + seed.next() * 0.6) / f.count.to_f64() * (f.to - f.from), f.reach)
+        let inward = std.f64.atan2(TALL / 2.0 - y, WIDE / 2.0 - x)
+        let side = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let size = f.length * (0.75 + seed.next() * 0.5)
+        let leaf = Leaf { x, y, size, angle: inward + side * (f.lean * 1.55 + (seed.next() - 0.5) * 0.7), wide: 0.31 }
+        push_leaf(mut leaves, leaf)
+        push_rib(mut ribs, leaf)
+    }
+    out.push("<g class=\"$class\"><path d=\"$leaves\"/><path class=\"warm-gap-rib\" d=\"$ribs\"/></g>")
+}
+
+/// The seeds in use leave the summit, the cabin and every Bun clear. Look at the pictures again before changing them.
+priv fn push_gap(mut out: str, id: str, at: u32, rides: bool) {
+    let seed = marrow.Seed.new(23 + at * 3)
+    let edge = outline(mut seed)
+    out.push("<svg class=\"warm-gap\" viewBox=\"0 0 300 250\" aria-hidden=\"true\"><clipPath id=\"warm-clip-$at\"><path d=\"$edge\"/></clipPath>")
+    if rides { push_swell(mut out, at) } else { out.push("<image href=\"./ui/world-$id.webp\" width=\"300\" height=\"250\" preserveAspectRatio=\"xMidYMid slice\" clip-path=\"url(#warm-clip-$at)\"/>") }
+    out.push("<path class=\"warm-gap-ring\" d=\"$edge\"/>")
+    push_fronds(mut out, "warm-gap-left", Fronds { from: 1.6, to: 4.7, count: 11, length: 56.0, reach: 1.15, lean: 0.4 }, mut seed)
+    push_fronds(mut out, "warm-gap-right", Fronds { from: -1.55, to: 1.55, count: 11, length: 56.0, reach: 1.15, lean: 0.4 }, mut seed)
+    // The few the sun reaches, whole and on top.
+    push_fronds(mut out, "warm-gap-left warm-gap-lit", Fronds { from: 1.75, to: 4.55, count: 7, length: 44.0, reach: 1.03, lean: 1.0 }, mut seed)
+    push_fronds(mut out, "warm-gap-right warm-gap-lit", Fronds { from: -1.4, to: 1.4, count: 7, length: 44.0, reach: 1.03, lean: 1.0 }, mut seed)
+    if rides { push_flurry(mut out, mut seed) }
+    out.push("</svg>")
+}
+
+/// A count beside its berry, with the whole sentence for a screen reader.
+priv fn push_count(mut out: str, picture: str, text: str, spoken: str) {
+    // The time is always there and only seen in the open gap, so opening another moves nothing.
+    let class = if picture == "sun" { "warm-world-count warm-world-time" } else { "warm-world-count" }
+    out.push("<span class=\"$class\">")
+    push_picture(mut out, picture)
+    out.push("<span aria-hidden=\"true\">$text</span><span class=\"warm-spoken\">, $spoken</span></span>")
+}
+
+priv fn world_bests(card: Card) -> str {
+    let out = ""
+    // A ride has no time to tell, so its berries say that Bun came home.
+    if card.seconds < 0.0 && !is_ride(card.world) { return out }
+    if card.berries > 0 { push_count(mut out, "blueberry", "${card.berries}", "most blueberries in one trip: ${card.berries}") }
+    if card.golden > 0 {
+        push_count(mut out, "golden", "${card.golden} of ${card.golden_total}", "${golden_text(card.golden, card.golden_total)} found")
+    }
+    if card.seconds >= 0.0 { push_count(mut out, "sun", clock_text(card.seconds), "quickest trip: ${clock_spoken(card.seconds)}") }
+    out
+}
+
+/// One button for each world, in the order given, from one of them on.
+priv fn gaps(cards: [Card], from: u64) -> str {
+    let all = worlds()
+    let out = ""
+    for i in from..cards.len() {
+        let world = all[cards[i].world.to_u64()]
+        out.push("<button class=\"warm-world\" type=\"button\" role=\"radio\" data-point=\"$i\"><span class=\"warm-world-view\">")
+        push_gap(mut out, world.id, i.to_u32(), is_ride(cards[i].world))
+        out.push("</span><span class=\"warm-world-name\">${world.name}</span><span class=\"warm-world-best\"></span></button>")
+    }
+    out
+}
+
+/// The plain title's list, for a build with one world.
+priv fn plain_bests(card: Card) -> str {
+    let out = ""
+    if card.berries > 0 { push_tally(mut out, "blueberry", "${card.berries}", "Most blueberries in one trip: ${card.berries}") }
+    if card.golden > 0 {
+        push_tally(mut out, "golden", "${card.golden} of ${card.golden_total}", "${golden_text(card.golden, card.golden_total)} found")
+    }
+    if card.seconds >= 0.0 { push_tally(mut out, "sun", clock_text(card.seconds), "Quickest trip: ${clock_spoken(card.seconds)}") }
+    if out.is_empty() { out } else { "<li class=\"warm-best-words\">$BEST</li>$out" }
+}

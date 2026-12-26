@@ -1,0 +1,127 @@
+/// Reads back a recorded run: every step of a real one, what the rules saw, and what they said to it.
+namespace pulse
+
+/// 32-bit words, taken in the order they were bottled.
+pub struct Vial { priv words: Vec<u32> = [], priv at: u64 = 0 }
+
+/// Words lie in four planes, one for each byte, because that packs far smaller.
+pub fn uncork(name: str) -> Vial needs { std.sys.Fs } fails { std.sys.IoError, std.compress.deflate.Error } {
+    let bytes = std.sys.Fs.read("body/pulse/samples/$name.vial")?
+    let count = bytes[0].to_u64() | (bytes[1].to_u64() << 8) | (bytes[2].to_u64() << 16) | (bytes[3].to_u64() << 24)
+    let planes = std.compress.deflate.inflate_raw(bytes.view_of()[4..], count * 4)?
+    let words: Vec<u32> = []
+    for i in 0..count {
+        words.push(planes[i].to_u32() | (planes[count + i].to_u32() << 8) | (planes[count * 2 + i].to_u32() << 16) | (planes[count * 3 + i].to_u32() << 24))
+    }
+    Vial { words }
+}
+
+pub fn Vial.int(mut v: Vial) -> u32 {
+    v.at += 1
+    v.words[v.at - 1]
+}
+
+pub fn Vial.real(mut v: Vial) -> f32 { std.f32.from_bits(v.int()) }
+
+pub fn Vial.vec3(mut v: Vial) -> math.Vec3 {
+    let x = v.real()
+    let y = v.real()
+    math.Vec3 { x, y, z: v.real() }
+}
+
+pub fn Vial.is_dry(v: Vial) -> bool { v.at == v.words.len() }
+
+/// One value a step, each written as its difference from the one before.
+pub fn Vial.column(mut v: Vial, steps: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let last: u32 = 0
+    for _ in 0..steps {
+        last = last ^ v.int()
+        out.push(last)
+    }
+    out
+}
+
+pub fn Vial.haven(mut v: Vial) -> marrow.Haven {
+    let at = v.vec3()
+    let heading = v.real()
+    marrow.Haven { at, heading, radius: v.real() }
+}
+
+/// The part of a world the rules read.
+pub fn Vial.bones(mut v: Vial, mut bones: marrow.Bones) {
+    bones.floor = v.real()
+    bones.spawn = v.haven()
+    bones.goal = v.haven()
+    bones.berry_count = v.int()
+    for i in 0..bones.berry_count.to_u64() {
+        let at = v.vec3()
+        bones.berries[i] = marrow.Berry { at, golden: v.int() == 1 }
+    }
+    bones.haven_count = v.int()
+    for i in 0..bones.haven_count.to_u64() { bones.havens[i] = v.haven() }
+    bones.water_count = v.int()
+    for i in 0..bones.water_count.to_u64() {
+        bones.waters[i].deep = v.int() == 1
+        bones.waters[i].bends = v.int()
+        for k in 0..bones.waters[i].bends.to_u64() {
+            let at = v.vec3()
+            bones.waters[i].line[k] = at.extend(v.real())
+        }
+    }
+    bones.mound_count = v.int()
+    for i in 0..bones.mound_count.to_u64() {
+        let at = v.vec3()
+        bones.mounds[i] = marrow.Mound { at, radius: v.real() }
+        bones.mounds[i].count = v.int()
+        for k in 0..bones.mounds[i].count.to_u64() { bones.mounds[i].berries[k] = v.int() }
+    }
+    bones.spout_count = v.int()
+    for i in 0..bones.spout_count.to_u64() {
+        let at = v.vec3()
+        let radius = v.real()
+        let height = v.real()
+        let period = v.real()
+        bones.spouts[i] = marrow.Spout { at, radius, height, period, phase: v.real() }
+    }
+}
+
+pub fn Vial.door(mut v: Vial) -> Option<math.Vec3> { if v.int() == 1 { .Some(v.vec3()) } else { .None } }
+
+priv const FOOTINGS: [marrow.Footing; 13] = [.Grass, .Soil, .Moss, .Rock, .Wood, .Leaf, .Mushroom, .Gravel, .Water, .Quilt, .Ice, .Snow, .Sand]
+priv const WHATS: [marrow.What; 27] = [
+    .Jump, .Hop, .Dash, .Land, .Bounce, .Ledge, .Berry, .Golden, .Haven, .Splash
+    .Scoop, .Dug, .SpoutWarns, .SpoutOpens, .SpoutCalms, .Ride, .Fell, .Returned
+    .Arrive, .Pour, .Eye, .Tail, .Eat, .Noses, .Sigh, .Curl, .End
+]
+
+pub fn footing_of(number: u32) -> marrow.Footing { FOOTINGS[number.to_u64()] }
+
+pub fn what_of(number: u32) -> marrow.What { WHATS[number.to_u64()] }
+
+pub fn Vial.deed(mut v: Vial) -> marrow.Deed {
+    let deed = marrow.Deed { what: what_of(v.int()) }
+    deed.footing = footing_of(v.int())
+    deed.flag = v.int() == 1
+    deed.id = v.int()
+    deed.chain = v.int()
+    deed.at = v.vec3()
+    deed.speed = v.real()
+    deed.heading = v.real()
+    deed
+}
+
+/// A whole run, column by column: where he was after every step, what was wished for, and what the rules made of it.
+pub struct Trail { priv real: Vec<Vec<u32>>, priv whole: Vec<Vec<u32>> }
+
+pub fn Vial.trail(mut v: Vial, steps: u64, reals: u64, wholes: u64) -> Trail {
+    let real: Vec<Vec<u32>> = []
+    for _ in 0..reals { real.push(v.column(steps)) }
+    let whole: Vec<Vec<u32>> = []
+    for _ in 0..wholes { whole.push(v.column(steps)) }
+    Trail { real, whole }
+}
+
+pub fn Trail.real(t: Trail, column: u64, step: u64) -> f32 { std.f32.from_bits(t.real[column][step]) }
+
+pub fn Trail.whole(t: Trail, column: u64, step: u64) -> u32 { t.whole[column][step] }

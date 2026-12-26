@@ -1,0 +1,269 @@
+/// A bag: one flat file with everything of a kind that a world needs. Tables of fixed rows at the front, squeezed
+/// shapes behind them. Opening one checks the label and copies nothing.
+/// The dogs travel in a basket, never in a bag. It is folded the same way and says so on its label.
+namespace bank
+
+pub const LABEL: u32 = 0x47414221
+pub const VERSION: u32 = 5
+/// Words in a row of each table.
+pub const SHAPE_WORDS: u64 = 24
+pub const PIECE_WORDS: u64 = 8
+pub const LOOK_WORDS: u64 = 2
+pub const JOINT_WORDS: u64 = 26
+pub const PICTURE_WORDS: u64 = 13
+pub const SOUND_WORDS: u64 = 4
+pub const FLAT_WORDS: u64 = 8
+/// More corners than any shape here has, so a label that lies cannot ask for all the memory there is.
+pub const MOST_CORNERS: u32 = 6000000
+/// More bytes than anything flat here comes to.
+pub const MOST_FLAT: u32 = 4000000
+/// More pixels along one side than any picture here has.
+pub const MOST_ACROSS: u32 = 8192
+/// The label is four words, and each table has a line of two.
+pub const TABLES: u64 = 9
+pub const LABEL_BYTES: u64 = 16 + TABLES * 8
+
+@derive(Copy, Eq, Show)
+pub enum Spoiled {
+    /// Not one of ours, or from another version of the game.
+    Label
+    /// Shorter or longer than its label says, or a table points outside it.
+    Torn
+    /// A shape did not come out even.
+    Leaked
+}
+
+@derive(Copy, Eq)
+pub enum Table { Names, Shapes, Pieces, Looks, Joints, Pictures, Sounds, Flats, Rest }
+
+priv fn Table.row(t: Table) -> u64 {
+    match t {
+        .Names => 0
+        .Shapes => 1
+        .Pieces => 2
+        .Looks => 3
+        .Joints => 4
+        .Pictures => 5
+        .Sounds => 6
+        .Flats => 7
+        .Rest => 8
+    }
+}
+
+/// An open bag. It looks into the bytes it was given, so it lives as long as they do.
+@derive(Copy)
+pub struct Bag { bytes: [u8] }
+
+/// What a corner of a shape carries.
+@derive(Copy, Eq, Show)
+pub enum Make {
+    /// Rock, wood and leaf.
+    Scab
+    /// The same, with a second place for each point, where a leaf goes when it folds shut.
+    Folding
+    /// Bun's and Rahn's coats, eyes and noses, which bend with their joints.
+    Fluff
+}
+
+/// One shape as the label has it. A place is `from + at * span`, with `at` from -1 to 1.
+@derive(Copy)
+pub struct Shape {
+    pub make: Make
+    pub points: u32
+    pub corners: u32
+    pub from: [f32; 3]
+    pub span: f32
+    /// A place on the picture is `uv_from + uv * uv_span`, with `uv` from 0 to 1.
+    pub uv_from: [f32; 2]
+    pub uv_span: [f32; 2]
+    /// The ball it fits in: the middle, then the radius.
+    pub ball: [f32; 4]
+    guesses: u32
+    /// Steps from 0 to 1 in each tone and in the extra number.
+    steps: [u32; 3]
+    words: (u64, u64)
+    spill: (u64, u64)
+}
+
+/// A piece of a kit: the ball it fits in and its looks, nearest first. What is solid about it is in the world's bones.
+@derive(Copy)
+pub struct Piece {
+    pub ball: [f32; 4]
+    pub first_look: u32
+    pub looks: u32
+}
+
+/// Which shape to draw, up to how many meters away.
+@derive(Copy)
+pub struct Look { pub shape: u32, pub until: f32 }
+
+/// A joint of a dog at rest. `parent` is -1 for the first. `bind` takes a point of the coat into the joint's frame,
+/// column by column.
+@derive(Copy)
+pub struct Joint {
+    pub parent: i32
+    pub step: [f32; 3]
+    pub turn: [f32; 4]
+    pub bind: [f32; 16]
+}
+
+@inline
+pub fn Bag.word(b: Bag, at: u64) -> u32 { std.bytes.load_u32_le(b.bytes, at) }
+
+@inline
+priv fn Bag.float(b: Bag, at: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(b.bytes, at)) }
+
+@inline
+priv fn Bag.two(b: Bag, at: u64) -> [f32; 2] { [b.float(at), b.float(at + 4)] }
+
+@inline
+priv fn Bag.three(b: Bag, at: u64) -> [f32; 3] { [b.float(at), b.float(at + 4), b.float(at + 8)] }
+
+@inline
+priv fn Bag.four(b: Bag, at: u64) -> [f32; 4] { [b.float(at), b.float(at + 4), b.float(at + 8), b.float(at + 12)] }
+
+/// How many rows a table has. For the names, how many bytes.
+pub fn Bag.count(b: Bag, table: Table) -> u64 { b.word(16 + table.row() * 8).to_u64() }
+
+pub fn Bag.start(b: Bag, table: Table) -> u64 { b.word(20 + table.row() * 8).to_u64() }
+
+/// Opens a bag or a basket. What it says about itself is checked once here, so reading it later cannot run outside.
+pub fn open(bytes: [u8]) -> Bag fails { Spoiled } {
+    let b = Bag { bytes }
+    if bytes.len() < LABEL_BYTES { fail .Torn }
+    if b.word(0) != LABEL || b.word(4) != VERSION { fail .Label }
+    if b.word(12).to_u64() != bytes.len() { fail .Torn }
+    let wide: [u64; 9] = [1, SHAPE_WORDS * 4, PIECE_WORDS * 4, LOOK_WORDS * 4, JOINT_WORDS * 4, PICTURE_WORDS * 4, SOUND_WORDS * 4, FLAT_WORDS * 4, 1]
+    for t in 0..TABLES {
+        let count = b.word(16 + t * 8).to_u64()
+        let at = b.word(20 + t * 8).to_u64()
+        if at + count * wide[t] > bytes.len() { fail .Torn }
+    }
+    for i in 0..b.count(.Shapes) {
+        let at = b.start(.Shapes) + i * SHAPE_WORDS * 4
+        if b.word(at + 8).to_u64() + b.word(at + 12).to_u64() > bytes.len() { fail .Torn }
+        if b.word(at + 16).to_u64() + b.word(at + 20).to_u64() > bytes.len() { fail .Torn }
+        if b.word(at + 40) & 0xffff == 0 || b.word(at + 40) >> 16 == 0 || b.word(at + 92) == 0 { fail .Torn }
+        if b.word(at + 32) > 2 || b.word(at + 28) % 3 != 0 || b.word(at + 28) > MOST_CORNERS || b.word(at + 24) > b.word(at + 28) { fail .Torn }
+    }
+    for i in 0..b.count(.Looks) {
+        if b.word(b.start(.Looks) + i * LOOK_WORDS * 4).to_u64() >= b.count(.Shapes) { fail .Torn }
+    }
+    for i in 0..b.count(.Pieces) {
+        let at = b.start(.Pieces) + i * PIECE_WORDS * 4
+        if b.word(at + 8).to_u64() + b.word(at + 12).to_u64() > b.count(.Looks) { fail .Torn }
+    }
+    // A joint hangs on one before it or on none, so whoever walks up from it always arrives.
+    for i in 0..b.count(.Joints) {
+        let parent = b.word(b.start(.Joints) + i * JOINT_WORDS * 4 + 8)
+        if parent != 0xffffffff && parent.to_u64() >= i { fail .Torn }
+    }
+    for i in 0..b.count(.Pictures) {
+        let at = b.start(.Pictures) + i * PICTURE_WORDS * 4
+        if b.word(at + 8).to_u64() + b.word(at + 12).to_u64() > bytes.len() { fail .Torn }
+        if b.word(at + 16).to_u64() + b.word(at + 20).to_u64() > bytes.len() { fail .Torn }
+        if b.word(at + 24) == 0 || b.word(at + 28) == 0 || b.word(at + 24) > MOST_ACROSS || b.word(at + 28) > MOST_ACROSS || b.word(at + 32) > 16 { fail .Torn }
+    }
+    for i in 0..b.count(.Sounds) {
+        let at = b.start(.Sounds) + i * SOUND_WORDS * 4
+        if b.word(at + 8).to_u64() + b.word(at + 12).to_u64() > bytes.len() { fail .Torn }
+    }
+    for i in 0..b.count(.Flats) {
+        let at = b.start(.Flats) + i * FLAT_WORDS * 4
+        if b.word(at + 8).to_u64() + b.word(at + 12).to_u64() > bytes.len() { fail .Torn }
+        if b.word(at + 16).to_u64() + b.word(at + 20).to_u64() > bytes.len() { fail .Torn }
+        if b.word(at + 24) > MOST_FLAT { fail .Torn }
+    }
+    b
+}
+
+/// Whether the label says basket, which is where the dogs are.
+pub fn Bag.is_basket(b: Bag) -> bool { b.word(8) == 1 }
+
+/// The name of a row, for the tables whose rows have one.
+priv fn Bag.name(b: Bag, table: Table, row: u64, words: u64) -> [u8] {
+    let at = b.start(table) + row * words * 4
+    let from = b.start(.Names) + b.word(at).to_u64()
+    let to = from + b.word(at + 4).to_u64()
+    if to <= b.bytes.len() && from <= to { b.bytes[from..to] } else { b.bytes[0..0] }
+}
+
+priv fn Bag.find(b: Bag, table: Table, words: u64, name: str) -> Option<u64> {
+    let wanted: [u8] = name
+    for i in 0..b.count(table) {
+        if std.slice.eq(b.name(table, i, words), wanted) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Bag.shape_named(b: Bag, name: str) -> Option<u64> { b.find(.Shapes, SHAPE_WORDS, name) }
+
+pub fn Bag.piece_named(b: Bag, name: str) -> Option<u64> { b.find(.Pieces, PIECE_WORDS, name) }
+
+pub fn Bag.joint_named(b: Bag, name: str) -> Option<u64> { b.find(.Joints, JOINT_WORDS, name) }
+
+pub fn Bag.picture_named(b: Bag, name: str) -> Option<u64> { b.find(.Pictures, PICTURE_WORDS, name) }
+
+pub fn Bag.sound_named(b: Bag, name: str) -> Option<u64> { b.find(.Sounds, SOUND_WORDS, name) }
+
+pub fn Bag.flat_named(b: Bag, name: str) -> Option<u64> { b.find(.Flats, FLAT_WORDS, name) }
+
+pub fn Bag.shape_name(b: Bag, i: u64) -> [u8] { b.name(.Shapes, i, SHAPE_WORDS) }
+
+pub fn Bag.piece_name(b: Bag, i: u64) -> [u8] { b.name(.Pieces, i, PIECE_WORDS) }
+
+pub fn Bag.picture_name(b: Bag, i: u64) -> [u8] { b.name(.Pictures, i, PICTURE_WORDS) }
+
+pub fn Bag.sound_name(b: Bag, i: u64) -> [u8] { b.name(.Sounds, i, SOUND_WORDS) }
+
+pub fn Bag.joint_name(b: Bag, i: u64) -> [u8] { b.name(.Joints, i, JOINT_WORDS) }
+
+pub fn Bag.shape(b: Bag, i: u64) -> Shape requires i < b.count(.Shapes) {
+    let at = b.start(.Shapes) + i * SHAPE_WORDS * 4
+    Shape {
+        words: (b.word(at + 8).to_u64(), b.word(at + 12).to_u64())
+        spill: (b.word(at + 16).to_u64(), b.word(at + 20).to_u64())
+        points: b.word(at + 24)
+        corners: b.word(at + 28)
+        make: match b.word(at + 32) {
+            0 => .Scab
+            1 => .Folding
+            _ => .Fluff
+        }
+        guesses: b.word(at + 36)
+        steps: [b.word(at + 40) & 0xffff, b.word(at + 40) >> 16, b.word(at + 92)]
+        uv_from: b.two(at + 44)
+        uv_span: b.two(at + 52)
+        from: b.three(at + 60)
+        span: b.float(at + 72)
+        ball: b.four(at + 76)
+    }
+}
+
+pub fn Bag.piece(b: Bag, i: u64) -> Piece requires i < b.count(.Pieces) {
+    let at = b.start(.Pieces) + i * PIECE_WORDS * 4
+    Piece {
+        first_look: b.word(at + 8)
+        looks: b.word(at + 12)
+        ball: b.four(at + 16)
+    }
+}
+
+pub fn Bag.look(b: Bag, i: u64) -> Look requires i < b.count(.Looks) {
+    let at = b.start(.Looks) + i * LOOK_WORDS * 4
+    Look { shape: b.word(at), until: b.float(at + 4) }
+}
+
+pub fn Bag.joint(b: Bag, i: u64) -> Joint requires i < b.count(.Joints) {
+    let at = b.start(.Joints) + i * JOINT_WORDS * 4
+    let bind: [f32; 16] = [0.0; 16]
+    for k in 0u64..16 { bind[k] = b.float(at + 40 + 4 * k) }
+    Joint { parent: b.word(at + 8).to_i32(), step: b.three(at + 12), turn: b.four(at + 24), bind }
+}
+
+/// A sound as the MP3 it is, right where it lies. The browser copies what it is given to decode, so nothing here has to.
+pub fn Bag.sound(b: Bag, i: u64) -> [u8] requires i < b.count(.Sounds) {
+    let at = b.start(.Sounds) + i * SOUND_WORDS * 4
+    let from = b.word(at + 8).to_u64()
+    b.bytes[from..from + b.word(at + 12).to_u64()]
+}

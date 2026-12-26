@@ -1,0 +1,107 @@
+/// A clean table to try the rules on: flat ground, nothing on it, and a dog who goes exactly where he is put.
+namespace pulse
+
+pub struct Table { pub bones: Vec<marrow.Bones>, pub pulse: Vec<Pulse>, pub stride: Stride }
+
+/// Bun stands at the origin. The goal is far off, and so is the floor.
+pub fn Table.new() -> Table {
+    let bones: Vec<marrow.Bones> = [marrow.Bones {}]
+    bones[0].floor = -50.0
+    bones[0].goal = ring(50.0, 0.0, 1.0)
+    let stride = Stride {}
+    stride.stance.grounded = true
+    Table { bones, pulse: [Pulse {}], stride }
+}
+
+pub fn ring(x: f32, z: f32, radius: f32) -> marrow.Haven { marrow.Haven { at: math.Vec3 { x, z }, radius } }
+
+pub fn Table.berry(mut t: Table, x: f32, y: f32, z: f32, golden: bool) {
+    let i = t.bones[0].berry_count.to_u64()
+    t.bones[0].berries[i] = marrow.Berry { at: math.Vec3 { x, y, z }, golden }
+    t.bones[0].berry_count += 1
+}
+
+pub fn Table.haven(mut t: Table, haven: marrow.Haven) {
+    let i = t.bones[0].haven_count.to_u64()
+    t.bones[0].havens[i] = haven
+    t.bones[0].haven_count += 1
+}
+
+/// A mound at the origin with these berries under it.
+pub fn Table.mound(mut t: Table, radius: f32, berries: Vec<u32>) {
+    let i = t.bones[0].mound_count.to_u64()
+    t.bones[0].mounds[i].radius = radius
+    for id in berries {
+        t.bones[0].mounds[i].berries[t.bones[0].mounds[i].count.to_u64()] = id
+        t.bones[0].mounds[i].count += 1
+    }
+    t.bones[0].mound_count += 1
+}
+
+/// Water along a line of (x, surface, z, half width).
+pub fn Table.water(mut t: Table, deep: bool, line: Vec<math.Vec4>) {
+    let i = t.bones[0].water_count.to_u64()
+    t.bones[0].waters[i].deep = deep
+    t.bones[0].waters[i].bends = line.len().to_u32()
+    for k in 0..line.len() { t.bones[0].waters[i].line[k] = line[k] }
+    t.bones[0].water_count += 1
+}
+
+pub fn Table.start(mut t: Table) {
+    t.stride.stance.at = t.bones[0].spawn.at
+    t.pulse[0].start(t.bones[0], .Grass)
+}
+
+pub fn Table.did(mut t: Table, what: marrow.What) {
+    t.stride.did[t.stride.did_count.to_u64()] = what
+    t.stride.did_count += 1
+}
+
+pub fn Table.fly(mut t: Table, air_time: f32) {
+    t.stride.stance.grounded = air_time == 0.0
+    t.stride.stance.air_time = air_time
+}
+
+/// One step where he is. Gives what came of it.
+pub fn Table.step(mut t: Table) -> Vec<marrow.Deed> {
+    let _ = t.pulse[0].step(t.bones[0], t.stride)
+    t.stride.did_count = 0
+    t.told()
+}
+
+/// One step with these buttons, through both halves of the rules. Gives the intent as his movement would get it.
+pub fn Table.press(mut t: Table, intent: marrow.Intent) -> marrow.Intent {
+    let left = intent
+    let _ = t.pulse[0].before(t.bones[0], t.stride.stance, mut left)
+    let _ = t.pulse[0].step(t.bones[0], t.stride)
+    left
+}
+
+/// What has been said since somebody last asked.
+pub fn Table.told(mut t: Table) -> Vec<marrow.Deed> {
+    let out: Vec<marrow.Deed> = []
+    for i in 0..t.pulse[0].deed_count.to_u64() { out.push(t.pulse[0].deeds[i]) }
+    t.pulse[0].deed_count = 0
+    out
+}
+
+pub fn Table.go(mut t: Table, x: f32, y: f32, z: f32) -> Vec<marrow.Deed> {
+    t.stride.stance.at = math.Vec3 { x, y, z }
+    t.step()
+}
+
+pub fn Table.stay(mut t: Table, steps: u64) -> Vec<marrow.Deed> {
+    let out: Vec<marrow.Deed> = []
+    for _ in 0..steps { for deed in t.step() { out.push(deed) } }
+    out
+}
+
+pub fn Table.run(t: Table) -> marrow.Run { t.pulse[0].run }
+
+pub fn only(deeds: Vec<marrow.Deed>, what: marrow.What) -> Vec<marrow.Deed> { [deed for deed in deeds if deed.what == what] }
+
+pub fn has(deeds: Vec<marrow.Deed>, what: marrow.What) -> bool { !only(deeds, what).is_empty() }
+
+pub fn ids(deeds: Vec<marrow.Deed>) -> Vec<u32> { [deed.id for deed in deeds] }
+
+pub fn chains(deeds: Vec<marrow.Deed>) -> Vec<u32> { [deed.chain for deed in deeds] }

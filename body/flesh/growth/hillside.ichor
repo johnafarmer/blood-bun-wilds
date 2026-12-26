@@ -1,0 +1,145 @@
+use spray
+use fog
+use motion
+use branch
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+    frost: SNOW = true
+    moving_frost: MOTION = true, SNOW = true
+}
+input {
+    point: vec4, normal: vec4, uv: vec2, tone: vec2
+    root: vec4, turn: vec4, press: vec4, spray: vec3
+}
+material { leaves: texture, shoots: texture if !SNOW }
+varying { shoot: f32 if !SNOW,
+    sweep: vec3 if !SNOW
+    uv: vec2, light: vec3, air: vec3, veil: vec2, pigment: vec3
+    load: vec2 if SNOW
+    now: vec4 if MOTION, before: vec4 if MOTION
+}
+output { color: vec4, velocity: vec2 if MOTION }
+
+// A whole tree on one flat profile has no separate sprays to fold.
+// The wind still bends its top by the same amount as the real branches.
+fn far_point(bun: vec3, wind: vec3, gust: f32, time: f32) -> vec3 {
+    if object.card < 0.5 { return limb(bun, wind, gust, time, frame.eye) }
+    let point = local_point()
+    let root = input.root.xyz + turn(point) * input.root.w
+    if frame.reduced > 0 { return root }
+    root + sway(root, max(0, point.y), input.tone.y, true, wind, gust, time)
+}
+
+fn vertex() -> vec4 {
+    let p = if MOTION && !SNOW { far_point(frame.bun.xyz, frame.wind, frame.gust, frame.time) }
+        else { limb(frame.bun.xyz, frame.wind, frame.gust, frame.time, frame.eye) }
+    let n = turn(input.normal.xyz)
+    let ray = p - frame.eye
+    let haze = air_opacity(length(ray), (frame.eye.y + p.y) * 0.5)
+    let sky = if SNOW { frame.haze * 0.72 } else { vec3(0.23, 0.31, 0.39) }
+    let sun = frame.sun_color * (max(dot(n, frame.sun), 0) * 0.22 + 0.045) + sky
+    let tint = mix(vec3(0.63, 0.83, 0.96), vec3(1.32, 1.13, 0.89), input.press.z)
+    varying.uv = atlas()
+    if !SNOW { varying.shoot = input.point.w }
+    if !SNOW { varying.sweep = vec3(interval(), input.press.w) }
+    varying.air = air_light(normalize(ray)) * haze
+    varying.light = sun * (1 - haze)
+    varying.pigment = tint * input.tone.x
+    if !SNOW && soft_tip() { varying.pigment *= skylight(p) }
+    if !SNOW && object.card > 1.5 {
+        let side = dot(turn(vec3(1, 0, 0)), frame.sun)
+        let edge = smoothstep(-0.45, 0.54, (input.uv.x - 0.5) * side + 0.24 - input.uv.y * 0.38)
+        varying.light = (sky + frame.sun_color * (0.047 + edge * 0.135)) * (1 - haze)
+        varying.pigment = tint
+        if MOTION {
+            let top = 1 - input.uv.y
+            let lift = smoothstep(0, 1, input.press.z)
+            varying.pigment *= mix(vec3(0.65, 0.79, 0.93), vec3(1.37, 1.22, 0.95), edge * top + lift * 0.18)
+        }
+    }
+    if !SNOW && object.needles > 0 {
+        if MOTION && object.card > 0 {
+            // Reflect within the pine's square. The same sheet also carries
+            // the branches and profiles of the other trees.
+            let seed = fract(dot(input.root.xz, vec2(0.103, 0.817)))
+            let uv = atlas()
+            let tile = fract(uv * vec2(object.columns, 8))
+            if seed < 0.5 { varying.uv.x = uv.x + (1 - 2 * tile.x) / object.columns }
+            let side = dot(turn(vec3(1, 0, 0)), frame.sun) * (tile.x - 0.5)
+            let tip = 1 - tile.y
+            let sunward = saturate(0.04 + side * 0.86 + tip * (0.56 + seed * 0.44))
+            let gold = vec3(0.69, 0.61, 0.18) * frame.sun_color
+            varying.light = (vec3(0.46, 0.66, 0.82) + gold * sunward) * (1 - haze)
+            varying.pigment = tint
+        } else {
+            let edge = pine_light(p) * (1 - haze)
+            varying.light += edge * vec3(7, 4, 5)
+            varying.air += edge * 0.24
+        }
+    }
+    if SNOW {
+        varying.load = vec2(input.point.w, input.tone.x)
+        if object.needles > 0 {
+            varying.load.y *= frost_light()
+            varying.pigment *= frost_light()
+            if object.card > 0 {
+                let side = dot(turn(vec3(1, 0, 0)), frame.sun)
+                let face = saturate(0.5 + sign(input.point.x) * side * 0.5)
+                varying.light = (sky + frame.sun_color * (0.045 + 0.16 * face)) * (1 - haze)
+            }
+        }
+    }
+    varying.veil = vec2(outline(), if soft_tip() { 1.0 } else { 0.0 })
+    if MOTION {
+        let old = if SNOW { limb(frame.bun_before.xyz, frame.wind_before, frame.gust_before, frame.time_before, frame.eye) }
+            else { far_point(frame.bun_before.xyz, frame.wind_before, frame.gust_before, frame.time_before) }
+        varying.now = frame.steady * vec4(p, 1)
+        varying.before = frame.clip_before * vec4(old, 1)
+    }
+    frame.clip * vec4(p, 1)
+}
+
+fn angle_uv(uv: vec2, view: f32) -> vec2 {
+    let corner = vec2(fract(view * 0.25), fract(floor(view * 0.25) * 0.5))
+    corner + uv
+}
+
+fn picture() -> vec4 {
+    let uv = varying.uv * vec2(0.25, 0.5)
+    let dx = dpdx(uv)
+    let dy = dpdy(uv)
+    if !SNOW {
+        if object.card > 1.5 {
+            let turn = varying.sweep.z
+            let a = material.shoots.sample_grad(angle_uv(uv, floor(turn)), dx, dy)
+            let b = material.shoots.sample_grad(angle_uv(uv, floor(turn) + 1), dx, dy)
+            return mix(a, b, smoothstep(0.17, 0.83, fract(turn)))
+        }
+    }
+    sprig()
+}
+
+fn fragment() {
+    let ink = picture()
+    let alpha = (coverage(varying.uv, ink.a) + object.thicken) * varying.veil.x
+    if MOTION {
+        if !dissolve(pixel.at, 0, (alpha - 0.35) / 0.045 + 0.5) { discard }
+    } else {
+        if alpha <= 0.35 { discard }
+    }
+    if !SNOW { if !dissolve(pixel.at, varying.sweep.x, varying.sweep.y) { discard } }
+    let tint = leaves_in_sun(ink.rgb * varying.pigment, varying.veil.y)
+    if MOTION && !SNOW && object.needles > 0 && object.card > 0 {
+        // The glints between the needles carry the warm color of the sun.
+        let tip = max(ink.g - 0.036, 0)
+        tint = (ink.rgb + vec3(0.64, 0.43, 0.12) * tip) * varying.pigment
+    }
+    if SNOW {
+        if varying.load.x > 0 { tint = ink.rgb * varying.load.y }
+    }
+    output.color = vec4(tint * varying.light + varying.air, 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

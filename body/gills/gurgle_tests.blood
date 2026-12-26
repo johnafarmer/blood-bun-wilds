@@ -1,0 +1,41 @@
+/// What the ear is told of a ride, on the bench.
+namespace gills
+
+test "berries that come close together climb the scale, and a pause between them begins again" {
+    let row = Row {}
+    let beat = marrow.Beat {}
+    let heard: Vec<u32> = []
+    for gap in [0.1f64, 0.4, 0.4, 2.0, 0.4] {
+        beat.deed_count = 2
+        beat.deeds[0] = marrow.Deed { what: .Dash }
+        beat.deeds[1] = marrow.Deed { what: .Berry }
+        chain_berries(mut row, mut beat, gap)
+        heard.push(beat.deeds[1].chain)
+    }
+    assert heard == [1, 2, 3, 1, 2]
+}
+
+/// A whole ride is more than the small machine has patience for.
+@tag("native")
+test "the ear hears of the water, the air, the roof and the sand on a whole ride" {
+    let trip = rush.Trip.new()
+    trip.start(0.0)
+    let (beat, lens) = (marrow.Beat {}, marrow.Lens {})
+    let (flew, landed, inside, stone) = (false, 0u32, 0.0f32, 0.0f32)
+    let steps: u32 = 0
+    while !trip.ride.home && steps < 20000 {
+        steps += 1
+        // Up the wall and off the top once in a while.
+        let phase = steps % 1300
+        let wish = marrow.Wish { stick: math.Vec2 { x: if phase > 900 && phase < 1000 { -1.0 } else { 0.0 } }, jump: phase > 960 && phase < 975 }
+        trip.live(wish, 1.0 / 60.0, false, mut beat, mut lens)
+        let s = surge_of(trip)
+        assert s.height >= 0.0 && s.height <= 1.0 && s.rears >= 0.0 && s.rears <= 1.0 && s.inside >= 0.0 && s.inside <= 1.0
+        assert !(s.afloat && s.ashore)
+        flew = flew || (!s.afloat && !s.ashore)
+        if s.lands > 0.0 { landed += 1 }
+        inside = std.f32.max(inside, s.inside)
+        stone = std.f32.max(stone, s.arch)
+    }
+    assert trip.ride.home && flew && landed > 0 && inside > 0.95 && stone > 0.95 && surge_of(trip).ashore
+}

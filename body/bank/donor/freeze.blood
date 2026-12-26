@@ -1,0 +1,148 @@
+/// Squeezes one shape into the form `Bag.thaw` lets out. Triangles keep their order, because Bun's coat is drawn
+/// from the front of the list and a tier simply stops early. Points are numbered again as the triangles first ask
+/// for them.
+namespace bank
+
+/// A shape before it is squeezed: whole numbers in groups of columns, as `groups_of` lists them. Four to a point,
+/// whatever the group holds.
+pub struct Raw {
+    pub make: Make
+    pub corners: Vec<u32>
+    pub groups: Vec<Vec<[i32; 4]>>
+}
+
+pub struct Frozen {
+    pub pressed: Pressed
+    pub points: u64
+    pub guesses: u32
+    /// The old number of each point, in the new order.
+    pub order: Vec<u32>
+}
+
+priv const NOBODY: u32 = 0xffffffff
+
+pub fn freeze(raw: Raw) -> Frozen {
+    let p = Press.new(CELLS)
+    let kin: Vec<[u32; 4]> = []
+    let order = p.triangles(raw, mut kin)
+    let guesses: u32 = 0
+    let first: u64 = 1
+    for g in 0..groups_of(raw.make) {
+        let group = group_of(raw.make, g)
+        // In the new order, behind one empty place that stands for nothing at all.
+        let columns: Vec<[i32; 4]> = Vec.with_capacity(order.len() + 1)
+        columns.push([0; 4])
+        for old in order { columns.push(raw.groups[g][old.to_u64()]) }
+        let best = p.cheapest(columns, kin, column_cells(first), group)
+        p.group(columns, kin, column_cells(first), group, best)
+        guesses |= best << (3 * g.to_u32())
+        first += group.columns
+    }
+    Frozen { pressed: p.close(), points: order.len(), guesses, order: move order }
+}
+
+/// Tries every way of guessing and keeps the one that costs least.
+priv fn Press.cheapest(mut p: Press, columns: [[i32; 4]], kin: [[u32; 4]], first: u64, group: Group) -> u32 {
+    let still = true
+    for i in 2..columns.len() { if columns[i] != columns[1] { still = false } }
+    if still { return STILL }
+    let mark = p.mark()
+    let best = SLOPE
+    let least = std.f64.INFINITY
+    for guess in [SLOPE, NEAR, MIDDLE, FAR] {
+        p.group(columns, kin, first, group, guess)
+        if p.cost < least {
+            least = p.cost
+            best = guess
+        }
+        p.back_to(mark)
+    }
+    best
+}
+
+priv fn Press.group(mut p: Press, columns: [[i32; 4]], kin: [[u32; 4]], first: u64, group: Group, guess: u32) {
+    if guess == STILL {
+        for q in 0..group.columns { p.plain(17, (columns[1][q] + 65536).to_u32()) }
+        return
+    }
+    let before: u32 = 0
+    for i in 0..kin.len() {
+        let k = kin[i]
+        let (a, c, o) = (columns[k[0].to_u64()], columns[k[1].to_u64()], columns[k[2].to_u64()])
+        let size = before
+        let opening: u32 = 0
+        for q in 0..group.columns {
+            let guessed = match guess {
+                SLOPE => a[q] + c[q] - o[q]
+                NEAR => a[q]
+                MIDDLE => (a[q] + c[q]) >> 1
+                _ => c[q]
+            }
+            let seen = std.num.min(size >> group.rough.to_u32(), 5).to_u64()
+            let took = p.number(first + q * COLUMN_CELLS, k[3].to_u64() * 6 + seen, columns[i + 1][q] - guessed)
+            if q == 0 { opening = took }
+            size = std.num.max(took, opening)
+        }
+        before = opening
+    }
+}
+
+/// The triangles, by way of the edges and points the last few left open. Gives back the points in their new order.
+priv fn Press.triangles(mut p: Press, raw: Raw, mut kin: Vec<[u32; 4]>) -> Vec<u32> {
+    let order: Vec<u32> = []
+    let number: Vec<u32> = Vec.filled(raw.groups[0].len(), NOBODY)
+    // The same two short memories the reader keeps, but with the newest at the end and in the old numbers.
+    let edges: Vec<[u32; 3]> = []
+    let recent: Vec<u32> = []
+    let last_edge: u64 = 0
+    let last_third: u64 = 0
+    for t in 0..raw.corners.len() / 3 {
+        let tri: [u32; 3] = [raw.corners[3 * t], raw.corners[3 * t + 1], raw.corners[3 * t + 2]]
+        let (edge, turn) = shared_edge(edges, tri)
+        p.kind(last_edge * 16 + last_third, edge)
+        let fresh = edge == FRESH
+        tri = [tri[turn], tri[(turn + 1) % 3], tri[(turn + 2) % 3]]
+        for k in (if fresh { 0u64 } else { 2u64 })..3 {
+            let point = tri[k]
+            let known = number[point.to_u64()]
+            let third = if known == NOBODY { 0 } else { recent_place(recent, point) }
+            p.kind(EDGE_CELLS + if fresh { 256 + k } else { edge * 16 + last_third }, third)
+            if third == 0 {
+                let next = order.len().to_u32()
+                kin.push(if !fresh {
+                    let over = edges[edges.len() - 1 - edge][2]
+                    [number[tri[0].to_u64()] + 1, number[tri[1].to_u64()] + 1, number[over.to_u64()] + 1, 0]
+                } else if k > 0 {
+                    let near = number[tri[k - 1].to_u64()] + 1
+                    [near, near, near, 1]
+                } else { [next, next, next, 2] })
+                number[point.to_u64()] = next
+                order.push(point)
+            } else if third == FAR_BACK { p.number(column_cells(0), 0, (order.len().to_u32() - 1 - known).to_i32()) }
+            if third == 0 || third == FAR_BACK { recent.push(point) }
+            last_third = if fresh { 0 } else { third }
+        }
+        if fresh { edges.push([tri[1], tri[0], tri[2]]) }
+        edges.push([tri[2], tri[1], tri[0]])
+        edges.push([tri[0], tri[2], tri[1]])
+        last_edge = edge
+    }
+    order
+}
+
+/// Which of the last edges a triangle shares, counted from the newest, and which of its corners begins it.
+priv fn shared_edge(edges: [[u32; 3]], tri: [u32; 3]) -> (u64, u64) {
+    for back in 0..std.num.min(edges.len(), EDGES_KEPT) {
+        let e = edges[edges.len() - 1 - back]
+        for turn in 0u64..3 { if e[0] == tri[turn] && e[1] == tri[(turn + 1) % 3] { return (back, turn) } }
+    }
+    (FRESH, 0)
+}
+
+/// How far back a point was last met, from 1, or `FAR_BACK`.
+priv fn recent_place(recent: [u32], point: u32) -> u64 {
+    for back in 0..std.num.min(recent.len(), POINTS_KEPT) {
+        if recent[recent.len() - 1 - back] == point { return back + 1 }
+    }
+    FAR_BACK
+}

@@ -1,0 +1,316 @@
+/// What shows while Bun runs: counts, notes and prompts.
+namespace skin
+
+priv fn sheet_hud() -> str {
+    r#".warm-fade {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.5s, visibility 0s 0.5s;
+}
+
+.warm-fade.is-on {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.18s;
+}
+
+/* Light words with a dark edge read over sky and over shade. */
+.bloody-hud {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  -webkit-text-stroke: 0.24em var(--shade);
+  paint-order: stroke fill;
+  stroke-linejoin: round;
+}
+
+.warm-counts {
+  position: absolute;
+  top: var(--top);
+  left: var(--left);
+  max-width: calc(100% - var(--left) - var(--right) - 76px);
+}
+
+.warm-berries,
+.warm-goldens,
+.warm-note {
+  display: flex;
+  align-items: center;
+}
+
+.warm-berries {
+  gap: calc(0.45 * var(--u));
+  font-size: calc(1.9 * var(--u));
+  line-height: 1;
+}
+
+.warm-berries .warm-picture {
+  width: calc(2.1 * var(--u));
+  height: calc(2.1 * var(--u));
+}
+
+.warm-count { font-variant-numeric: tabular-nums; }
+.warm-goldens { margin-top: calc(0.5 * var(--u)); }
+
+.warm-slots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(0.3 * var(--u));
+}
+
+.warm-slot {
+  position: relative;
+  width: calc(1.6 * var(--u));
+  height: calc(1.6 * var(--u));
+  background: url('./ui/golden-empty.svg') center / contain no-repeat;
+}
+
+.warm-slot.is-found {
+  background-image: url('./ui/golden.svg');
+  animation: warm-plop 0.6s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+
+@keyframes warm-plop {
+  0% { transform: translateY(-70%) scale(1.7) rotate(-20deg); }
+  55% { transform: translateY(6%) scale(0.9) rotate(4deg); }
+  100% { transform: none; }
+}
+
+/* Six flecks of sun, once. */
+.warm-slot i {
+  position: absolute;
+  left: 42%;
+  top: 42%;
+  width: 16%;
+  height: 16%;
+  border-radius: 50% 0;
+  background: var(--gold);
+  opacity: 0;
+}
+
+.warm-slot.is-found i { animation: warm-fleck 0.7s 0.18s ease-out; }
+.warm-slot i:nth-child(1) { --turn: 0deg; }
+.warm-slot i:nth-child(2) { --turn: 60deg; }
+.warm-slot i:nth-child(3) { --turn: 120deg; }
+.warm-slot i:nth-child(4) { --turn: 180deg; }
+.warm-slot i:nth-child(5) { --turn: 240deg; }
+.warm-slot i:nth-child(6) { --turn: 300deg; }
+
+@keyframes warm-fleck {
+  from {
+    opacity: 1;
+    transform: rotate(var(--turn)) translateY(-200%);
+  }
+
+  to {
+    opacity: 0;
+    transform: rotate(var(--turn)) translateY(-620%) scale(0.5);
+  }
+}
+
+.warm-note {
+  position: relative;
+  width: fit-content;
+  gap: calc(0.4 * var(--u));
+  margin-top: calc(0.5 * var(--u));
+  font-size: calc(1.375 * var(--u));
+}
+
+.warm-note .warm-picture { display: none; }
+.warm-note.is-safe .warm-picture { display: inline-block; }
+
+.warm-note.is-safe.is-on .warm-picture {
+  transform-origin: 50% 95%;
+  animation: warm-perk 0.7s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+
+@keyframes warm-perk {
+  from { transform: scale(0.4, 0.2) rotate(-24deg); }
+}
+
+/* ---- prompts ---- */
+
+/* Words that must be read at a glance bring a leaf of shade with them. */
+.warm-hint,
+.warm-note {
+  isolation: isolate;
+  -webkit-text-stroke: 0;
+}
+
+.warm-hint::before,
+.warm-note::before {
+  content: '';
+  position: absolute;
+  inset: calc(-0.45 * var(--u)) calc(-1 * var(--u)) calc(-0.45 * var(--u)) calc(-0.6 * var(--u));
+  z-index: -1;
+  border-radius: 0.35em 2.2em 0.5em 1.9em / 0.35em 1.7em 0.5em 1.5em;
+  background: var(--shade);
+  opacity: 0.86;
+}
+
+
+.warm-hint {
+  position: absolute;
+  left: var(--left);
+  bottom: var(--bottom);
+  display: flex;
+  align-items: center;
+  gap: calc(0.7 * var(--u));
+  max-width: min(calc(100% - var(--left) - var(--right)), calc(24 * var(--u)));
+  font-size: calc(1.5 * var(--u));
+  line-height: 1.1;
+}
+
+.bloody-marks {
+  display: inline-flex;
+  flex: none;
+  gap: calc(0.2 * var(--u));
+  -webkit-text-stroke: 0;
+}
+
+.bloody-key,
+.bloody-button,
+.warm-stick-mark {
+  display: inline-grid;
+  place-content: center;
+  box-sizing: border-box;
+  min-width: calc(2.1 * var(--u));
+  height: calc(2.1 * var(--u));
+  background: var(--sun);
+  color: var(--shade);
+  font-size: calc(1.2 * var(--u));
+  line-height: 1;
+  box-shadow: 0 0 0 2.5px var(--shade);
+}
+
+.bloody-key {
+  padding: 0 calc(0.5 * var(--u)) calc(0.12 * var(--u));
+  border-radius: 0.4em 0.5em 0.42em 0.55em;
+  border-bottom: calc(0.22 * var(--u)) solid #c0ae6c;
+}
+
+.bloody-button { border-radius: 50%; }
+
+.warm-stick-mark {
+  border: calc(0.28 * var(--u)) solid #c0ae6c;
+  border-radius: 50%;
+}
+
+.bloody-mark {
+  display: block;
+  width: calc(2.3 * var(--u));
+  height: calc(2.3 * var(--u));
+  overflow: visible;
+}
+
+.bloody-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.bloody-fill { fill: currentColor; }
+
+.bloody-marks .bloody-mark {
+  box-sizing: border-box;
+  padding: calc(0.2 * var(--u));
+  border-radius: 48% 52% 50% 50% / 50% 47% 53% 50%;
+  background: var(--sun);
+  box-shadow: 0 0 0 2.5px var(--shade);
+  color: var(--shade);
+}
+
+.warm-paws {
+  display: inline-flex;
+  margin-left: calc(0.3 * var(--u));
+  vertical-align: -0.22em;
+  gap: calc(0.1 * var(--u));
+}
+
+.warm-paw {
+  position: relative;
+  width: calc(1.5 * var(--u));
+  height: calc(1.5 * var(--u));
+}
+
+.warm-paw::before,
+.warm-paw::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--shade);
+  -webkit-mask: url('./ui/paw.svg') center / contain no-repeat;
+  mask: url('./ui/paw.svg') center / contain no-repeat;
+  opacity: 0.75;
+}
+
+.warm-paw::after {
+  inset: 12%;
+  background: #b9bf94;
+}
+
+.is-once .warm-paw + .warm-paw { display: none; }
+
+.warm-paw.is-down::before { opacity: 1; }
+
+.warm-paw.is-down::after {
+  background: var(--gold);
+  opacity: 1;
+}
+
+/* Thumbs own the bottom of the page, so prompts move up, under one row of counts. */
+.bloody-ui[data-device='touch'] .warm-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 calc(1.2 * var(--u));
+}
+
+.bloody-ui[data-device='touch'] .warm-goldens { margin-top: 0; }
+
+/* Below the counts, and below the pause mark too, since a long prompt reaches as far as that on a phone held upright. */
+.bloody-ui[data-device='touch'] .warm-hint {
+  top: max(calc(var(--top) + 2.7 * var(--u)), calc(var(--top) + var(--pause) + 0.75 * var(--u) - 0.5rem));
+  bottom: auto;
+  font-size: calc(1.375 * var(--u));
+}
+
+/* A phone on its side has no height to spare: the prompt sits beside the berry count. */
+@media (orientation: landscape) {
+  .bloody-ui[data-device='touch'] .warm-hint {
+    top: var(--top);
+    left: calc(var(--left) + 5.6 * var(--u));
+    max-width: calc(100% - var(--left) - var(--right) - 5.6 * var(--u) - 5rem);
+  }
+}
+
+.bloody-skip {
+  position: absolute;
+  right: var(--right);
+  bottom: var(--bottom);
+  display: flex;
+  align-items: center;
+  gap: calc(0.6 * var(--u));
+  min-width: 3.5rem;
+  min-height: 3.5rem;
+  padding: 0 calc(0.5 * var(--u));
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: calc(1.375 * var(--u));
+  -webkit-text-stroke: inherit;
+  paint-order: inherit;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.bloody-skip:focus-visible,
+.bloody-pause-mark:focus-visible {
+  outline: 3px solid var(--gold);
+  outline-offset: 2px;
+}
+
+"#
+}

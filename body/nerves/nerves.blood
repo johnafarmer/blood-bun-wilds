@@ -1,0 +1,240 @@
+/// Where all the nerve endings meet. Raw events go in as they come, `read` gives one `marrow.Wish` a frame, and every event is
+/// answered with what the page should do about it. Nothing here knows a page: whoever stands between tells it what happened.
+///
+/// While playing, the page's own gestures are held back, and losing the focus, the mouse or the gamepad asks for a pause. A mouse that ran
+/// out of the window in the middle of a turn has a moment to come back first.
+namespace nerves
+
+/// How far a push turns the camera.
+@repr(C) @derive(Copy)
+pub struct Feel {
+    /// Radians a pixel for the mouse and a finger, radians a second for the right stick.
+    pub speed: f64 = 0.0
+    /// Up is down. Only for looking up and down.
+    pub invert: bool = false
+}
+
+pub const MOUSE_SPEED: f64 = 0.0024
+pub const TOUCH_SPEED: f64 = 0.0045
+pub const PAD_SPEED: f64 = 2.6
+
+/// Seconds a mouse that took the focus with it out of the window may stay away. The camera turns on meanwhile, and three times round takes
+/// more than seven.
+priv const PATIENCE: f64 = 8.0
+
+/// What the page should do about an event.
+@derive(Copy, Eq)
+pub struct Answer {
+    /// Keep the browser from doing what it would do.
+    pub hold_back: bool = false
+    /// Ask for the mouse. A refusal is fine, it looks around without being held as well.
+    pub catch_mouse: bool = false
+    /// Give the mouse back.
+    pub let_go: bool = false
+}
+
+/// What one device has to say in a frame.
+@derive(Copy)
+priv struct Signal {
+    x: f64 = 0.0
+    y: f64 = 0.0
+    yaw: f64 = 0.0
+    pitch: f64 = 0.0
+    jump: bool = false
+    dash: bool = false
+    spin: bool = false
+    pause: bool = false
+    recenter: bool = false
+    /// Somebody really used it, so the prompts can follow.
+    used: bool = false
+}
+
+/// Every nerve. `wake` sets the look speeds, and zeroed memory is right for the rest.
+@repr(C)
+pub struct Nerves {
+    priv keys: Keys = Keys {}
+    priv mouse: Mouse = Mouse {}
+    priv touch: Touch = Touch {}
+    priv pads: Pads = Pads {}
+    priv playing: bool = false
+    /// Something happened that asks for a pause at the next read.
+    priv startled: bool = false
+    /// Seconds since the mouse took the focus with it, or 0.
+    priv adrift: f64 = 0.0
+    priv hand: marrow.Hand = .Keys
+}
+
+/// One that is still asleep. Zeroed memory is the same.
+pub fn Nerves.new() -> Nerves { Nerves {} }
+
+pub fn Nerves.wake(mut n: Nerves) { n.tune(1.0, false) }
+
+/// The player's own look speed, as a share of the usual one, for every device.
+pub fn Nerves.tune(mut n: Nerves, look_speed: f64, invert: bool) {
+    n.mouse.feel = Feel { speed: MOUSE_SPEED * look_speed, invert }
+    n.touch.feel = Feel { speed: TOUCH_SPEED * look_speed, invert }
+    n.pads.feel = Feel { speed: PAD_SPEED * look_speed, invert }
+}
+
+/// Call when play begins or stops. A pause or a menu needs the mouse back, and that is no pause of its own.
+pub fn Nerves.set_playing(mut n: Nerves, playing: bool) -> Answer {
+    if playing == n.playing { return Answer {} }
+    n.playing = playing
+    if playing { return Answer {} }
+    n.mouse.free = false
+    n.adrift = 0.0
+    drop_mouse(mut n)
+}
+
+/// Whether the page's own gestures (a long press, a pinch, a drag, a menu) should be held back now.
+pub fn Nerves.is_playing(n: Nerves) -> bool { n.playing }
+
+/// Lets go of every finger on the glass. One that stays there counts again once it has been up.
+pub fn Nerves.drop_fingers(mut n: Nerves) { release_touch(mut n.touch) }
+
+/// The touch stick as it is now, in page pixels, for whoever draws it.
+pub fn Nerves.thumb(n: Nerves) -> Thumb { n.touch.thumb }
+
+/// Where the touch buttons are drawn, and which half of the page the moving stick is on.
+pub fn Nerves.lay_out(mut n: Nerves, jump: Region, dash: Region, spin: Region, stick_on_right: bool) { lay_out(mut n.touch, jump, dash, spin, stick_on_right) }
+
+priv fn release(mut n: Nerves) {
+    release_keys(mut n.keys)
+    release_mouse(mut n.mouse)
+    release_touch(mut n.touch)
+    release_pads(mut n.pads)
+}
+
+/// The look ends here and not when the browser says so. That comes later.
+priv fn drop_mouse(mut n: Nerves) -> Answer {
+    if !n.mouse.caught { return Answer {} }
+    catch_mouse(mut n.mouse, false)
+    release(mut n)
+    Answer { let_go: true }
+}
+
+/// `code` is the physical key. `chord` is true with Ctrl, Alt or Meta down: those belong to the browser.
+pub fn Nerves.key_down(mut n: Nerves, code: str, repeat: bool, chord: bool) -> Answer {
+    if chord { return Answer {} }
+    Answer { hold_back: press_key(mut n.keys, code, repeat) && n.playing }
+}
+
+/// On a Mac no key says it came up while Meta was down, so letting go of Meta lets go of all of them.
+pub fn Nerves.key_up(mut n: Nerves, code: str, key: str, chord: bool) -> Answer {
+    if code == "MetaLeft" || code == "MetaRight" || key == "Meta" {
+        n.keys.order = [0; 18]
+        return Answer {}
+    }
+    Answer { hold_back: lift_key(mut n.keys, code) && n.playing && !chord }
+}
+
+pub fn Nerves.mouse_down(mut n: Nerves, button: i32, x: f64, y: f64) -> Answer {
+    press_mouse(mut n.mouse, button, x, y)
+    Answer { hold_back: n.playing && button == 1, catch_mouse: n.playing && button == 0 && wants_holding(mut n.mouse) }
+}
+
+/// Where the mouse is on the page, and how far it went.
+pub fn Nerves.mouse_move(mut n: Nerves, x: f64, y: f64, dx: f64, dy: f64) { move_mouse(mut n.mouse, x, y, dx, dy) }
+
+/// Play begins with a click of the mouse. True when the browser should be asked for it right then.
+pub fn Nerves.takes_mouse(mut n: Nerves) -> bool { n.playing && wants_holding(mut n.mouse) }
+
+/// True while it is not certain that a caught mouse is really held. Then `mouse_crumb` wants every single move, before `mouse_move` gets
+/// them all at once.
+pub fn Nerves.doubts_mouse(n: Nerves) -> bool { n.playing && is_doubted(n.mouse) }
+
+pub fn Nerves.mouse_crumb(mut n: Nerves, dx: f64, dy: f64) -> Answer { Answer { let_go: doubt(mut n.mouse, dx, dy) } }
+
+/// The mouse looks around without being held, so its arrow would only be in the way.
+pub fn Nerves.hides_arrow(n: Nerves) -> bool { n.playing && n.mouse.free }
+
+/// The mouse left the page, as far as the page can tell.
+pub fn Nerves.mouse_left(mut n: Nerves) { if !n.mouse.caught { n.mouse.gone = true } }
+
+/// The browser will not hold the mouse.
+pub fn Nerves.mouse_refused(mut n: Nerves) { if n.playing && !n.mouse.caught { n.mouse.free = true } }
+
+/// How large the page is, in its own pixels.
+pub fn Nerves.measure(mut n: Nerves, wide: f64, high: f64) { measure_mouse(mut n.mouse, wide, high) }
+
+pub fn Nerves.mouse_up(mut n: Nerves, button: i32) { lift_mouse(mut n.mouse, button) }
+
+/// The browser caught the mouse for the game, or took it away.
+pub fn Nerves.mouse_caught(mut n: Nerves, caught: bool) -> Answer {
+    // Asked for in play, granted after it.
+    if caught && !n.playing {
+        n.mouse.caught = true
+        return drop_mouse(mut n)
+    }
+    let was = n.mouse.caught
+    catch_mouse(mut n.mouse, caught)
+    if was && !caught { n.look_away() }
+    Answer {}
+}
+
+/// A finger or a pen, never the mouse. `middle` is the line between the two halves of the page.
+pub fn Nerves.finger_down(mut n: Nerves, id: i32, x: f64, y: f64, middle: f64) -> Answer {
+    put_finger(mut n.touch, id, x, y, middle)
+    Answer { hold_back: n.playing }
+}
+
+pub fn Nerves.finger_move(mut n: Nerves, id: i32, x: f64, y: f64) { move_finger(mut n.touch, id, x, y) }
+
+/// Lifted, or taken away by the browser.
+pub fn Nerves.finger_up(mut n: Nerves, id: i32) { lift_finger(mut n.touch, id) }
+
+/// Another window has the focus. If the mouse ran over there in the middle of a turn, it may come back before play stops.
+pub fn Nerves.lose_focus(mut n: Nerves) { if n.playing && ran_out(mut n.mouse) { n.adrift = 0.000001 } else { n.look_away() } }
+
+/// The focus is back. Nobody heard which keys came up meanwhile, so all of them are let go. One that is still down says so again.
+pub fn Nerves.find_focus(mut n: Nerves) {
+    n.adrift = 0.0
+    doubt_keys(mut n.keys)
+}
+
+/// The page was hidden, or lost the focus for good. Everything is let go, and play stops for a moment.
+pub fn Nerves.look_away(mut n: Nerves) {
+    n.adrift = 0.0
+    release(mut n)
+    if n.playing { n.startled = true }
+}
+
+/// A gamepad was plugged in. `index` is its place in the browser's list.
+pub fn Nerves.pad_came(mut n: Nerves, index: u32, maker: marrow.Maker) { plug_in(mut n.pads, index, maker) }
+
+pub fn Nerves.pad_left(mut n: Nerves, index: u32) { if unplug(mut n.pads, index) && n.playing { n.startled = true } }
+
+/// All of it as one wish. Once a frame. `pads` are the browser's gamepads as they are now, in its order.
+pub fn Nerves.read(mut n: Nerves, pads: [Pad], dt: f64) -> marrow.Wish {
+    if n.adrift > 0.0 {
+        n.adrift += dt
+        if n.adrift > PATIENCE { n.look_away() }
+    }
+    let keys = read_keys(mut n.keys)
+    let mouse = read_mouse(mut n.mouse, dt)
+    let touch = read_touch(mut n.touch)
+    let pad = Signal {}
+    if sample(mut n.pads, pads, dt, mut pad) && n.playing { n.startled = true }
+
+    if keys.used || mouse.used { n.hand = .Keys }
+    if touch.used { n.hand = .Touch }
+    if pad.used { n.hand = .Pad }
+    let pause = keys.pause || pad.pause || n.startled
+    n.startled = false
+    let push = within_one(keys.x + touch.x + pad.x, keys.y + touch.y + pad.y)
+    marrow.Wish {
+        stick: math.Vec2 { x: push.x.to_f32(), y: push.y.to_f32() }
+        yaw: (mouse.yaw + touch.yaw + pad.yaw).to_f32()
+        pitch: (mouse.pitch + touch.pitch + pad.pitch).to_f32()
+        jump: keys.jump || touch.jump || pad.jump
+        dash: keys.dash || touch.dash || pad.dash
+        spin: keys.spin || touch.spin || pad.spin
+        pause
+        recenter: keys.recenter || mouse.recenter || pad.recenter
+        hand: n.hand
+        maker: maker_of(n.pads)
+    }
+}
+
+/// Pulling down looks down, unless the player likes it the other way.
+priv fn tilt(down: f64, feel: Feel) -> f64 { if down == 0.0 { 0.0 } else if feel.invert { down * feel.speed } else { -down * feel.speed } }

@@ -1,0 +1,237 @@
+/// The arch: the one shape the coast does not have. A ridge of banded rock runs out from the hills into the sea, and the sea has worn a
+/// door through it. It is carved from a formula while the world loads, so nobody has to download it.
+namespace flesh.instep
+
+/// The ridge from its root in the hills to its foot in the sea: meters across the ride from the middle of the door, how far its top
+/// stands over the door's, half of how thick it is up there, and how far its sides lean out for each meter down. It comes down from the
+/// land as a green back, sinks into a gully, and climbs in steps to the bare rock over the door.
+priv const RIDGE: [(f32, f32, f32, f32); 12] = [
+    (-130.0, -5.0, 15.0, 1.2), (-100.0, -3.5, 14.0, 1.2), (-80.0, -11.5, 9.0, 1.1), (-65.0, -4.5, 10.0, 0.7), (-50.0, -1.0, 11.0, 0.2), (-34.0, 5.5, 12.0, 0.0)
+    (-18.0, 10.0, 10.0, 0.0), (0.0, 8.8, 8.5, 0.0), (20.0, 10.0, 10.5, 0.0), (33.0, 5.0, 11.0, 0.0), (43.0, -3.0, 11.0, 0.1), (58.0, -12.0, 9.0, 0.2)
+]
+/// The door is this much wider to each side, and this much higher, than the ride needs.
+priv const WIDER: f32 = 5.0
+priv const HIGHER: f32 = 10.0
+/// Where the ridge ends in the sea.
+priv const TIP: f32 = 52.0
+/// Rocks that have come to lie round its feet: where, seen from the middle of the way under it, and how wide.
+priv const FALLEN: [(f32, f32, f32, f32); 9] = [
+    (66.0, 1.5, -5.0, 10.0), (76.0, 0.0, 3.0, 7.5), (84.0, -0.8, -4.0, 4.6), (62.0, 0.0, 13.0, 6.5), (46.0, -0.5, -17.0, 5.0)
+    (-31.0, -0.3, -17.0, 5.4), (-43.0, 0.6, -20.0, 7.0), (-38.0, 0.0, 18.0, 6.0), (-60.0, 1.0, -28.0, 8.0)
+]
+
+/// Joins two shapes the way water would, over `soft` meters.
+priv fn join(a: f32, b: f32, soft: f32) -> f32 {
+    let h = std.num.max(soft - std.f32.abs(a - b), 0.0) / soft
+    std.num.max(a, b) + h * h * soft * 0.25
+}
+
+/// The door: half its width at the water, and its height.
+@derive(Copy)
+struct Door { half: f32, high: f32 }
+
+fn Places.door(p: Places) -> Door { Door { half: p.half + WIDER, high: p.high + HIGHER } }
+
+/// The ridge at one place: the height of its top, half its thickness there, and its lean.
+@derive(Copy)
+struct Back { top: f32, half: f32, lean: f32 }
+
+fn Door.back(gate: Door, x: f32) -> Back {
+    let i: u64 = 1
+    while i < 11 && RIDGE[i].0 < x { i += 1 }
+    let (x0, top0, half0, lean0) = RIDGE[i - 1]
+    let (x1, top1, half1, lean1) = RIDGE[i]
+    let t = marrow.smoothstep(x0, x1, x)
+    // Its top is broken into blocks, and its walls stand now nearer, now farther apart.
+    let roll = grain(math.Vec3.new(x / 19.0, 7.5, 0.5)) * 1.8 + std.f32.round(grain(math.Vec3.new(x / 8.0, 3.5, 0.5)) * 1.8)
+    Back {
+        top: gate.high + marrow.lerp(top0, top1, t) + roll
+        half: marrow.lerp(half0, half1, t) + 2.5 * grain(math.Vec3.new(x / 27.0, 1.5, 4.5)), lean: marrow.lerp(lean0, lean1, t)
+    }
+}
+
+/// How far to the side its middle line runs there.
+fn bend_at(x: f32) -> f32 { 3.0 * std.f32.sin(x * 0.045 + 0.6) }
+
+/// Meters outside the rock before the weather got at it, below zero inside. `p` is seen from the middle of the way under the arch.
+priv fn smooth_rock(p: math.Vec3, gate: Door) -> f32 {
+    let back = gate.back(p.x)
+    let top = back.top
+    // It stands on wider feet.
+    let foot = std.num.max(1.0 - p.y / 9.0, 0.0)
+    let side = std.f32.abs(p.z - bend_at(p.x)) - back.half - back.lean * std.num.max(top - p.y, 0.0) - 2.6 * foot * foot
+    let d = join(side / std.f32.sqrt(1.0 + back.lean * back.lean), p.y - top, 6.0)
+    d = join(d, p.x - TIP + std.num.max(p.y - 6.0, 0.0) * 0.35, 7.0)
+    let across = std.f32.abs(p.x) / (gate.half + 1.2)
+    let high = std.num.max(p.y, 0.0) / (gate.high + 1.2)
+    // Wider at the front and the back than in the middle, as such doors are.
+    let flare = 1.0 + 0.0011 * p.z * p.z
+    let door = (std.f32.pow(std.f32.pow(across, 2.5) + std.f32.pow(high, 2.5), 0.4) - flare) * gate.half
+    d = join(d, -door, 3.0)
+    for (x, y, z, wide) in FALLEN {
+        let away = math.Vec3.new(p.x - x, (p.y - y) * 1.35, p.z - z).length() - wide
+        d = std.num.min(d, away * 0.8)
+    }
+    d
+}
+
+/// What wind and water have done to it: soft beds worn back between hard ones, blocks that have slipped, upright cracks, and bulges.
+priv fn worn(p: math.Vec3) -> f32 {
+    let broad = grain(p.scale(1.0 / 17.0))
+    let bed = p.y * 0.3 + p.x * 0.01 + broad * 0.7 + 100.0
+    let which = std.f32.floor(bed)
+    let through = bed - which
+    // Every bed is broken into blocks of its own, and each stands out by its own amount.
+    let block = grain(math.Vec3.new(p.x * 0.13 + which * 7.31, which * 3.7 + 0.5, p.z * 0.13))
+    let groove = std.num.max(1.0 - std.num.min(through, 1.0 - through) / 0.16, 0.0)
+    let crack = 1.0 - std.f32.abs(grain(math.Vec3.new(p.x * 0.11 + which * 0.4, p.y * 0.02, p.z * 0.11)))
+    let split = crack * crack * crack * crack * crack * crack * crack * crack
+    let rough = grain(p.scale(1.0 / 3.4))
+    broad * 3.2 + rough * 0.6 - block * 1.9 + groove * 0.8 + split * 2.2
+}
+
+/// Meters outside the rock.
+fn rock(p: math.Vec3, gate: Door) -> f32 {
+    let d = smooth_rock(p, gate)
+    if std.f32.abs(d) > 6.0 { return d }
+    // Turf has filled the top in.
+    let back = gate.back(p.x)
+    let bare = 1.0 - 0.85 * marrow.smoothstep(back.top - 4.0, back.top - 0.5, p.y)
+    d + worn(p) * bare * 0.8 * (1.0 - 0.7 * std.num.min(back.lean, 1.0))
+}
+
+/// A solid cut into triangles: for each point where it is, which way it looks, and how open it lies to the sky.
+pub struct Carving { pub at: Vec<math.Vec3> = [], pub looks: Vec<math.Vec3> = [], pub open: Vec<f32> = [], pub corners: Vec<u32> = [] }
+
+/// The box the arch is cut from, seen from the way under it.
+priv const LOW: math.Vec3 = math.Vec3 { x: -170.0, y: -4.0, z: -46.0 }
+priv const HIGH: math.Vec3 = math.Vec3 { x: 92.0, y: 40.0, z: 46.0 }
+
+/// The arch on its way out of the block. Two layers of measurements are enough at a time.
+pub struct Chisel {
+    gate: Door
+    cell: f32
+    wide: u64
+    high: u64
+    deep: u64
+    layer: u64 = 0
+    row: u64 = 0
+    /// Meters outside the rock at each corner of the last layer and the one before, and the point each cube of the last two got.
+    before: Vec<f32> = []
+    now: Vec<f32> = []
+    marks_before: Vec<u32> = []
+    marks: Vec<u32> = []
+    carving: Carving = Carving {}
+}
+
+/// `cell` is how coarse the cuts are, in meters.
+pub fn Chisel.new(places: Places, cell: f32) -> Chisel {
+    let size = HIGH.sub(LOW)
+    Chisel { gate: places.door(), cell, wide: (size.x / cell).to_u64() + 2, high: (size.y / cell).to_u64() + 2, deep: (size.z / cell).to_u64() + 2 }
+}
+
+priv const NOTHING: u32 = 0xffffffff
+
+/// One more row of measurements, or of points. True once the arch stands.
+pub fn Chisel.step(mut c: Chisel) -> bool {
+    if c.layer == c.deep { return true }
+    if c.row == 0 {
+        std.mem.swap(mut c.before, mut c.now)
+        std.mem.swap(mut c.marks_before, mut c.marks)
+        c.now.clear()
+        c.marks.clear()
+    }
+    if c.row < c.high { c.measure(c.row) } else {
+        let j = c.row - c.high
+        for i in 0..c.wide - 1 { c.marks.push(c.point_in(i, j, c.layer - 1)) }
+    }
+    c.row += 1
+    // The first layer has nothing before it to be joined to.
+    if c.row < c.high * 2 - 1 && (c.layer > 0 || c.row < c.high) { return false }
+    if c.layer > 0 { c.cut() }
+    c.row = 0
+    c.layer += 1
+    c.layer == c.deep
+}
+
+pub fn Chisel.take(mut c: Chisel) -> Carving { std.mem.replace(mut c.carving, Carving {}) }
+
+priv fn Chisel.corner(c: Chisel, i: u64, j: u64, k: u64) -> math.Vec3 {
+    LOW.add(math.Vec3.new(i.to_f32(), j.to_f32(), k.to_f32()).scale(c.cell))
+}
+
+priv fn Chisel.measure(mut c: Chisel, j: u64) {
+    // Far from the rock the next few corners cannot be in it either.
+    let skip: u64 = 0
+    let last: f32 = 0.0
+    for i in 0..c.wide {
+        if skip > 0 {
+            skip -= 1
+            c.now.push(last)
+            continue
+        }
+        last = rock(c.corner(i, j, c.layer), c.gate)
+        c.now.push(last)
+        if std.f32.abs(last) > 12.0 { skip = ((std.f32.abs(last) - 8.0) * 0.5 / c.cell).to_u64() }
+    }
+}
+
+/// A face across each edge that goes from rock to air, between the points of the cubes round it.
+priv fn Chisel.cut(mut c: Chisel) {
+    let k = c.layer - 1
+    let row = c.wide - 1
+    for j in 0..c.high - 1 {
+        for i in 0..c.wide - 1 {
+            let a = c.before[j * c.wide + i]
+            let here = c.marks[j * row + i]
+            if i > 0 && j > 0 {
+                // Along z, between the two layers.
+                c.face(a, c.now[j * c.wide + i], [here, c.marks[j * row + i - 1], c.marks[(j - 1) * row + i - 1], c.marks[(j - 1) * row + i]])
+            }
+            if k == 0 { continue }
+            if j > 0 { c.face(a, c.before[j * c.wide + i + 1], [here, c.marks[(j - 1) * row + i], c.marks_before[(j - 1) * row + i], c.marks_before[j * row + i]]) }
+            if i > 0 { c.face(a, c.before[(j + 1) * c.wide + i], [here, c.marks_before[j * row + i], c.marks_before[j * row + i - 1], c.marks[j * row + i - 1]]) }
+        }
+    }
+}
+
+priv fn Chisel.face(mut c: Chisel, a: f32, b: f32, round: [u32; 4]) {
+    if (a < 0.0) == (b < 0.0) { return }
+    let order: [u64; 6] = if a < 0.0 { [0, 1, 2, 0, 2, 3] } else { [0, 2, 1, 0, 3, 2] }
+    for n in order { c.carving.corners.push(round[n]) }
+}
+
+/// The point of a cube the surface runs through.
+priv fn Chisel.point_in(mut c: Chisel, i: u64, j: u64, k: u64) -> u32 {
+    let at = [j * c.wide + i, j * c.wide + i + 1, (j + 1) * c.wide + i, (j + 1) * c.wide + i + 1]
+    let d: [f32; 8] = [c.before[at[0]], c.before[at[1]], c.before[at[2]], c.before[at[3]], c.now[at[0]], c.now[at[1]], c.now[at[2]], c.now[at[3]]]
+    let inside: u32 = 0
+    for v in d { if v < 0.0 { inside += 1 } }
+    if inside == 0 || inside == 8 { return NOTHING }
+    let sum = math.Vec3 {}
+    let count: f32 = 0.0
+    for n in 0u64..8 {
+        for axis in [1u64, 2, 4] {
+            if n & axis != 0 { continue }
+            let (a, b) = (d[n], d[n + axis])
+            if (a < 0.0) == (b < 0.0) { continue }
+            let t = a / (a - b)
+            let p = math.Vec3.new((n & 1).to_f32(), (n >> 1 & 1).to_f32(), (n >> 2).to_f32())
+            sum = sum.add(p.add(math.Vec3.new((axis & 1).to_f32(), (axis >> 1 & 1).to_f32(), (axis >> 2).to_f32()).scale(t)))
+            count += 1.0
+        }
+    }
+    let p = c.corner(i, j, k).add(sum.scale(c.cell / count))
+    // It looks the way the measurements grow from corner to corner.
+    let n = math.Vec3.new(
+        d[1] + d[3] + d[5] + d[7] - d[0] - d[2] - d[4] - d[6], d[2] + d[3] + d[6] + d[7] - d[0] - d[1] - d[4] - d[5]
+        d[4] + d[5] + d[6] + d[7] - d[0] - d[1] - d[2] - d[3]
+    ).normalize_or_zero()
+    c.carving.at.push(p)
+    c.carving.looks.push(n)
+    // Two looks outward: a groove sees the rock beside it, a bulge only sky.
+    let close = marrow.clamp(rock(p.add(n.scale(1.1)), c.gate) / 1.1, 0.0, 1.0)
+    let far = marrow.clamp(smooth_rock(p.add(n.scale(5.0)).add(math.Vec3 { y: 2.0 }), c.gate) / 5.0, 0.0, 1.0)
+    c.carving.open.push((0.35 + 0.65 * close) * (0.45 + 0.55 * far))
+    (c.carving.at.len() - 1).to_u32()
+}

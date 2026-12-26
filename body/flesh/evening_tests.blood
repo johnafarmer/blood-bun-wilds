@@ -1,0 +1,28 @@
+namespace flesh
+
+priv fn mountains() -> Vec<marrow.Zone> {
+    let ends: [f32; 7] = [0.0, 90.0, 190.0, 280.0, 380.0, 490.0, 562.0]
+    [marrow.Zone { name: i.to_u32(), from: ends[i], to: ends[i + 1] } for i in 0u64..6]
+}
+
+test "the first star comes out over the ledges, and all of them stand over the lake" {
+    let e = Evening.over(mountains())
+    assert e.at(0.0).stars == 0.0 && e.at(300.0).stars == 0.0
+    assert e.at(352.0).stars > 0.14 && e.at(395.0).stars == 1.0 && e.at(562.0).stars == 1.0
+    assert e.at(0.0).zenith.length() > e.at(450.0).zenith.length() * 10.0
+}
+
+test "the sky follows Bun back into the evening, and starts a new run in the morning" {
+    let e = Evening.over(mountains())
+    let beat = marrow.Beat { dt: 0.1, along: 450.0 }
+    beat.run.clock = 90.0
+    e.follow(beat)
+    assert e.now.stars == 1.0
+    beat.along = 200.0
+    beat.run.clock = 90.1
+    e.follow(beat)
+    assert e.now.stars > 0.8 && e.now.stars < 0.9
+    beat.run.clock = 0.0
+    e.follow(beat)
+    assert e.now.stars == 0.0
+}

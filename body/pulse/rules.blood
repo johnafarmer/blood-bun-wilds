@@ -1,0 +1,254 @@
+/// The rules of a run: berries, checkpoints, the soft way back after a fall, and coming home to Rahn. One fixed step at a time,
+/// and always the same drip for the same steps.
+namespace pulse
+
+/// Out and in halves of a return, in steps. 0.35 s each.
+priv const RETURN: u32 = 42
+/// Flat circles, the checkpoints and the goal, count this far over and under their height.
+priv const OVER: f64 = 2.5
+priv const UNDER: f64 = 1.0
+/// Less water than this is a wet floor, not a splash.
+priv const WET: f64 = 0.02
+priv const STEPS_A_SECOND: f64 = 120.0
+
+/// What one step did to Bun, as his movement tells it.
+@repr(C) @derive(Copy)
+pub struct Stride {
+    pub stance: marrow.Stance = marrow.Stance {}
+    /// What is under him: the solid that carries him, or else the ground below.
+    pub footing: marrow.Footing = .Grass
+    /// Falling speed at the last landing.
+    pub landing: f32 = 0.0
+    /// What he did, in order: any of `Jump`, `Hop`, `Dash`, `Whirl`, `Extra`, `Land`, `Bounce` and `Ledge`.
+    pub did_count: u32 = 0
+    pub did: [marrow.What; 6] = [.Jump; 6]
+}
+
+pub fn Stride.has(s: Stride, what: marrow.What) -> bool {
+    for i in 0..s.did_count.to_u64() { if s.did[i] == what { return true } }
+    false
+}
+
+priv fn in_air(s: Stride) -> bool { !s.stance.grounded || s.stance.air_time > 0.0 }
+
+priv fn Stride.speed(s: Stride) -> f32 {
+    let v = s.stance.velocity
+    std.f64.hypot(v.x.to_f64(), v.z.to_f64()).to_f32()
+}
+
+/// The best of the runs since the rules began. `Save.pour` mixes it into what was there before.
+@repr(C) @derive(Copy)
+pub struct Best {
+    /// Steps of the fastest run to Rahn. 0 before the first.
+    pub steps: u32 = 0
+    pub berries: u32 = 0
+    /// One flag for each golden berry found, by its number in the world.
+    pub golden: [bool; 128] = [false; 128]
+}
+
+/// A run and what the rules remember between two steps. `to_title` makes it ready for a world.
+@repr(C)
+pub struct Pulse {
+    /// `run.haven` counts from 1, so 0 is before the first checkpoint.
+    pub run: marrow.Run = marrow.Run {}
+    pub best: Best = Best {}
+    /// A checkpoint, a fall or a delivery has something worth keeping. Whoever writes it down clears this.
+    pub clotted: bool = false
+    /// What has happened since somebody last looked. Whoever has seen it sets the count back to 0.
+    pub deed_count: u32 = 0
+    pub deeds: [marrow.Deed; 64] = [marrow.Deed {}; 64]
+    pub dig: marrow.Dig = marrow.Dig {}
+    pub gushes: marrow.Gushes = marrow.Gushes {}
+    priv spade: Spade = Spade {}
+    priv pump: Pump = Pump {}
+    /// Time is counted in whole steps, so a long run never drifts.
+    priv clock_steps: u32 = 0
+    priv phase_steps: u32 = 0
+    priv moment: u32 = 0
+    priv berry_row: Row = Row {}
+    priv golden_row: Row = Row {}
+    priv started: bool = false
+    priv returned: bool = false
+    priv wet: bool = false
+    priv passed: [bool; 16] = [false; 16]
+    /// Where he was after the last step.
+    priv last: math.Vec3 = math.Vec3 {}
+    /// What he last stood on. A jump sounds like where it began, not like what he flies over.
+    priv stood_on: marrow.Footing = .Grass
+}
+
+/// Begins a run from the start of the world. `footing` is what he stands on there.
+pub fn Pulse.start(mut p: Pulse, bones: marrow.Bones, footing: marrow.Footing) {
+    p.drain(bones, footing)
+    p.run.phase = .Playing
+}
+
+/// Back to the title from anywhere. The run is gone, the bests stay.
+pub fn Pulse.to_title(mut p: Pulse, bones: marrow.Bones, footing: marrow.Footing) { p.drain(bones, footing) }
+
+priv fn Pulse.drain(mut p: Pulse, bones: marrow.Bones, footing: marrow.Footing) {
+    p.run = marrow.Run {}
+    p.deed_count = 0
+    p.clock_steps = 0
+    p.phase_steps = 0
+    p.moment = 0
+    p.berry_row = Row {}
+    p.golden_row = Row {}
+    p.started = false
+    p.returned = false
+    p.wet = false
+    p.passed = [false; 16]
+    p.last = bones.spawn.at
+    p.stood_on = footing
+    hide(mut p, bones)
+    prime(mut p, bones)
+}
+
+/// Before every step of his movement, whatever the phase. What the place he is in does to it goes in here: a press of dash on a
+/// mound becomes digging and leaves the intent, and a spout may lift him. Gives the upward speed the water gives him, if it does.
+pub fn Pulse.before(mut p: Pulse, bones: marrow.Bones, stance: marrow.Stance, mut intent: marrow.Intent) -> Option<f32> {
+    let playing = p.run.phase == .Playing
+    if playing { hold_spade(mut p, bones, stance, mut intent) }
+    surge(mut p, bones, stance, playing)
+}
+
+/// The same soft way back as after a fall, because somebody asked for it. Only while playing. Berries stay his.
+pub fn Pulse.to_haven(mut p: Pulse) {
+    let at = p.last
+    if p.run.phase == .Playing { fall(mut p, at) }
+}
+
+/// One fixed step, after his movement. Gives the place to set him down when he comes back from a fall.
+pub fn Pulse.step(mut p: Pulse, bones: marrow.Bones, stride: Stride) -> Option<marrow.Haven> {
+    if p.run.phase == .Title || p.run.phase == .Done { return .None }
+    if stride.stance.grounded { p.stood_on = stride.footing }
+    let speed = stride.speed()
+    let returning = p.run.phase == .Returning
+    if !returning { echo(mut p, stride, speed) }
+    spurt(mut p, bones, stride)
+    if returning { return come_back(mut p, bones) }
+    if p.run.phase == .Delivery { deliver(mut p, stride) } else { play(mut p, bones, stride, speed) }
+    .None
+}
+
+priv fn play(mut p: Pulse, bones: marrow.Bones, stride: Stride, speed: f32) {
+    let at = stride.stance.at
+    if !p.started && moves(p.last, stride, speed) { p.started = true }
+    wait(mut p)
+    if p.started { tick(mut p) }
+    gather(mut p, bones, stride)
+    scoop(mut p, bones, stride.stance)
+    pass(mut p, bones, at)
+
+    let water = water_at(bones, at)
+    let wet = water.depth > WET
+    if wet && !p.wet { spill(mut p, marrow.Deed { what: .Splash, at, speed }) }
+    p.wet = wet
+
+    if at.y < bones.floor || water.deep || is_off_the_map(bones.ground, at) { return fall(mut p, at) }
+    if within(at, bones.goal) {
+        if p.best.steps == 0 || p.clock_steps < p.best.steps { p.best.steps = p.clock_steps }
+        p.clotted = true
+        arrive(mut p)
+    }
+    p.last = at
+}
+
+/// The ground ends where its grid of heights does. His paws would still find the height of the rim out there, and run on over nothing.
+priv fn is_off_the_map(ground: marrow.Ground, at: math.Vec3) -> bool {
+    if ground.count_x == 0 || ground.count_z == 0 { return false }
+    let x = at.x - ground.origin_x
+    let z = at.z - ground.origin_z
+    x < 0.0 || z < 0.0 || x > (ground.count_x - 1).to_f32() * ground.cell || z > (ground.count_z - 1).to_f32() * ground.cell
+}
+
+/// The clock waits for his first move.
+priv fn moves(from: math.Vec3, stride: Stride, speed: f32) -> bool {
+    let to = stride.stance.at
+    let gone = std.f64.abs(to.x.to_f64() - from.x.to_f64()) + std.f64.abs(to.y.to_f64() - from.y.to_f64()) + std.f64.abs(to.z.to_f64() - from.z.to_f64())
+    gone > 0.0000001 || speed > 0.0001 || in_air(stride) || stride.did_count > 0
+}
+
+/// Passes on what his paws did, with the place, the speed and what it sounded like.
+priv fn echo(mut p: Pulse, stride: Stride, speed: f32) {
+    for i in 0..stride.did_count.to_u64() {
+        let what = stride.did[i]
+        let took_off = what == .Jump || what == .Hop || what == .Dash
+        spill(mut p, marrow.Deed {
+            what
+            at: stride.stance.at
+            footing: if took_off && in_air(stride) { p.stood_on } else { stride.footing }
+            speed: if what == .Land { stride.landing } else { speed }
+        })
+    }
+}
+
+/// Each checkpoint speaks up once. The furthest one is where he comes back to, even if he visits an earlier one later.
+priv fn pass(mut p: Pulse, bones: marrow.Bones, at: math.Vec3) {
+    for i in 0..bones.haven_count {
+        let haven = bones.havens[i.to_u64()]
+        if p.passed[i.to_u64()] || !within(at, haven) { continue }
+        p.passed[i.to_u64()] = true
+        spill(mut p, marrow.Deed { what: .Haven, id: i, at: haven.at })
+        if i >= p.run.haven { p.run.haven = i + 1 }
+        p.clotted = true
+    }
+}
+
+priv fn within(at: math.Vec3, ring: marrow.Haven) -> bool {
+    let up = at.y.to_f64() - ring.at.y.to_f64()
+    if up > OVER || up < -UNDER { return false }
+    let dx = at.x.to_f64() - ring.at.x.to_f64()
+    let dz = at.z.to_f64() - ring.at.z.to_f64()
+    let radius = ring.radius.to_f64()
+    dx * dx + dz * dz <= radius * radius
+}
+
+/// He is off the path. Nothing hurts: the picture closes for a moment and he is back on his feet.
+priv fn fall(mut p: Pulse, at: math.Vec3) {
+    enter(mut p, .Returning)
+    p.returned = false
+    p.wet = false
+    p.last = at
+    catch_all(mut p)
+    spill(mut p, marrow.Deed { what: .Fell, at })
+    p.clotted = true
+}
+
+priv fn come_back(mut p: Pulse, bones: marrow.Bones) -> Option<marrow.Haven> {
+    if p.started { tick(mut p) }
+    wait(mut p)
+    if !p.returned && p.phase_steps >= RETURN {
+        p.returned = true
+        let place = if p.run.haven > 0 { bones.havens[(p.run.haven - 1).to_u64()] } else { bones.spawn }
+        p.last = place.at
+        spill(mut p, marrow.Deed { what: .Returned, at: place.at })
+        return .Some(place)
+    }
+    if p.phase_steps >= RETURN * 2 { enter(mut p, .Playing) }
+    .None
+}
+
+priv fn enter(mut p: Pulse, phase: marrow.Phase) {
+    p.run.phase = phase
+    p.phase_steps = 0
+    p.run.phase_time = 0.0
+}
+
+priv fn wait(mut p: Pulse) {
+    p.phase_steps += 1
+    p.run.phase_time = (p.phase_steps.to_f64() / STEPS_A_SECOND).to_f32()
+}
+
+priv fn tick(mut p: Pulse) {
+    p.clock_steps += 1
+    p.run.clock = (p.clock_steps.to_f64() / STEPS_A_SECOND).to_f32()
+}
+
+/// Far more room than a frame of steps can fill. If it ever does, the late ones are let go rather than the early ones.
+priv fn spill(mut p: Pulse, deed: marrow.Deed) {
+    let i = p.deed_count.to_u64()
+    if i >= 64 { return }
+    p.deeds[i] = deed
+    p.deed_count += 1
+}

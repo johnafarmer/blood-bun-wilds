@@ -1,0 +1,116 @@
+// Cliffs, ledges and the largest boulders. The beds of the rock run on from one piece to the next at the same height, whatever its turn.
+use growth
+use pose
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true, SIDE_LIGHT = true
+}
+
+input {
+    at: vec4, normal: vec4, uv: vec2, tone: vec2
+    foot: vec4, turn: vec4, sheet: vec4, before: vec4, corner: vec4
+}
+material {
+    shore_from: vec2, shore_size: vec2
+    shore: texture
+    beds: texture, fracture: texture
+    slate: texture, grooves: texture
+    moss: texture, velvet: texture
+    soil: texture, patches: texture
+}
+varying { world: vec3, normal: vec3, uv: vec2, tone: vec2, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+@invariant fn vertex() -> vec4 {
+    let p = turned(input.turn.xyz, input.corner.xyz + input.at.xyz * input.turn.w)
+    let world = input.foot.xyz + squash(p, input.before.w)
+    varying.world = world
+    varying.normal = turned(input.turn.xyz, input.normal.xyz)
+    varying.uv = input.sheet.xy + input.uv * input.sheet.zw
+    varying.tone = input.tone
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(input.before.xyz + squash(p, input.corner.w), 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let p = varying.world
+    let n = normalize(varying.normal)
+    let seam = varying.tone.y
+    let kind = varying.tone.x
+    let flat_face = facet(p)
+    let level = material.shore.sample((p.xz - material.shore_from) * material.shore_size)
+    let close = 1 - smoothstep(4, 34, distance(p, frame.eye))
+    let up = smoothstep(0.28, 0.85, n.y)
+    let broad = material.patches.sample((p.xz + p.y * vec2(0.66, -0.74)) * 0.042).rgb
+    let flakes = material.patches.sample((p.xz + p.y * vec2(-0.46, 0.82)) * 0.29).rgb
+    let drift = (broad.rg - 0.5) * vec2(0.134, 0.026) + (flakes.rg - 0.5) * 0.005
+    let dip = p.x * 0.061 - p.y - p.z * 0.037
+    let front = vec2(p.x + p.z * 0.57, dip) * vec2(0.081, 0.094) + drift
+    let side = vec2(p.z - p.x * 0.57, dip) * vec2(0.081, 0.094) + drift
+    let end = smoothstep(0.6, 1.07, abs(n.x + n.z * 0.57))
+    let layers = mix(material.beds.sample(front).rgb, material.beds.sample(side).rgb, end)
+    // Rounded shading can call an upright face under a lip flat. Grain laid from above would streak down it, so the face itself has to
+    // lie flat too.
+    let level_face = smoothstep(0.46, 0.91, abs(n.y)) * smoothstep(0.2, 0.5, abs(flat_face.y))
+    // Fine sand takes the wider of the two upright projections, so the grain never runs along the line of sight.
+    let sand = p.xz * 0.86 + drift
+    let endways = abs(n.x) > abs(n.z)
+    let flank = (if endways { p.zy } else { p.xy }) * 0.86 + drift
+    let chips = mix(material.slate.sample(flank).rgb, material.slate.sample(sand).rgb, level_face)
+    let bed = mix(layers, chips * vec3(1.48, 1.32, 1.14), level_face)
+    let wall = material.fracture.sample(front).rg - 0.5
+    let cut = material.fracture.sample(side).rg - 0.5
+    let lip = mix(vec3(wall.x, -wall.y, wall.x * 0.57), vec3(cut.x * -0.57, -cut.y, cut.x), end)
+    let grit = material.grooves.sample(flank).rg - 0.5
+    let cap = material.grooves.sample(sand).rg - 0.5
+    let upright = if endways { vec3(0, grit.y, grit.x) } else { vec3(grit, 0) }
+    let relief = lip * (1 - level_face) + mix(upright, vec3(cap.x, 0, cap.y), level_face) * close
+
+    let runoff = material.patches.sample(front * vec2(3.17, 0.38) + drift.yx * 0.42).r
+    let stain = smoothstep(0.55, 0.96, runoff * 0.63 + broad.g * 0.58 + flakes.r * 0.26)
+    let mist = saturate(level.b * (stain * 0.53 + 0.72))
+    let tide = (1 - smoothstep(-0.02, 0.94, p.y - level.g + (flakes.x - 0.5) * 0.24)) * level.a
+    let wet = max(mist, tide) * (1 - up * 0.12)
+    let footing = 1 - smoothstep(0.04, 0.53, abs(p.y - level.r))
+    let stripe = mix(vec3(0.93, 0.96, 1.02), vec3(1.18, 1.02, 0.88), broad.g)
+    let grain = mix(vec3(0.83), chips * 3.31 + 0.5, close * (1 - level_face * 0.7))
+    let stone = bed * stripe * grain * (1.17 - stain * 0.39) * mix(vec3(1), vec3(0.067, 0.095, 0.115), wet)
+
+    // Wet joints hold moss. Bare patches stay where spray and feet have worn through the nap.
+    let spores = broad.b * 0.54 + flakes.y * 0.36 + stain * 0.28
+    let root = spores + n.y * 0.36 + footing * 0.17 + (1 - seam) * 0.22
+    let cover = max(smoothstep(0.76, 1.05, root), if near(kind, 0.68, 0.02) { 0.96 } else { 0 }) * (1 - wet * 0.78)
+    let tuft = (p.xz + p.y * vec2(0.61, -0.74)) * 0.92 + drift
+    let pad = material.moss.sample(tuft).rgb * vec3(0.64, 0.99, 0.85) + vec3(0.012, 0.026, 0.007)
+    let duff = mix(material.soil.sample(p.xz * 0.54 + drift).rgb, pad, smoothstep(0.26, 0.67, flakes.g)) * 0.72
+    let soiled = (1 - smoothstep(0.36, 1.9, abs(p.y - level.r) + flakes.b * 0.57)) * up
+    let tint = mix(mix(stone, pad, cover), duff, soiled) * seam * (1 - footing * 0.26)
+    let leaf = near(kind, 0.365, 0.018)
+    if leaf { tint = (pad * vec3(0.71, 0.94, 0.52) + vec3(0.013, 0.021, 0.004)) * seam }
+    else if near(kind, 0.53, 0.02) { tint = grain * vec3(0.092, 0.049, 0.021) * seam }
+
+    let fur = material.velvet.sample(tuft).rg - 0.5
+    let bumped = normalize(n + mix(relief * 1.36, vec3(fur.x, 0, fur.y), cover))
+    let normal = normalize(mix(bumped, flat_face, (1 - up) * 0.23))
+    // A thin film of spray catches the sun on open faces. In the lee the shine spreads out and pales.
+    let sun = smoothstep(0.2, 0.72, dot(n, frame.sun)) * seam
+    let film = flakes.b * 0.14 + mix(0.49, 0.22, sun)
+    let rough = max(mix(0.83, film, wet) + up * 0.08, cover * 0.85)
+    let sheen = pow(1 - saturate(dot(normalize(frame.eye - p), normal)), 3) * wet * (1 - cover)
+    // The reflected sky goes under a shelf and at the waterline.
+    let shelter = saturate(1 - seam + tide) * (1 - up)
+    let color = shade(Surface {
+        world: p, normal: normal, tint: tint, rough: rough + curl(n), metal: 0
+        shade: 1 - sheen * shelter * 0.8, through: if leaf { 0.095 } else { 0 }, coat: 0, coat_rough: 0
+    })
+    if MOTION { color += tint * water_light(p.y, n.y, level.ga) }
+    if leaf { color += tint * 0.07 } else { color += vec3(0.07, 0.104, 0.126) * (sheen * mix(0.33, 1, sun) * (1 - shelter)) }
+    output.color = vec4(fog(color, p), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

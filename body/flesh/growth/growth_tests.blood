@@ -1,0 +1,184 @@
+namespace flesh.growth
+
+test "a root finds its planted turn again after a distant bed borrowed its slot" {
+    let turns = [Turn {}]
+    let s = marrow.Sprig { yaw: 2.4, pitch: 0.31, roll: -0.5 }
+    let q = math.Quat.from_euler(.Yxz, s.yaw, s.pitch, s.roll)
+    assert turn(mut turns, 0, s) == q
+    assert turn(mut turns, 1, marrow.Sprig {}) == math.Quat.IDENTITY
+    assert turn(mut turns, 0, s) == q
+}
+
+test "a small step brings the last blade into reach and a cut finds a fresh patch" {
+    let g = Growth {}
+    g.plants[0] = Plant { looks: 1, range: 1.0, radius: 0.3 }
+    let bed = marrow.Bed { x: 0.0, z: -16.0, wild: 34 }
+    let lens = marrow.Lens {}
+    let edge = verge(g.budget)
+    let roots = [marrow.Sprig { at: math.Vec3 { z: -edge - 2.25 }, density: 0.0 }; 34]
+    roots[31].at.z = -edge - 0.3
+    roots[32].at.z = -edge + 1.0
+    roots[33].at.z = -3.0
+    roots[33].density = 1.0
+    gather(mut g, lens, [bed], roots, math.Vec3.Y)
+    assert g.waiting == 1 && g.line[0].root == 32
+    lens.eye.z = -0.4
+    gather(mut g, lens, [bed], roots, math.Vec3.Y)
+    assert g.waiting == 2 && g.line[0].root == 31 && g.line[1].root == 32
+    lens.eye.z = -3.0
+    gather(mut g, lens, [bed], roots, math.Vec3.Y)
+    assert g.waiting == 33 && g.line[0].root == 0 && g.line[32].root == 32
+}
+
+test "a bent stem holds its strongest push and springs past upright" {
+    let b = marrow.Beat { time: 1.0, bun: marrow.Bun { speed: 4.0 } }
+    let s = Spring {}
+    let root = math.Vec3.new(0.1, 0.0, 0.0)
+    let push = brush(mut s, root, b)
+    assert push.x > 0.6 && push.y == 0.0
+    b.time = 1.06
+    b.bun.at.x = -0.3
+    assert brush(mut s, root, b).x == push.x
+    b.bun.at.y = 1.0
+    b.time = 1.3
+    assert brush(mut s, root, b).x < 0.0
+    b.time = 2.0
+    assert brush(mut s, root, b).x == 0.0
+    b.calm = true
+    b.bun.at.y = 0.0
+    assert brush(mut s, root, b).x == 0.0
+}
+
+test "a checkpoint opens on arrival, even when the camera is facing away" {
+    let b = marrow.Beat { time: 8.0 }
+    assert open_bush(Haven {}, 0, b) == 1.0
+    b.run.haven = 1
+    assert open_bush(Haven {}, 0, b) == 0.0 && open_bush(Haven {}, 1, b) == 1.0
+    let h = Haven { raised: true, at: b.time.to_f32() }
+    assert open_bush(h, 0, b) == 1.0
+    b.time = 8.2
+    assert open_bush(h, 0, b) < 0.0
+    b.time = 9.0
+    assert open_bush(h, 0, b) == 0.0
+}
+
+test "two beds share a shape, share its shade and change detail without a gap" {
+    let tray = Growth {}
+    let b = marrow.Beat {}
+    let beds = [
+        marrow.Bed { x: 8.0, z: -8.0, wild: 2 }
+        marrow.Bed { x: -8.0, z: -8.0, from: 2, set: 1 }
+    ]
+    let sprigs = [
+        marrow.Sprig { at: math.Vec3 { x: 0.8, z: -2.0 }, density: 0.1 }
+        marrow.Sprig { at: math.Vec3 { z: -1.0 }, density: 0.4 }
+        marrow.Sprig { at: math.Vec3 { x: -0.8, z: -3.0 } }
+    ]
+    tray.plants[0] = Plant { looks: 2, radius: 0.5, range: 0.74 }
+    tray.batches[0] = Batch { flow: 1, room: 20, triangles: 42, until: 7.2, casts: true }
+    tray.batches[1] = Batch { flow: 2, room: 20, triangles: 2, last: true }
+    tray.batch_count = 2
+    tray.shade_flow = 3
+    assert fit(mut tray, sprigs) == 4
+    gather(mut tray, b.lens, beds, sprigs, math.Vec3.Y)
+    fill(mut tray, b, sprigs)
+    assert tray.batches[0].count == 2 && tray.batches[1].count == 0 && tray.spot_count == 2
+    b.lens.eye.z = 0.57
+    gather(mut tray, b.lens, beds, sprigs, math.Vec3.Y)
+    fill(mut tray, b, sprigs)
+    assert tray.batches[0].count == 2 && tray.batches[1].count == 1 && tray.spot_count == 2
+    b.lens.eye.z = 8.0
+    gather(mut tray, b.lens, beds, sprigs, math.Vec3.Y)
+    fill(mut tray, b, sprigs)
+    assert tray.batches[0].count == 0 && tray.batches[1].count == 2 && tray.spot_count == 0
+    b.lens.eye.z = -5.0
+    gather(mut tray, b.lens, beds, sprigs, math.Vec3.Y)
+    fill(mut tray, b, sprigs)
+    assert tray.waiting == 0 && tray.batches[1].count == 0
+}
+
+test "a shape keeps its rows through a pause, a bend and a shorter draw" {
+    let film = flesh.Film.new()
+    film.tape.words[0] = 123.0
+    film.tape.words[7] = 1024.0
+    let batch = Batch { flow: 1, upload: 8, room: 20 }
+    let rows = [0.0f32; 36]
+    let turn = math.Quat.IDENTITY
+    for pass in 0..4 {
+        batch.count = 0
+        for i in 0u64..3 {
+            batch.count += 1
+            let bend = if i == 1 && pass >= 2 { 0.3f32 } else { 0.0 }
+            let scale = if i == 0 && pass == 3 { 0.7f32 } else { 1.0 }
+            plant_row(mut batch, mut rows[i * 12..i * 12 + 12], math.Vec3.Y, scale, turn, math.Vec4 { x: bend })
+        }
+        batch.send(mut film)
+        let skip = if pass == 2 { 48.0 } else { 0.0f64 }
+        assert film.tape.words[5] == skip && film.tape.words[7] == 1024.0 + skip
+        assert film.tape.words[8] == (if pass == 0 { 144.0 } else if pass == 1 { 0.0 } else { 48.0 })
+    }
+    batch.count = 1
+    batch.send(mut film)
+    assert film.tape.words[8] == 0.0
+    batch.count = 0
+    batch.send(mut film)
+    assert film.tape.words[8] == 0.0
+    batch.upload = 0
+    batch.send(mut film)
+    assert film.tape.words[0] == 123.0
+}
+
+test "a plant just beyond the lens still casts across the path" {
+    let g = Growth {}
+    g.plants[0] = Plant { looks: 1, center: 0.5, radius: 0.5, range: 1.0 }
+    g.batches[0] = Batch { casts: true, until: 12.0 }
+    let beds = [marrow.Bed { x: 8.0, z: -8.0, wild: 1 }]
+    let roots = [marrow.Sprig { at: math.Vec3.new(3.8, 0.0, -2.0), size: 1.0 }]
+    let sun = math.Vec3.new(2.0, 1.0, 0.0)
+    let lens = marrow.Lens {}
+    gather(mut g, lens, beds, roots, sun)
+    assert g.waiting == 1
+    gather(mut g, lens, beds, roots, math.Vec3.new(-2.0, 1.0, 0.0))
+    assert g.waiting == 0
+    lens.look = math.Quat.from_rotation_y(-1.0)
+    gather(mut g, lens, beds, roots, math.Vec3.Y)
+    assert g.waiting == 1
+}
+
+test "only the moving leaves write motion and the sun takes only the veil" {
+    let still = herb.pour(.Still)
+    let moving = herb.pour(.Moving)
+    let cast = silhouette.pour(.Plain)
+    assert still.outputs.len() == 1 && moving.outputs.len() == 2
+    // Both sheets can cast a shadow. Neither needs relief in the sun's view.
+    assert cast.outputs.is_empty() && cast.cuts && cast.textures.len() == 2
+    assert gaps.pour(.Plain).textures.len() == cast.textures.len()
+    assert silhouette.pour(.Frost).textures.len() == 1
+    assert cast.inputs.len() == moving.inputs.len()
+    assert std.mem.size_of<stem.Object>() == moving.blocks[1].size.to_u64()
+}
+
+test "marram and near branches cut the same mesh before they read its relief" {
+    let moves = [herb.pour(.Marram), crown.pour(.Needles), crown.pour(.Front)]
+    let outlines = [herb.pour(.MarramDepth), crown.pour(.NeedlesDepth), crown.pour(.Depth)]
+    for i in 0u64..moves.len() {
+        let color: view stain.Stain = moves[i]
+        let depth: view stain.Stain = outlines[i]
+        assert depth.cuts && depth.outputs.is_empty()
+        assert color.outputs.len() == 2
+        // The needles and the marram can have overlapping fans at the
+        // same depth. Forest leaves need their cut only in the first draw.
+        assert color.cuts == (i < 2)
+        assert depth.inputs.len() == color.inputs.len()
+        for j in 0..color.inputs.len() {
+            let a = depth.inputs[j]
+            let b = color.inputs[j]
+            assert a.location == b.location && a.kind == b.kind && a.width == b.width
+        }
+        let masks = 0u32
+        let pictures = 0u32
+        for picture in depth.textures { if picture.group == 1 { masks += 1 } }
+        for picture in color.textures { if picture.group == 1 { pictures += 1 } }
+        assert masks > 0 && pictures == masks * 2
+    }
+}

@@ -1,0 +1,217 @@
+/// An x-ray of a level: one drawing with everything seen from above, and everything seen from the side along the path. For people who
+/// build levels. The game never shows it.
+namespace skeleton
+
+/// How wide the sheet is, how high its two halves are, the strip between them, and the empty edge round each, in pixels.
+const SHEET: f64 = 1100.0
+const FROM_ABOVE: f64 = 310.0
+const FROM_SIDE: f64 = 270.0
+const BETWEEN: f64 = 12.0
+const MARGIN: f64 = 26.0
+/// The color behind each place in turn.
+const BANDS: [str; 6] = ["#edf5df", "#e2f0f4", "#e8ebe2", "#dfeadd", "#e6edf6", "#f5ecd8"]
+
+/// The sheet while it is drawn: the stretch of the path it shows, and the box of the world that takes.
+struct Sheet { spine: Spine, from: f64, to: f64, low: Point, high: Point, out: str = "" }
+
+/// Something of the level, how far along the path it is, and where on both halves of the sheet that puts it.
+@derive(Copy)
+struct Mark { s: f64, x: f64, y: f64, side_x: f64, side_y: f64 }
+
+/// A number with at most one digit after its point.
+priv fn short(x: f64) -> str {
+    let n = round_up(x * 10.0)
+    let size = if n < 0 { -n } else { n }
+    "${if n < 0 { "-" } else { "" }}${size / 10}${if size % 10 == 0 { "" } else { ".${size % 10}" }}"
+}
+
+pub fn Sheet.shows(sheet: Sheet, s: f64) -> bool { s >= sheet.from - 0.01 && s <= sheet.to + 0.01 }
+
+/// From above the sheet is turned so that the path runs from left to right: -z is to the right, and x goes down.
+pub fn Sheet.across(sheet: Sheet, z: f64) -> f64 {
+    MARGIN + (sheet.high.z - z) / std.f64.max(0.000001, sheet.high.z - sheet.low.z) * (SHEET - MARGIN * 2.0)
+}
+
+pub fn Sheet.down(sheet: Sheet, x: f64) -> f64 {
+    MARGIN + (x - sheet.low.x) / std.f64.max(0.000001, sheet.high.x - sheet.low.x) * (FROM_ABOVE - MARGIN * 2.0)
+}
+
+pub fn Sheet.along(sheet: Sheet, s: f64) -> f64 {
+    MARGIN + (s - sheet.from) / std.f64.max(0.000001, sheet.to - sheet.from) * (SHEET - MARGIN * 2.0)
+}
+
+pub fn Sheet.up(sheet: Sheet, y: f64) -> f64 {
+    MARGIN + (sheet.high.y - y) / std.f64.max(0.000001, sheet.high.y - sheet.low.y) * (FROM_SIDE - MARGIN * 2.0)
+}
+
+pub fn Sheet.mark(sheet: Sheet, p: Point) -> Mark {
+    let s = sheet.spine.along(p.x, p.z).s
+    Mark { s, x: sheet.across(p.z), y: sheet.down(p.x), side_x: sheet.along(s), side_y: sheet.up(p.y) }
+}
+
+/// The marks of those that lie on the stretch the sheet shows.
+pub fn Sheet.marks(sheet: Sheet, places: [Point]) -> Vec<Mark> {
+    let found: Vec<Mark> = []
+    for p in places {
+        let m = sheet.mark(p)
+        if sheet.shows(m.s) { found.push(m) }
+    }
+    found
+}
+
+pub fn Sheet.draw(mut sheet: Sheet, line: str) {
+    sheet.out.push(line)
+    sheet.out.push("\n")
+}
+
+/// The path as it is packed, seen from above.
+pub fn Exam.spine(exam: Exam) -> Spine {
+    let bones = exam.bones.view()
+    let path: Vec<Point> = [Point { x: p.x.to_f64(), z: p.z.to_f64() } for p in bones.path[0..bones.path_count.to_u64()]]
+    Spine.over(path, 1.0)
+}
+
+/// Draws the whole level, or one of its places by its number. `places` are the names of them all.
+pub fn Exam.plan(exam: Exam, places: [str], place: Option<u64>) -> str {
+    let bones = exam.bones.view()
+    let path: Vec<Point> = [Point.of(p) for p in bones.path[0..bones.path_count.to_u64()]]
+    let spine = exam.spine()
+    let last = path[path.len() - 1]
+    let sheet = Sheet { from: 0.0, to: spine.along(last.x, last.z).s, spine, low: Point {}, high: Point {} }
+    if place is .Some(i) {
+        sheet.from = bones.zones[i].from.to_f64()
+        sheet.to = bones.zones[i].to.to_f64()
+    }
+    sheet.fit(path)
+    let high = short(FROM_ABOVE + FROM_SIDE + BETWEEN)
+    let wide = short(SHEET)
+    sheet.draw("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$wide\" height=\"$high\" viewBox=\"0 0 $wide $high\" font-family=\"ui-monospace, monospace\">")
+    sheet.draw("<rect width=\"100%\" height=\"100%\" fill=\"#f5f2e9\"/>")
+    exam.draw_above(mut sheet, places, path)
+    exam.draw_aside(mut sheet, path)
+    sheet.out.push("</g></g></svg>")
+    sheet.out.clone()
+}
+
+/// Chooses the box of the world that the sheet shows: the path, with room on every side.
+pub fn Sheet.fit(mut sheet: Sheet, path: [Point]) {
+    let shown: Vec<Point> = []
+    for p in path { if sheet.shows(sheet.spine.along(p.x, p.z).s) { shown.push(p) } }
+    if shown.len() == 0 { shown = [Point { x: -1.0, z: -1.0 }, Point { x: 1.0, y: 1.0, z: 1.0 }] }
+    let low = shown[0]
+    let high = shown[0]
+    for p in shown {
+        low = Point { x: std.f64.min(low.x, p.x), y: std.f64.min(low.y, p.y), z: std.f64.min(low.z, p.z) }
+        high = Point { x: std.f64.max(high.x, p.x), y: std.f64.max(high.y, p.y), z: std.f64.max(high.z, p.z) }
+    }
+    let ahead = if high.z == low.z { 55.0 } else { 12.0 }
+    sheet.low = Point { x: low.x - 55.0, y: std.f64.min(low.y - 2.0, -5.0), z: low.z - 12.0 }
+    sheet.high = Point { x: high.x + 55.0, y: std.f64.max(high.y + 4.0, 8.0), z: high.z + ahead }
+}
+
+priv fn color_of(footing: marrow.Footing) -> str {
+    match footing {
+        .Rock => "#8a929c"
+        .Wood => "#8d6a45"
+        .Mushroom => "#c9a37a"
+        .Moss => "#5e8a58"
+        .Grass => "#6f9d58"
+        .Soil => "#7e654c"
+        .Leaf => "#6e9450"
+        .Gravel => "#9b978e"
+        .Water => "#5f9ec9"
+        .Quilt => "#b68b9f"
+        .Ice | .Snow | .Sand => "#999"
+    }
+}
+
+priv fn berry_dot(berry: marrow.Berry, x: f64, y: f64, size: str) -> str {
+    let kind = if berry.golden { "berry golden" } else { "berry" }
+    "<circle class=\"$kind\" cx=\"${short(x)}\" cy=\"${short(y)}\" r=\"$size\" fill=\"${if berry.golden { "#e0a51f" } else { "#3d66c4" }}\"/>"
+}
+
+/// A line through some places: a letter for how it begins, and one for how it goes on.
+priv fn trace(points: [(f64, f64)]) -> str {
+    let steps: Vec<str> = ["${if i == 0 { "M" } else { "L" }} ${short(points[i].0)} ${short(points[i].1)}" for i in 0..points.len()]
+    std.text.join(steps, " ")
+}
+
+priv fn corners(points: [(f64, f64)]) -> str {
+    let steps: Vec<str> = ["${short(p.0)},${short(p.1)}" for p in points]
+    std.text.join(steps, " ")
+}
+
+/// The bends of a stream that the sheet shows, and how wide it is to each side at every one of them.
+priv fn bends_shown(sheet: Sheet, water: marrow.Water) -> (Vec<Point>, Vec<f64>) {
+    let points: Vec<Point> = []
+    let halves: Vec<f64> = []
+    for bend in water.line[0..water.bends.to_u64()] {
+        let p = Point { x: bend.x.to_f64(), y: bend.y.to_f64(), z: bend.z.to_f64() }
+        if !sheet.shows(sheet.spine.along(p.x, p.z).s) { continue }
+        points.push(p)
+        halves.push(bend.w.to_f64())
+    }
+    (points, halves)
+}
+
+/// Everything from above, with the places as bands behind it.
+priv fn Exam.draw_above(exam: Exam, mut sheet: Sheet, places: [str], path: [Point]) {
+    let bones = exam.bones.view()
+    let tall = FROM_ABOVE - MARGIN * 2.0
+    sheet.draw("<g id=\"plan-view\"><text x=\"10\" y=\"16\" font-size=\"11\" fill=\"#333\">plan: path runs left to right; up on page is west x</text>")
+    for i in 0..bones.zone_count.to_u64() {
+        let from = std.f64.max(sheet.from, bones.zones[i].from.to_f64())
+        let to = std.f64.min(sheet.to, bones.zones[i].to.to_f64())
+        if to <= from { continue }
+        let x0 = sheet.along(from)
+        let x1 = sheet.along(to)
+        sheet.draw("<rect x=\"${short(x0)}\" y=\"${short(MARGIN)}\" width=\"${short(x1 - x0)}\" height=\"${short(tall)}\" fill=\"${BANDS[i % 6]}\" opacity=\"0.7\"/>")
+        let name = places[bones.zones[i].name.to_u64()]
+        sheet.draw("<text x=\"${short((x0 + x1) / 2.0)}\" y=\"${short(FROM_ABOVE - 8.0)}\" font-size=\"10\" text-anchor=\"middle\" fill=\"#555\">$name</text>")
+    }
+
+    sheet.draw("<g id=\"water\" fill=\"none\" stroke=\"#4b93c4\" stroke-linecap=\"round\" stroke-linejoin=\"round\">")
+    for water in bones.waters[0..bones.water_count.to_u64()] {
+        let (points, halves) = bends_shown(sheet, water)
+        if points.len() == 0 { continue }
+        let sum = 0.0
+        for half in halves { sum += half }
+        let wide = std.f64.max(1.5, sum / halves.len().to_f64() * 2.0 * tall / std.f64.max(1.0, sheet.high.x - sheet.low.x))
+        let line: Vec<(f64, f64)> = [(sheet.across(p.z), sheet.down(p.x)) for p in points]
+        sheet.draw("<path d=\"${trace(line)}\" stroke-width=\"${short(wide)}\" opacity=\"${if water.deep { "0.62" } else { "0.4" }}\"/>")
+    }
+    sheet.draw("</g>")
+
+    sheet.draw("<g id=\"solids\">")
+    for r in exam.chest.ribs {
+        let m = sheet.mark(r.w.middle)
+        if !sheet.shows(m.s) { continue }
+        let rx = std.f64.max(1.0, (r.high.z - r.low.z) * (SHEET - MARGIN * 2.0) / std.f64.max(1.0, sheet.high.z - sheet.low.z)) / 2.0
+        let ry = std.f64.max(1.0, (r.high.x - r.low.x) * tall / std.f64.max(1.0, sheet.high.x - sheet.low.x)) / 2.0
+        let place = "cx=\"${short(m.x)}\" cy=\"${short(m.y)}\" rx=\"${short(rx)}\" ry=\"${short(ry)}\""
+        sheet.draw("<ellipse class=\"solid\" $place fill=\"${color_of(r.footing)}\" fill-opacity=\"0.45\" stroke=\"#555\" stroke-width=\"0.6\"/>")
+    }
+    sheet.draw("</g>")
+
+    let line: Vec<(f64, f64)> = [(m.x, m.y) for m in sheet.marks(path)]
+    sheet.draw("<polyline id=\"path\" fill=\"none\" stroke=\"#c67b3c\" stroke-width=\"2.2\" opacity=\"0.9\" points=\"${corners(line)}\"/>")
+    sheet.draw("<g id=\"berries\">")
+    for berry in bones.berries[0..bones.berry_count.to_u64()] {
+        let m = sheet.mark(Point.of(berry.at))
+        if sheet.shows(m.s) { sheet.draw(berry_dot(berry, m.x, m.y, if berry.golden { "3.4" } else { "2.2" })) }
+    }
+    sheet.draw("</g>")
+    sheet.draw("<g id=\"checkpoints\">")
+    for i in 0..bones.haven_count.to_u64() {
+        let m = sheet.mark(Point.of(bones.havens[i].at))
+        if !sheet.shows(m.s) { continue }
+        sheet.draw("<circle class=\"checkpoint\" cx=\"${short(m.x)}\" cy=\"${short(m.y)}\" r=\"5\" fill=\"none\" stroke=\"#2c7a42\" stroke-width=\"2\"/>")
+        sheet.draw("<text x=\"${short(m.x + 7.0)}\" y=\"${short(m.y - 5.0)}\" font-size=\"9\" fill=\"#256b3a\">CP$i</text>")
+    }
+    let nap = sheet.mark(Point.of(bones.goal.at))
+    if sheet.shows(nap.s) {
+        sheet.draw("<circle id=\"goal\" cx=\"${short(nap.x)}\" cy=\"${short(nap.y)}\" r=\"7\" fill=\"none\" stroke=\"#b98a16\" stroke-width=\"2.5\"/>")
+        sheet.draw("<text x=\"${short(nap.x + 9.0)}\" y=\"${short(nap.y + 3.0)}\" font-size=\"9\" fill=\"#8f6a0d\">goal</text>")
+    }
+    sheet.draw("</g></g>")
+}

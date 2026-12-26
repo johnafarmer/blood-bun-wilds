@@ -1,0 +1,125 @@
+/// The voice of the page: `throat` with the player's levels on it, and its sounds poured in a few at a time. The game never waits for a
+/// sound. One that is late is heard late, and one that never comes is silence.
+namespace heart
+
+/// The bags with sounds in them. The last two may come on the way, the others have what is heard once play begins.
+priv const SOUND_BAGS: [u64; 6] = [PAWS, MEADOW, NOTES, SOUNDS, LATER, LAST]
+/// A sound this long, in bytes as it lies in its bag, takes the page's own time once it comes out of the decoder: some megabytes are copied
+/// at a stretch. So it gets the decoder to itself, and no two of them come in the same frame.
+priv const LONG: u64 = 65536
+
+@repr(C)
+struct Voice {
+    lungs: throat.Lungs
+    /// What it sounds in. 0 where the browser has nothing of the kind.
+    air: u32
+    /// It knows which world it sings in.
+    begun: bool
+    /// For each bag, the sound that is poured next.
+    next: [u32; 6]
+    /// A long sound is in the decoder, and the others wait for it.
+    full: bool
+}
+
+/// Before the tray is marked, because the graph is built once and stays.
+fn Voice.open(mut v: Voice, doc: u32, s: skin.Settings) needs { veins.Page } {
+    v.air = veins.new("AudioContext", [])
+    v.lungs.open(v.air, doc)
+    v.tune(s)
+}
+
+/// The game is over for good, so nothing plays on. The voice takes no event after this.
+fn Voice.hush(mut v: Voice) needs { veins.Page } {
+    if v.air != 0 { veins.send(v.air, "close", []) }
+    v.air = 0
+}
+
+/// The player's own levels. Bun's paws and the world around him go by one of them.
+fn Voice.tune(mut v: Voice, s: skin.Settings) {
+    let sound = s.sound.to_f32()
+    v.lungs.throat.mix.levels = throat.Levels { master: s.master.to_f32(), music: s.music.to_f32(), effects: sound, ambience: sound }
+}
+
+/// A bag of sounds is here and not yet empty.
+fn Larder.has_sounds(l: Larder) -> bool {
+    for shelf in SOUND_BAGS { if l.has(shelf) { return true } }
+    false
+}
+
+/// Pours in sounds until the time is up. A bag that is empty, or no good, is thrown away, since a sound stays where it was poured.
+fn Voice.pour(mut v: Voice, mut larder: Larder, bones: marrow.Bones) needs { veins.Page } {
+    v.begin(larder, bones)
+    v.full = false
+    let until = now() + PATIENCE
+    for i in 0..SOUND_BAGS.len() {
+        let shelf = SOUND_BAGS[i]
+        if !larder.has(shelf) { continue }
+        let from = v.next[i]
+        let left = std.hot.with_box<Vec<u8>, Option<u32>>(larder.shelves[shelf].key) { bytes => v.pour_bag(bytes, from, until) }
+        v.next[i] = left ?? 0
+        if left is .None { larder.use_up(shelf) }
+        if left is .Some || v.full { return }
+    }
+}
+
+/// There is something to pour, and the decoder has room for it.
+fn Voice.thirsts(v: Voice, larder: Larder) -> bool { (!v.full || v.lungs.ready()) && larder.has_sounds() }
+
+/// Gives the sound to go on with, which may be the very first one, or none when nothing is left to pour.
+priv fn Voice.pour_bag(mut v: Voice, bytes: [u8], from: u32, until: f64) -> Option<u32> needs { veins.Page } {
+    let bag = bank.open(bytes) catch {
+        e => {
+            let _ = turn_away(e)
+            return .None
+        }
+    }
+    for i in from.to_u64()..bag.count(.Sounds) {
+        let mp3 = bag.sound(i)
+        // It waits for the short ones before it, too.
+        let long = mp3.len() >= LONG
+        if long && !v.lungs.ready() {
+            v.full = true
+            return .Some(i.to_u32())
+        }
+        if !long && i > from.to_u64() && now() > until { return .Some(i.to_u32()) }
+        v.lungs.pour(std.text.from_utf8_lossy(bag.sound_name(i)), mp3)
+        if long && !v.lungs.ready() {
+            v.full = true
+            return if i + 1 < bag.count(.Sounds) { .Some(i.to_u32() + 1) } else { .None }
+        }
+    }
+    .None
+}
+
+fn Voice.begin(mut v: Voice, larder: Larder, bones: marrow.Bones) needs { veins.Page } {
+    if v.begun { return }
+    v.begun = true
+    let names = std.hot.with_box<Vec<u8>, Vec<str>>(larder.shelves[SHAPES].key) { bytes => piece_names(bytes) }
+    v.lungs.start(song_of(larder.world), bones, names)
+}
+
+/// What the pieces of a world are called, for those that make a sound.
+priv fn piece_names(bytes: [u8]) -> Vec<str> needs { veins.Page } {
+    try {
+        let bag = bank.open(bytes)?
+        [std.text.from_utf8_lossy(bag.piece_name(i)) for i in 0..bag.count(.Pieces)]
+    } catch {
+        e => {
+            let _ = turn_away(e)
+            []
+        }
+    }
+}
+
+/// A world is left: whatever still sounds of it stops at once, and none of its sounds is kept.
+fn Voice.leave(mut v: Voice, world: u32, bones: marrow.Bones) needs { veins.Page } {
+    if v.begun { v.lungs.start(song_of(world), bones, []) }
+    v.begun = false
+    v.next = [0; 6]
+}
+
+/// Once a frame, under a pause too.
+fn Voice.sing(mut v: Voice, larder: Larder, beat: marrow.Beat, bones: marrow.Bones) needs { veins.Page } {
+    v.begin(larder, bones)
+    v.lungs.breathe(beat, bones)
+}

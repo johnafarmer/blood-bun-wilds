@@ -1,0 +1,86 @@
+/// Where the land lies along the ride. The ride itself says where the arch stands, where he comes ashore and where the quilt is, and hands
+/// that over in `Places`, and with it `sand`, how high the beach lies anywhere. Everything here is counted from there, so when one of them moves,
+/// land, rock, wood and scrub follow.
+/// The ride runs along +z. The shore lies on -x and bends across his way at the end.
+namespace flesh.instep
+
+/// What the ride decides. The opening of the arch is the part that has to stay free, and is made a good deal wider.
+@derive(Copy)
+pub struct Places {
+    /// The middle of the arch's foot, half the width that stays free, and its height.
+    pub arch: math.Vec3
+    pub half: f32
+    pub high: f32
+    /// Where the board comes to rest, and the middle of the quilt.
+    pub rest: math.Vec3
+    pub quilt: math.Vec3
+}
+
+/// Where the land begins, and how many meters past the quilt it ends.
+const FIRST: f32 = -260.0
+const PAST: f32 = 620.0
+
+/// Meters past the quilt that are the ride's own sand.
+priv const FREE: f32 = 7.0
+/// Meters before the quilt from where on the shore bends across his way, and meters after it until it runs along again.
+const BENDS: f32 = 85.0
+const STRAIGHT: f32 = 130.0
+
+/// The sea on the far side of the beach he comes home to, corner by corner: meters past the quilt, and where the water's edge lies.
+/// The sand runs out into it as a low point, so the sun goes down over water. Beyond, the coast goes on to a headland.
+priv const OUTER: [(f32, f32); 16] = [
+    (-60.0, 150.0), (-22.0, 112.0), (-5.0, 62.0), (8.0, 34.0), (15.0, 18.0), (21.0, 6.0), (28.0, -5.0), (38.0, -17.0), (54.0, -31.0), (80.0, -45.0)
+    (125.0, -57.0), (158.0, -58.0), (184.0, -44.0), (206.0, -27.0), (236.0, -62.0), (640.0, -250.0)
+]
+/// The line the dunes follow through the bend, out toward the quilt and back.
+priv const INNER: [(f32, f32); 7] = [(-85.0, -72.0), (-50.0, -60.0), (-22.0, -28.0), (3.0, -3.0), (25.0, -2.0), (60.0, -20.0), (130.0, -50.0)]
+
+/// A soft line through corners. Past the ends it stays level.
+priv fn along_line(line: [(f32, f32)], at: f32) -> f32 {
+    let last = line.len() - 1
+    let i: u64 = 1
+    while i < last && line[i].0 < at { i += 1 }
+    let (z0, x0) = line[i - 1]
+    let (z1, x1) = line[i]
+    let (za, xa) = line[if i > 1 { i - 2 } else { 0 }]
+    let (zb, xb) = line[std.num.min(i + 1, last)]
+    let wide = z1 - z0
+    let t = marrow.clamp((at - z0) / wide, 0.0, 1.0)
+    let a = (x1 - xa) / (z1 - za) * wide
+    let b = (xb - x0) / (zb - z0) * wide
+    let t2 = t * t
+    let t3 = t2 * t
+    x0 * (2.0 * t3 - 3.0 * t2 + 1.0) + a * (t3 - 2.0 * t2 + t) + x1 * (3.0 * t2 - 2.0 * t3) + b * (t3 - t2)
+}
+
+/// Where the water ends beside him, as the ride has it.
+priv fn beside_at(along: f32, sand: (f32, f32) -> f32) -> f32 {
+    let (dry, wet) = (-400.0f32, 0.0f32)
+    for _ in 0..18 {
+        let x = (dry + wet) * 0.5
+        if sand(x, along) > 0.0 { dry = x } else { wet = x }
+    }
+    (dry + wet) * 0.5
+}
+
+/// The line the land is laid out from there: the water's edge, but through the bend the inner one.
+fn Places.edge(p: Places, along: f32, sand: (f32, f32) -> f32) -> f32 {
+    let past = along - p.quilt.z
+    if past < -BENDS { return marrow.lerp(beside_at(along, sand), -72.0, marrow.smoothstep(-BENDS - 60.0, -BENDS, past)) }
+    if past < STRAIGHT { along_line(INNER, past) } else { along_line(OUTER, past) }
+}
+
+/// How high the bare sand lies: what the ride says, and on the far side of the point back down into the sea.
+fn Places.bare(p: Places, x: f32, along: f32, sand: (f32, f32) -> f32) -> f32 {
+    let past = along - p.quilt.z
+    let here = sand(x, along)
+    if past < -60.0 { return here }
+    let outer = (along_line(OUTER, past) - x) * 0.6
+    let there = if outer < 0.0 { std.num.max(outer * 0.07, -5.0) } else { 1.6 * (1.0 - std.f32.exp(-outer * 0.045)) }
+    // Wherever Bun may run it is the ride's to the last bit: nine meters to each side of the way, and seven past the quilt.
+    let off = if past < 0.0 { std.f32.abs(x - p.quilt.x) * FREE / 9.0 } else { math.Vec2.new(x - p.quilt.x, past).length() }
+    marrow.lerp(here, std.num.min(here, there), marrow.smoothstep(FREE, FREE + 8.0, off))
+}
+
+/// 1 within `low` meters, 0 past `high`.
+fn near(away: f32, low: f32, high: f32) -> f32 { 1.0 - marrow.smoothstep(low, high, std.f32.abs(away)) }

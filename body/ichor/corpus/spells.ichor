@@ -1,0 +1,24 @@
+// Every spell once, on numbers and on vectors.
+varying { at: vec2 }
+
+output { color: vec4 }
+
+fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 4 - 1
+    varying.at = corner
+    vec4(corner, 0.5, 1)
+}
+
+fn fragment() {
+    let p = vec3(varying.at, 0.4)
+    let r = varying.at.x
+    let sum = sin(p) + cos(p) + asin(p * 0.9) + exp(p) + exp2(p) + log2(abs(p) + 1) + sqrt(abs(p))
+    sum += floor(p * 3) + ceil(p * 3) + round(p * 3) + fract(p * 3) + saturate(p) + sign(p)
+    sum += pow(abs(p) + 0.1, 2.2) + atan2(p, vec3(0.7)) + step(0.2, p) + smoothstep(-0.5, 0.5, p)
+    sum += min(p, 0.1) + max(p, vec3(0.2)) + clamp(p, -0.3, 0.3) + mix(p, vec3(1), 0.3) + mix(p, p.zxy, p * 0.5 + 0.5)
+    let line = length(p) + distance(p, vec3(0, 1, 0)) + dot(p, p.yzx) + r % 0.3
+    let turned = normalize(p) + reflect(p, vec3(0, 1, 0)) + cross(p, vec3(0, 0, 1))
+    let whole = min(i32(r * 9), 4) + max(i32(r * 9), -3) + clamp(i32(r * 9), -5, 5) + abs(i32(r * 9)) + sign(i32(r * 9))
+    let slope = dpdx(p) + dpdy(p) + fwidth(p)
+    output.color = vec4(fract(sum * 0.13 + turned * 0.2 + slope), fract(line * 0.3 + f32(whole) * 0.05))
+}

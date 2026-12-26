@@ -1,0 +1,111 @@
+/// Sine, cosine and the exponential, to the very last bit the way the first version of the game had them from its browser. A world is
+/// grown from long sums of these, and a last bit gone somewhere in the meadow turns a tree by the creek.
+///
+/// Worked out as in FDLIBM 5.3, whose notice reads: Copyright (C) 1993-2004 by Sun Microsystems, Inc. All rights reserved. Permission to
+/// use, copy, modify, and distribute this software is freely granted, provided that this notice is preserved.
+namespace skeleton
+
+priv const QUARTER: f64 = 0.7853981633974483
+/// Half of PI in four parts, each too short to round when it is counted out many times.
+priv const HALF_1: f64 = 1.57079632673412561417e+00
+priv const HALF_1_REST: f64 = 6.07710050650619224932e-11
+priv const HALF_2: f64 = 6.07710050630396597660e-11
+priv const HALF_2_REST: f64 = 2.02226624879595063154e-21
+priv const PER_HALF: f64 = 6.36619772367581382433e-01
+
+priv const LN2_HIGH: f64 = 6.93147180369123816490e-01
+priv const LN2_LOW: f64 = 1.90821492927058770002e-10
+priv const PER_LN2: f64 = 1.44269504088896338700e+00
+
+/// What is left of an angle once every quarter turn is taken off it: how many there were, the rest, and what the rest rounded away.
+@derive(Copy)
+priv struct Unwound { turns: i64, rest: f64, tail: f64 }
+
+priv fn unwind(x: f64) -> Unwound {
+    let size = std.f64.abs(x)
+    let turns = std.f64.trunc(size * PER_HALF + 0.5)
+    let left = size - turns * HALF_1
+    let off = turns * HALF_1_REST
+    let rest = left - off
+    // Where most of it cancels, the next two parts are counted off as well.
+    if power_of(size) - power_of(rest) > 16 {
+        let before = left
+        off = turns * HALF_2
+        left = before - off
+        off = turns * HALF_2_REST - (before - left - off)
+        rest = left - off
+    }
+    let tail = left - rest - off
+    if x < 0.0 { Unwound { turns: -turns.to_i64(), rest: -rest, tail: -tail } } else { Unwound { turns: turns.to_i64(), rest, tail } }
+}
+
+/// The power of two in a number, as its bits have it.
+priv fn power_of(x: f64) -> i64 { (x.to_bits() >> 52 & 0x7ff).to_i64() }
+
+/// Its upper half, with the lower one emptied.
+priv fn upper(x: f64) -> f64 { std.f64.from_bits(x.to_bits() & 0xffff_ffff_0000_0000) }
+
+priv fn small_sin(x: f64, tail: f64) -> f64 {
+    let z = x * x
+    let v = z * x
+    let far = 2.75573137070700676789e-06 + z * (-2.50507602534068634195e-08 + z * 1.58969099521155010221e-10)
+    let r = 8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04 + z * far)
+    if tail == 0.0 { return x + v * (-1.66666666666666324348e-01 + z * r) }
+    x - (z * (0.5 * tail - v * r) - tail + v * 1.66666666666666324348e-01)
+}
+
+priv fn small_cos(x: f64, tail: f64) -> f64 {
+    let size = upper(std.f64.abs(x))
+    let z = x * x
+    let far = -2.75573143513906633035e-07 + z * (2.08757232129817482790e-09 + z * -1.13596475577881948265e-11)
+    let r = z * (4.16666666666666019037e-02 + z * (-1.38888888888741095749e-03 + z * (2.48015872894767294178e-05 + z * far)))
+    if size < 0.2999999523162842 { return 1.0 - (0.5 * z - (z * r - x * tail)) }
+    // A quarter of the angle, near enough, is taken out first so that less rounds away.
+    let part = if size > 0.78125 { 0.28125 } else { size * 0.25 }
+    let half = 0.5 * z - part
+    1.0 - part - (half - (z * r - x * tail))
+}
+
+priv fn sin(x: f64) -> f64 {
+    if upper(std.f64.abs(x)) <= QUARTER { return small_sin(x, 0.0) }
+    let r = unwind(x)
+    match r.turns & 3 {
+        0 => small_sin(r.rest, r.tail)
+        1 => small_cos(r.rest, r.tail)
+        2 => -small_sin(r.rest, r.tail)
+        _ => -small_cos(r.rest, r.tail)
+    }
+}
+
+priv fn cos(x: f64) -> f64 {
+    if upper(std.f64.abs(x)) <= QUARTER { return small_cos(x, 0.0) }
+    let r = unwind(x)
+    match r.turns & 3 {
+        0 => small_cos(r.rest, r.tail)
+        1 => -small_sin(r.rest, r.tail)
+        2 => -small_cos(r.rest, r.tail)
+        _ => small_sin(r.rest, r.tail)
+    }
+}
+
+/// Both at once.
+priv fn sin_cos(x: f64) -> (f64, f64) { (sin(x), cos(x)) }
+
+priv fn exp(x: f64) -> f64 {
+    let size = std.f64.abs(x)
+    if size < 0.000000003 { return 1.0 + x }
+    let halvings = 0.0
+    let high = x
+    let low = 0.0
+    if size > 0.34657359027997264 {
+        halvings = if size < 1.0397207708399179 { std.f64.copysign(1.0, x) } else { std.f64.trunc(PER_LN2 * x + std.f64.copysign(0.5, x)) }
+        high = x - halvings * LN2_HIGH
+        low = halvings * LN2_LOW
+    }
+    let r = high - low
+    let t = r * r
+    let far = 6.61375632143793436117e-05 + t * (-1.65339022054652515390e-06 + t * 4.13813679705723846039e-08)
+    let c = r - t * (1.66666666666666019037e-01 + t * (-2.77777777770155933842e-03 + t * far))
+    if halvings == 0.0 { return 1.0 - (r * c / (c - 2.0) - r) }
+    (1.0 - (low - r * c / (2.0 - c) - high)) * std.f64.exp2(halvings)
+}

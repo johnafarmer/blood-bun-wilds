@@ -1,0 +1,195 @@
+/// Where the coast's animals can be: the path in even steps, which way the sea lies from it, and the wet edge.
+namespace flesh.life
+
+/// Meters along the path between two looks at the sea, how far off it still counts, and how much open water makes a sea.
+priv const EVERY: f64 = 2.0
+priv const FAR_SEA: f64 = 96.0
+priv const OPEN_SEA: f64 = 16.0
+/// And meters of water it wants on either side, so a channel or a pool is no sea.
+priv const WIDE_SEA: f64 = 6.0
+
+@repr(C)
+pub struct Edge {
+    priv long: f64 = 0.0
+    priv count: u32 = 0
+    /// How far the search has come: the next point of the path, and meters to the one before it.
+    priv at: u32 = 0
+    priv done: f64 = 0.0
+    priv x: [f32; 704] = [0.0; 704]
+    priv y: [f32; 704] = [0.0; 704]
+    priv z: [f32; 704] = [0.0; 704]
+    /// The tide line nearest to the path, and meters to it: -1 where no sea is near.
+    priv looks: u32 = 0
+    priv found: u32 = 0
+    priv seen: u32 = 0
+    priv line_x: [f32; 352] = [0.0; 352]
+    priv line_z: [f32; 352] = [0.0; 352]
+    priv away: [f32; 352] = [0.0; 352]
+}
+
+/// A place beside the path.
+@repr(C) @derive(Copy)
+priv struct Place { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0 }
+
+priv fn land_at(bones: marrow.Bones, x: f64, z: f64) -> f64 { flesh.ground_height(bones.ground, x, z) }
+
+priv fn is_wet(bones: marrow.Bones, x: f64, z: f64) -> bool { land_at(bones, x, z) < 0.0 }
+
+priv fn is_open(bones: marrow.Bones, x: f64, z: f64, dx: f64, dz: f64) -> bool {
+    is_wet(bones, x, z) && is_wet(bones, x + dz * WIDE_SEA, z - dx * WIDE_SEA) && is_wet(bones, x - dz * WIDE_SEA, z + dx * WIDE_SEA)
+}
+
+/// Looks for the sea in twenty-four directions.
+priv fn look_out(mut e: Edge, bones: marrow.Bones, n: u64, x: f64, z: f64) {
+    let best = std.f64.INFINITY
+    for way in 0..24 {
+        let a = way.to_f64() * std.f64.PI * 2.0 / 24.0
+        let dx = std.f64.sin(a)
+        let dz = std.f64.cos(a)
+        let r: f64 = 0.0
+        let since: f64 = 0.0
+        while r < std.f64.min(best + OPEN_SEA, FAR_SEA + OPEN_SEA) {
+            since += 1.0
+            if !is_open(bones, x + dx * r, z + dz * r, dx, dz) { since = 0.0 }
+            if since >= OPEN_SEA {
+                let edge = r - OPEN_SEA + 1.0
+                if edge < best {
+                    best = edge
+                    e.away[n] = edge.to_f32()
+                    e.line_x[n] = (x + dx * edge).to_f32()
+                    e.line_z[n] = (z + dz * edge).to_f32()
+                }
+                break
+            }
+            r += 1.0
+        }
+    }
+    if best == std.f64.INFINITY { e.away[n] = -1.0 }
+}
+
+priv fn step_of_path(bones: marrow.Bones, i: u64) -> f64 {
+    flat(bones.path[i].x.to_f64() - bones.path[i - 1].x.to_f64(), bones.path[i].z.to_f64() - bones.path[i - 1].z.to_f64())
+}
+
+priv fn find_edge(mut e: Edge, bones: marrow.Bones) {
+    begin_edge(mut e, bones)
+    while !go_along(mut e, bones) {}
+}
+
+priv fn begin_edge(mut e: Edge, bones: marrow.Bones) {
+    e.long = bones.zones[bones.zone_count.to_u64() - 1].to.to_f64()
+    e.count = std.f64.min(std.f64.floor(e.long) + 1.0, 704.0).to_u32()
+    e.looks = std.f64.min(std.f64.ceil(e.long / EVERY) + 1.0, 352.0).to_u32()
+    e.at = 1
+    e.done = 0.0
+    e.found = 0
+    e.seen = 0
+}
+
+/// On to the next point of the path. True at its end.
+priv fn go_along(mut e: Edge, bones: marrow.Bones) -> bool {
+    let i = e.at.to_u64()
+    let last = bones.path_count.to_u64() - 1
+    if i > last { return true }
+    let a = bones.path[i - 1]
+    let b = bones.path[i]
+    let step = step_of_path(bones, i)
+    while e.found < e.count && (e.found.to_f64() <= e.done + step || i == last) {
+        let t = held((e.found.to_f64() - e.done) / (if step > 0.0 { step } else { 1.0 }), 0.0, 1.0)
+        let n = e.found.to_u64()
+        e.x[n] = mixed(a.x.to_f64(), b.x.to_f64(), t).to_f32()
+        e.y[n] = mixed(a.y.to_f64(), b.y.to_f64(), t).to_f32()
+        e.z[n] = mixed(a.z.to_f64(), b.z.to_f64(), t).to_f32()
+        e.found += 1
+    }
+    e.done += step
+    while e.seen < e.looks && (e.seen.to_f64() * EVERY <= e.done || i == last) {
+        look_out(mut e, bones, e.seen.to_u64(), b.x.to_f64(), b.z.to_f64())
+        e.seen += 1
+    }
+    e.at += 1
+    i == last
+}
+
+priv fn along_row(row: [f32], count: u32, s: f64) -> f64 {
+    let f = held(s, 0.0, (count - 1).to_f64())
+    let i = std.num.min((count - 2).to_u64(), std.f64.floor(f).to_u64())
+    mixed(row[i].to_f64(), row[i + 1].to_f64(), f - i.to_f64())
+}
+
+priv fn on_path(e: Edge, s: f64) -> Place { Place { x: along_row(e.x, e.count, s), y: along_row(e.y, e.count, s), z: along_row(e.z, e.count, s) } }
+
+/// The number of the look nearest to `s` meters along the path.
+priv fn look_near(e: Edge, s: f64) -> u64 { held(std.f64.floor(s / EVERY + 0.5), 0.0, (e.looks - 1).to_f64()).to_u64() }
+
+/// Heading that points to Bun's left as he runs, smoothed over a few meters.
+priv fn leftward(e: Edge, s: f64) -> f64 {
+    let a = on_path(e, s - 3.0)
+    let b = on_path(e, s + 3.0)
+    std.f64.atan2(b.x - a.x, b.z - a.z) + std.f64.PI / 2.0
+}
+
+/// Heading from the path to the nearest open sea. Out on the arch it is on Bun's left.
+priv fn seaward(e: Edge, s: f64) -> Option<f64> {
+    let i = look_near(e, s)
+    if e.away[i] < 0.0 { return .None }
+    if e.away[i] < 4.0 { return .Some(leftward(e, s)) }
+    let p = on_path(e, s)
+    .Some(std.f64.atan2(e.line_x[i].to_f64() - p.x, e.line_z[i].to_f64() - p.z))
+}
+
+/// Where a zone begins and ends along the path, by its number in the world's list of places.
+priv fn stretch(bones: marrow.Bones, name: u32) -> Option<(f64, f64)> {
+    for z in bones.zones[0..bones.zone_count.to_u64()] { if z.name == name { return .Some((z.from.to_f64(), z.to.to_f64())) } }
+    .None
+}
+
+/// Meters of the nearest part of the path from its start, and how far off it is.
+priv fn beside_path(bones: marrow.Bones, x: f64, z: f64) -> (f64, f64) {
+    let best = std.f64.INFINITY
+    let found: f64 = 0.0
+    // Its points lie at even steps from the start to the end.
+    let stride = bones.zones[bones.zone_count.to_u64() - 1].to.to_f64() / (bones.path_count - 1).to_f64()
+    for i in 1..bones.path_count.to_u64() {
+        let ax = bones.path[i - 1].x.to_f64()
+        let az = bones.path[i - 1].z.to_f64()
+        let dx = bones.path[i].x.to_f64() - ax
+        let dz = bones.path[i].z.to_f64() - az
+        let size = dx * dx + dz * dz
+        let u = if size > 0.0 { held(((x - ax) * dx + (z - az) * dz) / size, 0.0, 1.0) } else { 0.0 }
+        let away = flat(x - ax - dx * u, z - az - dz * u)
+        if away < best {
+            best = away
+            found = ((i - 1).to_f64() + u) * stride
+        }
+    }
+    (found, best)
+}
+
+/// Off the line he runs, and clear of every berry.
+priv fn is_free(bones: marrow.Bones, x: f64, z: f64, off: f64, room: f64) -> bool {
+    for b in bones.berries[0..bones.berry_count.to_u64()] { if flat(b.at.x.to_f64() - x, b.at.z.to_f64() - z) < room { return false } }
+    let (_, away) = beside_path(bones, x, z)
+    away >= off
+}
+
+/// No animal comes nearer to Rahn's nap than nine meters.
+priv fn is_peaceful(bones: marrow.Bones, x: f64, z: f64) -> bool { flat(x - bones.goal.at.x.to_f64(), z - bones.goal.at.z.to_f64()) > 9.0 }
+
+/// The tide pools: small water in the place that is named for it.
+priv fn tide_pools(bones: marrow.Bones) -> Vec<Basin> {
+    let out: Vec<Basin> = []
+    let .Some((from, to)) = stretch(bones, 1) else { return out }
+    for i in 0..bones.water_count.to_u64() {
+        if bones.waters[i].flow != .Pool { continue }
+        for p in bones.waters[i].line[0..bones.waters[i].bends.to_u64()] {
+            let (s, _) = beside_path(bones, p.x.to_f64(), p.z.to_f64())
+            if p.w < 14.0 && s >= from && s <= to { out.push(Basin { x: p.x.to_f64(), y: p.y.to_f64(), z: p.z.to_f64(), half: p.w.to_f64() }) }
+        }
+    }
+    out
+}
+
+/// A round piece of water: its middle and half its width.
+@derive(Copy)
+priv struct Basin { x: f64, y: f64, z: f64, half: f64 }

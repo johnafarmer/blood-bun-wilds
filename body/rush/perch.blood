@@ -1,0 +1,70 @@
+/// Standing on the wave: where a spot on it is, and which way it faces there.
+namespace rush
+
+/// Half the distance over which the slope along the wave is taken, in meters.
+priv const REACH: f32 = 0.25
+
+/// A spot on the water. `along`, `up` and `out` are one meter long and square to each other: along the ride, up the wall, and out of
+/// the water into the air.
+@repr(C) @derive(Copy)
+pub struct Perch {
+    pub at: math.Vec3 = math.Vec3 {}
+    pub along: math.Vec3 = math.Vec3 { z: 1.0 }
+    pub up: math.Vec3 = math.Vec3 { x: 1.0 }
+    pub out: math.Vec3 = math.Vec3 { y: 1.0 }
+    /// How steep the wall stands here, in radians.
+    pub steep: f32 = 0.0
+    /// Meters the water rises for each meter along the ride, at the same height on the sheet.
+    pub climb: f32 = 0.0
+}
+
+/// Up to the lip. Past it there is nothing to stand on, so whoever asks for more gets the lip.
+pub fn perch(along: f32, up: f32, tide: wave.Tide) -> Perch {
+    let cut = wave.slice(along, tide)
+    let on = std.f32.min(up, cut.wall)
+    let steep = wave.steepness(on, cut)
+    let rise = math.Vec3 { x: std.f32.cos(steep), y: std.f32.sin(steep) }
+    let ahead = wave.water(along + REACH, on, tide)
+    let behind = wave.water(along - REACH, on, tide)
+    let way = ahead.sub(behind).scale(0.5 / REACH)
+    let out = math.Vec3 { x: -rise.y, y: rise.x }
+    // The wave runs a little askew. What is left of the way along, once the way up is taken out of it, is straight along.
+    let flat = way.sub(rise.scale(way.dot(rise)))
+    let forward = flat.normalize_or_zero()
+    let air = rise.cross(forward)
+    if air.dot(out) < 0.0 { air = air.neg() }
+    Perch { at: wave.water(along, on, tide), along: forward, up: rise, out: air, steep, climb: way.y }
+}
+
+/// Where a point in the air is, seen from the sheet: the nearest place up the wall, and how far out from the water. Below zero it is
+/// under water. `near` is a guess, such as where it was a moment ago.
+@derive(Copy)
+pub struct Over { pub up: f32, pub height: f32 }
+
+pub fn over(at: math.Vec3, near: f32, tide: wave.Tide) -> Over {
+    let cut = wave.slice(at.z, tide)
+    let point = math.Vec2 { x: at.x - cut.aside, y: at.y - cut.lift }
+    let up = std.f32.min(near, cut.wall)
+    let height: f32 = 0.0
+    for _ in 0..6 {
+        let steep = wave.steepness(up, cut)
+        let spot = wave.face(up, cut)
+        let way = math.Vec2 { x: point.x - spot.x, y: point.y - spot.y }
+        let (sin, cos) = (std.f32.sin(steep), std.f32.cos(steep))
+        height = way.y * cos - way.x * sin
+        // On the hollow side the sheet bends toward the point, so the step along it gets shorter. That keeps the search calm.
+        up = std.f32.min(up + (way.x * cos + way.y * sin) * 0.8, cut.wall)
+    }
+    Over { up, height }
+}
+
+/// The same for a point that may also be over the lip or beyond it. There the wall ends, and what counts is how far away its edge is.
+pub fn clearance(at: math.Vec3, near: f32, tide: wave.Tide) -> Over {
+    let under = over(at, near, tide)
+    let long = wave.slice(at.z, tide).wall
+    if under.up < long - 0.02 { return under }
+    let lip = wave.water(at.z, long, tide)
+    let away = math.Vec2 { x: lip.x - at.x, y: at.y - lip.y }
+    if away.x <= 0.0 && away.y <= 0.0 { return Over { up: under.up, height: std.f32.max(away.x, away.y) } }
+    Over { up: under.up, height: std.f32.sqrt(std.f32.max(away.x, 0.0) * std.f32.max(away.x, 0.0) + std.f32.max(away.y, 0.0) * std.f32.max(away.y, 0.0)) }
+}

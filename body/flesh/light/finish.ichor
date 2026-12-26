@@ -1,0 +1,54 @@
+// The last pass: a darker rim, film colors and a little grain, straight onto the canvas.
+use screen
+
+choice GLOW = false
+variants {
+    spatial: GLOW = false
+    temporal: GLOW = true
+}
+
+material { picture: texture, glow: texture if GLOW }
+varying { uv: vec2 }
+output { color: vec4 }
+
+@canvas fn vertex() -> vec4 {
+    varying.uv = corner() * vec2(0.5, -0.5) + 0.5
+    vec4(corner(), 0.5, 1)
+}
+
+// Stephen Hill's fit of the ACES curve. Whose it is stands in THIRD-PARTY-NOTICES.md.
+fn film(color: vec3) -> vec3 {
+    let c = mat3(vec3(0.59719, 0.076, 0.0284), vec3(0.35458, 0.90834, 0.13383), vec3(0.04823, 0.01566, 0.83777)) * (color / 0.6)
+    let bent = (c * (c + 0.0245786) - 0.000090537) / (c * (0.983729 * c + 0.432951) + 0.238081)
+    saturate(mat3(vec3(1.60475, -0.10208, -0.00327), vec3(-0.53108, 1.10813, -0.07276), vec3(-0.07367, -0.00605, 1.07602)) * bent)
+}
+
+fn to_screen(c: f32) -> f32 { if c <= 0.0031308 { c * 12.92 } else { pow(c, 0.41666) * 1.055 - 0.055 } }
+
+fn fragment() {
+    let uv = varying.uv
+    let color = material.picture.sample(uv).rgb
+    if GLOW {
+        let light = vec3(0)
+        for i in 0..4 {
+            let side = vec2(f32(i & 1), f32(i >> 1)) * 2 - 1
+            light += material.glow.sample(uv + side * (16.0 / 3.0) / frame.size).rgb
+        }
+        color += light * 0.0135
+    } else {
+        // One rotated cross covers all eight neighbors, even on a still frame.
+        let a = vec2(1, 0.38) / frame.size
+        let b = vec2(-0.38, 1) / frame.size
+        let nearby = (material.picture.sample(uv + a).rgb + material.picture.sample(uv - a).rgb
+            + material.picture.sample(uv + b).rgb + material.picture.sample(uv - b).rgb) * 0.25
+        let center = luminance(color)
+        let ring = luminance(nearby)
+        let contrast = abs(center - ring) / (center + ring + 0.014)
+        color = mix(color, nearby, smoothstep(0.085, 0.46, contrast) * 0.61)
+    }
+    let edge = uv - 0.5
+    let graded = max(color + (color - luminance(color)) * 0.04, 0) * (1 - dot(edge, edge) * 0.36)
+    let shown = film(graded * frame.exposure)
+    let noise = grain(floor(uv * frame.size) + 0.5 + frame.phase * 5.588)
+    output.color = vec4(vec3(to_screen(shown.r), to_screen(shown.g), to_screen(shown.b)) + (noise - 0.5) * 0.006, 1)
+}

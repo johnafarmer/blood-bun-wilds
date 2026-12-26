@@ -1,0 +1,98 @@
+/// A pail under a whole folder: pours every shader in it, and touches only the files that came out different.
+///
+/// `ground/leaf.ichor` in the package `flesh` is poured into `ground/leaf_ink.blood` beside it, as `flesh.ground.leaf`.
+namespace ichor
+
+/// A poured file that is not what its source says.
+pub struct Spill {
+    pub path: str
+    /// What it should hold, or `.None` when its source is gone and it should go too.
+    pub text: Option<str>
+}
+
+pub struct Pail {
+    pub spills: Vec<Spill> = []
+    pub wounds: Vec<Wound> = []
+    /// How many sources were looked at.
+    pub sources: u64 = 0
+}
+
+priv const INK: str = "_ink.blood"
+priv const SIGNED: str = "/// Poured by ichor from "
+
+/// Looks through a folder and everything below it, and changes nothing.
+pub fn look_through(folder: str) -> Pail needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out = Pail {}
+    look(mut out, folder)?
+    out
+}
+
+/// Pours what `look_through` found.
+pub fn Pail.pour(p: Pail) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for s in p.spills {
+        match s.text { .Some(text) => std.sys.write_text(s.path, text)?, .None => std.sys.Fs.remove(s.path)? }
+    }
+}
+
+priv fn look(mut out: Pail, folder: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let entries = [e.clone() for e in std.sys.Fs.list(folder)? if !e.name.starts_with(".")]
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    let sources = [e.name.clone() for e in entries if e.kind is .File && e.name.ends_with(".ichor")]
+    if !sources.is_empty() {
+        let shelf = read_shelf(folder)?
+        let space = space_of(folder)?
+        for name in sources {
+            out.sources += 1
+            let file = std.path.join(folder, name)
+            let source = Source { text: std.sys.Fs.read_text(file)?, file: file.clone() }
+            match move ink_of(source, shelf, "$space${plain_name(name)}") {
+                .Ok(text) => judge(mut out, "${file[0..file.len() - 6]}$INK", text)?,
+                .Err(w) => out.wounds.push(w),
+            }
+        }
+    }
+    for e in entries {
+        let path = std.path.join(folder, e.name)
+        if e.kind is .Dir { look(mut out, path)? } else if e.name.ends_with(INK) {
+            if !one_of("${e.name[0..e.name.len() - INK.len()]}.ichor", sources) { judge(mut out, path, .None)? }
+        }
+    }
+}
+
+/// What a source leaves in Blood. A shared file with nothing in it for Blood leaves no ink.
+priv fn ink_of(source: Source, shelf: Shelf, space: str) -> Result<Option<str>, Wound> {
+    match move (try compile(source, shelf)) {
+        .Ok(flask) => .Ok(if flask.has_blood() { .Some(flask.to_blood(space)) } else { .None }),
+        .Err(w) => .Err(w),
+    }
+}
+
+/// Puts a file in the pail when it is not what it should be. Only a file ichor signed is ever taken away.
+priv fn judge(mut out: Pail, path: str, move want: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let there = std.sys.Fs.exists(path)?
+    let now = if there { std.sys.Fs.read_text(path)? } else { "" }
+    let stale = if want is .Some(text) { !there || now != text } else { there && now.starts_with(SIGNED) }
+    if stale { out.spills.push(Spill { path: path.clone(), text: want }) }
+}
+
+/// The namespace a folder stands for, with a dot behind it: the package's name, then the folders below it.
+priv fn space_of(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let below = ""
+    let at = std.path.resolve(folder)?
+    for _ in 0..64 {
+        let manifest = std.path.join(at, "package.blood")
+        if std.sys.Fs.exists(manifest)? { return "${package_name(std.sys.Fs.read_text(manifest)?)}.$below" }
+        let parent = std.path.normalize("$at/..")
+        if parent == at { break }
+        below = "${std.path.relative(parent, at)}.$below"
+        at = parent
+    }
+    below
+}
+
+priv fn package_name(manifest: str) -> str {
+    let mark = "name: \""
+    let from = (manifest.find(mark) ?? return "") + mark.len()
+    let to = manifest.find_from("\"", from) ?? return ""
+    manifest[from..to].clone()
+}

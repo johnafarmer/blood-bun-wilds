@@ -1,0 +1,179 @@
+/// A robin, a great tit and a wren, feather by feather, all in millimeters.
+namespace flesh.life
+
+@derive(Copy)
+priv struct Coat { crown: u32, nape: u32, bib: u32, cheek: u32, belly: u32, quill: u32, bar: u32 }
+
+priv const COATS: [Coat; 3] = [
+    Coat { crown: 0x79614b, nape: 0x766650, bib: 0xe77827, cheek: 0xd4671e, belly: 0xe6d7bd, quill: 0x49382e, bar: 0xb99c75 }
+    Coat { crown: 0x202530, nape: 0x878d49, bib: 0x222029, cheek: 0xfffbe4, belly: 0xf5cd49, quill: 0x324359, bar: 0xf0f0d7 }
+    Coat { crown: 0x8c542d, nape: 0x915933, bib: 0xbc8457, cheek: 0x9c6e4a, belly: 0xc49970, quill: 0x583524, bar: 0xb07c4a }
+]
+
+/// Cross sections: how far along, how high, half the width and half the height. From rump to throat, then from nape to bill.
+priv const BODY: [[f64; 4]; 10] = [
+    [-66.0, 56.0, 1.0, 1.0], [-51.0, 55.0, 17.0, 14.0], [-30.0, 55.0, 26.0, 23.0], [-8.0, 57.0, 32.0, 31.0], [10.0, 60.0, 33.0, 36.0]
+    [28.0, 65.0, 31.0, 40.0], [40.0, 67.0, 28.0, 34.0], [51.0, 69.0, 22.0, 25.0], [57.0, 73.0, 14.0, 18.0], [61.0, 77.0, 1.0, 3.0]
+]
+priv const HEAD: [[f64; 4]; 8] = [
+    [3.0, 90.0, 1.0, 1.0], [12.0, 92.0, 17.0, 16.0], [24.0, 93.0, 24.0, 23.0], [38.0, 94.0, 26.0, 24.0]
+    [49.0, 94.0, 24.0, 21.0], [57.0, 94.0, 19.0, 16.0], [63.0, 93.0, 12.0, 10.0], [66.0, 93.0, 2.0, 2.0]
+]
+
+priv fn plumage(species: u64, head: bool, x: f64, y: f64, z: f64) -> u32 {
+    let c = COATS[species]
+    let tit = species == 1
+    let side = std.f64.abs(x)
+    if head {
+        if tit && y < 97.0 && z > 26.0 && side > 13.0 && y > 76.0 + (z - 40.0) * 0.28 { return c.cheek }
+        if species == 2 && std.f64.abs(y - (102.0 + (z - 43.0) * 0.11)) < 2.4 && z > 21.0 { return 0xf7dcaa }
+        if !tit && y < 99.0 + (z - 47.0) * 0.72 { return c.cheek }
+        return if y < 87.0 && z > 41.0 { c.bib } else { c.crown }
+    }
+    if y > 56.0 + z * 0.31 && z < 40.0 { return c.nape }
+    if tit && side < 6.7 && z > -12.0 { return c.bib }
+    if !tit && y + 0.52 * z > 65.0 { return c.bib }
+    c.belly
+}
+
+priv fn contour(mut f: Form, mut dice: marrow.Seed, species: u64, stations: [[f64; 4]], head: bool, near: bool) {
+    let sides: u32 = if near { 32 } else { 10 }
+    let parts: u64 = if near { 2 } else { 1 }
+    let steps = (stations.len() - 1) * parts
+    let marked = if head { 1.0 } else { 0.0 }
+    let body: Vec<u32> = []
+    for j in 0..=steps {
+        let row = std.num.min(stations.len() - 2, j / parts)
+        let t = j.to_f64() / parts.to_f64() - row.to_f64()
+        let a = stations[row]
+        let b = stations[row + 1]
+        let z = mixed(a[0], b[0], t)
+        let y = mixed(a[1], b[1], t)
+        let w = mixed(a[2], b[2], t)
+        let h = mixed(a[3], b[3], t)
+        for i in 0u32..sides {
+            let angle = 2.0 * std.f64.PI * i.to_f64() / sides.to_f64()
+            let x = w * std.f64.sin(angle)
+            let dy = h * std.f64.cos(angle)
+            let shade = plumage(species, head, x, y + dy, z)
+            let v = dot_at(mut f, x, y + dy, z, Mark { rgb: shaded(shade, 0.88 + dice.next() * 0.21), head: marked, down: 1.0 })
+            body.push(v)
+            // Short feathers lie over each other toward the tail and break the outline.
+            if !near || j == 0 || j == steps || (head && z > 48.0 && y + dy > 91.0) || dice.next() < 0.37 { continue }
+            let long = (if head { 2.5 } else { 4.2 }) + dice.next() * 3.6
+            let width = 0.6 + dice.next() * 1.1
+            let throat = z > 37.0 && dy < 0.0
+            let drop = if throat { 1.16 } else { 0.59 }
+            let tip = dot_at(mut f, x * 1.065, y + dy * 1.052 - long * drop, z - long * (if throat { 0.18 } else { 1.0 })
+                Mark { rgb: shaded(shade, 0.63 + dice.next() * 0.65), head: marked })
+            let base = dot_at(mut f, x + std.f64.cos(angle) * width, y + dy - std.f64.sin(angle) * width, z, Mark { rgb: shade, head: marked })
+            join(mut f, [v, base, tip])
+        }
+        if j == 0 { continue }
+        let s = sides.to_u64()
+        for i in 0..s {
+            let v = j * s + i
+            let n = j * s + (i + 1) % s
+            join(mut f, [body[v - s], body[v], body[n], body[v - s], body[n], body[n - s]])
+        }
+    }
+}
+
+/// An upper and a lower half with a dark gape between, and a ridge that curves down.
+priv fn bill(mut f: Form, wren: bool) {
+    for sign in [-1.0f64, 1.0] {
+        let up = sign > 0.0
+        let ridge = dot_at(mut f, 0.0, 92.0 + sign * (if up { 6.0 } else { 3.4 }), 60.0, Mark { rgb: 0x3c3128, head: 1.0 })
+        let tip = dot_at(mut f, 0.0, 91.0 + sign * 0.22, if wren { 85.0 } else { 82.0 }, Mark { rgb: 0x100f10, head: 1.0 })
+        for side in [-1.0f64, 1.0] {
+            let base = dot_at(mut f, 6.0 * side, 92.0 + sign * 0.33, 59.0, Mark { rgb: 0x8d6948, head: 1.0 })
+            let mid = dot_at(mut f, 3.2 * side, 92.0 + sign * 0.29, 71.0, Mark { rgb: 0x332c28, head: 1.0 })
+            let peak = dot_at(mut f, 0.0, 92.0 + sign * (if up { 3.6 } else { 1.7 }), 72.0, Mark { rgb: if up { 0x50463c } else { 0x302320 }, head: 1.0 })
+            join(mut f, [ridge, base, mid, ridge, mid, peak, mid, tip, peak])
+        }
+    }
+}
+
+priv fn eye_and_leg(mut f: Form, s: f64, tit: bool, near: bool) {
+    ball(mut f, Ball {
+        x: 20.3 * s, y: 98.0, z: 53.0, w: 4.6, h: 5.5, d: 5.4, top: if tit { 0x605451 } else { 0xc6a981 }, bottom: 0x735138
+        sides: if near { 12 } else { 4 }, head: 1.0
+    })
+    ball(mut f, Ball { x: 21.6 * s, y: 98.3, z: 54.0, w: 3.8, h: 4.5, d: 4.4, top: 0x2a2119, bottom: 0x0a0909, sides: if near { 16 } else { 4 }, head: 1.0 })
+    ball(mut f, Ball { x: 24.6 * s, y: 99.9, z: 55.8, w: 0.87, h: 0.91, d: 0.87, top: 0xffffff, bottom: 0xabc8e2, sides: 5, head: 1.0 })
+    let heel = [s * 12.0, 3.0, 8.0]
+    let ankle = [s * 14.0, 19.0, -6.0]
+    rod(mut f, Rod { from: [s * 12.0, 38.0, 6.0], to: ankle, r: 2.1, tip: 1.56, rgb: 0x51362b, foot: 1.0 })
+    rod(mut f, Rod { from: ankle, to: heel, r: 1.37, tip: 1.04, rgb: 0x795044, foot: 1.0 })
+    if !near { return }
+    for j in 0..4 {
+        let back = j == 3
+        let way = if back { -1.0 } else { 1.0 }
+        let dx = if back { -3.0 * s } else { (j.to_f64() - 1.0) * 7.0 }
+        let joint = [s * 12.0 + dx, 2.4, 8.0 + way * (13.0 - std.f64.abs(dx) * 0.51)]
+        rod(mut f, Rod { from: heel, to: joint, r: 0.9, tip: 0.61, rgb: 0x8c6351, sides: 4, foot: 1.0 })
+        rod(mut f, Rod { from: joint, to: [s * 12.0 + dx * 1.2, 0.0, joint[2] + way * 3.8], r: 0.66, tip: 0.08, rgb: 0x403633, sides: 4, foot: 1.0 })
+    }
+}
+
+/// Feathers of their own in the tail. The wren holds his up.
+priv fn tail(mut f: Form, species: u64, s: f64, near: bool) {
+    let c = COATS[species]
+    let count: u32 = if near { 5 } else { 2 }
+    for i in 0u32..count {
+        let q = i.to_f64() / count.to_f64()
+        let k = dot_at(mut f, s * q * 11.0, 58.0, -45.0, Mark { rgb: c.quill, tail: 1.0 })
+        let long = (if species == 2 { 78.0 } else if species == 1 { 121.0 } else { 108.0 }) - q * 7.0
+        let y = (if species == 2 { 95.0 } else { 58.0 }) + q * 4.0
+        for v in [-1.0f64, 0.0, 1.0] {
+            let x = s * (q * 18.0 + v * (if near { 4.6 } else { 9.0 }))
+            let _ = dot_at(mut f, x, y - std.f64.abs(v), -long + 4.0 * std.f64.abs(v), Mark { rgb: if v != 0.0 { c.quill } else { c.nape }, tail: 1.0 })
+        }
+        join(mut f, [k, k + 1, k + 2, k, k + 2, k + 3])
+    }
+}
+
+/// Every flight feather has a shaft and two vanes. Open or folded, it grows from the same place on the shoulder.
+priv fn wing(mut f: Form, mut dice: marrow.Seed, species: u64, s: f64, near: bool) {
+    let c = COATS[species]
+    let count: u32 = if near { 12 } else { 7 }
+    for layer in 0u64..(if near { 3u64 } else { 1u64 }) {
+        let deep = layer.to_f64()
+        for i in 0u32..count {
+            let t = i.to_f64() / count.to_f64()
+            let span = (119.0 - 52.0 * t * t) * (1.0 - 0.25 * deep)
+            let base = 26.0 - t * 57.0
+            let long = 56.0 - deep * 17.0 - t * 6.0
+            let tone = if layer == 1 && species == 1 { c.bar } else if layer > 0 { c.nape } else { c.quill }
+            for j in 0..=3 {
+                let u = j.to_f64() / 3.0
+                for q in [-1.0f64, 0.0, 1.0] {
+                    let edge = std.f64.abs(q)
+                    let reach = u - if j == 3 { 0.084 * edge } else { 0.0 }
+                    let y = 73.0 - t * 19.0 + q * 2.6 + std.f64.sin(u * std.f64.PI) * 3.5 + deep * 3.0 - edge * 0.8
+                    let rgb = if j == 3 && layer == 1 { c.bar } else { shaded(tone, (if edge > 0.0 { 0.69 } else { 1.24 }) + dice.next() * 0.16) }
+                    let v = dot_at(mut f, s * (22.0 + span * reach), y, base - 27.0 * reach + q * (if near { 4.3 } else { 7.6 }), Mark {
+                        rgb, wing: 1.0, down: 1.0, folds: true, z: base - long * reach + q * 1.5
+                        x: s * (26.0 + 9.5 * std.f64.sin((u + 0.12) * std.f64.PI) - t * 4.5 - u * u * 7.0 + deep * 1.65)
+                    })
+                    if j > 0 && q > -1.0 { join(mut f, [v - 4, v - 3, v, v, v - 1, v - 4]) }
+                }
+            }
+        }
+    }
+}
+
+priv fn songbird(species: u64, near: bool) -> Form {
+    let f = Form {}
+    let dice = marrow.Seed.new(832 + species.to_u32())
+    contour(mut f, mut dice, species, BODY, false, near)
+    contour(mut f, mut dice, species, HEAD, true, near)
+    bill(mut f, species == 2)
+    for s in [-1.0f64, 1.0] {
+        eye_and_leg(mut f, s, species == 1, near)
+        tail(mut f, species, s, near)
+        wing(mut f, mut dice, species, s, near)
+    }
+    finish_form(mut f)
+    f
+}

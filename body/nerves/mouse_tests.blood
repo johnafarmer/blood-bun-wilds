@@ -1,0 +1,262 @@
+/// A mouse with real edges, in every kind of browser there is.
+namespace nerves
+
+priv const TICK: f64 = 0.016
+priv const WIDE: f64 = 1200.0
+priv const HIGH: f64 = 700.0
+/// Three times all the way round, in pixels.
+priv const THREE_TURNS: f64 = 7854.0
+
+@derive(Copy, Eq)
+priv enum Browser { Holds, Refuses, Pretends }
+
+/// A desk with the pointer on it. The window reaches from 0 to WIDE, the screens from `left` to `right`.
+@derive(Copy)
+priv struct Desk {
+    browser: Browser
+    left: f64 = 0.0
+    right: f64 = WIDE
+    x: f64 = 600.0
+    y: f64 = 350.0
+    /// Where the page heard of it last.
+    heard: f64 = 600.0
+    /// Another window beside this one takes the focus.
+    neighbour: bool = false
+    inside: bool = true
+}
+
+priv fn sit_down(mut n: Nerves, browser: Browser) -> Desk {
+    n.wake()
+    n.measure(WIDE, HIGH)
+    n.mouse_move(600.0, 350.0, 0.0, 0.0)
+    let _ = n.set_playing(true)
+    if browser == .Refuses { n.mouse_refused() } else { let _ = n.mouse_caught(true) }
+    Desk { browser }
+}
+
+/// One single move. A browser that is told to let go does, and says so.
+priv fn crumb(mut n: Nerves, dx: f64) { if n.doubts_mouse() && n.mouse_crumb(dx, 0.0).let_go { assert !n.mouse_caught(false).let_go } }
+
+/// The hand moves, and the page hears as much of it as that browser tells.
+priv fn Desk.push(mut d: Desk, mut n: Nerves, dx: f64) {
+    if dx == 0.0 { return }
+    if d.browser == .Holds {
+        crumb(mut n, dx)
+        n.mouse_move(600.0, d.y, dx, 0.0)
+        return
+    }
+    d.x = std.f64.clamp(d.x + dx, d.left, d.right)
+    let inside = d.x >= 0.0 && d.x <= WIDE
+    if inside {
+        if !d.inside && d.neighbour { n.find_focus() }
+        let went = d.x - d.heard
+        d.heard = d.x
+        if d.browser == .Refuses || !n.mouse.caught { n.mouse_move(d.x, d.y, went, 0.0) } else {
+            crumb(mut n, went)
+            if n.mouse.caught { n.mouse_move(600.0, 350.0, went, 0.0) }
+        }
+    } else if d.inside {
+        // The focus goes first when the hand is quick.
+        if d.neighbour {
+            n.lose_focus()
+            let _ = n.mouse_caught(false)
+        }
+        if !n.mouse.caught { n.mouse_left() }
+    }
+    d.inside = inside
+}
+
+/// Between two moves the browser pushes a loose pointer back from the rim.
+priv fn Desk.shove(d: Desk, mut n: Nerves) {
+    if d.browser != .Pretends || !d.inside || !n.mouse.caught || (d.x > WIDE * 0.15 && d.x < WIDE * 0.85) { return }
+    for _ in 0..5 {
+        crumb(mut n, 0.0)
+        if n.mouse.caught { n.mouse_move(600.0, 350.0, 0.0, 0.0) }
+    }
+}
+
+/// One frame of the hand going `dx`. Gives how far the camera turned, in pixels.
+priv fn Desk.frame(mut d: Desk, mut n: Nerves, dx: f64) -> f64 {
+    for _ in 0..4 {
+        d.push(mut n, dx / 4.0)
+        d.shove(mut n)
+    }
+    let wish = n.read([], TICK)
+    assert !wish.pause
+    wish.yaw.to_f64() / MOUSE_SPEED
+}
+
+priv fn Desk.frames(mut d: Desk, mut n: Nerves, count: u32, dx: f64) -> f64 {
+    let sum = 0.0
+    for _ in 0..count { sum += d.frame(mut n, dx) }
+    sum
+}
+
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.01 }
+
+test "a held mouse turns by exactly what the hand does, however far, and nothing goes on after it" {
+    let n = Nerves {}
+    let d = sit_down(mut n, .Holds)
+    assert near(d.frames(mut n, 400, -20.0), -8000.0)
+    assert d.frames(mut n, 100, 0.0) == 0.0
+    assert near(d.frames(mut n, 400, 20.0), 8000.0)
+    assert d.frames(mut n, 100, 0.0) == 0.0
+}
+
+test "a held mouse that stops just inside the edge is left alone, and so is a very slow one" {
+    let n = Nerves {}
+    let d = sit_down(mut n, .Holds)
+    assert near(d.frames(mut n, 29, -20.0), -580.0)
+    assert d.frames(mut n, 100, 0.0) == 0.0
+    // A hair at a time: most moves arrive as nothing, and now and then there is one pixel.
+    for i in 0..2000 { assert !n.mouse_crumb(if i % 30 == 0 { 1.0 } else { 0.0 }, 0.0).let_go }
+    assert d.frames(mut n, 100, 0.0) == 0.0
+}
+
+/// Three times round one way, back into the window, and three times round the other.
+priv fn go_round(browser: Browser, left: f64, right: f64) {
+    for way in [-1.0f64, 1.0] {
+        let n = Nerves {}
+        let d = sit_down(mut n, browser)
+        d.left = left
+        d.right = right
+        assert way * d.frames(mut n, 460, way * 20.0) > THREE_TURNS
+        // The hand turns round, and so does the camera. Nothing has to be unwound first.
+        while !d.inside { let _ = d.frame(mut n, -way * 20.0) }
+        assert way * d.frames(mut n, 5, -way * 20.0) < 0.0
+        assert -way * d.frames(mut n, 520, -way * 20.0) > THREE_TURNS
+    }
+}
+
+test "a refused mouse turns three times round each way" { go_round(.Refuses, 0.0, WIDE) }
+
+test "a refused mouse turns three times round each way beside another screen" { go_round(.Refuses, -1200.0, 2400.0) }
+
+test "a mouse only said to be held turns three times round each way" { go_round(.Pretends, 0.0, WIDE) }
+
+test "a mouse only said to be held turns three times round each way beside another screen" { go_round(.Pretends, -1200.0, 2400.0) }
+
+test "coming back into the window is no jump, wherever that is" {
+    for browser in [Browser.Refuses, Browser.Pretends] {
+        let n = Nerves {}
+        let d = sit_down(mut n, browser)
+        d.left = -1200.0
+        let _ = d.frames(mut n, 100, -20.0)
+        assert !d.inside
+        d.x = -1.0
+        d.push(mut n, 700.0)
+        let back = n.read([], TICK).yaw.to_f64() / MOUSE_SPEED
+        assert std.f64.abs(back) < 1.0
+        assert near(d.frame(mut n, 20.0), 20.0)
+    }
+}
+
+test "a flick out of the window goes on turning, and a flick back stops it" {
+    for browser in [Browser.Refuses, Browser.Pretends] {
+        let n = Nerves {}
+        let d = sit_down(mut n, browser)
+        d.left = -1200.0
+        let _ = d.frames(mut n, 6, -160.0)
+        assert !d.inside
+        assert d.frames(mut n, 60, 0.0) < -700.0
+        let _ = d.frames(mut n, 8, 160.0)
+        assert d.inside && d.frames(mut n, 60, 0.0) == 0.0
+    }
+}
+
+test "near the middle a loose mouse turns by exactly what the hand does as well" {
+    for browser in [Browser.Refuses, Browser.Pretends] {
+        let n = Nerves {}
+        let d = sit_down(mut n, browser)
+        for _ in 0..10 {
+            assert near(d.frames(mut n, 20, -20.0), -400.0) && d.frames(mut n, 50, 0.0) == 0.0
+            assert near(d.frames(mut n, 20, 20.0), 400.0)
+        }
+    }
+}
+
+test "a mouse that takes the focus next door may come back in a moment, and a finger that never came up runs on" {
+    for browser in [Browser.Refuses, Browser.Pretends] {
+        let n = Nerves {}
+        let d = sit_down(mut n, browser)
+        d.left = -1200.0
+        d.neighbour = true
+        let _ = n.key_down("KeyW", false, false)
+        let _ = d.frames(mut n, 40, -20.0)
+        assert !d.inside && d.frames(mut n, 30, 0.0) < -400.0
+        while !d.inside { let _ = d.frame(mut n, 20.0) }
+        assert d.frame(mut n, 20.0) > 0.0
+        assert n.key_down("KeyW", true, false).hold_back && n.read([], TICK).stick.y == 1.0
+    }
+}
+
+test "a mouse that stays next door goes three times round before it is a pause, and so is losing the focus without it, or Escape" {
+    let n = Nerves {}
+    let d = sit_down(mut n, .Pretends)
+    d.left = -1200.0
+    d.neighbour = true
+    let _ = d.frames(mut n, 40, -20.0)
+    let turned = 0.0
+    let paused = false
+    while !paused {
+        let wish = n.read([], TICK)
+        turned -= wish.yaw.to_f64() / MOUSE_SPEED
+        paused = wish.pause
+    }
+    // Long enough to go all the way round as often as anybody likes, and not for ever.
+    assert turned > THREE_TURNS
+
+    for escape in [true, false] {
+        let other = Nerves {}
+        let desk = sit_down(mut other, .Pretends)
+        // Resting close to the edge is not leaving.
+        let _ = desk.frames(mut other, 28, -20.0)
+        let _ = desk.frames(mut other, 60, 0.0)
+        if escape { let _ = other.key_down("Escape", false, false) } else { other.lose_focus() }
+        assert other.read([], TICK).pause
+    }
+}
+
+test "begun with a key, a gamepad or a finger, a mouse that only lies there turns nothing" {
+    let n = Nerves {}
+    n.wake()
+    n.measure(WIDE, HIGH)
+    let _ = n.set_playing(true)
+    n.mouse_move(20.0, 350.0, 0.0, 0.0)
+    n.mouse_move(5.0, 350.0, 0.0, 0.0)
+    n.mouse_left()
+    assert n.read([], TICK).yaw == 0.0
+    let _ = n.finger_down(1, 900.0, 200.0, 600.0)
+    n.finger_move(1, 920.0, 200.0)
+    n.finger_move(1, 940.0, 200.0)
+    assert n.read([], TICK).yaw > 0.0
+    // A click into the picture still asks.
+    assert n.mouse_down(0, 5.0, 350.0).catch_mouse
+}
+
+test "a browser that broke its word once is not asked again, and one that only said no is" {
+    let n = Nerves {}
+    let d = sit_down(mut n, .Pretends)
+    let _ = d.frames(mut n, 60, -20.0)
+    assert !n.mouse.caught && !n.mouse_down(0, 100.0, 100.0).catch_mouse
+    let _ = n.set_playing(false)
+    let _ = n.set_playing(true)
+    assert !n.takes_mouse()
+    n.mouse_move(100.0, 100.0, 0.0, 0.0)
+    n.mouse_move(110.0, 100.0, 0.0, 0.0)
+    assert near(n.read([], 0.0).yaw.to_f64() / MOUSE_SPEED, 10.0)
+
+    let other = Nerves {}
+    let _ = sit_down(mut other, .Refuses)
+    assert other.mouse_down(0, 100.0, 100.0).catch_mouse
+}
+
+test "a window that changes its size does not fool anybody" {
+    let n = Nerves {}
+    let d = sit_down(mut n, .Pretends)
+    let _ = d.frames(mut n, 60, -20.0)
+    n.measure(WIDE * 2.0, HIGH)
+    n.measure(WIDE, HIGH)
+    assert d.frames(mut n, 600, 20.0) > THREE_TURNS
+    assert d.frames(mut n, 600, -20.0) < -THREE_TURNS
+}

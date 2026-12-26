@@ -1,0 +1,55 @@
+// One mark on the picture of Bun's trail: a furrow, a paw, a dent or a cut in the ice. Red is how far the snow is pressed down, green what
+// was pushed up beside it, and blue the lines his paws cut in ice. A wipe leaves nothing.
+choice WIPES = false
+variants {
+    marks: WIPES = false
+    wipes: WIPES = true
+}
+
+// Where the middle lies on the picture and half its width and length, 0 to 1. The sine and cosine of his heading, the kind, its strength.
+input { place: vec4, look: vec4 }
+varying { local: vec2, look: vec2 }
+output { color: vec4 }
+
+fn vertex() -> vec4 {
+    let corner = if vertex.index > 2 { 6 - vertex.index } else { vertex.index }
+    let local = vec2(f32(corner & 1), f32(corner >> 1)) * 2 - 1
+    // A clear margin in alpha covers the step to either neighbor and the filter on the coarsest trail.
+    if !WIPES { local *= 1 + (0.125 / 64) / input.place.zw }
+    let off = local * input.place.zw
+    let s = input.look.x
+    let c = input.look.y
+    let at = input.place.xy + vec2(off.x * c + off.y * s, off.y * c - off.x * s)
+    varying.local = local
+    varying.look = input.look.zw
+    vec4(at.x * 2 - 1, 1 - at.y * 2, 0, 1)
+}
+
+fn soft(low: f32, high: f32, x: f32) -> f32 { 1 - smoothstep(low, high, x) }
+
+// The shape within its square, -1 to 1 both ways. y points where Bun runs.
+fn fragment() {
+    let at = varying.local
+    let strength = varying.look.y
+    let side = abs(at.x)
+    let ahead = abs(at.y)
+    let mark = vec3(0)
+    if !WIPES {
+        if varying.look.x < 0.5 {
+            // Thrown to the sides in clods, never as an even rail.
+            let clods = sin(at.y * 2.3 + strength * 51) * 0.3 + 0.7
+            let ends = soft(0.5, 1, ahead)
+            mark = vec3(soft(0.2, 0.62, side) * ends, soft(0.02, 0.27, abs(side - 0.7)) * ends * clods, 0)
+        } else if varying.look.x < 1.5 {
+            let pad = soft(0.62, 1.02, length((at + vec2(0, 0.28)) * vec2(1.75, 2)))
+            let inner = length(vec2(side - 0.24, at.y - 0.6) * vec2(4.6, 3.3))
+            let outer = length(vec2(side - 0.66, at.y - 0.22) * vec2(4.6, 3.3))
+            mark.x = max(pad, soft(0.62, 1.05, min(inner, outer)) * 0.85)
+        } else if varying.look.x < 2.5 {
+            let round = length(at)
+            mark = vec3(soft(0.25, 0.72, round), soft(0.02, 0.2, abs(round - 0.8)), 0)
+        } else { mark.z = soft(0, 1, side) * soft(0.7, 1, ahead) }
+    }
+    if max(side, ahead) > 1 { mark = vec3(0) }
+    output.color = vec4(mark * strength, if WIPES { 0.0 } else { 1.0 })
+}

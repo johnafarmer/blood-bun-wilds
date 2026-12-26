@@ -1,0 +1,219 @@
+namespace bank
+
+/// Bones with every list full to the last place.
+priv fn crowded() -> Vec<marrow.Bones> {
+    let b: Vec<marrow.Bones> = [marrow.Bones {}]
+    b[0].path_count = marrow.PATH.to_u32()
+    b[0].zone_count = marrow.FEW.to_u32()
+    b[0].tread_count = marrow.FEW.to_u32()
+    b[0].view_count = marrow.FEW.to_u32()
+    b[0].placed_count = marrow.PLACED.to_u32()
+    b[0].drifter_count = marrow.FEW.to_u32()
+    b[0].solid_count = marrow.SOLIDS.to_u32()
+    b[0].water_count = marrow.WATERS.to_u32()
+    b[0].berry_count = marrow.BERRIES.to_u32()
+    b[0].haven_count = marrow.FEW.to_u32()
+    b[0].mound_count = marrow.FEW.to_u32()
+    b[0].spout_count = marrow.FEW.to_u32()
+    b
+}
+
+@tag("native")
+test "no bone is left behind, and none is counted twice" {
+    let full = crowded()
+    let w = Walk.writing()
+    w.bones(mut full[0])
+    // One step for each four bytes. A water keeps two small things in one of its four, and the heights go another way.
+    // When this fails, `marrow.Bones` has something `Walk.bones` does not know about.
+    assert w.words.len() * 4 == std.mem.size_of<marrow.Bones>() - marrow.HEIGHTS * 4 + marrow.WATERS * 4
+    // Every step gets a number nobody else has, past the counts at the front. A place visited twice would keep only
+    // the second.
+    let front: u64 = 0
+    while w.fields[front].to_u64() == front && front < 60 { front += 1 }
+    let marked: Vec<u32> = [if i < front - 3 { w.words[i] } else { 5000 + i.to_u32() } for i in 0..w.words.len()]
+    // All but where each drifter keeps its solids, which has to stay a place there is.
+    let first_drifter = front - 3 + marrow.PATH * 3 + marrow.FEW * (3 + 2 + 9) + marrow.PLACED * 8
+    let of_drifter = std.mem.size_of<marrow.Drifter>() / 4
+    for i in 0..marrow.FEW {
+        marked[first_drifter + i * of_drifter + of_drifter - 2] = 900 + i.to_u32()
+        marked[first_drifter + i * of_drifter + of_drifter - 1] = 50 + i.to_u32()
+    }
+    w.words = marked.clone()
+    let pressed = press_walk(w)
+    let r = Walk.over(pressed.words, pressed.spill)
+    let read: Vec<marrow.Bones> = [marrow.Bones {}]
+    r.bones(mut read[0])
+    assert !r.burst && r.d.dry()
+    let again = Walk.writing()
+    again.bones(mut read[0])
+    let small: u64 = 0
+    for i in 0..marked.len() {
+        if again.words[i] == marked[i] { continue }
+        // Only a flag or a footing cannot hold a number like that. A footing nobody knows is rock.
+        assert again.words[i] <= 3
+        small += 1
+    }
+    assert small == marrow.FEW * 2 + marrow.SOLIDS + marrow.WATERS * 2 + marrow.BERRIES
+}
+
+@tag("native")
+test "uneven ground comes back to the last bit, whichever way it was guessed" (seed: u64) {
+    let s = marrow.Seed.new(seed.to_u32() + 3)
+    let wide = 5 + seed * 7
+    let ground: Vec<f32> = [{
+        let roll = s.next()
+        if roll < 0.02 { -0.0 } else if roll < 0.04 { 1.0e30 } else if roll < 0.06 { -1.0e-40 } else { ((i % wide).to_f64() * 0.37 - (i / wide).to_f64() * 0.11 + roll * 0.02 - 3.0).to_f32() }
+    } for i in 0..wide * 23]
+    for guess in [PLANE, LINES] {
+        let p = press_heights(ground, wide, guess)
+        let d = Drip.open(p.words, p.spill)
+        let back: Vec<f32> = Vec.filled(ground.len(), 0.0f32)
+        lay_ground(mut d, mut back, wide, 23, guess)
+        assert d.dry()
+        for i in 0..ground.len() { assert back[i].to_bits() == ground[i].to_bits() }
+    }
+}
+
+test "every pattern of bits has its own place on the line" {
+    for bits in [0u32, 1, 0x3f800000, 0x7f7fffff, 0x7fffffff, 0x80000000, 0x80000001, 0xbf800000, 0xffffffff] { assert bits_at(place_of(bits)) == bits }
+    let (below, zero, above) = ((-1.0f32).to_bits(), (0.0f32).to_bits(), (1.0f32).to_bits())
+    assert place_of(below) < place_of(zero) && place_of(zero) < place_of(above)
+}
+
+/// Two whole worlds side by side. They are held in here and not in the test, because packing holds two more and the stack has room for
+/// one such pair at a time.
+@inline(never)
+priv fn check_land(bytes: [u8], world: skeleton.World)
+    needs { std.sys.Fs, std.test.Asserts } fails { Spoiled, Refused, skeleton.Fracture, std.Malformed, bind.TooLarge } {
+    let bag = open(bytes)?
+    let bones: Vec<marrow.Bones> = [marrow.Bones {}]
+    bag.raise(mut bones[0])?
+    let plan = marrow.LightPlan {}
+    bag.light(mut plan)?
+    let truth = marrow.LightPlan {}
+    world.light(mut truth)
+    assert plan.place_count == truth.place_count && plan.far == truth.far && plan.open_air == truth.open_air
+    for i in 0..plan.place_count.to_u64() { assert plan.places[i].sun == truth.places[i].sun && plan.places[i].motes == truth.places[i].motes }
+    // Held against one raised here and now, not against the walk that packed it: the solids that stay, and
+    // behind them those of the drifters, which `solid_count` leaves out. Without them Bun falls through a log.
+    let fresh: Vec<marrow.Bones> = [marrow.Bones {}]
+    world.raise(kit_of(world, "assets")?, mut fresh[0])?
+    let drifting: u64 = 0
+    for i in 0..fresh[0].drifter_count.to_u64() { drifting += fresh[0].drifters[i].solids.to_u64() }
+    assert fresh[0].drifter_count == 0 || drifting > 0
+    for i in 0..fresh[0].solid_count.to_u64() + drifting {
+        let (x, y) = (fresh[0].solids[i], bones[0].solids[i])
+        assert x.center == y.center && x.half == y.half && x.radius == y.radius && x.axis_z == y.axis_z && x.bounce == y.bounce && x.footing == y.footing && x.id == y.id
+    }
+    for i in 0..fresh[0].placed_count.to_u64() {
+        let (x, y) = (fresh[0].placed[i], bones[0].placed[i])
+        assert x.at == y.at && x.yaw == y.yaw && x.scale == y.scale && x.piece == y.piece
+    }
+    // The seeds open over the ground they came with.
+    let _ = skeleton.Field.unpack(bag.seeds()?, bones[0].ground)?
+}
+
+@tag("native")
+test "a world out of its bag is the world that went in" {
+    provide { std.sys.Host } {
+        let raised: u64 = 0
+        for order in orders() {
+            let .Some(world) = order.raises else { continue }
+            raised += 1
+            // Packing raises it again and turns it away if one bone, height or seed is another.
+            let (bytes, bill) = pack(order, "assets")?
+            assert bill.before > 0
+            check_land(bytes, world)?
+        }
+        assert raised == 3
+    }
+}
+
+@tag("native")
+test "a spoiled land never bursts anything" (seed: u64) {
+    provide { std.sys.Host } {
+        let (bytes, _) = pack(Order { name: "land", worlds: [], raises: .Some(.Forest) }, "assets")?
+        let s = marrow.Seed.new(seed.to_u32() + 11)
+        let bones: Vec<marrow.Bones> = [marrow.Bones {}]
+        let from = LABEL_BYTES + 4 * FLAT_WORDS * 4
+        for _ in 0u64..12 {
+            let bad = bytes.clone()
+            for _ in 0u64..3 {
+                let at = from + (s.next() * (bytes.len() - from).to_f64()).to_u64()
+                bad[at] = bad[at] ^ (1 + (s.next() * 254.0).to_u64()).to_u8()
+            }
+            let opened = try open(bad)
+            if opened is .Ok(b) {
+                let plan = marrow.LightPlan {}
+                let _ = try b.raise(mut bones[0])
+                let _ = try b.light(mut plan)
+                let _ = try b.seeds()
+            }
+        }
+    }
+}
+
+/// A small land with every inner list filled exactly to its end.
+priv fn brimful() -> Vec<marrow.Bones> {
+    let b: Vec<marrow.Bones> = [marrow.Bones {}]
+    b[0].ground.count_x = 2
+    b[0].ground.count_z = 2
+    b[0].zone_count = 1
+    b[0].zones[0].name = 15
+    b[0].solid_count = 992
+    b[0].drifter_count = 2
+    for i in 0u64..2 {
+        b[0].drifters[i].solids_from = 992 + 16 * i.to_u32()
+        b[0].drifters[i].solids = 16
+    }
+    b[0].water_count = 1
+    b[0].waters[0].bends = marrow.BENDS.to_u32()
+    b[0].berry_count = 8
+    b[0].mound_count = 1
+    b[0].mounds[0].count = 8
+    for k in 0u64..8 { b[0].mounds[0].berries[k] = k.to_u32() }
+    b
+}
+
+/// Ties a land up without looking whether it can stand, and has the page's side raise it.
+priv fn raise_again(mut bones: marrow.Bones) -> Result<(), Spoiled> {
+    let w = Walk.writing()
+    w.bones(mut bones)
+    let (ground, guess) = press_ground(bones.ground.heights[0..4], 2)
+    let f = Filling.new(false)
+    f.add_flat("bones", press_walk(w), w.words.len() * 4, 0)
+    f.add_flat("ground", ground, 16, guess)
+    let bytes = f.close()
+    let back: Vec<marrow.Bones> = [marrow.Bones {}]
+    try { open(bytes)?.raise(mut back[0])? }
+}
+
+@tag("native")
+test "a land that is full to the brim still stands" {
+    let b = brimful()
+    assert raise_again(mut b[0]).is_ok()
+}
+
+@tag("native")
+test "a land that lies about what is inside it is never raised" {
+    for lie in 0u64..10 {
+        let b = brimful()
+        match lie {
+            0 => { b[0].mounds[0].count = 9 }
+            1 => { b[0].mounds[0].count = 0xffffffff }
+            2 => { b[0].mounds[0].berries[7] = 8 }
+            3 => { b[0].mounds[0].berries[0] = 0xffffffff }
+            // One solid too many for the list that moves them, though there is room among the bones.
+            4 => {
+                b[0].solid_count = 900
+                b[0].drifters[0].solids = 17
+            }
+            5 => { b[0].drifters[1].solids_from = 1009 }
+            6 => { b[0].drifters[1].solids_from = 0xfffffff8 }
+            7 => { b[0].waters[0].bends = marrow.BENDS.to_u32() + 1 }
+            8 => { b[0].waters[0].bends = 0xffffffff }
+            _ => { b[0].zones[0].name = 16 }
+        }
+        std.test.assert_eq("lie $lie is noticed", raise_again(mut b[0]).err() == .Some(Spoiled.Leaked), true)
+    }
+}

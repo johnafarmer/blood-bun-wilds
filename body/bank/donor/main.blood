@@ -1,0 +1,82 @@
+/// `bank ASSETS OUT`: packs everything, writes the ledger and prints what it came to. Runs from the folder that
+/// holds `CREDITS.md`.
+namespace bank
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("bank wants two folders: where the assets are, and where the bags go")
+        return 2
+    }
+    try { run(args[0], args[1])? } catch {
+        Refused { why } => {
+            std.sys.Stdio.eprintln("The bank turned this away: $why.")
+            return 1
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("The bags could not be written to ${args[1]}.")
+            return 1
+        }
+    }
+    0
+}
+
+priv fn run(assets: str, out: str) needs { std.sys.Fs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let all = orders()
+    let names: Vec<str> = []
+    for o in all {
+        for a in o.assets() {
+            if names.contains(a) { fail Refused { why: "$a is in two bags" } }
+            names.push(a.clone())
+        }
+    }
+    // What is aboard was held against the credits in its own bag. What has none of its own would be new.
+    for o in aboard() { for a in o.assets() { if !names.contains(a) { fail Refused { why: "$a is in no bag of a world" } } } }
+    all.append_move(aboard())
+    let credits = std.sys.Fs.read_text("CREDITS.md") catch { _ => fail Refused { why: "CREDITS.md is not here" } }
+    check_credits(read_credits(credits)?.filter { c => !c.is_for_ui() }, names)?
+    std.sys.Fs.make_dir_all(out)?
+    say("       was       now  shapes  pictures  sounds  places off by  turns off by  veil kept\n")?
+    let ledger = "$LEDGER_TITLE\n"
+    let files: Vec<str> = []
+    let (was, now): (u64, u64) = (0, 0)
+    for order in all {
+        let (bytes, bill) = pack(order, assets)?
+        let seal = std.crypto.sha256(bytes)
+        let short: str = ""
+        for k in 0u64..6 { std.text.push_hex_u64(mut short, seal[k].to_u64(), 2) }
+        let file = "${order.name}-$short.${if order.basket { "basket" } else { "bag" }}"
+        std.sys.Fs.write("$out/$file", bytes)?
+        ledger.push("${order.name} $file ${bytes.len()} sha256-${std.enc.base64_str(seal, .Standard)} ${order.when.word()} ${std.text.join(order.worlds, ",")}\n")
+        was += bill.before
+        now += bytes.len()
+        say("${wide(bill.before, 10)}${wide(bytes.len(), 10)}${count(bill.shapes, 8)}${count(bill.pictures, 10)}${count(bill.sounds, 8)}${if bill.shapes > 0 { "${padded(fixed(bill.drift.place * 1000.0), 12)} mm${padded(fixed(bill.drift.turn), 10)} deg" } else { "                             " }}${if bill.kept.is_finite() { "${padded(fixed(bill.kept), 8)} dB" } else { "           " }}  $file\n")?
+        files.push(file)
+    }
+    std.sys.write_text("$out/ledger.txt", ledger)?
+    say("${wide(was, 10)}${wide(now, 10)}  all of it\n")?
+    // Bags of an earlier build have other names and nobody asks for them again.
+    for e in std.sys.Fs.list(out)? {
+        if (e.name.ends_with(".bag") || e.name.ends_with(".basket")) && !files.contains(e.name) { std.sys.Fs.remove("$out/${e.name}")? }
+    }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(text)? }
+
+priv fn wide(n: u64, room: u64) -> str { padded("$n", room) }
+
+/// A number, or nothing where there is none.
+priv fn count(n: u64, room: u64) -> str { padded(if n == 0 { "" } else { "$n" }, room) }
+
+priv fn padded(text: str, room: u64) -> str {
+    let s = text.clone()
+    while s.len() < room { s = " $s" }
+    s
+}
+
+/// Three places behind the point.
+priv fn fixed(x: f64) -> str {
+    let n = (x * 1000.0 + 0.5).to_u64()
+    let rest = "${n % 1000 + 1000}"
+    "${n / 1000}.${rest[1..4]}"
+}

@@ -1,0 +1,92 @@
+/// The worlds, and the one call that raises any of them.
+namespace skeleton
+
+@derive(Copy, Eq, bind.Pack)
+pub enum World { Forest, Coast, Peaks }
+
+/// The world's name in files and saves.
+pub fn World.id(world: World) -> str {
+    match world {
+        .Forest => "forest"
+        .Coast => "coast"
+        .Peaks => "peaks"
+    }
+}
+
+/// Names of its places, in the order Bun comes to them. `marrow.Zone.name` is a number in this list.
+pub fn World.places(world: World) -> Vec<str> {
+    match world {
+        .Forest => ["meadow", "creek", "boulders", "canopy", "waterfall", "clearing"]
+        .Coast => ["dunes", "pools", "driftwood", "headland", "seacave", "beach"]
+        .Peaks => ["powder", "icerun", "pinewood", "ledges", "highlake", "cabin"]
+    }
+}
+
+/// The families of art its pieces come from. A `Kit` holds them in this order, and `marrow.Placed.piece` is a number in that kit.
+pub fn World.kits(world: World) -> Vec<str> {
+    match world {
+        .Forest => ["rocks", "wood", "trees", "plants"]
+        .Coast => ["coast-rocks", "coast-wood", "coast-plants"]
+        .Peaks => ["peaks-rocks", "peaks-wood", "peaks-trees", "peaks-plants"]
+    }
+}
+
+/// Raises a world from nothing and lays its bones in `bones`, which has to be empty.
+pub fn World.raise(world: World, kit: Kit, mut bones: marrow.Bones) fails { Fracture } {
+    match world {
+        .Forest => {
+            let b = scaffold_forest()?
+            knit(b, kit, forest_ends(b), mut bones)?
+        }
+        .Coast => {
+            let bay = Bay.new()
+            let b = scaffold_coast(bay)
+            knit(b, kit, coast_ends(b, bay.out), mut bones)?
+        }
+        .Peaks => {
+            let m = Mountain.new()
+            let b = scaffold_peaks(m)
+            knit(b, kit, peaks_ends(b, m.route), mut bones)?
+        }
+    }
+}
+
+/// What is packed with a world so that the page can sow its plants, and the cards of the woods beyond, bed by bed.
+pub fn World.seeds(world: World, kit: Kit) -> SeedBag fails { Fracture } {
+    let bag = match world {
+        .Forest => {
+            let b = scaffold_forest()?
+            survey_forest(b, kit, forest_ends(b))?
+        }
+        .Coast => {
+            let bay = Bay.new()
+            let b = scaffold_coast(bay)
+            survey_coast(b, kit, coast_ends(b, bay.out))?
+        }
+        .Peaks => {
+            let m = Mountain.new()
+            let b = scaffold_peaks(m)
+            survey_peaks(b, m, kit, peaks_ends(b, m.route))?
+        }
+    }
+    bag.pieces = kit.pieces.len().to_u32()
+    bag
+}
+
+/// How a world is lit, place by place. `plan` has to be empty.
+pub fn World.light(world: World, mut plan: marrow.LightPlan) {
+    let places = match world {
+        .Forest => FOREST_LIGHT
+        .Coast => COAST_LIGHT
+        .Peaks => PEAKS_LIGHT
+    }
+    plan.place_count = places.len().to_u32()
+    for i in 0..places.len() { plan.places[i] = places[i] }
+    if world is .Forest {
+        plan.lift_count = FOREST_LIFTS.len().to_u32()
+        for i in 0..FOREST_LIFTS.len() { plan.lifts[i] = FOREST_LIFTS[i] }
+    }
+    plan.open_air = !(world is .Forest)
+    // From the first crest of the dunes the bay is open to the headland and beyond.
+    if world is .Coast { plan.far = 420.0 }
+}

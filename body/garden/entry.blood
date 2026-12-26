@@ -1,0 +1,70 @@
+namespace garden
+
+priv const BEAT: i32 = 1
+priv const RESIZE: i32 = 2
+
+@repr(C)
+pub struct Body {
+    surface: arteries.Surface
+    frame: veins.Tape
+    data: [f32; 136]
+    time: f32
+    phase: u32
+    scene: u32
+    next: veins.Tape
+    doc: u32
+    mark: u32
+    pending: bool
+    /// Two pictures in one texture, and how many of them are in. For `/?stack`.
+    stack: arteries.Picture
+    stacked: u32
+    print: u32
+}
+
+@export("heart_size")
+pub fn size() -> u32 { std.mem.size_of<Body>().to_u32() }
+
+priv fn schedule(mut h: Body) needs { veins.Page } {
+    if !h.pending && h.frame.used > 0 { h.pending = h.next.run() }
+}
+
+priv fn start(mut h: Body) needs { veins.Page } {
+    h.doc = veins.get(1, "document")
+    veins.listen(1, "resize", RESIZE.to_u32())
+    h.next.call(1, "requestAnimationFrame", [veins.at(veins.callback(BEAT.to_u32()))], 0)
+    h.mark = veins.Page.mark()
+    h.surface.start(h.doc)
+}
+
+@export("heart_event")
+pub fn event(mut h: Body, code: i32, _now: f64) needs { veins.Page } {
+    if code == 0 { start(mut h) }
+    else if code == BEAT {
+        h.pending = false
+        if h.frame.used > 0 {
+            flutter(mut h)
+            if !h.frame.run() { h.frame.used = 0 }
+        }
+    } else if code == RESIZE {
+        h.surface.resize()
+        if h.frame.used > 0 {
+            veins.Page.drain(h.scene)
+            record(mut h)
+        }
+    }
+    else if code >= PAINTED && code < PAINTED + 2 {
+        if stack_up(mut h, (code - PAINTED).to_u32()) { lay_out(mut h) }
+        return
+    } else if code == PAINTED + 2 { return read_back(h) } else if code == arteries.LOST {
+        h.frame.used = 0
+        veins.Page.drain(h.mark)
+        h.surface.start(h.doc)
+    } else if h.surface.connect(code) {
+        h.scene = veins.Page.mark()
+        if asked("stack") { return paint_pictures() }
+        record(mut h)
+        let api = if h.surface.device == 0 { "WebGL2" } else { "WebGPU" }
+        veins.send(veins.get(1, "console"), "log", [veins.text("Blood type $api. The garden is in bloom.")])
+    }
+    schedule(mut h)
+}

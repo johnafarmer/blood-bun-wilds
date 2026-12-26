@@ -1,0 +1,148 @@
+/// What lies on the bed of the creek: rounded pebbles in clusters, and an old leaf now and then. Only those near the lens are drawn.
+namespace flesh.water
+
+priv const STONES: u64 = 10240
+priv const HEAPS: u64 = 1536
+priv const PEBBLE_ROW: u64 = 10
+/// The most that are drawn, for low, medium, high and ultra.
+priv const NEAR_STONES: [u64; 4] = [72, 275, 890, 1400]
+
+/// A heap of up to eight, and where its stones begin.
+@repr(C) @derive(Copy)
+priv struct Heap { x: f32 = 0.0, z: f32 = 0.0, from: u32 = 0, count: u32 = 0 }
+
+@repr(C)
+pub struct Bed {
+    priv heaps: [Heap; 1536] = [Heap {}; 1536]
+    priv heap_count: u32 = 0
+    priv count: u32 = 0
+    /// Its place, its size, its turn, whether it is a leaf, and its color.
+    priv stones: [[f32; 10]; 10240] = [[0.0; 10]; 10240]
+    priv rows: [f32; 14000] = [0.0; 14000]
+    priv most: u32 = 0
+    priv there: u32 = 0
+    /// The square meter the lens was over when they were last picked.
+    priv over_x: f32 = 0.0
+    priv over_z: f32 = 0.0
+    priv picked: bool = false
+    priv flow: u32 = 0
+}
+
+priv fn linear(channel: u32) -> f64 {
+    let x = (channel & 255).to_f64() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
+}
+
+priv fn strew(mut b: Bed, bones: marrow.Bones, plan: Plan) {
+    b.heap_count = 0
+    b.count = 0
+    b.picked = false
+    let dice = marrow.Seed.new(bones.seed ^ 90314)
+    for w in bones.waters[0..bones.water_count.to_u64()] {
+        if w.flow == .Fall || w.bends == 0 { continue }
+        let path = bends(w)
+        for i in 0u64..std.num.max(1u64, path.len() - 1) {
+            let a = path[i]
+            let c = if i + 1 < path.len() { path[i + 1] } else { a }
+            let length = long(c.x - a.x, c.z - a.z)
+            let heaps = std.f64.ceil((if length > 0.0 { length } else { a.half * 1.5 }) * (a.half + c.half) * 1.8).to_u64()
+            for _ in 0..heaps {
+                let t = dice.next()
+                let half = between(a.half, c.half, t)
+                let angle = if length > 0.0 { std.f64.atan2(a.x - c.x, c.z - a.z) } else { dice.next() * std.f64.PI * 2.0 }
+                let side = if length > 0.0 { dice.next() * 2.0 - 1.0 } else { std.f64.sqrt(dice.next()) }
+                let x = between(a.x, c.x, t) + std.f64.cos(angle) * side * half
+                let z = between(a.z, c.z, t) + std.f64.sin(angle) * side * half
+                b.heap(mut dice, bones.ground, plan, x, z, between(a.y, c.y, t))
+            }
+        }
+    }
+}
+
+priv fn Bed.heap(mut b: Bed, mut dice: marrow.Seed, ground: marrow.Ground, plan: Plan, x: f64, z: f64, high: f64) {
+    let from = b.count
+    for j in 0..8 {
+        let px = x + (dice.next() - 0.5) * 0.73
+        let pz = z + (dice.next() - 0.5) * 0.53
+        let y = flesh.ground_height(ground, px, pz)
+        if y > high - 0.026 || y < high - 2.4 { continue }
+        let leaf = j == 0 && dice.next() < 0.36
+        let size = 0.065
+        if !leaf {
+            let r = dice.next()
+            size = std.f64.min((high - y) * 1.7, 0.017 + r * r * r * 0.102)
+        }
+        let shade = if leaf { plan.leaf } else { plan.pebbles[std.f64.floor(dice.next() * plan.pebbles.len().to_f64()).to_u64()] }
+        let light = 0.58 + dice.next() * 0.68
+        let yaw = dice.next() * 6.28
+        if b.count.to_u64() >= STONES { continue }
+        let row = [
+            px, y, pz, size, std.f64.cos(yaw), std.f64.sin(yaw), if leaf { 1.0 } else { 0.0 }
+            linear(shade >> 16) * light, linear(shade >> 8) * light, linear(shade) * light
+        ]
+        for k in 0..PEBBLE_ROW { b.stones[b.count.to_u64()][k] = row[k].to_f32() }
+        b.count += 1
+    }
+    if b.count == from || b.heap_count.to_u64() >= HEAPS { return }
+    b.heaps[b.heap_count.to_u64()] = Heap { x: x.to_f32(), z: z.to_f32(), from, count: b.count - from }
+    b.heap_count += 1
+}
+
+/// Picks the nearest again whenever the lens is over another square meter, ring by ring from the inside.
+priv fn pick_stones(mut b: Bed, eye: math.Vec3) {
+    let x = std.f32.floor(eye.x + 0.5)
+    let z = std.f32.floor(eye.z + 0.5)
+    if b.picked && x == b.over_x && z == b.over_z { return }
+    b.picked = true
+    b.over_x = x
+    b.over_z = z
+    let most = b.most.to_u64()
+    let there: u64 = 0
+    for ring in 0..5 {
+        let inner = ring.to_f32() * ring.to_f32() * 4.0
+        let outer = (ring + 1).to_f32() * (ring + 1).to_f32() * 4.0
+        for i in 0..b.heap_count.to_u64() {
+            let h = b.heaps[i]
+            let d = (h.x - x) * (h.x - x) + (h.z - z) * (h.z - z)
+            if d < inner || d >= outer { continue }
+            for j in h.from.to_u64()..(h.from + h.count).to_u64() {
+                if there >= most { break }
+                for k in 0..PEBBLE_ROW { b.rows[there * PEBBLE_ROW + k] = b.stones[j][k] }
+                there += 1
+            }
+        }
+    }
+    b.there = there.to_u32()
+}
+
+priv fn add_bed(mut b: Bed, mut t: flesh.Tray, mut tape: veins.Tape, bones: marrow.Bones, plan: Plan, map: arteries.Picture, tier: u64) needs { veins.Page } {
+    strew(mut b, bones, plan)
+    b.most = NEAR_STONES[tier].to_u32()
+    // A low dome of eight sides. A leaf is the same one, pressed flat.
+    let dome: Vec<f32> = [0.0, 0.44, 0.0]
+    let order: Vec<u32> = []
+    for i in 0u32..8 {
+        let a = i.to_f32() * std.f32.PI / 4.0
+        let u = std.f32.cos(a)
+        let v = std.f32.sin(a)
+        for f in [u * 0.65, 0.32, v * 0.65, u, -0.15, v] { dome.push(f) }
+        let j = 1 + 2 * i
+        let n = 1 + 2 * ((i + 1) % 8)
+        for p in [0u32, n, j, j, n, n + 1, j, n + 1, j + 1] { order.push(p) }
+    }
+    let s = t.surface
+    let size = NEAR_STONES[tier] * PEBBLE_ROW
+    let rows = s.buffer(.Vertex, size.to_u32() * 4)
+    s.stream(mut tape, rows, b.rows[0..size])
+    let style = arteries.Style { depth: .Write, colors: t.colors() }
+    let p = s.pipeline(pebble.pour(if t.budget.motion { .Moving } else { .Still }), move style, move [
+        arteries.Layout { stride: 12, lanes: [arteries.Attribute { location: 0 }] }
+        arteries.Layout { stride: 40, instance: true, lanes: [
+            arteries.Attribute { location: 1 }, arteries.Attribute { location: 2, offset: 16 }, arteries.Attribute { location: 3, offset: 28 }
+        ] }
+    ])
+    let mesh = p.mesh(move [arteries.Stream { buffer: s.floats(.Vertex, dome) }, arteries.Stream { buffer: rows }], .Some(s.indices(order)))
+    b.flow = t.flow()
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Solid), p.group(1, move arteries.Paint { images: [map] })] }
+    t.add(.Solid, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: order.len().to_u32() }, chunk: flesh.Chunk { flow: b.flow } }])
+}

@@ -1,0 +1,158 @@
+/// The hills behind the bay. Five stands of pine and five of scrub.
+/// The lens and the sun can choose them without an upload.
+namespace flesh.growth
+
+@derive(Copy)
+priv struct Ridge {
+    chunk: flesh.Chunk = flesh.Chunk {}
+    first: u32 = 0
+    count: u32 = 0
+}
+
+// Two views of the wind pine. In the hollows the sea clips the scrub low.
+priv const PINES: [[f32; 4]; 2] = [[0.126, 0.499, 0.249, 0.376], [0.313, 0.499, 0.421, 0.392]]
+
+priv fn heath(id: u64) -> [f32; 4] {
+    let u = (id%2).to_f32() * 0.5
+    let v = ((id/2)%2).to_f32() * 0.5
+    [u+0.004, v+0.496, u+0.496, v+0.004]
+}
+
+priv fn cross(mut words: Vec<f32>, s: marrow.Shrub, rich: bool) {
+    let count = if s.tree || rich { 2u64 } else { 3u64 }
+    // The hollows have the widest roots. As the ground rises towards
+    // the crest, the wind leaves shorter tufts and more room between.
+    let salt = std.f32.sin(s.at.x * 0.19 + s.at.z * 0.27)
+    let lowland = std.num.clamp((s.size - 1.65) * 0.43 - s.at.y * 0.012, 0.0, 1.0)
+    let highland = std.num.clamp(s.at.y / 23.0, 0.0, 1.0)
+    let seed = s.shade - 0.5
+    for i in 0..count {
+        let fraction = i.to_f32()
+        let (sin, cos) = std.f32.sin_cos(s.yaw + fraction * std.f32.PI / count.to_f32())
+        let half = s.size * (1.0 - 0.1 * fraction) * 0.5
+        let side = if s.tree {
+            if i == 0 { [-1.42 * s.size, 5.27 * s.size, 1.9 * s.size, 1.0f32] }
+            else { [-2.52 * s.size, 2.84 * s.size, 0.0f32, 1.0f32] }
+        } else { [-half, half, 0.0f32, 0.0f32] }
+        let low = if s.tree { -0.16 * s.size } else { 0.0f32 }
+        let high = if s.tree { 5.14 * s.size } else { s.size * (0.62 - 0.05 * fraction) }
+        if rich {
+            if s.tree {
+                let width = 1.0 + 0.47 * seed + 0.15 * salt
+                for j in 0..3 { side[j] *= width }
+                high *= 1.08 - 0.41 * seed - 0.13 * highland
+                side[3] = 1.0 + 0.29 * salt - 0.41 * seed
+            } else {
+                let span = 1.0 + 0.37 * lowland + 0.15 * salt
+                side[0] *= span + 0.4 * seed
+                side[1] *= span - 0.4 * seed
+                side[2] = s.size * seed * 0.36
+                high *= 1.16 + 0.34 * seed - 0.25 * highland
+            }
+        }
+        for x in [s.at.x, s.at.y, s.at.z, s.shade, cos, -sin, high - low, low] { words.push(x) }
+        for x in side { words.push(x) }
+        let tile = if rich && salt > 0.57 && i == 0 { 2u64 } else { (s.yaw.abs()*37.0).to_u64() + i }
+        let patch = if s.tree { PINES[i] } else { heath(tile) }
+        for x in patch { words.push(x) }
+    }
+}
+
+priv fn divide(shrubs: [marrow.Shrub], mut words: Vec<f32>, rich: bool = false) -> [Ridge; 10] {
+    let ranges = [Ridge {}; 10]
+    for i in 0..10 {
+        let first = words.len() / 16
+        let low = math.Vec3.ZERO
+        let high = low
+        for root in shrubs {
+            let s = root
+            // A tuft at the foot of a wind pine hides its exposed roots.
+            if rich && s.tree && i < 5 {
+                s.tree = false
+                s.size *= 2.26
+                s.yaw += s.shade * 2.0
+                s.at.y -= s.size * 0.13
+            }
+            let slot = std.num.clamp((s.along - 84.0) * 5.0 / (292.0 - 84.0), 0.0, 4.0)
+            if slot.to_u64() + (if s.tree { 5 } else { 0 }) != i { continue }
+            if words.len() / 16 == first {
+                low = s.at
+                high = s.at
+            }
+            let r = s.size * (if rich { if s.tree { 9.0 } else { 1.2 } } else { if s.tree { 5.27 } else { 0.83 } })
+            let box = math.Vec3.new(r, r, r)
+            low = low.min(s.at.sub(box))
+            high = high.max(s.at.add(box))
+            cross(mut words, s, rich)
+        }
+        let center = low.add(high).scale(0.5)
+        let chunk = flesh.Chunk { center, radius: center.distance(high) }
+        ranges[i] = Ridge { chunk, first: first.to_u32(), count: (words.len() / 16 - first).to_u32() }
+    }
+    ranges
+}
+
+test "each hillside keeps its scrub separate from the pines above" {
+    let words: Vec<f32> = []
+    let lanes = divide([
+        marrow.Shrub { along: 292.0, tree: true, at: math.Vec3.X }
+        marrow.Shrub { along: 84.0, at: math.Vec3.Z, size: 2.0 }
+        marrow.Shrub { along: 101.0, tree: true, size: 2.0, at: math.Vec3.Y }
+    ], mut words)
+    assert lanes[0].count == 3 && lanes[1].count == 0
+    assert lanes[5].first == 3 && lanes[5].count == 2
+    assert lanes[9].first == 5 && lanes[9].count == 2 && words.len() == 7 * 16
+    assert words[2] == 1.0 && words[5 * 16] == 1.0
+    assert words[12] != words[28] && words[13] != words[45]
+    assert lanes[5].chunk.radius > 10.0 && lanes[9].chunk.radius > 5.0
+}
+
+test "a hollow spreads wider than the crest and both views of the pine lean together" {
+    let hollow = marrow.Shrub { along: 103.0, size: 3.5, shade: 0.6 }
+    let crest = marrow.Shrub { at: math.Vec3.Y.scale(24.0), ..hollow }
+    let pine = marrow.Shrub { tree: true, size: 1.0, ..crest }
+    let words: Vec<f32> = []
+    let lanes = divide([hollow, crest, pine], mut words, true)
+    assert lanes[0].count == 6 && lanes[5].first == 6 && lanes[5].count == 2
+    assert words[9]-words[8] > words[41]-words[40] && words[6] > words[38]
+    let foot = 4*16u64
+    let trunk = 6*16u64
+    assert words[foot+1] < words[trunk+1] && words[foot+1] + words[foot+6] > words[trunk+1]
+    assert words[trunk+11] == words[trunk+27] && words[trunk+11] != 1.0
+}
+
+pub fn hills(mut t: flesh.Tray, leaves: arteries.Picture, shrubs: [marrow.Shrub]) needs { veins.Page } {
+    if shrubs.is_empty() { return }
+    let words: Vec<f32> = []
+    let ranges = divide(shrubs, mut words, t.budget.motion)
+    let scrub = Twigs.new(.Heath)
+    while scrub.count < 4 { scrub.paint(t.budget.motion) }
+    let shoots = sheet(t.surface, mut scrub.color, scrub.side.to_u32()*2, .Srgb, leaves.sampler)
+    let strips = t.surface.floats(.Vertex, words)
+    let corners = t.surface.floats(.Vertex, [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+    let indices = t.surface.indices([0, 1, 2, 1, 3, 2])
+    for shadow in [false, true] {
+        if shadow && t.budget.cascades < 3 { continue }
+        let ink = if shadow { tangle.pour() } else { thicket.pour(if t.budget.motion { .Moving } else { .Still }) }
+        let pass = if shadow { flesh.Pass.Shadow } else { flesh.Pass.Solid }
+        let style = arteries.Style { depth: .Write }
+        if !shadow { style.colors = t.colors() }
+        let pipe = t.surface.pipeline(ink, move style, move [
+            arteries.Layout { stride: 8, lanes: [arteries.Attribute { location: 0 }] }
+            arteries.Layout { stride: 64, instance: true, lanes: [
+                arteries.Attribute { location: 1 }, arteries.Attribute { location: 2, offset: 16 }
+                arteries.Attribute { location: 3, offset: 32 }, arteries.Attribute { location: 4, offset: 48 }
+            ] }
+        ])
+        let groups = [t.group(pipe, pass), pipe.group(1, move arteries.Paint { images: [shoots] }), pipe.group(1, move arteries.Paint { images: [leaves] })]
+        let drops: Vec<flesh.Drop> = []
+        for i in 0..ranges.len() {
+            let r = ranges[i]
+            if r.count == 0 { continue }
+            let mesh = pipe.mesh(move [arteries.Stream { buffer: corners }, arteries.Stream { buffer: strips, offset: r.first * 64 }], .Some(indices))
+            let batch = arteries.Batch { mesh, groups: [groups[0].clone(), groups[1+i/5].clone()] }
+            drops.push(flesh.Drop { batch, chunk: r.chunk, draw: arteries.Draw { count: 6, instances: r.count } })
+        }
+        t.add(pass, move pipe, move drops)
+    }
+}

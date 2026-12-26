@@ -1,0 +1,126 @@
+/// What clings to stone on the coast: weed, mussels and small sea life round every rock that stands in water, and thrift on the stacks.
+namespace skeleton
+
+/// Rocks that stand in water: half their width and depth, and how high their tops are, at their own size.
+const WET_ROCKS: [(str, f64, f64, f64); 6] = [
+    ("pool-slab-a", 2.0, 1.6, 0.7), ("pool-slab-b", 1.4, 1.1, 0.6), ("pool-slab-c", 0.9, 0.9, 0.6), ("pool-rim", 0.42, 2.5, 0.5)
+    ("channel-stone-a", 0.62, 0.62, 0.7), ("channel-stone-b", 0.48, 0.48, 0.7)
+]
+
+/// Height of the water there, or nothing on dry ground. Pools come before the sea they lie in, which is the first of the waters.
+priv fn water_at(b: Scaffold, x: f64, z: f64) -> Option<f64> {
+    let ground = b.soil.height(x, z)
+    let found: Option<f64> = if ground < 0.0 { .Some(0.0) } else { .None }
+    for w in 1..b.waters.len() {
+        let line = b.waters[w].line.view_of()
+        for i in 0..line.len() {
+            let (p, from) = line[i]
+            let (q, to) = line[std.num.min(i + 1, line.len() - 1)]
+            let near = graze(Spot { x, z }, p.spot(), q.spot())
+            let y = lerp(p.y, q.y, near.t)
+            if y > ground && near.away < lerp(from, to, near.t) { found = .Some(std.f64.max(found ?? -99.0, y)) }
+        }
+    }
+    found
+}
+
+/// A piece that is planted by hand here.
+priv fn cling(mut plot: Plot, kit: Kit, piece: str, at: Point, yaw: f64, size: f64, tip: f64 = 0.0) fails { Fracture } {
+    let number = kit.number(piece)?
+    plot.set_down(at, marrow.Sprig { at: at.to_vec3(), yaw: yaw.to_f32(), pitch: tip.to_f32(), size: size.to_f32(), piece: number })
+}
+
+priv fn fringe_rocks(b: Scaffold, kit: Kit, mut plot: Plot) fails { Fracture } {
+    let dice = marrow.Seed.new(COAST_SEED ^ 0x5ea)
+    // No tide reaches the boulders on the hills, which were set down last.
+    for laid in b.laid[0..b.laid.len() - HILL_ROCKS.len()] {
+        for (piece, wide, deep, high) in WET_ROCKS {
+            if laid.piece == piece { fringe_rock(b, kit, mut plot, mut dice, laid, wide, deep, high)? }
+        }
+    }
+}
+
+priv fn fringe_rock(b: Scaffold, kit: Kit, mut plot: Plot, mut dice: marrow.Seed, laid: Laid, wide: f64, deep: f64, high: f64) fails { Fracture } {
+    let scale = laid.pose.scale
+    let top = laid.at.y + high * scale
+    let (sin_yaw, cos_yaw) = sin_cos(laid.pose.yaw)
+    let steps = std.f64.floor((wide + deep) * scale * 5.2 + 0.5)
+    for i in 0..steps.to_u64() {
+        let (u, v) = sin_cos((i.to_f64() + dice.next() * 0.8) / steps * std.f64.PI * 2.0)
+        // The outline is an oval squared off a little, like the stone.
+        let round = 1.0 / std.f64.pow(std.f64.pow(std.f64.abs(u), 2.6) + std.f64.pow(std.f64.abs(v), 2.6), 1.0 / 2.6)
+        let lx = u * round * wide * scale
+        let lz = v * round * deep * scale
+        let ox = lx * cos_yaw + lz * sin_yaw
+        let oz = lz * cos_yaw - lx * sin_yaw
+        let nx = lx / (wide * wide)
+        let nz = lz / (deep * deep)
+        let out = std.f64.atan2(nx * cos_yaw + nz * sin_yaw, nz * cos_yaw - nx * sin_yaw)
+        let edge = Spot { x: laid.at.x + ox, z: laid.at.z + oz }
+        let beyond = edge.step(out, 0.35, 0.0)
+        let water = water_at(b, beyond.x, beyond.z)
+        // Big ledges stand clear of the water. The last high tide left its weed hanging over their edges.
+        if water is .None && scale > 1.4 && dice.next() < 0.4 {
+            let weed = if dice.next() < 0.75 { "bladderwrack" } else { "sea-lettuce" }
+            let turn = out + dice.next() * 0.6 - 0.3
+            cling(mut plot, kit, weed, laid.over(ox, oz, 0.93).at(top - 0.04), turn, 1.3 + dice.next() * 0.8)?
+        }
+        let .Some(level) = water else { continue }
+        if top < level + 0.08 || top > level + 1.1 { continue }
+        let chance = dice.next()
+        let size = 0.85 + dice.next() * 0.6
+        if chance < 0.5 {
+            // A channel stone keeps a clean edge: weed hanging over it would make the landing look wider than it is.
+            if !laid.piece.starts_with("channel-") {
+                let turn = out + dice.next() - 0.5
+                cling(mut plot, kit, "bladderwrack", laid.over(ox, oz, 0.95).at(std.f64.min(top - 0.05, level + 0.3)), turn, size)?
+            }
+        } else if chance < 0.66 {
+            cling(mut plot, kit, "sea-lettuce", laid.over(ox, oz, 0.97).at(std.f64.min(top - 0.08, level + 0.06)), out, size, 0.5)?
+        } else if chance < 0.86 {
+            cling(mut plot, kit, "mussels", laid.over(ox, oz, 0.96).at(std.f64.min(top - 0.06, level + 0.1)), out, size, 0.6)?
+        }
+        if level - b.height(edge.step(out, 0.4, 0.0)) < 0.12 || dice.next() > 0.34 { continue }
+        let life = ["anemone-a", "anemone-b", "anemone-b", "starfish-a", "starfish-b", "kelp"][(dice.next() * 6.0).to_u64()]
+        let bed = b.ground(edge.step(out, 0.12 + dice.next() * 0.5, 0.0))
+        let turn = dice.next() * 6.28
+        cling(mut plot, kit, life, bed, turn, 0.8 + dice.next() * 0.5)?
+    }
+}
+
+/// A place on top of the piece, some way out from its middle toward `x`, `z`.
+pub fn Laid.over(laid: Laid, x: f64, z: f64, share: f64) -> Spot { Spot { x: laid.at.x + x * share, z: laid.at.z + z * share } }
+
+/// Thrift along the edges of the stacks and the arch, clear of where Bun lands and runs.
+priv fn crown_stacks(b: Scaffold, kit: Kit, mut plot: Plot) fails { Fracture } {
+    let dice = marrow.Seed.new(COAST_SEED ^ 0xc11f)
+    for laid in b.laid {
+        if laid.piece == "sea-arch" {
+            for _ in 0..70 {
+                let side = if dice.next() < 0.5 { -1.0 } else { 1.0 }
+                let x = side * (1.02 + dice.next() * 0.28)
+                let z = (dice.next() * 2.0 - 1.0) * 7.6
+                crown(kit, mut plot, mut dice, laid, x, z)?
+            }
+        } else if laid.piece.starts_with("stack-") {
+            let half = if laid.piece == "stack-a" { 1.5 } else { 1.05 }
+            for _ in 0..22 {
+                let (sin, cos) = sin_cos(dice.next() * 6.28)
+                let out = half * (0.74 + dice.next() * 0.16)
+                crown(kit, mut plot, mut dice, laid, sin * out, cos * out)?
+            }
+        }
+    }
+}
+
+/// One cushion on top of a piece 9 m high, in the piece's own frame. None grows where the salt still reaches.
+priv fn crown(kit: Kit, mut plot: Plot, mut dice: marrow.Seed, laid: Laid, x: f64, z: f64) fails { Fracture } {
+    let scale = laid.pose.scale
+    let y = laid.at.y + 9.0 * scale
+    if y < 11.0 { return }
+    let (sin, cos) = sin_cos(laid.pose.yaw)
+    let at = Point { x: laid.at.x + (x * cos + z * sin) * scale, y: y - 0.04, z: laid.at.z + (z * cos - x * sin) * scale }
+    let piece = if dice.next() < 0.8 { "sea-pink" } else { "marram-short" }
+    let yaw = dice.next() * 6.28
+    cling(mut plot, kit, piece, at, yaw, 1.0 + dice.next() * 0.7)?
+}

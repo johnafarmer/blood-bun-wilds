@@ -1,0 +1,160 @@
+namespace paws
+
+/// A slab that leans over `lean` radians from upright, in the way of x.
+priv fn slab(x: f32, lean: f32, id: i32) -> marrow.Solid {
+    let (sin, cos) = std.f32.sin_cos(lean)
+    marrow.Solid {
+        center: math.Vec3 { x, y: 22.0 }, half: math.Vec3 { x: 0.2, y: 2.0, z: 3.0 }
+        axis_x: math.Vec3 { x: cos, y: -sin }, axis_y: math.Vec3 { x: sin, y: cos }, axis_z: math.Vec3 { z: 1.0 }, id
+    }
+}
+
+priv fn deep(roofed: bool) -> Out {
+    // Two of them make a groove, far too steep on both sides and narrower at the bottom than he is.
+    let o = out(0.0)
+    let solids: Vec<marrow.Solid> = [slab(-0.95, -0.35, 1), slab(0.95, 0.35, 2)]
+    if roofed { solids.push(marrow.Solid { center: math.Vec3 { y: 22.35 }, half: math.Vec3 { x: 3.0, y: 0.2, z: 3.0 }, id: 3 }) }
+    o.stage.solids = move solids
+    o.yard.learn(o.stage.solids)
+    o
+}
+
+/// Lets him drop into it from above, and gives him time to come to rest.
+priv fn drop_in(mut o: Out) {
+    o.bun.place(math.Vec3 { x: 0.0, y: 23.4 }, 0.0)
+    o.go(NONE, 260)
+}
+
+test "between two faces too steep to stand on he is standing after a moment, and jumps out" {
+    let o = deep(false)
+    drop_in(mut o)
+    let low = o.bun.stance.at.y
+    assert low > 20.0 && o.bun.stance.grounded && o.bun.stance.hops_left == 1 && o.bun.stance.dash_ready
+    // Nobody touches anything, and he stays where he is.
+    o.go(NONE, 400)
+    assert std.f32.abs(o.bun.stance.at.y - low) < 0.01
+    let high = low
+    for i in 0..90u32 {
+        o.go(marrow.Intent { z: 1.0, jump: i < 30 }, 1)
+        high = std.f32.max(high, o.bun.stance.at.y)
+    }
+    assert high > low + 1.0
+}
+
+test "under a roof, where no jump helps, he slides back to the last floor that held him" {
+    let o = deep(true)
+    // He stood here before he ran under it.
+    o.bun.place(math.Vec3 { x: 0.0, y: 22.55, z: -6.0 }, 0.0)
+    o.bun.hang.floors[0] = math.Vec3 { x: 5.0, y: 0.0, z: -6.0 }
+    o.bun.stance.at = math.Vec3 { x: 0.0, y: 21.2 }
+    o.bun.stance.grounded = false
+    let furthest: f32 = 0.0
+    let last = o.bun.stance.at
+    for i in 0..600u32 {
+        o.go(marrow.Intent { x: 1.0, jump: i % 40 > 5 }, 1)
+        // Smoothly, never from one place to another at once.
+        furthest = std.f32.max(furthest, gone(o.bun.stance.at, last))
+        last = o.bun.stance.at
+        if o.bun.stance.at.y < 0.01 { break }
+    }
+    assert o.bun.stance.at.y < 0.01 && furthest < 1.0
+}
+
+test "in the earth he does not stay" {
+    let o = out(0.0)
+    o.go(marrow.Intent { z: 1.0 }, 60)
+    let floor = o.bun.stance.at
+    o.stage.solids = [marrow.Solid { center: math.Vec3 { x: floor.x, y: 0.5, z: floor.z }, half: math.Vec3 { x: 0.5, y: 2.0, z: 0.5 }, id: 4 }]
+    o.yard.learn(o.stage.solids)
+    // Two solids that push him into each other, and nowhere else.
+    o.stage.solids.push(marrow.Solid { center: math.Vec3 { x: floor.x + 0.45, y: 0.5, z: floor.z }, half: math.Vec3 { x: 0.5, y: 2.0, z: 3.0 }, id: 5 })
+    o.yard.learn(o.stage.solids)
+    o.go(NONE, 240)
+    let place = o.stage.place()
+    look_around(mut o.bun.near, o.yard, place, o.bun.stance.at, o.bun.tune.radius)
+    assert !is_squeezed(o.bun, place)
+}
+
+test "no jump of his, however he times it on one spot, ever counts as hanging" {
+    for gap in [30u32, 45, 60, 75, 90] {
+        let o = out(0.0)
+        for i in 0..720u32 {
+            o.go(marrow.Intent { jump: i % gap < gap / 2, spin: i % 97 == 40, dash: i % 131 == 80 }, 1)
+            assert !o.bun.hang.stands && o.bun.hang.slides == 0
+        }
+    }
+}
+
+/// A block standing on the field, or hanging over it.
+priv fn block(x: f32, y: f32, z: f32, half: math.Vec3, id: i32) -> marrow.Solid { marrow.Solid { center: math.Vec3 { x, y, z }, half, id } }
+
+/// A roof just over his head at the end of a long run, with walls all round or with none.
+priv fn low_roof(walls: bool) -> Out {
+    let o = out(0.0)
+    o.go(marrow.Intent { z: 1.0 }, 480)
+    o.go(NONE, 60)
+    let at = o.bun.stance.at
+    let top = o.bun.tune.radius * 2.0 + 0.05
+    let solids: Vec<marrow.Solid> = [block(at.x, top + 1.0, at.z, math.Vec3 { x: 4.0, y: 1.0, z: 4.0 }, 1)]
+    if walls {
+        for (k, x, z) in [(2i32, 1.0f32, 0.0f32), (3, -1.0, 0.0), (4, 0.0, 1.0), (5, 0.0, -1.0)] {
+            solids.push(block(at.x + x, 1.0, at.z + z, math.Vec3 { x: 0.5 + std.f32.abs(z), y: 1.0, z: 0.5 + std.f32.abs(x) }, k))
+        }
+    }
+    o.stage.solids = move solids
+    o.yard.learn(o.stage.solids)
+    o
+}
+
+test "however often he hits a low roof with his head, nobody sends him back while he can walk out" {
+    for push in [0.0f32, 1.0] {
+        let o = low_roof(false)
+        // The second time he leans on a post while he jumps, and gets no further either.
+        let at = o.bun.stance.at
+        o.stage.solids.push(block(at.x + o.bun.tune.radius + 0.3, 1.0, at.z, math.Vec3 { x: 0.3, y: 1.0, z: 0.3 }, 6))
+        o.yard.learn(o.stage.solids)
+        for i in 0..960u32 {
+            o.go(marrow.Intent { x: push, jump: i % 40 < 6 }, 1)
+            assert o.bun.hang.slides == 0
+        }
+        assert o.jumps > 20 && gone(o.bun.stance.at, at) < 0.2
+        o.go(marrow.Intent { z: 1.0 }, 60)
+        assert gone(o.bun.stance.at, at) > 2.0
+    }
+}
+
+test "with walls all round as well he cannot walk out, and slides back" {
+    let o = low_roof(true)
+    let at = o.bun.stance.at
+    for i in 0..960u32 { o.go(marrow.Intent { x: 1.0, jump: i % 40 < 6 }, 1) }
+    assert gone(o.bun.stance.at, at) > 1.0
+}
+
+test "after a long run without a jump, every way back is a short one" {
+    let o = out(0.0)
+    o.go(marrow.Intent { z: 1.0 }, 1200)
+    o.go(NONE, 60)
+    let at = o.bun.stance.at
+    assert gone(at, math.Vec3 {}) > 40.0
+    let last: f32 = 0.0
+    for k in 0..FLOORS {
+        let far = gone(o.bun.hang.floors[k], at)
+        assert far < 8.0 && (k < 2 || far > last)
+        last = far
+    }
+}
+
+test "what drifts is no floor to come back to, not even where it turns round and stands still for a step" {
+    let o = out(0.0)
+    let raft = block(0.0, 0.5, 0.0, math.Vec3 { x: 3.0, y: 0.5, z: 3.0 }, 7)
+    o.stage.solids = [raft]
+    o.yard.learn(o.stage.solids)
+    o.bun.place(math.Vec3 { x: 20.0 }, 0.0)
+    o.bun.stance.at = math.Vec3 { y: 1.0 }
+    for i in 0..600u32 {
+        o.stage.solids[0].velocity = math.Vec3 { x: if i % 100 == 0 { 0.0 } else if i % 200 < 100 { 1.0 } else { -1.0 } }
+        o.go(NONE, 1)
+    }
+    assert o.bun.stance.grounded && o.bun.stance.at.y > 0.9
+    for k in 0..FLOORS { assert o.bun.hang.floors[k].x == 20.0 }
+}

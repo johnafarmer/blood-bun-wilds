@@ -1,0 +1,204 @@
+/// Who lives where along the path: a butterfly on the nearest open flower, birds in the grass and over the trees, dragonflies on the water.
+namespace flesh.life
+
+@repr(u8) @derive(Copy, Eq)
+pub enum Kind { Bird, Butterfly, Dragonfly }
+
+@repr(C) @derive(Copy)
+priv struct Animal {
+    kind: Kind = .Bird
+    /// It flies its rounds high up and never comes down.
+    crossing: bool = false
+    /// It rests on a flower between two flights.
+    perches: bool = false
+    /// Which of three coats it wears.
+    variety: u32 = 0
+    home: [f64; 3] = [0.0; 3]
+    at: [f64; 3] = [0.0; 3]
+    last: [f64; 3] = [0.0; 3]
+    seen: bool = false
+    phase: f64 = 0.0
+    speed: f64 = 1.0
+    size: f64 = 1.0
+    yaw: f64 = 0.0
+    heading: f64 = 0.0
+    /// The height of the flower it rests on.
+    stem: f64 = 0.0
+    /// Seconds it stays startled, how far it has gone and which way.
+    startled: f64 = 0.0
+    escape: f64 = 0.0
+    away: f64 = 0.0
+    flap: f64 = 0.0
+    flight: f64 = 0.0
+    glance: f64 = 0.0
+    roll: f64 = 0.0
+    pitch: f64 = 0.0
+    tilt: f64 = 0.0
+    nod: f64 = 0.0
+    tail: f64 = 0.0
+}
+
+/// The middle of the tallest open flower of a plant, in its own frame.
+priv const FOREST_BLOSSOMS: [(str, [f64; 3]); 4] = [
+    ("daisy", [0.111, 0.285, 0.0]), ("buttercup", [-0.071, 0.349, 0.065]), ("foxglove", [0.086, 1.048, -0.019]), ("clover", [0.098, 0.134, 0.008])
+]
+
+@derive(Copy)
+priv struct Blossom { piece: u32, at: [f64; 3] }
+
+priv fn settle(kind: Kind, home: [f64; 3], mut dice: marrow.Seed) -> Animal {
+    let phase = dice.next() * 6.28
+    let yaw = dice.next() * 6.28
+    Animal { kind, home, at: home, phase, speed: 0.84 + dice.next() * 0.31, size: 0.87 + dice.next() * 0.24, yaw, heading: yaw, away: yaw }
+}
+
+/// Off the water, with a little bank to spare.
+priv fn is_dry(bones: marrow.Bones, x: f64, z: f64) -> bool {
+    for i in 0..bones.water_count.to_u64() {
+        let bends = bones.waters[i].bends.to_u64()
+        if bones.waters[i].flow == .Fall { continue }
+        for k in 0..bends {
+            let a = bones.waters[i].line[k]
+            let b = bones.waters[i].line[std.num.min(k + 1, bends - 1)]
+            let ax = a.x.to_f64()
+            let az = a.z.to_f64()
+            let dx = b.x.to_f64() - ax
+            let dz = b.z.to_f64() - az
+            let size = dx * dx + dz * dz
+            let t = held(((x - ax) * dx + (z - az) * dz) / (if size > 0.0 { size } else { 1.0 }), 0.0, 1.0)
+            if flat(x - ax - dx * t, z - az - dz * t) < mixed(a.w.to_f64(), b.w.to_f64(), t) + 0.3 { return false }
+        }
+    }
+    true
+}
+
+/// Where a flower's face is, once its plant is turned and set down.
+priv fn face(p: marrow.Placed, at: [f64; 3]) -> [f64; 3] {
+    let k = p.scale.to_f64()
+    let (sr, cr) = std.f64.sin_cos(p.roll.to_f64())
+    let (sp, cp) = std.f64.sin_cos(p.pitch.to_f64())
+    let (sy, cy) = std.f64.sin_cos(p.yaw.to_f64())
+    let x = (at[0] * cr - at[1] * sr) * k
+    let y = (at[0] * sr + at[1] * cr) * k
+    let z = at[2] * k
+    let deep = y * sp + z * cp
+    [p.at.x.to_f64() + x * cy + deep * sy, p.at.y.to_f64() + y * cp - z * sp, p.at.z.to_f64() + deep * cy - x * sy]
+}
+
+/// `blooms` are the flowers a butterfly likes, by the number of their piece.
+priv fn habitat(bones: marrow.Bones, blooms: [Blossom]) -> Vec<Animal> {
+    let dice = marrow.Seed.new(bones.seed ^ 28777)
+    let sites: Vec<marrow.Placed> = []
+    for p in bones.placed[0..bones.placed_count.to_u64()] { for b in blooms { if p.piece == b.piece { sites.push(p) } } }
+    let animals: Vec<Animal> = []
+    let next = 1.4
+    let next_bird = 4.7
+    let next_crossing = 15.0
+    let offset = 0.0
+    for i in 1..bones.path_count.to_u64() {
+        let a = bones.path[i - 1]
+        let b = bones.path[i]
+        let dx = b.x.to_f64() - a.x.to_f64()
+        let dz = b.z.to_f64() - a.z.to_f64()
+        let long = flat(dx, dz)
+        if long == 0.0 { continue }
+        while next < offset + long {
+            let t = (next - offset) / long
+            let side = (if dice.next() > 0.5 { 1.0 } else { -1.0 }) * (0.66 + dice.next() * 1.68)
+            let x = a.x.to_f64() + dx * t + dz / long * side
+            let z = a.z.to_f64() + dz * t - dx / long * side
+            let ground = flesh.ground_height(bones.ground, x, z)
+            if nearest(sites, x, z) is .Some(s) {
+                let p = sites[s]
+                let _ = sites.remove(s) catch { std.NotFound { .. } => p }
+                for bloom in blooms {
+                    if bloom.piece != p.piece { continue }
+                    let at = face(p, bloom.at)
+                    let visitor = settle(.Butterfly, [at[0], at[1] + 0.008, at[2]], mut dice)
+                    visitor.perches = true
+                    visitor.stem = bloom.at[1]
+                    animals.push(visitor)
+                }
+            } else if is_dry(bones, x, z) {
+                let y = ground + 0.31 + dice.next() * 0.22
+                animals.push(settle(.Butterfly, [x, y, z], mut dice))
+            }
+            if next > next_bird {
+                let bx = x - dz / long * side * 0.53
+                let bz = z + dx / long * side * 0.53
+                if is_dry(bones, bx, bz) { animals.push(settle(.Bird, [bx, flesh.ground_height(bones.ground, bx, bz), bz], mut dice)) }
+                next_bird = next + 8.0 + dice.next() * 8.0
+            }
+            if next > next_crossing {
+                let high = std.f64.max(ground, mixed(a.y.to_f64(), b.y.to_f64(), t)) + 11.0 + dice.next() * 7.0
+                for k in 0..3 {
+                    let n = k.to_f64()
+                    let bird = settle(.Bird, [x + n * 1.8, high + n * 0.21, z + n * 1.5], mut dice)
+                    bird.crossing = true
+                    animals.push(bird)
+                }
+                next_crossing += 59.0
+            }
+            next += (if in_the_open(bones, next) { 1.8 } else { 4.9 }) + dice.next() * 2.0
+        }
+        offset += long
+    }
+    over_water(bones, mut dice, mut animals)
+    let bird = bones.seed % 3
+    let butterfly = bird
+    for a in mut animals {
+        if a.kind == .Bird {
+            a.variety = bird % 3
+            bird += 1
+        }
+        if a.kind == .Butterfly {
+            a.variety = butterfly % 3
+            butterfly += 1
+        }
+    }
+    animals
+}
+
+/// The meadow and the clearing, the first and the last place, are full of them.
+priv fn in_the_open(bones: marrow.Bones, along: f64) -> bool {
+    for z in bones.zones[0..bones.zone_count.to_u64()] {
+        if z.from.to_f64() <= along && along < z.to.to_f64() && (z.name == 0 || z.name == 5) { return true }
+    }
+    false
+}
+
+priv fn nearest(sites: [marrow.Placed], x: f64, z: f64) -> Option<u64> {
+    let best = 16.0
+    let found: Option<u64> = .None
+    for i in 0..sites.len() {
+        let dx = sites[i].at.x.to_f64() - x
+        let dz = sites[i].at.z.to_f64() - z
+        let d = dx * dx + dz * dz
+        if d >= best { continue }
+        best = d
+        found = .Some(i)
+    }
+    found
+}
+
+priv fn over_water(bones: marrow.Bones, mut dice: marrow.Seed, mut animals: Vec<Animal>) {
+    for i in 0..bones.water_count.to_u64() {
+        let bends = bones.waters[i].bends.to_u64()
+        if bones.waters[i].flow == .Fall || bends == 0 { continue }
+        let start = bones.waters[i].line[0]
+        if bends == 1 { animals.push(settle(.Dragonfly, [start.x.to_f64(), start.y.to_f64() + 0.41, start.z.to_f64()], mut dice)) }
+        let next = 0.0
+        for k in 1..bends {
+            let a = bones.waters[i].line[k - 1]
+            let b = bones.waters[i].line[k]
+            let long = flat(b.x.to_f64() - a.x.to_f64(), b.z.to_f64() - a.z.to_f64())
+            while next < long {
+                let t = next / long
+                let at = [mixed(a.x.to_f64(), b.x.to_f64(), t), mixed(a.y.to_f64(), b.y.to_f64(), t) + 0.32, mixed(a.z.to_f64(), b.z.to_f64(), t)]
+                animals.push(settle(.Dragonfly, at, mut dice))
+                next += 3.2 + 3.3 * dice.next()
+            }
+            next -= long
+        }
+    }
+}

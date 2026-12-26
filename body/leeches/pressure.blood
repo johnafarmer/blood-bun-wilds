@@ -1,0 +1,31 @@
+/// Blood pressure: what a row of frame times comes to.
+namespace leeches
+
+@derive(Copy)
+pub struct Pressure {
+    pub frames: u64 = 0
+    pub median: f64 = 0.0
+    pub p95: f64 = 0.0
+    pub slowest: f64 = 0.0
+    /// The median of the page's own script.
+    pub script: f64 = 0.0
+}
+
+priv fn middle(sorted: [f64]) -> f64 {
+    let n = sorted.len()
+    if n % 2 == 1 { sorted[n / 2] } else { (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0 }
+}
+
+pub fn pressure(pulses: [Pulse]) -> Pressure {
+    let n = pulses.len()
+    if n == 0 { return Pressure {} }
+    let all: Vec<f64> = []
+    let script: Vec<f64> = []
+    for p in pulses {
+        all.push(p.all)
+        script.push(p.script)
+    }
+    all.sort()
+    script.sort()
+    Pressure { frames: n, median: middle(all), p95: all[(n * 95 + 99) / 100 - 1], slowest: all[n - 1], script: middle(script) }
+}

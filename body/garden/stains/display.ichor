@@ -1,0 +1,21 @@
+varying { uv: vec2 }
+output { light: vec4 }
+
+@canvas fn vertex() -> vec4 {
+    let point = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 4 - 1
+    varying.uv = point * vec2(0.5, -0.5) + 0.5
+    vec4(point, 0, 1)
+}
+frame { step: vec2, source: texture, other: texture }
+
+fn fragment() {
+    let g = vec3(0)
+    for i in 0..3 {
+        for j in 0..3 {
+            let at = varying.uv + (vec2(f32(i), f32(j)) - 1) * frame.step * 5
+            g += frame.other.sample(at).rgb
+        }
+    }
+    let light = frame.source.sample(varying.uv).rgb + 0.08*g
+    output.light = vec4(sqrt(light / (0.79 + light*0.61)), 1)
+}

@@ -1,0 +1,162 @@
+/// Everything that is still in the making. The sums for the ground, the stones, the light and the sky take most of the loading, so they
+/// are done here a little at a time, and each result goes to the stock once it is whole.
+namespace heart
+
+/// What is whole and goes to the stock.
+struct Made {
+    beach: Option<Beach> = .None
+    sand: Option<flesh.ground.Beach> = .None
+    pile: Option<flesh.stone.Pile> = .None
+    snow: Option<flesh.ground.Snow> = .None
+}
+
+struct Kiln {
+    piling: flesh.stone.Piling
+    /// The ground as heights, and its share of the sky.
+    soil: skeleton.Soil = skeleton.Soil {}
+    shade: skeleton.Soil = skeleton.Soil {}
+    crusting: flesh.ground.Crusting = flesh.ground.Crusting {}
+    /// The same for the coast: its stone, the chart of its bay, its sand. The stone waits here until the chart is there.
+    stranding: flesh.stone.Stranding
+    strand: Option<flesh.stone.Strand> = .None
+    charting: flesh.Charting
+    beaching: flesh.ground.Beaching
+    /// And for the peaks: their crags and their snow.
+    cragging: flesh.stone.Cragging
+    snowing: flesh.ground.Snowing = flesh.ground.Snowing {}
+    made: Made = Made {}
+    /// A picture whose veil is being lifted, and which one, counted from 1.
+    sheet: bank.Sheet
+    photo: u64 = 0
+}
+
+fn Kiln.new() -> Kiln {
+    Kiln {
+        piling: flesh.stone.Piling.new(), sheet: bank.Sheet.new(), stranding: flesh.stone.Stranding.new(), charting: flesh.Charting.new()
+        beaching: flesh.ground.Beaching.new(), cragging: flesh.stone.Cragging.new()
+    }
+}
+
+/// How far a piece has come when the time is up.
+@derive(Copy, Eq)
+enum Heat {
+    Spoiled
+    Warm
+    /// Everything is asked for, and only the card is still busy.
+    Steeping
+    /// The card has no room for it.
+    Cramped
+    Done
+}
+
+/// The stones and the wood.
+fn Kiln.pile_up(mut k: Kiln, bones: marrow.Bones, bytes: [u8], until: f64) -> Heat needs { veins.Page } {
+    try {
+        let bag = bank.open(bytes)?
+        while !k.piling.step(bones, bag, [], { name, _ => flesh.stone.forest_trait(name) })? { if now() > until { return .Warm } }
+        .Done
+    } catch {
+        e => {
+            let _ = turn_away(e)
+            .Spoiled
+        }
+    }
+}
+
+/// The heights everything else is worked out from, in two calls. Every step after that has to get the same ones.
+fn Kiln.dig(mut k: Kiln, bones: marrow.Bones) -> bool {
+    if k.soil.heights.is_empty() {
+        k.soil = skeleton.Soil.from_ground(bones.ground)
+        return false
+    }
+    if k.shade.heights.is_empty() {
+        k.shade = k.soil.shade(bones.solids[0..bones.solid_count.to_u64()])
+        return false
+    }
+    true
+}
+
+/// The ground as the card wants it.
+fn Kiln.bake(mut k: Kiln, bones: marrow.Bones, floor: skeleton.Floor, until: f64) -> Heat needs { veins.Page } {
+    let skeleton.Floor.Plain { spine, .. } = floor else { return .Done }
+    if !k.dig(bones) { return .Warm }
+    while !k.crusting.step(bones, k.soil, k.shade, spine, flesh.ground.FOREST_COVER) { if now() > until { return .Warm } }
+    .Done
+}
+
+/// Roots and soil across the path, from the same heights.
+fn Kiln.weave(k: Kiln, bones: marrow.Bones, floor: skeleton.Floor) -> Option<flesh.ground.Weave> {
+    let skeleton.Floor.Plain { spine, .. } = floor else { return .None }
+    .Some(flesh.ground.weave(bones, floor, spine, k.soil, k.shade))
+}
+
+/// The stone, or the ground, of the coast or of the peaks. Once it is done, it lies in `made`.
+fn Kiln.dig_elsewhere(mut k: Kiln, world: u32, ground: bool, bones: marrow.Bones, floor: skeleton.Floor, bytes: [u8], until: f64) -> Heat needs { veins.Page } {
+    if !k.dig(bones) { return .Warm }
+    try {
+        let bag = bank.open(bytes)?
+        let whole = if world == 1 { k.comb_beach(ground, bones, floor, bag, until)? } else { k.climb_heights(ground, bones, floor, bag, until)? }
+        if whole { .Done } else { .Warm }
+    } catch {
+        e => {
+            let _ = turn_away(e)
+            .Spoiled
+        }
+    }
+}
+
+/// The coast's stone and its bay, and then its sand.
+priv fn Kiln.comb_beach(mut k: Kiln, ground: bool, bones: marrow.Bones, floor: skeleton.Floor, bag: bank.Bag, until: f64) -> bool needs { veins.Page } fails { bank.Spoiled } {
+    let skeleton.Floor.Plain { spine, .. } = floor else { return true }
+    if ground {
+        while !k.beaching.step(bones, bag, k.soil, k.shade, spine) { if now() > until { return false } }
+        k.made.sand = .Some(k.beaching.take())
+        return true
+    }
+    if k.strand is .None {
+        while !k.stranding.step(bones, bag, k.soil, spine)? { if now() > until { return false } }
+        k.strand = .Some(k.stranding.take(bones, bag, spine))
+        return false
+    }
+    while !k.charting.step(bones) { if now() > until { return false } }
+    if std.mem.replace(mut k.strand, .None) is .Some(strand) { k.made.beach = .Some(Beach { strand, bay: k.charting.take() }) }
+    true
+}
+
+/// The mountains' stone, and then their snow.
+priv fn Kiln.climb_heights(mut k: Kiln, ground: bool, bones: marrow.Bones, floor: skeleton.Floor, bag: bank.Bag, until: f64) -> bool needs { veins.Page } fails { bank.Spoiled } {
+    if ground {
+        while !k.snowing.step(bones, bag, k.soil, floor) { if now() > until { return false } }
+        k.made.snow = .Some(k.snowing.take())
+    } else {
+        while !k.cragging.step(bones, bag, k.soil, floor)? { if now() > until { return false } }
+        k.made.pile = .Some(k.cragging.take())
+    }
+    true
+}
+
+/// Gets one picture ready for the browser and hands it over under the number `code` gives. A picture without a veil goes as it is.
+fn Kiln.develop(mut k: Kiln, bytes: [u8], what: Photo, photo: u64, until: f64, mut album: arteries.Album) -> Heat needs { veins.Page } {
+    try {
+        let bag = bank.open(bytes)?
+        let .Some(i) = bag.picture_named(what.name) else { return .Spoiled }
+        let p = bag.picture(i)
+        if !p.veiled() {
+            arteries.webp(bag.film(p), album.ask(), what.flipped)
+            return .Done
+        }
+        if k.photo != photo + 1 {
+            k.sheet = bank.Sheet.new()
+            k.photo = photo + 1
+        }
+        while !bag.develop_some(p, mut k.sheet)? { if now() > until { return .Warm } }
+        arteries.webp(k.sheet.film, album.ask(), what.flipped)
+        k.photo = 0
+        .Done
+    } catch {
+        e => {
+            let _ = turn_away(e)
+            .Spoiled
+        }
+    }
+}

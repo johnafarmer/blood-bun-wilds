@@ -1,0 +1,226 @@
+/// What the lake has at night: one owl that crosses it, and reindeer far off on the other shore under the lights.
+namespace flesh.life
+
+/// Seconds the owl takes, and meters above the ice at which it passes.
+priv const CROSSING: f64 = 9.5
+priv const ABOVE: f64 = 4.4
+/// Courses it may take, the best first: how far ahead of Bun it passes, and how far to each side it comes from.
+priv const COURSES: [(f64, f64); 6] = [(13.0, 22.0), (13.0, 17.0), (18.0, 22.0), (18.0, 16.0), (24.0, 20.0), (24.0, 14.0)]
+/// On a slide he is over the lake in a few seconds, so the owl comes sooner and is quicker across.
+priv const QUICK: f64 = 5.5
+priv const SLIDING: f64 = 6.0
+
+@repr(C) @derive(Copy)
+priv struct Owl {
+    /// Where along the path it may come, and where already while he slides.
+    from: f64 = 0.0
+    to: f64 = 0.0
+    early: f64 = 0.0
+    /// Its course: over the ice from `a` to `b` while it crosses by `half` to either side.
+    a: [f64; 2] = [0.0; 2]
+    b: [f64; 2] = [0.0; 2]
+    y: f64 = 0.0
+    dx: f64 = 0.0
+    dz: f64 = 0.0
+    half: f64 = 0.0
+    lasts: f64 = 9.5
+    since: f64 = -1.0
+    seen: bool = false
+    look: f64 = 0.0
+}
+
+/// After he has looked up at the lights, while the ice carries him on.
+priv fn settle_owl(mut o: Owl, bones: marrow.Bones) {
+    o = Owl {}
+    let .Some((from, to)) = stretch(bones, 4) else { return }
+    o.from = (if lights_view(bones) is .Some(v) { v.to.to_f64() } else { from }) + 1.0
+    o.to = to - 8.0
+    o.early = from + 26.0
+}
+
+/// The look up at the northern lights, on the lake.
+priv fn lights_view(bones: marrow.Bones) -> Option<marrow.View> {
+    let .Some((from, to)) = stretch(bones, 4) else { return .None }
+    for v in bones.views[0..bones.view_count.to_u64()] { if v.from.to_f64() >= from && v.from.to_f64() < to { return .Some(v) } }
+    .None
+}
+
+/// Over every tree on its course, but for the ends, where it is not yet or no longer to be seen.
+priv fn free_course(o: Owl, w: Wilds) -> bool {
+    let u: f64 = 0.08
+    while u <= 0.92 {
+        let r = mixed(-o.half, o.half, u)
+        let x = mixed(o.a[0], o.b[0], u) + o.dx * r
+        let z = mixed(o.a[1], o.b[1], u) + o.dz * r
+        if flesh.ground_height(w.bones.ground, x, z) > o.y - 2.0 { return false }
+        for one in w.h.blocks[0..w.h.count.to_u64()] { if one.tall && std.f64.abs(one.x - x) < 2.4 && flat(one.x - x, one.z - z) < 2.4 { return false } }
+        u += 0.04
+    }
+    true
+}
+
+/// It crosses ahead of him and drifts on with him, so it stays in the picture whether he slides or walks.
+priv fn set_out(mut o: Owl, w: Wilds, s: f64, speed: f64) -> bool {
+    let quick = soft(3.0, SLIDING + 2.0, speed)
+    o.lasts = mixed(CROSSING, QUICK, quick)
+    for (ahead, wide) in COURSES {
+        let a = w.line(s + ahead)
+        let b = w.line(s + ahead + std.f64.min(speed, 11.0) * o.lasts * 0.9)
+        o.a = [a.x, a.z]
+        o.b = [b.x, b.z]
+        o.half = wide * mixed(1.0, 0.62, quick)
+        // Over the ice and not over the slope he comes down, or it would pass above the picture.
+        o.y = std.f64.min(flesh.ground_height(w.bones.ground, a.x, a.z), flesh.ground_height(w.bones.ground, b.x, b.z)) + ABOVE
+        for side in [1.0f64, -1.0] {
+            o.dx = std.f64.cos(a.heading) * side
+            o.dz = -std.f64.sin(a.heading) * side
+            if free_course(o, w) { return true }
+        }
+    }
+    false
+}
+
+priv fn update_owl(mut o: Owl, mut herd: Herd, kind: u64, w: Wilds, beat: marrow.Beat) {
+    let s = beat.along.to_f64()
+    let speed = beat.bun.speed.to_f64()
+    if !beat.paused {
+        if !o.seen && s > (if speed > SLIDING { o.early } else { o.from }) && s < o.to && beat.run.phase == .Playing && beat.time > o.look {
+            o.look = beat.time + 0.25
+            if set_out(mut o, w, s, speed) {
+                o.seen = true
+                o.since = 0.0
+            }
+        }
+        if o.since >= 0.0 { o.since += beat.dt.to_f64() }
+    }
+    if o.since < 0.0 || o.since >= o.lasts { return }
+    let t = o.since
+    let u = t / o.lasts
+    let r = mixed(-o.half, o.half, u)
+    // A few slow beats, a long glide, and never a sound. It turns its face to him as it goes by.
+    let beating = soft(-0.2, 0.3, std.f64.sin(t * 1.25))
+    let flap = t * 8.6
+    let x = mixed(o.a[0], o.b[0], u) + o.dx * r
+    let z = mixed(o.a[1], o.b[1], u) + o.dz * r
+    let dip = 2.0 * u - 1.0
+    let y = o.y + 0.6 * std.f64.sin(t * 0.8) + 1.4 * dip * dip + 0.12 * beating * std.f64.sin(flap - 1.4)
+    let yaw = std.f64.atan2(o.b[0] - o.a[0] + o.dx * o.half * 2.0, o.b[1] - o.a[1] + o.dz * o.half * 2.0) + 0.1 * std.f64.sin(t * 0.7)
+    let to_him = std.f64.atan2(beat.bun.at.x.to_f64() - x, beat.bun.at.z.to_f64() - z)
+    let face = held(round_to(yaw, to_him), -1.35, 1.35) * soft(0.2, 0.4, u) * (1.0 - soft(0.62, 0.8, u))
+    stand(mut herd, kind, Stance {
+        who: 0
+        at: [x, y, z], size: 1.3 * soft(0.0, 0.08, u) * (1.0 - soft(0.92, 1.0, u)), yaw, pitch: 0.03, roll: 0.1 * std.f64.sin(t * 0.7 + 1.0)
+        own: [0.1 + beating * 0.52 * std.f64.sin(flap), -0.1 + beating * 0.42 * std.f64.sin(flap - 1.0), face, 0.0]
+    })
+}
+
+priv const REINDEER: u64 = 6
+/// Meters from his path: near enough to make out, and too far to be met.
+priv const DEER_NEAREST: f64 = 36.0
+priv const DEER_SEEN: f64 = 150.0
+/// How wide round the lights their place is looked for, and in what steps.
+priv const ROUND_LIGHTS: f64 = 48.0
+priv const LOOK_STEP: f64 = 4.0
+priv const LOOKS: u32 = 25
+
+@repr(C) @derive(Copy)
+priv struct Deer { x: f64 = 0.0, z: f64 = 0.0, yaw: f64 = 0.0, phase: f64 = 0.0, size: f64 = 1.0, walk: f64 = 0.0, gone: f64 = 0.0 }
+
+@repr(C) @derive(Copy)
+priv struct Reindeer { each: [Deer; 6] = [Deer {}; 6], count: u32 = 0, near: f64 = 0.0, best: [f64; 2] = [0.0; 2], most: f64 = 0.0 }
+
+/// Among firs a brown animal is lost.
+priv fn is_lost(w: Wilds, from: Milestone, x: f64, z: f64) -> bool {
+    let far = flat(x - from.x, z - from.z)
+    let ux = (x - from.x) / far
+    let uz = (z - from.z) / far
+    for one in w.h.blocks[0..w.h.count.to_u64()] {
+        if !one.tall { continue }
+        let dx = one.x - x
+        let dz = one.z - z
+        let on = dx * ux + dz * uz
+        if on > 0.0 && on < 45.0 && std.f64.abs(dx * uz - dz * ux) < 3.0 { return true }
+    }
+    false
+}
+
+/// How long and how near a place is seen while he crosses the ice under the lights.
+priv fn shown_from_ice(w: Wilds, lights: marrow.View, x: f64, z: f64) -> f64 {
+    let sum: f64 = 0.0
+    let s = lights.from.to_f64() - 8.0
+    while s <= lights.to.to_f64() + 12.0 {
+        if w.sight(x, w.top(x, z) + 1.0, z, s, 0.0, 0.0) != 0.0 {
+            let m = w.line(s)
+            if !is_lost(w, m, x, z) { sum += 1.0 / flat(x - m.x, z - m.z) }
+        }
+        s += 4.0
+    }
+    sum
+}
+
+/// Looks for the best place in one line of places after the other: on open snow, with no trees at their back.
+priv fn look_for_deer(mut d: Reindeer, line: u32, w: Wilds) {
+    let .Some(lights) = lights_view(w.bones) else { return }
+    d.near = lights.from.to_f64()
+    let x = lights.look.x.to_f64() - ROUND_LIGHTS + line.to_f64() * LOOK_STEP
+    for i in 0..LOOKS {
+        let z = lights.look.z.to_f64() - ROUND_LIGHTS + i.to_f64() * LOOK_STEP
+        if !w.open(x, z, DEER_NEAREST) { continue }
+        let now = shown_from_ice(w, lights, x, z)
+        if now <= d.most { continue }
+        d.most = now
+        d.best = [x, z]
+    }
+}
+
+/// Tries one place for one more of them round the best. False once there are enough.
+priv fn settle_deer(mut d: Reindeer, mut dice: marrow.Seed, w: Wilds) -> bool {
+    let .Some(lights) = lights_view(w.bones) else { return false }
+    if d.most == 0.0 || d.count.to_u64() == REINDEER { return false }
+    let a = dice.next() * 6.28
+    let r = 1.0 + dice.next() * 10.0
+    let x = d.best[0] + std.f64.sin(a) * r
+    let z = d.best[1] + std.f64.cos(a) * r
+    if !w.open(x, z, DEER_NEAREST) || shown_from_ice(w, lights, x, z) < d.most * 0.5 { return true }
+    for one in d.each[0..d.count.to_u64()] { if flat(one.x - x, one.z - z) < 3.0 { return true } }
+    // Side on to him, for the most part, which is how a deer is known.
+    let yaw = w.line(lights.to.to_f64()).heading + std.f64.PI / 2.0 + (dice.next() - 0.5) * 1.2
+    if dice.next() < 0.4 { yaw += std.f64.PI }
+    let phase = dice.next() * 6.28
+    d.each[d.count.to_u64()] = Deer { x, z, yaw, phase, size: 1.2 + dice.next() * 0.25 }
+    d.count += 1
+    true
+}
+
+priv fn update_deer(mut d: Reindeer, mut herd: Herd, kind: u64, w: Wilds, beat: marrow.Beat) {
+    if std.f64.abs(beat.along.to_f64() - d.near) >= DEER_SEEN { return }
+    let dt = beat.dt.to_f64()
+    for i in 0..d.count.to_u64() {
+        let one = d.each[i]
+        let away = flat(one.x - beat.lens.eye.x.to_f64(), one.z - beat.lens.eye.z.to_f64())
+        if away > DEER_SEEN { continue }
+        let t = beat.time + one.phase * 9.0
+        // A few steps, and then a long while with its nose in the snow.
+        let goes = soft(0.62, 0.8, std.f64.sin(t * 0.17))
+        if !beat.paused {
+            let pace = goes * 0.5 * dt
+            let x = one.x + std.f64.sin(one.yaw) * pace
+            let z = one.z + std.f64.cos(one.yaw) * pace
+            if one.gone < 9.0 && w.open(x, z, DEER_NEAREST - 2.0) {
+                one.x = x
+                one.z = z
+                one.gone += pace
+            } else if pace > 0.0 {
+                one.yaw += std.f64.PI * 0.6 * dt
+                one.gone = std.f64.max(0.0, one.gone - dt * 3.0)
+            }
+            one.walk += pace
+            d.each[i] = one
+        }
+        let graze = (1.0 - goes) * soft(0.0, 0.35, std.f64.sin(t * 0.17 + 2.2)) * 0.98
+        stand(mut herd, kind, Stance {
+            who: i.to_u32()
+            at: [one.x, w.top(one.x, one.z), one.z], size: one.size * std.f64.min(1.0, (DEER_SEEN - away) / 20.0), yaw: one.yaw, own: [one.walk * 5.2, goes, graze, 0.0]
+        })
+    }
+}

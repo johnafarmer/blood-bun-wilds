@@ -1,0 +1,251 @@
+/// A friend who sits down at a real page. Every frame the page says where Bun is. The friend plays on in a Bun of his own a few steps ahead,
+/// decides what to press, and gets it as what a hand can give: a stick, two buttons and a turn of the camera.
+namespace leeches
+
+priv const STEP: f64 = 0.008333333333333333
+priv const PI: f64 = 3.141592653589793
+/// The most frames a press is thought to be on its way.
+priv const LATEST: u64 = 4
+/// The camera comes round by this share of the way each frame, and by this much at most, in radians.
+priv const LOOK_GAIN: f64 = 0.45
+priv const LOOK_MOST: f64 = 0.2
+/// The share of what he knows about the delay that he keeps from one frame to the next.
+priv const MEMORY: f64 = 0.95
+/// Seconds without getting anywhere before he tries it another way.
+priv const STUCK: f64 = 9.0
+
+/// What his hands do until the next frame: the stick as the page has it, right and ahead, the buttons, and how far to turn the camera to the left.
+@derive(Copy)
+pub struct Held { pub x: f64 = 0.0, pub y: f64 = 0.0, pub jump: bool = false, pub dash: bool = false, pub spin: bool = false, pub look: f64 = 0.0 }
+
+/// A button that a tap shorter than a frame still reaches, and that lets go before it is pressed again.
+@derive(Copy)
+priv struct Knob { down: bool = false, was: bool = false, owed: bool = false }
+
+priv fn feel(mut k: Knob, wanted: [bool]) -> bool {
+    let edge = k.owed
+    k.owed = false
+    for want in wanted {
+        if want && !k.was { edge = true }
+        k.was = want
+    }
+    if edge && k.down {
+        k.owed = true
+        k.down = false
+    } else { k.down = edge || k.was }
+    k.down
+}
+
+pub struct Playmate {
+    priv guest: friends.Guest
+    priv friend: friends.Friend
+    /// The Bun he thinks with. It is put right by the page every frame.
+    priv game: pulse.Outing
+    priv yard: Vec<paws.Yard>
+    /// He plays on keys, which know only all or nothing.
+    priv keys: bool
+    priv jump: Knob = Knob {}
+    priv dash: Knob = Knob {}
+    priv spin: Knob = Knob {}
+    priv owed: f64 = 0.0
+    /// What he has held in the last frames, the newest last.
+    priv held: Vec<Held> = [Held {}]
+    /// Frames a press takes to be felt, as he has come to know it.
+    pub late: u64 = 0
+    /// How badly each delay has explained the way Bun moved lately, for a page that does not say what it reads.
+    priv misses: [f64; 5] = [0.0; 5]
+    priv read: Vec<f64> = []
+    priv playing: bool = false
+    priv met: bool = false
+    priv last: u32 = 0
+    priv asked: u32 = 0
+    priv pace: u32 = 2
+    priv best: f64 = -1.0
+    priv best_at: u32 = 0
+    /// Times he had to think again, after a fall or when he got nowhere.
+    pub fresh: u32 = 0
+}
+
+pub fn sit_down(land: friends.Land, keys: bool, guest: friends.Guest = friends.Guest {}) -> Playmate {
+    let yard: Vec<paws.Yard> = [paws.Yard.new()]
+    let game = pulse.Outing.new()
+    game.open(land.world(), land.floor, mut yard[0])
+    game.start(land.world(), land.floor)
+    Playmate { guest, friend: friends.befriend(land, guest), game, yard, keys }
+}
+
+priv fn turn_between(from: f64, to: f64) -> f64 {
+    let d = (to - from) % (PI * 2.0)
+    if d > PI { d - PI * 2.0 } else if d < -PI { d + PI * 2.0 } else { d }
+}
+
+/// He lets go of everything.
+priv fn Playmate.rest(mut p: Playmate) -> Held {
+    p.playing = false
+    p.held = [Held {}]
+    p.jump = Knob {}
+    p.dash = Knob {}
+    p.spin = Knob {}
+    Held {}
+}
+
+/// Tries it another way from here, a little less boldly.
+priv fn Playmate.think_again(mut p: Playmate, land: friends.Land, steps: u32) {
+    p.fresh += 1
+    p.friend = friends.befriend(land, friends.Guest { skill: .Good, seed: p.fresh, ..p.guest })
+    p.friend.set_down(land, p.game.bun.stance.at, p.heading())
+    p.best = -1.0
+    p.best_at = steps
+}
+
+priv fn Playmate.heading(p: Playmate) -> f64 { std.f64.atan2(p.game.bun.stance.facing.x.to_f64(), p.game.bun.stance.facing.y.to_f64()) }
+
+/// Takes his own Bun through steps the page has taken, or is about to, with what was held then.
+priv fn walk_on(mut game: pulse.Outing, land: friends.Land, yard: paws.Yard, held: Held, yaw: f64, steps: u32) {
+    for _ in 0..steps {
+        game.rules.run.phase = .Playing
+        game.wish(marrow.Wish { stick: math.Vec2 { x: held.x.to_f32(), y: held.y.to_f32() }, jump: held.jump, dash: held.dash, spin: held.spin }, yaw)
+        game.step(land.world(), land.floor, yard)
+    }
+    game.rules.deed_count = 0
+}
+
+/// Puts him right by what the page says. What it does not say goes on as he thinks it does.
+priv fn Playmate.put_right(mut p: Playmate, told: Told) {
+    let at = math.Vec3 { x: told.at[0].to_f32(), y: told.at[1].to_f32(), z: told.at[2].to_f32() }
+    let speed = math.Vec3 { x: told.speed[0].to_f32(), y: told.speed[1].to_f32(), z: told.speed[2].to_f32() }
+    let off = at.sub(p.game.bun.stance.at).length()
+    // Somewhere else altogether: he was set down.
+    if off > 1.5 { p.game.bun.place(at, p.heading().to_f32()) }
+    p.game.bun.stance.at = at
+    p.game.bun.stance.velocity = speed
+    p.game.bun.stance.grounded = told.grounded
+    p.game.rules.run.phase = .Playing
+    for i in 0..told.taken.len() { p.game.rules.run.taken[i] = told.taken[i] != 0 }
+    for i in 0..told.dug.len() { p.game.rules.dig.dug[i] = told.dug[i].to_f32() }
+}
+
+/// Finds his own hand in what the page has read. Only a change tells anything.
+priv fn Playmate.learn(mut p: Playmate, hand: Vec<f64>) {
+    if hand.len() < 4 { return }
+    let before = p.read.clone()
+    p.read = hand.clone()
+    if before.len() < 4 || same_hand(before, hand) { return }
+    let newest = p.held.len() - 1
+    for back in 0..newest {
+        let i = newest - back
+        if !same_hand(hand_of(p.held[i]), hand) || !same_hand(hand_of(p.held[i - 1]), before) { continue }
+        p.late = std.num.min(LATEST, back)
+        return
+    }
+}
+
+/// Tells from the way Bun moved how late his hands are. A press that was felt at once and one still on its way take him to different speeds.
+priv fn Playmate.feel_delay(mut p: Playmate, land: friends.Land, told: Told, went: u32) {
+    let newest = p.held.len() - 1
+    let felt: [f64; 5] = [0.0; 5]
+    for back in 0..=LATEST {
+        let game = p.game.clone()
+        walk_on(mut game, land, p.yard[0], p.held[newest - std.num.min(newest, back)], told.yaw, went)
+        let v = game.bun.stance.velocity
+        felt[back] = std.f64.hypot(v.x.to_f64() - told.speed[0], v.z.to_f64() - told.speed[2]) + std.f64.abs(v.y.to_f64() - told.speed[1])
+    }
+    for back in 0..=LATEST { p.misses[back] = p.misses[back] * MEMORY + std.f64.min(1.0, felt[back]) }
+    // Whoever has held the same all along learns nothing, and then the shorter delay stands.
+    let best: u64 = 0
+    for back in 1..=LATEST { if p.misses[back] < p.misses[best] - 0.01 { best = back } }
+    p.late = best
+}
+
+priv fn hand_of(h: Held) -> Vec<f64> { [h.x, h.y, if h.jump { 1.0 } else { 0.0 }, if h.dash { 1.0 } else { 0.0 }] }
+
+priv fn same_hand(a: [f64], b: [f64]) -> bool { std.f64.hypot(a[0] - b[0], a[1] - b[1]) < 0.06 && a[2] == b[2] && a[3] == b[3] }
+
+/// What to hold until the next frame.
+pub fn Playmate.see(mut p: Playmate, land: friends.Land, told: Told) -> Held {
+    if told.phase != "playing" || told.paused { return p.rest() }
+    let went = if p.playing && told.steps > p.last { told.steps - p.last } else { 0 }
+    let newest = p.held.len() - 1
+    if went > 0 && went <= 6 && told.hand.is_empty() { p.feel_delay(land, told, went) }
+    if went > 0 { walk_on(mut p.game, land, p.yard[0], p.held[newest - std.num.min(newest, p.late)], told.yaw, std.num.min(went, 60)) }
+    p.put_right(told)
+    if !p.playing {
+        // The logs drift by the steps of the run, so his own have to be as far.
+        walk_to_step(mut p.game, land, p.yard[0], told)
+        p.put_right(told)
+        p.playing = true
+        p.asked = told.steps
+        p.best_at = told.steps
+        if p.met { p.think_again(land, told.steps) } else { p.friend.set_down(land, p.game.bun.stance.at, p.heading()) }
+        p.met = true
+    }
+    if went > 0 { p.pace = std.num.min(6, went) }
+    p.last = told.steps
+    let s = land.along(told.at[0], told.at[2]).s
+    if s > p.best + 0.2 {
+        p.best = s
+        p.best_at = told.steps
+    } else if (told.steps - p.best_at).to_f64() * STEP > STUCK { p.think_again(land, told.steps) }
+    p.learn(told.hand)
+    p.plan(land, told)
+}
+
+/// What is already on its way happens first. He plans from there.
+priv fn Playmate.plan(mut p: Playmate, land: friends.Land, told: Told) -> Held {
+    let ahead = p.game.clone()
+    let at = told.steps
+    let yaw = told.yaw
+    for back in 0..std.num.min(p.late, p.held.len()) {
+        let sent = p.held[p.held.len() - std.num.min(p.late, p.held.len()) + back]
+        walk_on(mut ahead, land, p.yard[0], sent, yaw, p.pace)
+        yaw += sent.look
+        at += p.pace
+    }
+    let jumps: Vec<bool> = []
+    let dashes: Vec<bool> = []
+    let spins: Vec<bool> = []
+    let want = marrow.Intent {}
+    if p.asked + 60 < at { p.asked = at }
+    while p.asked < at + p.pace {
+        want = p.friend.next(land, ahead.bun, ahead.drifters(), ahead.rules, p.asked + 1)
+        jumps.push(want.jump)
+        dashes.push(want.dash)
+        spins.push(want.spin)
+        if p.asked >= at { walk_on(mut ahead, land, p.yard[0], Held { x: -want.x.to_f64(), y: want.z.to_f64(), jump: want.jump, dash: want.dash, spin: want.spin }, 0.0, 1) }
+        p.asked += 1
+    }
+    let out = p.held[p.held.len() - 1]
+    if !jumps.is_empty() {
+        out = p.point(want, yaw)
+        out.jump = feel(mut p.jump, jumps)
+        out.dash = feel(mut p.dash, dashes)
+        out.spin = feel(mut p.spin, spins)
+    }
+    p.held.push(out)
+    if p.held.len() > LATEST + 2 { p.held.remove(0) ?? Held {} }
+    out
+}
+
+/// Turns the way he wants to go into a stick and a turn of the camera, which comes round behind him as a player keeps it.
+priv fn Playmate.point(mut p: Playmate, want: marrow.Intent, yaw: f64) -> Held {
+    let amount = std.f64.min(1.0, std.f64.hypot(want.x.to_f64(), want.z.to_f64()))
+    if amount < 0.02 { return Held {} }
+    let heading = std.f64.atan2(want.x.to_f64(), want.z.to_f64())
+    let side = turn_between(heading, yaw)
+    let look = std.f64.clamp(turn_between(yaw, heading) * LOOK_GAIN, -LOOK_MOST, LOOK_MOST)
+    if !p.keys { return Held { x: std.f64.sin(side) * amount, y: std.f64.cos(side) * amount, look } }
+    // Keys go in eight directions, and a slow walk is a row of taps.
+    p.owed = std.f64.min(1.0, p.owed + amount)
+    if amount <= 0.92 {
+        if p.owed < 0.5 { return Held { look } }
+        p.owed -= 1.0
+    }
+    let eighth = std.f64.floor(side / (PI / 4.0) + 0.5) * (PI / 4.0)
+    Held { x: std.f64.sin(eighth), y: std.f64.cos(eighth), look }
+}
+
+/// Lets time pass for the logs until his own world is as old as the page's.
+priv fn walk_to_step(mut game: pulse.Outing, land: friends.Land, yard: paws.Yard, told: Told) {
+    game.start(land.world(), land.floor)
+    walk_on(mut game, land, yard, Held {}, 0.0, told.steps)
+}

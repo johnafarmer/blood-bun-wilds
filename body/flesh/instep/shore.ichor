@@ -1,0 +1,82 @@
+// The shore beside the ride and the arch over it: the coast's own sand, turf and banded rock, laid by how steep a place is.
+use strand
+use lap
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// `tone` is how much turf stands there, how open it lies to the sky, how near to an edge that turf hangs over, and how dry the grass is.
+input { at: vec3, normal: vec4, tone: vec4 }
+material {
+    // How high the sea stands at the beach, and where the quilt lies.
+    sea: vec4
+    noise: texture
+    banded: texture, chipped: texture
+    colors: texture<layers>, reliefs: texture<layers>
+}
+varying { world: vec3, normal: vec3, tone: vec4, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    varying.world = input.at
+    varying.normal = input.normal.xyz
+    varying.tone = input.tone
+    if MOTION {
+        varying.now = frame.steady * vec4(input.at, 1)
+        varying.before = frame.clip_before * vec4(input.at, 1)
+    }
+    frame.clip * vec4(input.at, 1)
+}
+
+fn fragment() {
+    let p = varying.world
+    let n = normalize(varying.normal)
+    let open = varying.tone.y
+    let land = lie(material.noise, p.xz)
+    let patches = cloudy(material.noise, p, 0.6, -0.7, 17).rg
+    let fine = cloudy(material.noise, p, -0.5, 0.8, 2.6)
+    let bent = meander(p.xz)
+    // Bare rock wherever it is too steep for anything to hold on.
+    let hangs = smoothstep(0.42, 0.62, varying.tone.z + (fine.x - 0.5) * 0.9)
+    let steep = (1 - smoothstep(0.6, 0.76, n.y + ragged(land) * 0.16)) * (1 - hangs)
+    let pick = if MOTION { by_chance(n, pixel.at) } else { by_side(n) }
+    let side = side_of(p, pick, (bent - p.xz) * 0.5, 1)
+    let rock = lay(sheet(material.banded, material.chipped, side.at, side.dx, side.dy, 9, steep), side)
+    let green = max(grown_at(land, 0, varying.tone.x), hangs) * (1 - steep)
+    let turf = meadow(material.colors, material.reliefs, bent, p.y * vec2(0.4, 0.6) * (1 - saturate(n.y)), land, green)
+    turf.tint *= mix(vec3(0.84, 1.02, 0.78), vec3(1.34, 1.16, 0.74), varying.tone.w)
+    let dry = sand(material.colors, material.reliefs, bent, land, (1 - green) * (1 - steep))
+    // Round the quilt the wind has laid the sand fine and calm, and it is the color of a peach.
+    let calm = 1 - smoothstep(9, 46, distance(p.xz, material.sea.yz))
+    dry.tint = mix(dry.tint, mix(dry.tint, vec3(0.57, 0.43, 0.28) * (0.84 + 0.32 * fine.y), 0.6) * vec3(0.81, 0.64, 0.61), calm)
+    dry.relief.x *= 1 - 0.62 * calm
+    dry.relief.y *= 1 - 0.62 * calm
+    let stone = rock.tint * mix(vec3(0.92, 0.94, 0.98), vec3(1.1, 1.02, 0.9), patches.x) * mix(vec3(0.82, 0.84, 0.88), vec3(1.2, 1.1, 0.98), land.broad.g) * (patches.y * 0.3 + 0.85)
+    // The sea has darkened the foot of the rock, and the sand it runs over. Wet sand is darker sand. Nothing of the red stays in it.
+    let over = p.y - material.sea.x + (fine.x - 0.5) * 0.05
+    let damp = 1 - smoothstep(-0.02, 0.05, over - mark_of(p.xz))
+    let fresh = 1 - smoothstep(0, 0.05, over - reach_of(p.xz))
+    let wet = mix(damp, 1 - smoothstep(0.15, 0.75, p.y + (fine.x - 0.5) * 0.5), steep)
+    let level = mix(dry.tint, turf.tint, green) * dapple(land)
+    let tint = mix(level, stone, steep) * (open * 0.9 + 0.1) * (1 - wet * mix(0.45, 0.6, steep))
+    let low = mix(dry.relief.xy, turf.relief.xy, green)
+    let far = relief_at(distance(p, frame.eye))
+    let normal = normalize(n + mix(vec3(low.x, 0, low.y), rock.lean * 1.25, steep) * far)
+    // A face that looks away from the sun gets none, however its soft normal bends round the edge.
+    let facet = face_of(p)
+    normal = normalize(normal - frame.sun * (max(dot(normal, frame.sun), 0) * (1 - smoothstep(-0.04, 0.1, dot(facet, frame.sun)))))
+    let rough = mix(mix(0.93, turf.relief.z, green), rock.rough, steep)
+    let color = shade(Surface {
+        world: p, normal: normal, tint: tint, rough: clamp(mix(rough, mix(0.6, 0.3, fresh * (1 - steep)), wet * 0.85), 0.12, 0.97) + curl(n), metal: 0
+        shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    // With the sun this low, the bright air round it lights level sand and grass as well.
+    // Whatever stands in its way throws a long soft shadow.
+    let seen = mix(1, 0.4 + 0.6 * visibility(p, vec3(0, 1, 0)), calm)
+    let glow = frame.sun_color * (mix(0.075, 0.125, calm) * (n.y * 0.5 + 0.5) * open * seen) * (1 - smoothstep(0.05, 0.35, frame.sun.y))
+    output.color = vec4(fog(color + tint * glow, p), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

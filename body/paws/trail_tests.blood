@@ -1,0 +1,126 @@
+namespace paws
+
+/// Follows one recorded trail, and says how far he agreed with it.
+priv fn walk(trail: str) -> Followed fails { std.Malformed } {
+    let yard = Box.new(Yard {})
+    let bun = Box.new(Paws {})
+    let y = yard.view_of_mut()
+    let p = bun.view_of_mut()
+    follow_trail(unpack(trail)?, mut y[0], mut p[0])
+}
+
+priv fn unpack(text: str) -> Vec<u8> fails { std.Malformed } {
+    std.enc.base64_decode_vec(text.replace("\n", ""), .Standard)?
+}
+
+test "he crosses an open field as he always did" { assert walk(FIELD)? == Followed { steps: 1091 } }
+
+test "he takes slopes, stairs, a spring and a drifting log as he always did" {
+    assert walk(SLOPES)? == Followed { steps: 800 }
+}
+
+test "he moves by any other feel as he always would have" { assert walk(STRIDES)? == Followed { steps: 800 } }
+
+test "he sets out into the forest as he always did" { assert walk(FOREST)? == Followed { steps: 1500 } }
+
+test "he slides on ice and gets his grip back as he always did" { assert walk(ICE)? == Followed { steps: 800 } }
+
+test "he sets out down the ice course as he always did" { assert walk(BANK)? == Followed { steps: 550 } }
+
+test "from any state at all he takes the step he always took" { assert walk(STATES)? == Followed { steps: 150 } }
+
+test "a trail with one step changed is noticed at that step" {
+    let bytes = unpack(FIELD)?
+    let last = bytes.len() - 1
+    bytes[last] = bytes[last] ^ 1
+    let yard = Box.new(Yard {})
+    let bun = Box.new(Paws {})
+    let y = yard.view_of_mut()
+    let p = bun.view_of_mut()
+    assert follow_trail(bytes, mut y[0], mut p[0]) == Followed { steps: 1091, strayed: true }
+}
+
+priv fn real64(mut r: std.bytes.Reader) -> f64 { std.f64.from_bits(r.u64_le() ?? 0) }
+
+/// Numbers in the order `Feel` names them.
+priv fn read_feel(mut r: std.bytes.Reader) -> Feel {
+    let feel = Feel {}
+    feel.run_speed = real64(mut r)
+    feel.full_speed_time = real64(mut r)
+    feel.stop_time = real64(mut r)
+    feel.reverse_time = real64(mut r)
+    feel.air_full_speed_time = real64(mut r)
+    feel.glide_drag = real64(mut r)
+    feel.jump_held = real64(mut r)
+    feel.jump_tap = real64(mut r)
+    feel.hop_height = real64(mut r)
+    feel.jump_top_time = real64(mut r)
+    feel.dash_speed = real64(mut r)
+    feel.dash_time = real64(mut r)
+    feel.dash_ready_delay = real64(mut r)
+    feel.jump_buffer_time = real64(mut r)
+    feel.coyote_time = real64(mut r)
+    feel.ledge_reach = real64(mut r)
+    feel.step_height = real64(mut r)
+    feel.snap_distance = real64(mut r)
+    feel.fall_gravity_scale = real64(mut r)
+    feel.fall_top_speed = real64(mut r)
+    feel.walk_limit_degrees = real64(mut r)
+    feel.apex_band = real64(mut r)
+    feel.apex_scale = real64(mut r)
+    feel.max_hops = real64(mut r)
+    feel.ice_run_speed = real64(mut r)
+    feel.ice_push = real64(mut r)
+    feel.ice_ease = real64(mut r)
+    feel.ice_coast = real64(mut r)
+    feel.ice_turn_radius = real64(mut r)
+    feel.ice_top_speed = real64(mut r)
+    feel.ice_top_drag = real64(mut r)
+    feel.ice_grip_time = real64(mut r)
+    feel.ice_air_drag = real64(mut r)
+    feel.ice_lean = real64(mut r)
+    feel.ice_face = real64(mut r)
+    feel.ice_show = real64(mut r)
+    feel
+}
+
+test "every feel comes to the same numbers for a step, and the first is the one he has" {
+    let bytes = unpack(FEELS)?
+    let r = std.bytes.Reader.new(bytes)
+    for k in 0..word(mut r) {
+        let feel = read_feel(mut r)
+        let got = Tuning.of(if k == 0 { Feel {} } else { feel })
+        assert got == read_tuning(mut r)
+    }
+    assert r.is_empty()
+}
+
+test "from anywhere he is as far from the nearest thing as he always was" {
+    let bytes = unpack(SNIFFS)?
+    let r = std.bytes.Reader.new(bytes)
+    let stage = read_stage(mut r)
+    let yard = Box.new(Yard {})
+    let y = yard.view_of_mut()
+    y[0].learn(stage.solids)
+    for _ in 0..word(mut r) {
+        let at = vec3(mut r)
+        assert y[0].probe(stage.place(), at.x.to_f64(), at.y.to_f64(), at.z.to_f64()).to_f32().to_bits() == word(mut r)
+    }
+    assert r.is_empty()
+}
+
+test "in a crowd he minds the same solids as he always did" {
+    let bytes = unpack(CROWD)?
+    let r = std.bytes.Reader.new(bytes)
+    let stage = read_stage(mut r)
+    let yard = Box.new(Yard {})
+    let y = yard.view_of_mut()
+    y[0].learn(stage.solids)
+    let near = Nearby {}
+    for _ in 0..word(mut r) {
+        look_around(mut near, y[0], stage.place(), vec3(mut r), RADIUS.to_f32())
+        assert near.count == word(mut r)
+        for k in 0..near.count.to_u64() { assert neighbor(stage.place(), near, k).id == word(mut r).to_i32() }
+    }
+    assert r.is_empty()
+}

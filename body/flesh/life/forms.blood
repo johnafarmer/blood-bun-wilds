@@ -1,0 +1,130 @@
+/// How a small animal is put together: points in millimeters, each with a color, the joint it follows and the place it goes to when a wing
+/// folds. Folded and open share their points, so feathers close against the flank with their marks on.
+namespace flesh.life
+
+/// Numbers in a finished point: place, way out, color with alpha, where it folds to, head, wing, tail, feet, down, and its spot on the skin.
+priv const FORM_ROW: u64 = 19
+
+/// What a point has besides its place.
+@derive(Copy)
+priv struct Mark {
+    rgb: u32
+    alpha: f64 = 1.0
+    head: f64 = 0.0
+    wing: f64 = 0.0
+    /// Where it lies when folded, when that is somewhere else.
+    folds: bool = false
+    x: f64 = 0.0
+    z: f64 = 0.0
+    tail: f64 = 0.0
+    feet: f64 = 0.0
+    down: f64 = 0.0
+    u: f64 = 0.0
+    v: f64 = 0.0
+}
+
+priv struct Form { points: Vec<f32> = [], order: Vec<u32> = [] }
+
+priv fn to_linear(channel: u32) -> f64 {
+    let c = (channel & 255).to_f64() / 255.0
+    if c < 0.04045 { c * 0.0773993808 } else { std.f64.pow(c * 0.9478672986 + 0.0521327014, 2.4) }
+}
+
+priv fn from_linear(c: f64) -> u32 {
+    let s = if c < 0.0031308 { c * 12.92 } else { 1.055 * std.f64.pow(c, 0.41666) - 0.055 }
+    std.f64.floor(std.f64.min(std.f64.max(s * 255.0, 0.0), 255.0) + 0.5).to_u32()
+}
+
+/// A color as light or as dark as this, picked again from the artist's box.
+priv fn shaded(rgb: u32, by: f64) -> u32 {
+    from_linear(to_linear(rgb >> 16) * by) << 16 | from_linear(to_linear(rgb >> 8) * by) << 8 | from_linear(to_linear(rgb) * by)
+}
+
+priv fn dot_at(mut f: Form, x: f64, y: f64, z: f64, m: Mark) -> u32 {
+    let number = (f.points.len() / FORM_ROW).to_u32()
+    for v in [
+        x / 1000.0, y / 1000.0, z / 1000.0, 0.0, 0.0, 0.0
+        to_linear(m.rgb >> 16), to_linear(m.rgb >> 8), to_linear(m.rgb), m.alpha
+        (if m.folds { m.x } else { x }) / 1000.0, (if m.folds { m.z } else { z }) / 1000.0
+        m.head, m.wing, m.tail, m.feet, m.down, m.u, m.v
+    ] { f.points.push(v.to_f32()) }
+    number
+}
+
+priv fn join(mut f: Form, corners: [u32]) { for c in corners { f.order.push(c) } }
+
+priv struct Ball { x: f64, y: f64, z: f64, w: f64, h: f64, d: f64, top: u32, bottom: u32, sides: u32 = 6, head: f64 = 0.0 }
+
+priv fn ball(mut f: Form, b: Ball) {
+    let rows = (b.sides + 1) / 2
+    for j in 0u32..=rows {
+        let t = (j.to_f64() / rows.to_f64() - 0.5) * std.f64.PI
+        for i in 0u32..b.sides {
+            let a = i.to_f64() * 2.0 * std.f64.PI / b.sides.to_f64()
+            let mark = Mark { rgb: if j * 2 > rows { b.top } else { b.bottom }, head: b.head }
+            let v = dot_at(mut f, b.x + b.w * std.f64.sin(a) * std.f64.cos(t), b.y + b.h * std.f64.sin(t), b.z + b.d * std.f64.cos(a) * std.f64.cos(t), mark)
+            if j == 0 { continue }
+            let next = if i == b.sides - 1 { v + 1 - b.sides } else { v + 1 }
+            if j > 1 { join(mut f, [v - b.sides, next - b.sides, v]) }
+            if j < rows { join(mut f, [v, next - b.sides, next]) }
+        }
+    }
+}
+
+/// A straight, tapering piece for claws, legs and feelers.
+priv struct Rod { from: [f64; 3], to: [f64; 3], r: f64, tip: f64, rgb: u32, sides: u32 = 5, foot: f64 = 0.0, head: f64 = 0.0 }
+
+priv fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
+
+priv fn unit(a: [f64; 3]) -> [f64; 3] {
+    let size = std.f64.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
+    [a[0] / size, a[1] / size, a[2] / size]
+}
+
+priv fn rod(mut f: Form, r: Rod) {
+    let way = unit([r.to[0] - r.from[0], r.to[1] - r.from[1], r.to[2] - r.from[2]])
+    let u = unit(cross(if std.f64.abs(way[0]) > 0.8 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] }, way))
+    let v = cross(way, u)
+    let first = (f.points.len() / FORM_ROW).to_u32()
+    for j in 0u32..r.sides {
+        let t = 2.0 * std.f64.PI * j.to_f64() / r.sides.to_f64()
+        for k in 0..2 {
+            let d = if k == 1 { r.tip } else { r.r }
+            let p = if k == 1 { r.to } else { r.from }
+            let c = std.f64.cos(t) * d
+            let s = std.f64.sin(t) * d
+            let _ = dot_at(mut f, p[0] + u[0] * c + v[0] * s, p[1] + u[1] * c + v[1] * s, p[2] + u[2] * c + v[2] * s, Mark { rgb: r.rgb, head: r.head, feet: r.foot })
+        }
+        let m = first + 2 * j
+        let next = first + 2 * ((j + 1) % r.sides)
+        join(mut f, [m, next, m + 1, m + 1, next, next + 1])
+    }
+}
+
+/// Gives every point its way out, from the triangles round it. A large one counts for more.
+priv fn finish_form(mut f: Form) {
+    for t in 0..f.order.len() / 3 {
+        let c = [f.order[t * 3].to_u64() * FORM_ROW, f.order[t * 3 + 1].to_u64() * FORM_ROW, f.order[t * 3 + 2].to_u64() * FORM_ROW]
+        let p = [[f.points[c[k] + i].to_f64() for i in 0u64..3] for k in 0u64..3]
+        let n = cross([p[2][0] - p[1][0], p[2][1] - p[1][1], p[2][2] - p[1][2]], [p[0][0] - p[1][0], p[0][1] - p[1][1], p[0][2] - p[1][2]])
+        for k in 0u64..3 { for i in 0u64..3 { f.points[c[k] + 3 + i] = (f.points[c[k] + 3 + i].to_f64() + n[i]).to_f32() } }
+    }
+    for v in 0..f.points.len() / FORM_ROW {
+        let at = v * FORM_ROW + 3
+        let n = math.Vec3.new(f.points[at], f.points[at + 1], f.points[at + 2])
+        let size = std.f64.sqrt(n.x.to_f64() * n.x.to_f64() + n.y.to_f64() * n.y.to_f64() + n.z.to_f64() * n.z.to_f64())
+        if size == 0.0 { continue }
+        for i in 0u64..3 { f.points[at + i] = (f.points[at + i].to_f64() / size).to_f32() }
+    }
+}
+
+priv fn mixed(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+priv fn held(x: f64, low: f64, high: f64) -> f64 { std.f64.min(std.f64.max(x, low), high) }
+
+priv fn soft(low: f64, high: f64, x: f64) -> f64 {
+    let t = held((x - low) / (high - low), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn flat(x: f64, z: f64) -> f64 { std.f64.sqrt(x * x + z * z) }

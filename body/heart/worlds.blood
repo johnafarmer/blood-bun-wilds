@@ -1,0 +1,169 @@
+/// The three worlds, by their place in the title: what belongs to one and to no other, and how one is left for another. The menus, the
+/// save and the sounds all count them in this order.
+namespace heart
+
+const WORLDS: u32 = 3
+/// Golden berries in each of them. The title speaks of worlds nobody has opened yet.
+const GOLDEN: [u32; 3] = [5, 5, 5]
+
+/// The one that has to be found. It is ridden and not walked, so nothing here counts it among the others.
+const RIDE_ID: str = "surf"
+
+/// What the title says of every world, the hidden one last.
+fn cards_of(save: pulse.Save) -> [skin.Card; 4] {
+    let cards = [skin.Card {}; 4]
+    for i in 0..WORLDS {
+        let bests = save.bests_of(id_of(i))
+        let total = GOLDEN[i.to_u64()]
+        cards[i.to_u64()] = skin.Card {
+            world: i, berries: bests.berries, seconds: bests.time ?? -1.0, golden: std.num.min(bests.golden.len().to_u32(), total), golden_total: total
+        }
+    }
+    cards[3] = skin.Card { world: skin.RIDE, berries: save.bests_of(RIDE_ID).berries }
+    cards
+}
+
+/// Bun has come home to Rahn in every world there is to walk, in whatever order, and however long ago.
+fn has_been_everywhere(save: pulse.Save) -> bool {
+    for i in 0..WORLDS { if !save.has_been_home(id_of(i)) { return false } }
+    true
+}
+
+/// Where he is taught to spin, on the map and how many meters around it: the forest's low side bank with the two flat boulders, just
+/// beside the path. The last number is 0 where nobody teaches it.
+fn spin_place(world: u32) -> (f32, f32, f32) { if world == 0 { (-11.0, -10.7, 5.0) } else { (0.0, 0.0, 0.0) } }
+
+fn world_at(i: u32) -> skeleton.World { match i { 1 => .Coast, 2 => .Peaks, _ => .Forest } }
+
+fn id_of(world: u32) -> str { world_at(world).id() }
+
+/// None for a world that is not in this version.
+fn world_named(id: str) -> Option<u32> {
+    for i in 0..WORLDS { if id_of(i) == id { return .Some(i) } }
+    .None
+}
+
+fn song_of(world: u32) -> throat.World { match world { 1 => .Coast, 2 => .Peaks, _ => .Forest } }
+
+/// Where the camera stands on the title, and when Bun is home.
+fn staging_of(world: skeleton.World) -> gaze.Staging {
+    match world {
+        .Forest => gaze.Staging.forest()
+        .Coast => gaze.Staging.coast()
+        .Peaks => gaze.Staging.peaks()
+    }
+}
+
+/// One of the pictures a world is painted with, as its bag names it.
+struct Photo {
+    name: str
+    color: bool = false
+    repeat: bool = true
+    /// The far woods count their tiles from the lowest row up.
+    flipped: bool = false
+    /// Its place in one of the two stacks a world's land may have: colors, or reliefs.
+    layer: Option<u32> = .None
+}
+
+/// Everything a world is painted with, each once. The dogs' two come first everywhere, from Bun's own basket.
+fn photos_of(world: u32) -> Vec<Photo> {
+    let all: Vec<Photo> = [Photo { name: "dogs/locks", color: true }, Photo { name: "dogs/pile" }]
+    let plants = match world { 1 => "coast-plants", 2 => "peaks-plants", _ => "plants" }
+    all.push(Photo { name: "$plants/leaves", color: true, repeat: false })
+    all.push(Photo { name: "$plants/relief", repeat: false })
+    if world != 1 { all.push(Photo { name: if world == 2 { "peaks-trees/woodland" } else { "trees/woodland" }, color: true, repeat: false, flipped: true }) }
+    if world == 1 {
+        for i in 0..flesh.ground.COVERS.len() {
+            let name = flesh.ground.COVERS[i]
+            all.push(Photo { name: name.clone(), color: true, layer: .Some(i.to_u32()) })
+            all.push(Photo { name: "$name-n", layer: .Some(i.to_u32()) })
+        }
+    }
+    for daub in ground_paint(world) { add_photo(mut all, daub) }
+    for daub in stone_paint(world) { add_photo(mut all, daub) }
+    for daub in water_paint(world) { add_photo(mut all, daub) }
+    all
+}
+
+priv fn add_photo(mut all: Vec<Photo>, daub: flesh.ground.Daub) {
+    if place_in(all, daub.name).is_none() { all.push(Photo { name: daub.name.clone(), color: daub.color }) }
+}
+
+/// In the order the ground takes them. The coast's land has its covers in stacks.
+fn ground_paint(world: u32) -> Vec<flesh.ground.Daub> {
+    match world { 1 => [], 2 => flesh.ground.PEAKS_PAINT.to_vec(), _ => flesh.ground.FOREST_PAINT.to_vec() }
+}
+
+/// In the order the mirror on the ice takes them.
+fn water_paint(world: u32) -> Vec<flesh.ground.Daub> { if world == 2 { flesh.water.RINK_PAINT.to_vec() } else { [] } }
+
+/// In the order rock and wood take them.
+fn stone_paint(world: u32) -> Vec<flesh.ground.Daub> {
+    match world { 1 => flesh.stone.COAST_PAINT.to_vec(), 2 => flesh.stone.PEAKS_PAINT.to_vec(), _ => flesh.stone.FOREST_PAINT.to_vec() }
+}
+
+fn place_in(all: Vec<Photo>, name: str) -> Option<u64> {
+    for i in 0..all.len() { if all[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// The pictures of a world by what they are for.
+struct Paints { leaves: flesh.growth.Leaves, woods: arteries.Picture, covers: flesh.ground.Covers, ground: Vec<arteries.Picture>, stone: Vec<arteries.Picture>, water: Vec<arteries.Picture> }
+
+fn Paints.of(world: u32, photos: [arteries.Picture], stacks: [arteries.Picture; 2]) -> Paints {
+    let all = photos_of(world)
+    Paints {
+        leaves: flesh.growth.Leaves { color: photos[LEAVES], relief: photos[RELIEF] }, woods: photos[WOODS]
+        covers: flesh.ground.Covers { colors: stacks[0], reliefs: stacks[1] }
+        ground: [photos[place_in(all, d.name) ?? 0] for d in ground_paint(world)]
+        stone: [photos[place_in(all, d.name) ?? 0] for d in stone_paint(world)]
+        water: [photos[place_in(all, d.name) ?? 0] for d in water_paint(world)]
+    }
+}
+
+/// Off to another world. What was earned here is written down first.
+fn travel(mut h: Body) needs { veins.Page } {
+    let to = h.bound - 1
+    h.bound = 0
+    if to == h.larder.world || to >= WORLDS { return }
+    h.face.write_down(h.life.outing.rules.best)
+    h.back = h.larder.world + 1
+    enter(mut h, to)
+}
+
+/// The way there is blocked, so it is back to the world Bun came from.
+fn turn_back(mut h: Body) needs { veins.Page } {
+    let to = h.back - 1
+    h.back = 0
+    veins.send(veins.get(1, "console"), "warn", [veins.text("${id_of(h.larder.world)} would not open. Back to ${id_of(to)}.")])
+    enter(mut h, to)
+}
+
+/// Leaves nothing of the world there was and wakes another. The graphics device goes too, and all that lies on it.
+priv fn enter(mut h: Body, world: u32) needs { veins.Page } {
+    h.voice.leave(h.larder.world, h.life.bones)
+    h.life.leave()
+    if h.stock != 0 { std.hot.box_drop<Stock>(h.stock) }
+    if h.strewer != 0 { std.hot.box_drop<flesh.ground.Strewer>(h.strewer) }
+    h.stock = 0
+    h.strewer = 0
+    std.hot.with_box_mut<Kiln, ()>(h.kiln) { k => k = Kiln.new() }
+    std.hot.with_box_mut<Loom, ()>(h.loom) { l => l = Loom.new() }
+    h.one.leave()
+    h.other.leave()
+    h.gallery.leave(world)
+    h.flipped = false
+    h.whole = false
+    h.larder.leave(world)
+    h.rung = .Asleep
+    h.naps = false
+    h.last = 0.0
+    h.open = false
+    h.ends.set_playing(mut h.nerves, false)
+    h.face.set_out(world)
+    if h.stamina.free { h.stamina.choose(h.tier, true) }
+    if !h.wet { return }
+    h.wet = false
+    h.moving = true
+    if !h.surface.give_back() { lose(mut h) }
+}

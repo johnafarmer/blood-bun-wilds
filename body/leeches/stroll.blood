@@ -1,0 +1,60 @@
+/// What the wanderer does with his hands, one stretch after another. He has nowhere to be: he looks all the way round, runs a bit and back,
+/// runs in circles and in every direction that keys have, and hops and dashes while he turns.
+namespace leeches
+
+/// One thing he does, until its time is up or the camera has come round as far as he wants.
+pub struct Stretch {
+    name: str
+    /// The stick, right and ahead.
+    x: f64 = 0.0
+    y: f64 = 0.0
+    /// Radians a second to the left, or to the right below zero, and how many times all the way round.
+    look: f64 = 0.0
+    rounds: f64 = 0.0
+    seconds: f64 = 0.0
+    /// Hops and dashes, over and over.
+    lively: bool = false
+    /// Starts back on the clear spot, with the camera behind him.
+    afresh: bool = false
+    /// Stops the game before this and goes on after a while.
+    stops: bool = false
+}
+
+/// How long a stretch may take before the camera counts as stuck.
+pub fn Stretch.patience(s: Stretch) -> f64 { if s.rounds > 0.0 { 3.0 + 3.0 * s.rounds * PI * 2.0 / std.f64.abs(s.look) } else { s.seconds } }
+
+priv const DIAGONAL: f64 = 0.7071067811865476
+priv const COMPASS: [(str, f64, f64); 8] = [
+    ("W", 0.0, 1.0), ("W and D", DIAGONAL, DIAGONAL), ("D", 1.0, 0.0), ("S and D", DIAGONAL, -DIAGONAL)
+    ("S", 0.0, -1.0), ("S and A", -DIAGONAL, -DIAGONAL), ("A", -1.0, 0.0), ("W and A", -DIAGONAL, DIAGONAL)
+]
+
+/// No hand turns a stick faster than its camera goes, so `fastest` is as quick as he looks.
+priv fn stroll(fastest: f64) -> Vec<Stretch> {
+    let quick = std.f64.min(9.0, fastest)
+    let easy = std.f64.min(2.2, fastest)
+    let out: Vec<Stretch> = [
+        Stretch { name: "looks round left", look: easy, rounds: 3.0, afresh: true }
+        Stretch { name: "looks round right", look: -easy, rounds: 3.0 }
+        Stretch { name: "whips round left", look: quick, rounds: 2.0 }
+        Stretch { name: "whips round right", look: -quick, rounds: 2.0 }
+        Stretch { name: "runs ahead", y: 1.0, seconds: 1.6 }
+        Stretch { name: "turns while running", y: 1.0, look: easy, rounds: 0.5 }
+        Stretch { name: "runs back", y: 1.0, seconds: 1.6 }
+        Stretch { name: "circles left", y: 1.0, look: 1.6, rounds: 2.0, afresh: true }
+        Stretch { name: "circles right", y: 1.0, look: -1.6, rounds: 2.0 }
+        Stretch { name: "hops round left", y: 1.0, look: 1.6, rounds: 1.5, lively: true, afresh: true }
+        Stretch { name: "hops round right", y: 1.0, look: -1.6, rounds: 1.5, lively: true }
+        Stretch { name: "turns before a stop", y: 1.0, look: easy, rounds: 0.5, afresh: true }
+        Stretch { name: "turns on after it", y: 1.0, look: easy, rounds: 1.0, stops: true }
+    ]
+    // Every direction, with the camera at three angles to the world.
+    for round in 0..3 {
+        out.push(Stretch { name: "turns a bit", look: easy, rounds: 0.3 * round.to_f64() + 0.02, afresh: true })
+        for (name, x, y) in COMPASS { out.push(Stretch { name: name.clone(), x, y, seconds: 0.8 }) }
+    }
+    // Nobody touches the camera here, and it comes round behind him by itself.
+    out.push(Stretch { name: "camera follows right", x: DIAGONAL, y: DIAGONAL, seconds: 6.0, afresh: true })
+    out.push(Stretch { name: "camera follows left", x: -DIAGONAL, y: DIAGONAL, seconds: 6.0, afresh: true })
+    out
+}

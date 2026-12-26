@@ -1,0 +1,160 @@
+/// Knits a finished scaffold into `marrow.Bones`, which is all the page ever sees of it.
+namespace skeleton
+
+/// Standing this near the middle of a mound, a dash digs.
+priv const MOUND_REACH: f64 = 0.9
+
+/// What a world has only one of.
+pub struct Ends {
+    pub seed: u32
+    pub spawn: Rest
+    /// Where Rahn naps in the sun.
+    pub nap: Rest
+    /// Anybody below this is carried back.
+    pub floor: f64
+    /// Where each of the world's places ends, in meters along the path. The last one ends with the path.
+    pub ends: Vec<f64>
+    /// What the ground is made of, from each mark on.
+    pub treads: Vec<(f64, marrow.Footing)>
+    /// The way in, for a world that ends indoors.
+    pub door: Option<Point> = .None
+}
+
+/// A piece nobody has, or more of something than a world has room for.
+pub enum Fracture { MissingPiece(str), TooMany(str) }
+
+priv fn knit(b: Scaffold, kit: Kit, ends: Ends, mut bones: marrow.Bones) fails { Fracture } {
+    bones.seed = ends.seed
+    bones.floor = ends.floor.to_f32()
+    bones.spawn = ends.spawn.to_haven()
+    bones.goal = ends.nap.to_haven()
+    if ends.door is .Some(door) {
+        bones.door = door.to_vec3()
+        bones.has_door = true
+    }
+    knit_ground(b.soil, mut bones.ground)?
+    knit_path(b, ends, mut bones)?
+    knit_pieces(b, kit, mut bones)?
+    knit_waters(b, mut bones)?
+
+    bones.berry_count = room(b.berries.len(), marrow.BERRIES, "berries")?
+    for i in 0..b.berries.len() { bones.berries[i] = marrow.Berry { at: b.berries[i].at.to_vec3(), golden: b.berries[i].golden } }
+    bones.haven_count = room(b.havens.len(), marrow.FEW, "havens")?
+    for i in 0..b.havens.len() { bones.havens[i] = b.havens[i].to_haven() }
+    bones.view_count = room(b.views.len(), marrow.FEW, "views")?
+    for i in 0..b.views.len() { bones.views[i] = b.views[i] }
+    bones.spout_count = room(b.spouts.len(), marrow.FEW, "spouts")?
+    for i in 0..b.spouts.len() { bones.spouts[i] = b.spouts[i] }
+    bones.mound_count = room(b.mounds.len(), marrow.FEW, "mounds")?
+    for i in 0..b.mounds.len() {
+        let count = room(b.mounds[i].berries.len(), 8, "berries under a mound")?
+        bones.mounds[i] = marrow.Mound { at: b.mounds[i].at.to_vec3(), radius: MOUND_REACH.to_f32(), count }
+        for k in 0..count.to_u64() { bones.mounds[i].berries[k] = b.mounds[i].berries[k] }
+    }
+}
+
+priv fn room(count: u64, most: u64, what: str) -> u32 fails { Fracture } {
+    if count > most { fail Fracture.TooMany(what.clone()) }
+    count.to_u32()
+}
+
+pub fn Rest.to_haven(rest: Rest) -> marrow.Haven {
+    marrow.Haven { at: rest.at.to_vec3(), heading: rest.heading.to_f32(), radius: rest.radius.to_f32() }
+}
+
+priv fn knit_ground(soil: Soil, mut ground: marrow.Ground) fails { Fracture } {
+    let _ = room(soil.heights.len(), marrow.HEIGHTS, "heights")?
+    ground.origin_x = soil.origin.x.to_f32()
+    ground.origin_z = soil.origin.z.to_f32()
+    ground.cell = soil.cell.to_f32()
+    ground.count_x = soil.count_x.to_u32()
+    ground.count_z = soil.count_z.to_u32()
+    for i in 0..soil.heights.len() { ground.heights[i] = soil.heights[i] }
+}
+
+/// A point of the path at the height Bun runs at. The last bridge over it is the one it stands on.
+pub fn Scaffold.path_point(b: Scaffold, i: u64) -> Point {
+    let s = i.to_f64() * b.spine.stride
+    let spot = b.spine.points[i].spot()
+    let p = if b.line is .Some(heights) { spot.at(heights[i]) } else { b.ground(spot) }
+    for span in b.spans {
+        if s < span.s1 - 0.000001 || s > span.s2 + 0.000001 { continue }
+        p.y = span.y1 + (span.y2 - span.y1) * (s - span.s1) / std.f64.max(0.000001, span.s2 - span.s1)
+    }
+    p
+}
+
+priv fn knit_path(b: Scaffold, ends: Ends, mut bones: marrow.Bones) fails { Fracture } {
+    let points = b.spine.points.view_of()
+    bones.path_count = room(points.len(), marrow.PATH, "path points")?
+    for i in 0..points.len() {
+        bones.path[i] = b.path_point(i).to_vec3()
+    }
+    bones.zone_count = room(ends.ends.len(), marrow.FEW, "places")?
+    let from = 0.0
+    for i in 0..ends.ends.len() {
+        let to = ends.ends[i]
+        bones.zones[i] = marrow.Zone { name: i.to_u32(), from: from.to_f32(), to: to.to_f32() }
+        from = to
+    }
+    bones.tread_count = room(ends.treads.len(), marrow.FEW, "treads")?
+    for i in 0..ends.treads.len() {
+        let (from, footing) = ends.treads[i]
+        bones.treads[i] = marrow.Tread { from: from.to_f32(), footing }
+    }
+}
+
+/// Sets down every piece, and the solids it brings. Those that drift come last.
+priv fn knit_pieces(b: Scaffold, kit: Kit, mut bones: marrow.Bones) fails { Fracture } {
+    bones.placed_count = room(b.laid.len(), marrow.PLACED, "pieces")?
+    let solids: u64 = 0
+    for i in 0..b.laid.len() {
+        bones.placed[i] = knit_piece(b.laid[i], kit, mut bones, mut solids)?
+    }
+    bones.solid_count = solids.to_u32()
+    bones.drifter_count = room(b.drifters.len(), marrow.FEW, "drifters")?
+    for i in 0..b.drifters.len() {
+        let drift = b.drifters[i]
+        let from = solids
+        let placed = knit_piece(drift.laid, kit, mut bones, mut solids)?
+        bones.drifters[i] = marrow.Drifter {
+            placed
+            to: drift.to.to_vec3()
+            period: drift.period.to_f32()
+            phase: drift.phase.to_f32()
+            solids_from: from.to_u32()
+            solids: (solids - from).to_u32()
+        }
+    }
+}
+
+priv fn knit_piece(laid: Laid, kit: Kit, mut bones: marrow.Bones, mut solids: u64) -> marrow.Placed fails { Fracture } {
+    let piece = kit.number(laid.piece)?
+    let lumps = kit.pieces[piece.to_u64()].lumps.view_of()
+    let _ = room(solids + lumps.len(), marrow.SOLIDS, "solids")?
+    for lump in lumps {
+        bones.solids[solids] = laid.solid(lump, solids.to_i32())
+        solids += 1
+    }
+    marrow.Placed {
+        at: laid.at.to_vec3()
+        yaw: laid.pose.yaw.to_f32()
+        pitch: laid.pose.pitch.to_f32()
+        roll: laid.pose.roll.to_f32()
+        scale: laid.pose.scale.to_f32()
+        piece
+    }
+}
+
+priv fn knit_waters(b: Scaffold, mut bones: marrow.Bones) fails { Fracture } {
+    bones.water_count = room(b.waters.len(), marrow.WATERS, "waters")?
+    for i in 0..b.waters.len() {
+        let pour = b.waters[i]
+        let bends = room(pour.line.len(), marrow.BENDS, "bends in a stream")?
+        bones.waters[i] = marrow.Water { flow: pour.flow, deep: pour.deep, speed: pour.speed.to_f32(), bends }
+        for k in 0..pour.line.len() {
+            let (p, half) = pour.line[k]
+            bones.waters[i].line[k] = math.Vec4 { x: p.x.to_f32(), y: p.y.to_f32(), z: p.z.to_f32(), w: half.to_f32() }
+        }
+    }
+}

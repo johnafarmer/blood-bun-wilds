@@ -1,0 +1,79 @@
+/// A single sample. Record the first and last pass with the corresponding
+/// timestamp fields, replay once, then read off the frame path.
+namespace arteries
+
+@repr(C) @derive(Copy)
+pub struct Timer {
+    pub query: u32 = 0
+    pub first: u32 = 0
+    pub last: u32 = 0
+    resolve: u32 = 0
+    readback: u32 = 0
+}
+
+priv fn stamp(query: u32, begin: bool) -> u32 needs { veins.Page } {
+    let desc = veins.object()
+    veins.put(desc, "querySet", query)
+    if begin { veins.set(desc, "beginningOfPassWriteIndex", 0.0) }
+    else { veins.set(desc, "endOfPassWriteIndex", 1.0) }
+    desc
+}
+
+priv fn pair(device: u32, usage: f64) -> u32 needs { veins.Page } {
+    let desc = veins.object()
+    veins.set(desc, "size", 16.0)
+    veins.set(desc, "usage", usage)
+    veins.call(device, "createBuffer", [veins.at(desc)])
+}
+
+pub fn Surface.stopwatch(s: Surface) -> Timer needs { veins.Page } {
+    if s.timer == 0 { return Timer {} }
+    if s.device == 0 { return Timer { query: veins.call(s.context, "createQuery", []) } }
+    let spec = veins.object()
+    veins.name(spec, "type", "timestamp")
+    veins.set(spec, "count", 2.0)
+    let query = veins.call(s.device, "createQuerySet", [veins.at(spec)])
+    Timer {
+        query, first: stamp(query, true), last: stamp(query, false)
+        resolve: pair(s.device, 516.0), readback: pair(s.device, 9.0)
+    }
+}
+
+pub fn Frame.start_timer(f: Frame, mut t: veins.Tape, timer: Timer) needs { veins.Page } {
+    if timer.query != 0 && f.surface.device == 0 {
+        t.call(f.surface.context, "beginQuery", [35007.0, veins.at(timer.query)], 0)
+    }
+}
+
+pub fn Frame.stop_timer(f: Frame, mut t: veins.Tape, timer: Timer) needs { veins.Page } {
+    if timer.query == 0 { return }
+    if f.surface.device == 0 {
+        t.call(f.surface.context, "endQuery", [35007.0], 0)
+    } else {
+        t.call(f.encoder, "resolveQuerySet", [veins.at(timer.query), 0.0, 2.0, veins.at(timer.resolve), 0.0], 0)
+        t.call(f.encoder, "copyBufferToBuffer", [veins.at(timer.resolve), 0.0, veins.at(timer.readback), 0.0, 16.0], 0)
+    }
+}
+
+/// WebGPU sends the sample as an event. WebGL2 polls availability without waiting.
+pub fn Timer.request(timer: Timer, code: u32) needs { veins.Page } {
+    if timer.readback != 0 { veins.wait(veins.call(timer.readback, "mapAsync", [1.0]), code) }
+}
+
+pub fn Surface.nanoseconds(s: Surface, timer: Timer) -> Option<f64> needs { veins.Page } {
+    if timer.query == 0 { return .None }
+    let mark = veins.Page.mark()
+    defer veins.Page.drain(mark)
+    if s.device != 0 {
+        let range = veins.call(timer.readback, "getMappedRange", [])
+        let values = veins.new("BigUint64Array", [veins.at(range)])
+        let delta = veins.Page.number(veins.get(values, "1")) - veins.Page.number(veins.get(values, "0"))
+        veins.send(timer.readback, "unmap", [])
+        return .Some(delta)
+    }
+    let gl = s.context
+    let ready = veins.call(gl, "getQueryParameter", [veins.at(timer.query), 34919.0])
+    if veins.Page.number(ready) == 0.0 { return .None }
+    if veins.Page.number(veins.call(gl, "getParameter", [36795.0])) != 0.0 { return .None }
+    .Some(veins.Page.number(veins.call(gl, "getQueryParameter", [veins.at(timer.query), 34918.0])))
+}

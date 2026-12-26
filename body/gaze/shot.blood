@@ -1,0 +1,94 @@
+/// Frames a scene: blends the picture from wherever it is to where a shot wants it, and holds still there. A steady hand, no spills.
+namespace gaze
+
+/// Where the lens is, what it looks at, and how wide it opens in degrees.
+@repr(C) @derive(Copy)
+priv struct Pose { eye: Spot = Spot {}, look: Spot = Spot {}, fov: f64 = 0.0 }
+
+priv fn blend(a: Pose, b: Pose, k: f64) -> Pose {
+    Pose { eye: along(a.eye, minus(b.eye, a.eye), k), look: along(a.look, minus(b.look, a.look), k), fov: a.fov + (b.fov - a.fov) * k }
+}
+
+/// A shot to go to, in so many seconds, past a few points or straight there.
+@repr(C) @derive(Copy)
+priv struct Target {
+    pose: Pose = Pose {}
+    seconds: f64 = 0.0
+    via: Stops = Stops {}
+    /// The view angle to begin with, when the picture has just changed its shape. 0 for the one shown last.
+    lens: f64 = 0.0
+}
+
+@repr(u8) @derive(Copy, Eq)
+priv enum Mode { Follow, Into, Hold }
+
+@repr(C)
+priv struct Shot {
+    mode: Mode = .Follow
+    to: Pose = Pose {}
+    from: Pose = Pose {}
+    /// What was shown last.
+    shown: Pose = Pose {}
+    t: f64 = 0.0
+    seconds: f64 = 0.0
+    winding: bool = false
+    way: Way = Way {}
+    /// How fast a winding way begins, as a share of its length per blend, and how fast the camera moved in the last frame.
+    entry: f64 = 0.0
+    speed: f64 = 0.0
+}
+
+/// Drops any shot and shows a pose at once.
+priv fn show_at_once(mut s: Shot, pose: Pose) {
+    s.mode = .Follow
+    s.t = 0.0
+    s.seconds = 0.0
+    s.speed = 0.0
+    s.shown = pose
+}
+
+/// Turns to a shot, from the pose last shown.
+priv fn take_shot(mut s: Shot, target: Target) {
+    s.to = target.pose
+    s.from = s.shown
+    if target.lens > 0.0 { s.from.fov = target.lens }
+    s.t = 0.0
+    s.seconds = target.seconds
+    s.winding = target.via.count > 0
+    if s.winding {
+        let start = s.shown.eye
+        lay(mut s.way, start, target.via, target.pose.eye)
+        // Go on at the pace the camera already has, and come to rest slowly.
+        s.entry = clamp((s.speed * target.seconds) / (if s.way.length == 0.0 { 1.0 } else { s.way.length }), 0.0, 2.4)
+    }
+    if target.seconds > 0.0 {
+        s.mode = .Into
+    } else {
+        s.mode = .Hold
+        s.shown = target.pose
+    }
+}
+
+/// The pose for this frame, given the one the camera would have by itself.
+priv fn shot_step(mut s: Shot, dt: f64, own: Pose) -> Pose {
+    let pose = own
+    if s.mode == .Into {
+        s.t += dt
+        let u = clamp(s.t / s.seconds, 0.0, 1.0)
+        if s.winding {
+            let k = s.entry * u * (1.0 - u) * (1.0 - u) + u * u * (3.0 - 2.0 * u)
+            // On a winding way the gaze goes ahead to what the shot shows, and the lens stays wide until it is near.
+            pose = blend(s.from, s.to, smooth(0.0, 0.44, k))
+            pose.eye = way_at(s.way, k)
+            pose.fov = s.from.fov + (s.to.fov - s.from.fov) * (k * k)
+        } else {
+            pose = blend(s.from, s.to, smooth(0.0, 1.0, u))
+        }
+        if s.t >= s.seconds { s.mode = .Hold }
+    } else if s.mode == .Hold {
+        pose = s.to
+    }
+    if dt > 0.0 { s.speed = size(minus(pose.eye, s.shown.eye)) / dt }
+    s.shown = pose
+    pose
+}

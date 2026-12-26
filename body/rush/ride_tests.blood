@@ -1,0 +1,277 @@
+/// Rides to try the board on: hands off, hands everywhere, off the lip and down again. Bun has a good time in every one of them.
+namespace rush
+
+priv fn keys(left: bool, right: bool, jump: bool, dash: bool) -> marrow.Wish {
+    marrow.Wish { stick: math.Vec2 { x: (if right { 1.0 } else { 0.0 }) - (if left { 1.0 } else { 0.0 }) }, jump, dash }
+}
+
+priv fn hold(mut r: Ride, wish: marrow.Wish, seconds: f64) {
+    for _ in 0..(seconds / STEP).to_u64() {
+        r.wish(wish)
+        r.step()
+    }
+}
+
+/// Up the wall, and off the top at the first chance.
+priv fn take_off(mut r: Ride) -> bool {
+    for _ in 0..600 {
+        let high = r.up > 0.6 * wave.slice(r.along.to_f32(), r.tide()).wall.to_f64()
+        r.wish(keys(true, false, high, false))
+        r.step()
+        if r.on == .Air { return true }
+    }
+    false
+}
+
+@tag("native")
+test "hands off, he finds a line, keeps it, and gets all the way home" {
+    let r = Ride.new()
+    r.start(0.0)
+    let steps: u64 = 0
+    while r.along < 2060.0 && steps < 120 * 290 {
+        r.wish(marrow.Wish {})
+        r.step()
+        steps += 1
+        assert r.on == .Water && r.speed > 5.0
+    }
+    // Under five minutes, carried by the wave alone, baths and all.
+    assert r.along >= 2060.0 && steps > 120 * 180 && steps < 120 * 285
+}
+
+test "a held line stays where it is" {
+    let r = Ride.new()
+    r.start_at(0.0, 300.0)
+    hold(mut r, keys(true, false, false, false), 0.6)
+    hold(mut r, marrow.Wish {}, 1.2)
+    let up = r.up
+    hold(mut r, marrow.Wish {}, 1.0)
+    assert std.f64.abs(r.up - up) < 0.8
+}
+
+test "running down the wall wins speed, and climbing it spends some" {
+    let r = Ride.new()
+    r.start_at(0.0, 700.0)
+    hold(mut r, keys(true, false, false, false), 1.6)
+    let high = r.speed
+    hold(mut r, keys(false, true, false, false), 1.0)
+    let low = r.speed
+    assert low > high + 1.5
+    hold(mut r, keys(true, false, false, false), 1.0)
+    assert r.speed < low - 0.8
+}
+
+@tag("native")
+test "from turn to turn he is faster than on a straight line" {
+    let lazy = Ride.new()
+    lazy.start_at(0.0, 700.0)
+    hold(mut lazy, marrow.Wish {}, 12.0)
+    let busy = Ride.new()
+    busy.start_at(0.0, 700.0)
+    let climbs = true
+    let sum = 0.0
+    for i in 0..1440 {
+        let long = wave.slice(busy.along.to_f32(), busy.tide()).wall.to_f64()
+        if busy.up > 0.7 * long { climbs = false }
+        if busy.up < 0.25 * long { climbs = true }
+        busy.wish(keys(climbs, !climbs, false, false))
+        busy.step()
+        if i >= 720 { sum += busy.speed / 720.0 }
+    }
+    assert sum > lazy.speed
+}
+
+/// What one air was like, from the lip to the water.
+@derive(Copy)
+priv struct Air { high: f32, up: u64, down: u64, wildest: f32 }
+
+/// How far the board turned from one step to the next, in degrees: its nose or its deck, whichever is more.
+priv fn turned_by(a: Seat, b: Seat) -> f32 {
+    let least = std.f32.min(a.crown.dot(b.crown), a.nose.dot(b.nose))
+    std.f32.acos(std.f32.clamp(least, -1.0, 1.0)) * 180.0 / std.f32.PI
+}
+
+/// Flies it out with one hand held or none, and half a second on along the wall.
+priv fn fly_out(mut r: Ride, turns: f64) -> Air {
+    let out = Air { high: 0.0, up: 0, down: 0, wildest: 0.0 }
+    let from = r.seat(1.0).at.y
+    let after: u64 = 0
+    while after < 60 {
+        let before = r.seat(1.0)
+        let gone = (out.up + out.down).to_f64() * STEP
+        r.wish(keys(false, r.on == .Air && gone > 0.2 && gone < 0.2 + turns, false, false))
+        r.step()
+        let s = r.seat(1.0)
+        out.wildest = std.f32.max(out.wildest, turned_by(before, s))
+        if r.on == .Water {
+            after += 1
+            continue
+        }
+        if s.at.y > before.at.y { out.up += 1 } else { out.down += 1 }
+        out.high = std.f32.max(out.high, s.at.y - from)
+    }
+    out
+}
+
+/// Lets him climb from the foot of the wall at a pace, and off the top.
+priv fn air_at(speed: f64, along: f64, turns: f64) -> Air {
+    let r = Ride.new()
+    r.start_at(0.0, along)
+    r.speed = speed
+    if !take_off(mut r) { return Air { high: 0.0, up: 0, down: 0, wildest: 0.0 } }
+    fly_out(mut r, turns)
+}
+
+test "a slow climb gives a hop over the lip and a fast one four meters of sky" {
+    let slow = air_at(6.0, 700.0, 0.0)
+    let fast = air_at(14.0, 700.0, 0.0)
+    assert slow.high > 0.2 && slow.high < 1.6
+    assert fast.high > 3.4 && fast.high < 4.6
+}
+
+@tag("native")
+test "up is soft and down has weight: a real air falls faster than it rises" {
+    for i in 0..6 {
+        let air = air_at(11.0 + i.to_f64() * 0.8, 690.0 + i.to_f64() * 31.0, 0.0)
+        assert air.high > 1.5 && air.down < air.up
+    }
+}
+
+@tag("native")
+test "the board leans into the wall before it is there, so no step turns it by more than a named share" {
+    for i in 0..9 {
+        let air = air_at(8.0 + i.to_f64() * 0.8, 680.0 + i.to_f64() * 23.0, (i % 3).to_f64() * 0.45)
+        assert air.wildest < MOST_TURN
+    }
+}
+
+test "a half turn lands backwards and is as good as any" {
+    let r = Ride.new()
+    r.start_at(0.0, 700.0)
+    r.speed = 12.0
+    assert take_off(mut r)
+    hold(mut r, marrow.Wish {}, 0.3)
+    hold(mut r, keys(false, true, false, false), 0.7)
+    while r.on == .Air {
+        r.wish(marrow.Wish {})
+        r.step()
+    }
+    assert r.did == .Landed && r.dunked == 0.0
+}
+
+test "a clumsy landing is a splash and a shake, on top of the water, and then he is away" {
+    let r = Ride.new()
+    r.start_at(0.0, 700.0)
+    r.speed = 12.0
+    assert take_off(mut r)
+    hold(mut r, marrow.Wish {}, 0.4)
+    while r.on == .Air {
+        r.wish(keys(false, r.lands_in() < 0.56, false, false))
+        r.step()
+    }
+    assert r.did == .Splashed
+    for i in 0..480 {
+        r.wish(marrow.Wish {})
+        r.step()
+        let s = r.seat(1.0)
+        assert over(s.at, s.up, r.tide()).height > -0.25
+        assert r.speed > 4.0
+        // Up again before anybody could worry.
+        if i > 40 { assert over(s.at, s.up, r.tide()).height > -0.02 }
+    }
+    assert r.dunked == 0.0 && r.speed > 6.5
+}
+
+/// Meters from a point to the hanging lip, or a hundred where none hangs.
+priv fn from_lip(at: math.Vec3, tide: wave.Tide) -> f32 {
+    let cut = wave.slice(at.z, tide)
+    let nearest: f32 = 100.0
+    if cut.long - cut.wall < 0.05 { return nearest }
+    for k in 1..=12 {
+        let spot = wave.face(std.f32.lerp(cut.wall, cut.long, k.to_f32() / 12.0), cut)
+        nearest = std.f32.min(nearest, math.Vec2 { x: at.x - cut.aside - spot.x, y: at.y - cut.lift - spot.y }.length())
+    }
+    nearest
+}
+
+/// Anybody's hands, or a cat on the keyboard.
+priv fn cat(r: Ride, mut seed: marrow.Seed, mut last: marrow.Wish) -> marrow.Wish {
+    if r.steps % 14 == 0 { last = keys(seed.next() < 0.45, seed.next() < 0.45, seed.next() < 0.3, seed.next() < 0.15) }
+    last
+}
+
+@tag("native")
+test "whatever the hands do, he stays on the wave, over the water, and nothing jolts" (number: u64) {
+    let r = Ride.new()
+    r.start_at(number.to_f32(), 200.0 + (number % 6).to_f64() * 290.0)
+    let seed = marrow.Seed.new(number.to_u32())
+    let last = marrow.Wish {}
+    let before = r.seat(1.0)
+    let settled: u32 = 0
+    for _ in 0..2400 {
+        r.wish(cat(r, mut seed, mut last))
+        r.step()
+        let s = r.seat(1.0)
+        let long = wave.slice(s.along, r.tide()).wall
+        assert s.at.is_finite() && s.up > -8.0 && s.up <= long
+        assert clearance(s.at, s.up, r.tide()).height > -0.05
+        assert turned_by(before, s) < MOST_TURN
+        // Once he is down, neither end of the board digs in. The touchdown itself may, for a tenth of a second, and a splash rocks it.
+        settled = if s.flying || r.hop > 0.0 { 0 } else { settled + 1 }
+        if settled > 12 {
+            let least: f32 = if r.dunked > 0.0 { -0.08 } else { -0.02 }
+            for z in [-HALF, HALF] { assert over(s.at.add(s.nose.scale(z)), s.up + z * s.nose.dot(r.perch().up), r.tide()).height > least }
+        }
+        // Neither his paws nor his ears brush the lip.
+        assert from_lip(s.at, r.tide()) > 0.25 && from_lip(s.at.add(s.crown.scale(0.5)), r.tide()) > 0.1
+        // No step moves him further than his own speed can.
+        assert s.at.sub(before.at).length() < 0.2
+        before = s
+    }
+}
+
+@tag("native")
+test "in the barrel nobody slips out through the curtain, however hard he steers" (number: u64) {
+    let r = Ride.new()
+    r.start_at(number.to_f32(), 1100.0)
+    let seed = marrow.Seed.new(number.to_u32())
+    let last = marrow.Wish {}
+    let inside: u32 = 0
+    while r.along < HOMEWARD.to_f64() - 60.0 {
+        r.wish(if number % 2 == 0 { keys(false, true, false, false) } else { cat(r, mut seed, mut last) })
+        r.step()
+        let s = r.seat(1.0)
+        let cut = wave.slice(s.along, r.tide())
+        if cut.roll <= 4.0 || s.flying { continue }
+        inside += 1
+        assert s.at.x - cut.aside > wave.face(cut.wall, cut).x + 0.7
+    }
+    assert inside > 500
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ride_dry(mut r: Ride) {
+    for i in 0..1200 {
+        r.wish(keys(i % 200 < 100, i % 200 >= 100, i % 100 == 90, i % 300 == 0))
+        r.step()
+    }
+}
+
+@tag("native")
+test "a step asks for no memory" {
+    let r = Ride.new()
+    r.start_at(0.0, 700.0)
+    ride_dry(mut r)
+    assert r.along > 760.0
+}
+
+test "the same hands make the same ride to the last bit, wherever it is worked out" {
+    let r = Ride.new()
+    r.start_at(0.0, 690.0)
+    for i in 0..900 {
+        r.wish(keys(i % 260 < 130, i % 260 >= 150, i % 130 == 100, i == 400))
+        r.step()
+    }
+    let sum: u64 = 14695981039346656037
+    for x in [r.along, r.up, r.speed, r.front.now, r.spin.now, r.seat(1.0).at.y.to_f64()] { sum = (sum ^ x.to_bits()).wrapping_mul(1099511628211) }
+    assert sum == 4137834929380988098
+}

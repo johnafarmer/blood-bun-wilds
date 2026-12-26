@@ -1,0 +1,414 @@
+/// The page breathes water here. It starts the organs that a ride needs, reads the hands, and beats once a picture.
+///
+/// It opens for whoever has found the long wave, as the save has it, once it is open at all. Everybody else is back at the title before
+/// anything is drawn. `low`, `medium`, `high` and `ultra` in the page's address say what the title found the machine has the breath for.
+/// Without one of them, and without a choice of the player's, a few trial frames find it out.
+///
+/// The page comes in through another organ that hands everything on to `event`: `conch` for every day, which answers to the test words, and
+/// `clam` for the arcade, which keeps shut.
+///
+/// What the ride is doing is in `swim.blood`, and the menus plug in at `lids.blood`. `net.blood` fetches the bags, and `haul.blood` makes
+/// what is seen out of them, a little at a time, while the page shows how far it is. That is a `scene.blood`, and in `pair.blood` one takes
+/// over from the other when the setting changes.
+namespace gills
+
+pub const BEAT: i32 = 1
+priv const RESIZE: i32 = 2
+priv const VISIBILITY: i32 = 3
+/// Time for the next piece of the work. 5 to 8 belong to `stamina`.
+priv const RISE: i32 = 4
+/// `nerves` takes sixteen numbers from here on.
+priv const NERVES: i32 = 20
+/// The menus have these, up to the last.
+priv const LIDS: i32 = 40
+priv const LAST_LID: i32 = 59
+/// Milliseconds the first picture takes to come up.
+priv const RISES: f64 = 600.0
+
+@repr(C)
+pub struct Gills {
+    surface: arteries.Surface
+    /// The same with the size and the counting of the recording that is being made.
+    fresh: arteries.Surface
+    /// Whatever is to be seen, as one recording has it. The other is there while another setting is made beside the picture.
+    one: Scene
+    other: Scene
+    pair: Pair
+    /// The picture as it is asked for. The scenes say what each of them is.
+    tier: flesh.Tier
+    /// The pictures, those of the land in two stacks, and which of them were asked for.
+    pictures: [arteries.Picture; 20]
+    stacks: [arteries.Picture; 2]
+    album: arteries.Album
+    net: Net
+    /// What is in the making, in a box of its own.
+    hold: u64
+    stamina: stamina.Stamina
+    vigil: stamina.Vigil
+    pub swim: Swim
+    /// Bun on the sand, once the board lies still, and what is under his paws there.
+    pub stroll: Stroll
+    sand: u64
+    pub trip: rush.Trip
+    beat: marrow.Beat
+    lens: marrow.Lens
+    /// Only the berries and the quilt. The picture asks about the rest, and there is none.
+    bones: marrow.Bones
+    joints: dogs.Skeleton
+    bun: dogs.Bun
+    rahn_joints: dogs.Skeleton
+    rahn: dogs.Rahn
+    lids: Lids
+    nerves: nerves.Nerves
+    ends: nerves.Page
+    next: veins.Tape
+    doc: u32
+    /// The tray as it was before anything belonged to a graphics device, and before anything was recorded for it.
+    mark: u32
+    dry: u32
+    /// Calls for one more event: at once while there is nothing to see yet, or when the browser has time.
+    hurry: u32
+    rise: u32
+    /// Milliseconds on the browser's clock at the last picture, or 0 after a break.
+    last: f64
+    calm: bool
+    hidden: bool
+    /// The bags are open, and both dogs know their joints.
+    here: bool
+    wet: bool
+    /// The canvas has the size the page and the picture want.
+    sized: bool
+    /// Shaders are on their way. WebGPU says when they are ready, and WebGL2 has to be asked now and then.
+    steeping: bool
+    pending: bool
+    rising: bool
+    /// A way back of one's own, in the page's words, or 0. Whoever has one may ride without having found the wave. It is set before the first
+    /// event.
+    pub back: u32
+}
+
+priv fn number(target: u32, key: str) -> f64 needs { veins.Page } { veins.Page.number(veins.get(target, key)) }
+
+/// Everything that happens comes in here: first a 0, and then whatever was asked for, by its number.
+pub fn event(mut g: Gills, code: i32, value: f64) needs { veins.Page } {
+    if code == 0 {
+        if g.back != 0 || (skin.RIDE_IS_OPEN && has_found_it()) {
+            g.tier = if asked("low") { .Low } else if asked("medium") { .Medium } else if asked("ultra") { .Ultra } else { .High }
+            start(mut g)
+        } else { go_to_the_title(0) }
+        return
+    }
+    if code == BEAT && g.vigil.see() {
+        g.lids.skin.take_back()
+        g.lids.gurgle.lungs.hold_breath(false)
+    }
+    // Only the button that tries again is left, and the frame that nobody waits for any more.
+    if g.vigil.over {
+        if code >= LIDS && code <= LAST_LID { lids_hear(mut g, code) }
+        return
+    }
+    if lids_listen(mut g, code) { return }
+    if code == BEAT {
+        g.pending = false
+        if live(g).shown && !g.hidden { if g.stamina.is_ready() { breathe(mut g, value) } else { try_out(mut g, value) } }
+    } else if code == RESIZE { take_pace(mut g) }
+    else if stamina.is_for_stamina(code) {
+        let ready = g.stamina.is_ready()
+        g.stamina.hear(g.surface, code)
+        if g.stamina.is_ready() && !ready { take_pace(mut g) }
+    } else if stamina.is_for_vigil(code) { if g.vigil.hear(g.surface, g.doc, code) { return give_out(mut g) } }
+    else if code == VISIBILITY {
+        g.hidden = number(g.doc, "hidden") != 0.0
+        if g.hidden {
+            g.swim.heed(g.ends.read(mut g.nerves, 0.0), true)
+            take_hands(mut g)
+        }
+        g.last = 0.0
+    } else if code == RISE {
+        g.rising = false
+        if has_work(g) { work(mut g) }
+    } else if is_catch(code) {
+        g.net.hear(code)
+        if g.net.torn { give_up(mut g) }
+        show_part(mut g)
+    } else if arteries.is_photo(code) {
+        match g.album.hear(code) {
+            .Nothing => {}
+            .Spoiled => give_up(mut g)
+            .Open(i) => {
+                hang(mut g, i)
+                // Pictures outlive a change of size. Whatever is recorded from here on does not.
+                g.dry = veins.Page.mark()
+                show_part(mut g)
+            }
+        }
+    }
+    else if code == arteries.BREWED { if g.surface.pour() { g.steeping = false } }
+    else if code == arteries.ROOM || code == -arteries.ROOM { hear_scope(mut g, arteries.has_room(code)) }
+    else if code == arteries.LOST { lose(mut g) }
+    else if code >= LIDS && code <= LAST_LID { lids_hear(mut g, code) }
+    else if code >= NERVES || code <= -NERVES { g.ends.twitch(mut g.nerves, code) }
+    else if g.surface.connect(code) {
+        g.wet = true
+        g.surface.brew_aside()
+        if !g.stamina.is_ready() { try_from_the_start(mut g) }
+    } else if g.surface.barren { g.lids.skin.fail(.Unable) }
+    if live(g).shown && g.wet && !g.hidden {
+        if !g.pending { g.pending = g.next.run() }
+        g.vigil.expect(g.surface)
+    }
+    if !g.rising && has_work(g) {
+        g.rising = true
+        if g.steeping || live(g).shown { veins.send(veins.WINDOW, "setTimeout", [veins.at(g.rise), 0.0]) } else { veins.send(g.hurry, "postMessage", [0.0]) }
+    }
+}
+
+/// The browser calls for no more frames. The mouse has to be free for the one button that is left.
+priv fn give_out(mut g: Gills) needs { veins.Page } {
+    g.lids.skin.fail(.Picture)
+    g.ends.set_playing(mut g.nerves, false)
+    g.lids.gurgle.lungs.hold_breath(true)
+}
+
+/// The ride stays in this memory. Only the picture has to be made again.
+priv fn lose(mut g: Gills) needs { veins.Page } {
+    g.vigil.begin()
+    g.wet = false
+    g.last = 0.0
+    g.steeping = false
+    g.album.forget()
+    for i in 0u64..2 { g.stacks[i].sampler = 0 }
+    g.stamina.forget()
+    forget_both(mut g)
+    g.surface.drain(g.mark)
+    g.surface.start(g.doc)
+}
+
+/// Draws as the pace has it now. Another size only needs its own pictures, another tier everything. Until that is there the picture keeps the
+/// size its own tier had.
+fn take_pace(mut g: Gills) needs { veins.Page } {
+    g.tier = g.stamina.pace.tier
+    if is_making(g) && beside(g).tier != g.tier { drop_beside(mut g) }
+    let changes = live(g).shown && live(g).tier != g.tier
+    g.surface.ratio = if changes { live(g).ratio } else { ratio_of(g.stamina.pace) }
+    // The first canvas takes its size when the surface starts. After that it gets one right before it is drawn on: a new size wipes it.
+    if g.surface.canvas == 0 { return }
+    let new = g.surface
+    new.measure()
+    if live(g).shown && g.sized && new.width == g.surface.width && new.height == g.surface.height { return }
+    g.surface.measure()
+    g.sized = false
+}
+
+/// The choice is the game's. The card's name says where to begin, and a few trial frames where that leads.
+priv fn try_from_the_start(mut g: Gills) needs { veins.Page } {
+    g.stamina.choose(g.tier, true)
+    if !g.wet { return }
+    g.surface.ratio = 0.0
+    g.surface.resize()
+    let card = g.lids.keep.spell(stamina.card_of(g.surface))
+    g.stamina.choose(stamina.guess(card, g.surface.width.to_f64() * g.surface.height.to_f64()), true)
+    take_pace(mut g)
+}
+
+priv fn asked(word: str) -> bool needs { veins.Page } {
+    let search = veins.get(veins.get(veins.WINDOW, "location"), "search")
+    veins.Page.number(veins.call(search, "includes", [veins.text(word)])) != 0.0
+}
+
+/// The save says so, wherever he came from.
+priv fn has_found_it() -> bool needs { veins.Page } {
+    let store = veins.get(veins.WINDOW, "localStorage")
+    let kept = if store == 0 { 0 } else { veins.call(store, "getItem", [veins.text(pulse.SAVE_SLOT)]) }
+    if kept == 0 { return false }
+    let bytes = veins.call(veins.new("TextEncoder", []), "encode", [veins.at(kept)])
+    let copy = Vec.zeroed_u8(number(bytes, "length").to_u64())
+    veins.send(veins.MEMORY, "set", [veins.at(bytes), veins.Page.bytes(copy).to_f64()])
+    pulse.Save.read(std.text.from_utf8_lossy(copy)).is_open("surf")
+}
+
+/// The page this one lies beside. The way back button does not lead here again.
+priv fn go_to_the_title(back: u32) needs { veins.Page } { veins.send(veins.get(veins.WINDOW, "location"), "replace", [if back != 0 { veins.at(back) } else { veins.text("../") }]) }
+
+/// The first wave comes.
+pub fn set_off(mut g: Gills) needs { veins.Page } {
+    g.swim.set_off()
+    take_hands(mut g)
+}
+
+pub fn pause(mut g: Gills) needs { veins.Page } {
+    g.swim.pause()
+    take_hands(mut g)
+}
+
+pub fn go_on(mut g: Gills) needs { veins.Page } {
+    g.swim.go_on()
+    take_hands(mut g)
+}
+
+/// The same wave from its beginning, with every berry back in its place.
+pub fn again(mut g: Gills) needs { veins.Page } {
+    g.swim = Swim {}
+    begin(mut g)
+    set_off(mut g)
+}
+
+/// Back to the title.
+pub fn leave(mut g: Gills) needs { veins.Page } {
+    pause(mut g)
+    go_to_the_title(g.back)
+}
+
+/// On his board or on the sand.
+pub fn Gills.where_he_is(g: Gills) -> math.Vec3 { g.beat.bun.at }
+
+/// The setting that is in the picture, 0 to 3. The one that was asked for may still be on its way.
+pub fn Gills.picture(g: Gills) -> f64 { match live(g).tier { .Low => 0.0, .Medium => 1.0, .High => 2.0, .Ultra => 3.0 } }
+
+/// How many he has, and how many there are.
+pub fn Gills.berries(g: Gills) -> u32 { g.trip.course.had }
+pub fn Gills.berries_in_all(g: Gills) -> u32 { g.trip.course.count }
+
+/// The hands belong to the ride while he rides, and to the menus otherwise.
+priv fn take_hands(mut g: Gills) needs { veins.Page } { g.ends.set_playing(mut g.nerves, g.swim.is_riding()) }
+
+/// Bun on his board before the first wave, and nothing left of another ride.
+priv fn begin(mut g: Gills) {
+    g.trip.start(0.0)
+    g.stroll.forget()
+    g.lens = marrow.Lens { far: g.lens.far, aspect: g.lens.aspect }
+    g.bun.start(g.joints, math.Vec3 { z: -500.0 }, visit.moments())
+    g.beat = marrow.Beat {}
+    g.bones.berry_count = g.trip.course.count
+    g.one.cut()
+    g.other.cut()
+    g.last = 0.0
+}
+
+priv fn start(mut g: Gills) needs { veins.Page } {
+    g.doc = veins.get(veins.WINDOW, "document")
+    veins.listen(veins.WINDOW, "resize", RESIZE.to_u32())
+    veins.listen(g.doc, "visibilitychange", VISIBILITY.to_u32())
+    g.ends.wire(veins.call(g.doc, "querySelector", [veins.text("#dish")]), NERVES.to_u32())
+    g.nerves.wake()
+    let still = veins.call(veins.WINDOW, "matchMedia", [veins.text("(prefers-reduced-motion: reduce)")])
+    g.calm = number(still, "matches") != 0.0
+    g.rise = veins.callback(RISE.to_u32())
+    // A timer that calls for the next one is held up by the browser, a letter to oneself is not.
+    let letters = veins.new("MessageChannel", [])
+    veins.put(veins.get(letters, "port1"), "onmessage", g.rise)
+    g.hurry = veins.get(letters, "port2")
+    g.album.all = PHOTOS.to_u32()
+    g.stamina.start()
+    g.vigil.start()
+    g.next.call(veins.WINDOW, "requestAnimationFrame", [veins.at(veins.callback(BEAT.to_u32()))], 0)
+    open_lids(mut g)
+    if choice(g.lids).is_some() { g.stamina.choose(g.tier, false) }
+    else if asked("low") || asked("medium") || asked("high") || asked("ultra") { g.stamina.take_over(g.tier) }
+    else { g.stamina.choose(g.tier, true) }
+    g.hold = std.hot.box_new(Hold.new(g.tier))
+    g.net.cast()
+    g.mark = veins.Page.mark()
+    g.dry = g.mark
+    g.surface.ratio = ratio_of(g.stamina.pace)
+    g.surface.start(g.doc)
+}
+
+fn shape_lens(mut g: Gills) { g.lens.aspect = g.surface.width.to_f32() / g.surface.height.to_f32() }
+
+/// The page behind the picture is as dark as the menus were just now, and the picture comes up out of it.
+priv fn rise_out_of_the_dark(canvas: u32) needs { veins.Page } {
+    let mark = veins.Page.mark()
+    let (from, to) = (veins.object(), veins.object())
+    veins.set(from, "opacity", 0.0)
+    veins.set(to, "opacity", 1.0)
+    let both = veins.list()
+    veins.send(both, "push", [veins.at(from), veins.at(to)])
+    veins.send(canvas, "animate", [veins.at(both), RISES])
+    veins.Page.drain(mark)
+}
+
+/// One trial frame, of the sea as it lies there before anybody sees it.
+priv fn try_out(mut g: Gills, now: f64) needs { veins.Page } {
+    if !g.stamina.wants_frame(now) { return }
+    // Another tier is recorded first. That is no part of what it costs to draw.
+    if live(g).tier != g.tier { return start_over(mut g) }
+    g.stamina.set_off()
+    g.trip.live(marrow.Wish {}, 0.0, g.calm, mut g.beat, mut g.lens)
+    g.swim.tell(g.trip, marrow.Wish {}, mut g.beat)
+    draw(mut g)
+    g.stamina.tried(g.surface)
+    if g.stamina.is_ready() { take_pace(mut g) }
+}
+
+priv fn breathe(mut g: Gills, now: f64) needs { veins.Page } {
+    // Everything is recorded and the trial frames are over, so the first wave comes.
+    if g.swim.stage == .Waiting {
+        lids_ready(mut g)
+        rise_out_of_the_dark(g.surface.canvas)
+    }
+    let gone = if g.last > 0.0 { std.f64.clamp((now - g.last) / 1000.0, 0.0, 0.1) } else { 0.0 }
+    g.last = now
+    let wish = g.ends.read(mut g.nerves, if g.swim.is_riding() { gone } else { 0.0 })
+    g.swim.heed(wish, false)
+    // In a pause the picture stays as it is, and so does he.
+    if !g.swim.flows() { gone = 0.0 }
+    g.trip.live(if g.swim.is_riding() { wish } else { marrow.Wish {} }, gone, g.calm, mut g.beat, mut g.lens)
+    if !g.stroll.off { g.swim.tell(g.trip, wish, mut g.beat) }
+    if g.trip.ride.home { go_home(mut g, wish, gone) }
+    g.swim.go_by(gone, g.stroll.is_over())
+    take_hands(mut g)
+    g.stamina.set_off()
+    draw(mut g)
+    g.stamina.wonder(g.surface)
+    lids_look(mut g, now / 1000.0)
+    if paints_by_frames(g) {
+        // With both at work the frames say nothing about either.
+        paint(mut g)
+    } else if !is_making(g) && g.stamina.spend(g.beat, g.hidden, is_calm(g)) { take_pace(mut g) }
+}
+
+/// A good moment for a richer picture, which costs a little while it is made: he glides along with nothing to do, on the water and in the open.
+priv fn is_calm(g: Gills) -> bool {
+    let s = g.trip.seat
+    g.trip.ride.on == .Water && s.over <= 0.03 && s.wet == 0.0 && std.f32.abs(s.turning) < 0.6
+}
+
+/// The board lies on the sand, and the rest of the way is Bun's.
+priv fn go_home(mut g: Gills, wish: marrow.Wish, gone: f64) {
+    let paused = g.swim.paused
+    std.hot.with_box<skeleton.Floor, ()>(g.sand) { sand => g.stroll.live(mut g.bones, sand, g.trip, wish, gone, paused, mut g.beat, mut g.lens) }
+    g.beat.run.clock = g.trip.clock.to_f32()
+}
+
+/// Bun on his deck. His own motion knows a small flat world, and this sets it down where the board is and turns the wind in his coat along.
+priv fn ride_along(mut g: Gills) -> dogs.Pose {
+    g.bun.update(g.beat, false) { _, _ => 0.0 }
+    let pose = g.bun.pose
+    let whole = g.trip.poise.place(g.trip.seat, math.Mat4.IDENTITY)
+    pose.place = whole.mul(pose.place)
+    pose.coat.lean = whole.transform_vector3(pose.coat.lean)
+    // The light wants to know where he is in the world. On his deck he stands at its middle.
+    g.beat.bun.at = g.trip.seat.at
+    g.beat.along = g.trip.seat.along
+    pose
+}
+
+/// The picture as everything is right now.
+priv fn draw(mut g: Gills) needs { veins.Page } {
+    if g.pair.whole { change_over(mut g) }
+    if !g.sized {
+        // Nothing can be made on a lost context, and word of the loss is on its way.
+        if g.surface.is_lost() { return }
+        g.surface.resize()
+        shape_lens(mut g)
+        fit_live(mut g)
+        g.sized = true
+    }
+    let pose = if g.stroll.off { g.stroll.move_him(mut g.bun, mut g.beat) } else { ride_along(mut g) }
+    let t = g.trip.ride.tide()
+    for i in 0..g.bones.berry_count.to_u64() { g.bones.berries[i].at = g.trip.course.berries[i].at(t) }
+    g.rahn.update(g.beat)
+    let poured = g.stroll.poured()
+    g.wet = if g.pair.flipped { g.other.draw(g.trip, poured, g.beat, g.bones, pose, g.rahn, g.calm) } else { g.one.draw(g.trip, poured, g.beat, g.bones, pose, g.rahn, g.calm) }
+}

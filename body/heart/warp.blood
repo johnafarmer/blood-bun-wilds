@@ -1,0 +1,81 @@
+/// Sets Bun down anywhere along the path, on top of whatever lies there and never inside it.
+namespace heart
+
+/// Sets Bun down so many meters along the path, in the middle of a run.
+pub fn warp(mut h: Body, meters: f64) needs { veins.Page } {
+    if h.face.skin.has_failed() || !is_ready(h) { return }
+    std.hot.with_box<Stock, ()>(h.stock) { stock =>
+        let (at, heading) = spot_on_path(h.life.bones, meters)
+        let phase = h.life.beat.run.phase
+        if phase == .Title || phase == .Done { h.life.play(stock.floor) }
+        h.life.set_paused(false)
+        h.life.set_down(stock.floor, at, heading)
+        h.last = 0.0
+        draw(mut h, stock)
+    }
+    schedule(mut h)
+}
+
+/// The picture setting that was chosen, how much of its full size, and the setting that is in the picture until the chosen one is there.
+pub fn pace(h: Body) -> (flesh.Tier, f64, flesh.Tier) { (h.stamina.pace.tier, h.stamina.pace.scale, live(h).tier) }
+
+/// A place so many meters along the main path, walked on the level, and the way the path goes there.
+priv fn spot_on_path(bones: marrow.Bones, meters: f64) -> (math.Vec3, f32) {
+    let left = std.f64.max(0.0, meters)
+    let last = bones.path_count.to_u64() - 1
+    let i: u64 = 0
+    let long = walk(bones.path[0], bones.path[1])
+    while i + 1 < last && left > long {
+        left -= long
+        i += 1
+        long = walk(bones.path[i], bones.path[i + 1])
+    }
+    let a = bones.path[i]
+    let b = bones.path[i + 1]
+    let at = a.lerp(b, if long > 0.0 { std.f64.min(1.0, left / long).to_f32() } else { 0.0 })
+    at.y = highest(bones, at) + 0.01
+    (at, std.f64.atan2(b.x.to_f64() - a.x.to_f64(), b.z.to_f64() - a.z.to_f64()).to_f32())
+}
+
+priv fn walk(a: math.Vec3, b: math.Vec3) -> f64 { std.f64.hypot(b.x.to_f64() - a.x.to_f64(), b.z.to_f64() - a.z.to_f64()) }
+
+/// The highest thing to stand on at a place: the path, the ground, the water or a solid, drifting ones where they begin.
+priv fn highest(bones: marrow.Bones, at: math.Vec3) -> f32 {
+    let best = std.num.max(at.y, ground_at(bones.ground, at.x.to_f64(), at.z.to_f64()).to_f32())
+    let count = bones.solid_count
+    for d in bones.drifters[0..bones.drifter_count.to_u64()] { count = std.num.max(count, d.solids_from + d.solids) }
+    for s in bones.solids[0..count.to_u64()] { if top_of(s, at.x, at.z) is .Some(top) { best = std.num.max(best, top) } }
+    // Feet far below any water say how deep it is there, and so how high it stands.
+    let deep = pulse.water_at(bones, math.Vec3 { y: -1000.0, ..at }).depth
+    if deep > 0.0 { std.num.max(best, (deep - 1000.0).to_f32()) } else { best }
+}
+
+priv fn reach(s: marrow.Solid, x: f32, y: f32, z: f32) -> f32 { std.f32.abs(x) * s.half.x + std.f32.abs(y) * s.half.y + std.f32.abs(z) * s.half.z + s.radius }
+
+/// Meters from a point to a rounded box, below zero inside it.
+priv fn far_from(s: marrow.Solid, p: math.Vec3) -> f32 {
+    let d = p.sub(s.center)
+    let q = math.Vec3 { x: d.dot(s.axis_x), y: d.dot(s.axis_y), z: d.dot(s.axis_z) }.abs().sub(s.half)
+    q.max(math.Vec3.ZERO).length() + std.num.min(std.num.max(q.x, std.num.max(q.y, q.z)), 0.0) - s.radius
+}
+
+/// The top of a solid over a place, if any of it is there. The distance along an upright line falls and then rises, so a search by
+/// thirds finds its lowest point, and one by halves the way out over it.
+priv fn top_of(s: marrow.Solid, x: f32, z: f32) -> Option<f32> {
+    if std.f32.abs(x - s.center.x) > reach(s, s.axis_x.x, s.axis_y.x, s.axis_z.x) || std.f32.abs(z - s.center.z) > reach(s, s.axis_x.z, s.axis_y.z, s.axis_z.z) { return .None }
+    let tall = reach(s, s.axis_x.y, s.axis_y.y, s.axis_z.y)
+    let low = s.center.y - tall
+    let high = s.center.y + tall
+    for _ in 0..30 {
+        let third = (high - low) / 3.0
+        if far_from(s, math.Vec3 { x, y: low + third, z }) < far_from(s, math.Vec3 { x, y: high - third, z }) { high -= third } else { low += third }
+    }
+    let inside = (low + high) * 0.5
+    if far_from(s, math.Vec3 { x, y: inside, z }) > 0.0001 { return .None }
+    let outside = s.center.y + tall
+    for _ in 0..32 {
+        let middle = (inside + outside) * 0.5
+        if far_from(s, math.Vec3 { x, y: middle, z }) <= 0.0 { inside = middle } else { outside = middle }
+    }
+    .Some(inside)
+}

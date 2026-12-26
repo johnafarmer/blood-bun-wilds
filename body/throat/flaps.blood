@@ -1,0 +1,53 @@
+/// Bun shakes the snow off: his ears flap, his coat rustles under them, and a little snow patters down after. Each flap is a sound of its
+/// own, struck as his head swings to a side, so it keeps time with what is drawn and ends when he does.
+namespace throat
+
+/// Seconds a whole shake takes, from his head to his nub.
+priv const SHAKING: f64 = 1.25
+/// Seconds from one side to the other, and how long after his head an ear slaps and his chest follows.
+priv const SWING: f64 = std.f64.PI / 38.0
+priv const SLAP: f64 = SWING / 2.0 + 0.012
+/// Before this too little has come loose to fall. The rest is heard falling this long after the shake began, or when it is cut short.
+priv const LOOSE: f64 = 0.35
+priv const FALLS: f64 = 0.86
+
+@repr(C) @derive(Copy)
+priv struct Flaps {
+    /// Swings heard so far, and seconds into the shake at the last look.
+    swings: i64 = 0
+    through: f64 = 0.0
+    fallen: bool = false
+    /// What sounds now, each 0 for nothing.
+    ear: f64 = 0.0
+    coat: f64 = 0.0
+    snow: f64 = 0.0
+}
+
+priv fn swells(t: f64, from: f64, to: f64) -> f64 { std.f64.smoothstep(from, from + 0.13, t) * (1.0 - std.f64.smoothstep(to - 0.24, to, t)) }
+
+/// Moves on by a frame. True when something sounds in it.
+priv fn flap(mut f: Flaps, shake: f64, speed: f64) -> bool {
+    let t = shake * SHAKING
+    // At a run it is a quick shudder on the way, softer than one he stands still for.
+    let soft = lerp(1.0, 0.6, std.f64.smoothstep(0.4, 3.0, speed))
+    f.ear = 0.0
+    f.coat = 0.0
+    f.snow = 0.0
+    let over = t < f.through
+    if !f.fallen && (if over { f.through > LOOSE } else { t >= FALLS }) {
+        f.fallen = true
+        f.snow = soft
+    }
+    if over || t == 0.0 {
+        f.swings = 0
+        f.fallen = f.fallen && t > 0.0
+    }
+    f.through = t
+    let swings = std.num.max(0, (std.f64.floor((t - SLAP) / SWING) + 1.0).to_i64())
+    if t > 0.0 && swings > f.swings {
+        f.ear = swells(t, 0.0, 0.98) * soft
+        f.coat = swells(t, 0.09, 1.12) * soft
+    }
+    f.swings = swings
+    f.ear + f.coat + f.snow > 0.0
+}

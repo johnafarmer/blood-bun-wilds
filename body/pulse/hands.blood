@@ -1,0 +1,94 @@
+/// Between two hands and a fixed step: a quick tap waits for the next step, a held button is one press, and a button that was down
+/// before play began does nothing until it has been up.
+namespace pulse
+
+@repr(C) @derive(Copy)
+priv struct Button { down: bool = false, waiting: bool = false, stale: bool = false }
+
+@repr(C) @derive(Copy)
+priv struct Hands {
+    jump: Button = Button {}
+    dash: Button = Button {}
+    spin: Button = Button {}
+    x: f32 = 0.0
+    z: f32 = 0.0
+    playing: bool = false
+}
+
+/// Puts everything down. What is still held counts as old when play goes on.
+priv fn forget(mut h: Hands) {
+    h.jump = Button { down: h.jump.down }
+    h.dash = Button { down: h.dash.down }
+    h.spin = Button { down: h.spin.down }
+    h.playing = false
+}
+
+/// Takes in a frame's wish. True on a new press of jump.
+priv fn take_wish(mut h: Hands, wish: marrow.Wish, yaw: f64, playing: bool) -> bool {
+    let new_jump = wish.jump && !h.jump.down
+    let new_dash = wish.dash && !h.dash.down
+    let new_spin = wish.spin && !h.spin.down
+    h.jump.down = wish.jump
+    h.dash.down = wish.dash
+    h.spin.down = wish.spin
+    if !wish.jump { h.jump.stale = false }
+    if !wish.dash { h.dash.stale = false }
+    if !wish.spin { h.spin.stale = false }
+    switch(mut h, playing, new_jump, new_dash, new_spin)
+    if h.playing {
+        if h.jump.down && !h.jump.stale { h.jump.waiting = true }
+        if h.dash.down && !h.dash.stale { h.dash.waiting = true }
+        if h.spin.down && !h.spin.stale { h.spin.waiting = true }
+    }
+    turn_stick(mut h, wish.stick, yaw)
+    new_jump
+}
+
+/// Play began or stopped in the middle of a frame.
+priv fn follow(mut h: Hands, playing: bool) { switch(mut h, playing, false, false, false) }
+
+priv fn switch(mut h: Hands, playing: bool, new_jump: bool, new_dash: bool, new_spin: bool) {
+    if playing == h.playing && playing { return }
+    let began = playing && !h.playing
+    h.playing = playing
+    h.jump.waiting = false
+    h.dash.waiting = false
+    h.jump.stale = began && h.jump.down && !new_jump
+    h.dash.stale = began && h.dash.down && !new_dash
+    h.spin.waiting = false
+    h.spin.stale = began && h.spin.down && !new_spin
+}
+
+priv fn turn_stick(mut h: Hands, stick: math.Vec2, yaw: f64) {
+    let s = std.f64.sin(yaw)
+    let c = std.f64.cos(yaw)
+    let right = stick.x.to_f64()
+    let ahead = stick.y.to_f64()
+    let x = s * ahead - c * right
+    let z = c * ahead + s * right
+    let long = std.f64.hypot(x, z)
+    if !std.f64.is_finite(long) {
+        h.x = 0.0
+        h.z = 0.0
+        return
+    }
+    let most = std.f64.max(1.0, long)
+    h.x = (x / most).to_f32()
+    h.z = (z / most).to_f32()
+}
+
+/// For one step. A tap reaches exactly one.
+priv fn next_intent(mut h: Hands, playing: bool) -> marrow.Intent {
+    follow(mut h, playing)
+    if !playing { return marrow.Intent {} }
+    let intent = marrow.Intent {
+        x: h.x, z: h.z
+        jump: (h.jump.down && !h.jump.stale) || h.jump.waiting
+        dash: (h.dash.down && !h.dash.stale) || h.dash.waiting
+        spin: (h.spin.down && !h.spin.stale) || h.spin.waiting
+    }
+    h.jump.waiting = false
+    h.dash.waiting = false
+    h.spin.waiting = false
+    intent
+}

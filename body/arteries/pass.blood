@@ -1,0 +1,235 @@
+namespace arteries
+
+/// One face or layer, at full size. In a shadow atlas each cascade gets its own.
+@derive(Copy)
+pub struct Slice {
+    pub texture: Texture
+    pub layer_index: u32 = 0
+}
+
+pub struct Pass {
+    pub screen: bool = false
+    pub colors: Vec<Slice> = []
+    pub depth: Option<Slice> = .None
+    pub clear: [f64; 4] = [0.0, 0.0, 0.0, 1.0]
+    pub load_color: bool = false
+    pub load_depth: bool = false
+    pub discard_depth: bool = false
+    pub timestamps: u32 = 0
+}
+
+@derive(Copy)
+pub struct Frame {
+    surface: Surface
+    encoder: u32 = 0
+    commands: u32 = 0
+    pass: u32 = 0
+    bound: u32 = 0
+    mesh: u32 = 0
+    groups: [Bound; 3] = [Bound {}; 3]
+    discard: bool = false
+    /// WebGL2 keeps a picture for as long as one of its frames holds on to it, so all of those are listed here.
+    frames: u32 = 0
+}
+
+pub fn Surface.record(s: Surface, mut t: veins.Tape) -> Frame needs { veins.Page } {
+    t.used = 0
+    let frame = Frame { surface: s }
+    if s.device != 0 {
+        frame.encoder = veins.slot()
+        frame.commands = if s.before != 0 { s.before } else { veins.list() }
+        frame.pass = veins.slot()
+        t.call(s.device, "createCommandEncoder", [], frame.encoder)
+    } else { frame.frames = veins.list() }
+    frame
+}
+
+/// Recordings made on this copy of the surface run before the frame and submit with it.
+/// They may skip a beat. Each must stream to buffers of its own.
+pub fn Surface.before_frame(mut s: Surface, frame: Frame) {
+    assert s.device == frame.surface.device
+    s.before = frame.commands
+}
+
+/// Before the same tape is recorded again. Lets go of what the last recording drew into.
+pub fn Frame.empty(f: Frame) needs { veins.Page } {
+    if f.frames == 0 { return }
+    let mark = veins.Page.mark()
+    for _ in 0..veins.Page.number(veins.get(f.frames, "length")).to_u32() {
+        veins.send(f.surface.context, "deleteFramebuffer", [veins.at(veins.call(f.frames, "pop", []))])
+    }
+    veins.Page.drain(mark)
+}
+
+/// Whether everything the frames draw into is there. It is not when the card had no room for one of those pictures, or is lost. The answer
+/// has to wait for all that the card was asked before, so ask late.
+pub fn Frame.is_whole(f: Frame) -> bool needs { veins.Page } {
+    if f.frames == 0 { return true }
+    let gl = f.surface.context
+    let whole = true
+    let mark = veins.Page.mark()
+    for i in 0..veins.Page.number(veins.get(f.frames, "length")).to_u32() {
+        veins.send(gl, "bindFramebuffer", [36160.0, veins.at(veins.get(f.frames, "$i"))])
+        if veins.Page.number(veins.call(gl, "checkFramebufferStatus", [36160.0])) != 36053.0 { whole = false }
+    }
+    veins.send(gl, "bindFramebuffer", [36160.0, veins.at(0)])
+    veins.Page.drain(mark)
+    whole
+}
+
+priv fn attachment(slice: Slice) -> u32 needs { veins.Page } {
+    let desc = veins.object()
+    veins.name(desc, "dimension", "2d")
+    veins.set(desc, "baseArrayLayer", slice.layer_index.to_f64())
+    veins.set(desc, "arrayLayerCount", 1.0)
+    veins.set(desc, "mipLevelCount", 1.0)
+    veins.set(desc, "aspect", veins.text("all"))
+    veins.call(slice.texture.id, "createView", [veins.at(desc)])
+}
+
+priv fn attach(gl: u32, point: f64, slice: Slice) needs { veins.Page } {
+    let shape = slice.texture.image.shape
+    let id = veins.at(slice.texture.id)
+    let z = slice.layer_index.to_f64()
+    if shape is .Layers | .Volume {
+        veins.send(gl, "framebufferTextureLayer", [36160.0, point, id, 0.0, z])
+    } else {
+        veins.send(gl, "framebufferTexture2D", [36160.0, point, if shape == .Cube { 34069.0 + z } else { 3553.0 }, id, 0.0])
+    }
+}
+
+priv fn framebuffer(f: Frame, pass: Pass) -> u32 needs { veins.Page } {
+    if pass.screen { return 0 }
+    let gl = f.surface.context
+    let id = veins.call(gl, "createFramebuffer", [])
+    veins.send(f.frames, "push", [veins.at(id)])
+    veins.send(gl, "bindFramebuffer", [36160.0, veins.at(id)])
+    let buffers = veins.list()
+    for i in 0..pass.colors.len() {
+        let point = 36064.0 + i.to_f64()
+        attach(gl, point, pass.colors[i])
+        veins.send(buffers, "push", [point])
+    }
+    if pass.colors.is_empty() {
+        veins.send(buffers, "push", [0.0])
+        veins.send(gl, "readBuffer", [0.0])
+    }
+    veins.send(gl, "drawBuffers", [veins.at(buffers)])
+    if pass.depth is .Some(depth) { attach(gl, 36096.0, depth) }
+    veins.send(gl, "bindFramebuffer", [36160.0, veins.at(0)])
+    id
+}
+
+priv fn gl_begin(f: Frame, mut t: veins.Tape, pass: Pass) needs { veins.Page } {
+    let gl = f.surface.context
+    let id = framebuffer(f, pass)
+    t.call(gl, "bindFramebuffer", [36160.0, veins.at(id)], 0)
+    if !pass.screen {
+        let first = if pass.depth is .Some(depth) { depth } else { pass.colors[0] }
+        let size = first.texture.image
+        t.call(gl, "viewport", [0.0, 0.0, size.width.to_f64(), size.height.to_f64()], 0)
+    } else {
+        let reflect = veins.get(1, "Reflect")
+        let width = veins.slot()
+        let height = veins.slot()
+        t.call(reflect, "get", [veins.at(gl), veins.text("drawingBufferWidth")], width)
+        t.call(reflect, "get", [veins.at(gl), veins.text("drawingBufferHeight")], height)
+        t.call(gl, "viewport", [0.0, 0.0, veins.at(width), veins.at(height)], 0)
+    }
+    let mask = clear_mask(pass)
+    if !pass.load_color && integer_color(pass) {
+        let values = veins.list()
+        veins.send(values, "push", pass.clear)
+        for i in 0..pass.colors.len() {
+            let whole = pass.colors[i].texture.image.pigment == .Whole
+            t.call(gl, if whole { "clearBufferuiv" } else { "clearBufferfv" }, [6144.0, i.to_f64(), veins.at(values)], 0)
+        }
+    }
+    if mask >= 16384.0 { t.call(gl, "clearColor", pass.clear, 0) }
+    if !pass.load_depth && pass.depth.is_some() { t.call(gl, "depthMask", [1.0], 0) }
+    if mask > 0.0 { t.call(gl, "clear", [mask], 0) }
+}
+
+priv fn color_attachment(pass: Pass) -> u32 needs { veins.Page } {
+    let color = veins.object()
+    veins.name(color, "loadOp", if pass.load_color { "load" } else { "clear" })
+    veins.name(color, "storeOp", "store")
+    let wash = veins.list()
+    veins.send(wash, "push", pass.clear)
+    veins.put(color, "clearValue", wash)
+    color
+}
+
+pub fn Frame.begin(mut f: Frame, mut t: veins.Tape, pass: Pass) needs { veins.Page } {
+    f.bound = 0
+    f.mesh = 0
+    f.groups = [Bound {}; 3]
+    f.discard = pass.discard_depth && pass.depth.is_some()
+    if f.surface.device == 0 {
+        gl_begin(f, mut t, pass)
+        return
+    }
+    let desc = veins.object()
+    let colors = veins.list()
+    if pass.screen {
+        let color = color_attachment(pass)
+        let texture = veins.slot()
+        let current = veins.slot()
+        t.call(f.surface.context, "getCurrentTexture", [], texture)
+        t.call(texture, "createView", [], current)
+        t.set(color, "view", veins.at(current))
+        veins.send(colors, "push", [veins.at(color)])
+    }
+    for slice in pass.colors {
+        let color = color_attachment(pass)
+        veins.put(color, "view", attachment(slice))
+        veins.send(colors, "push", [veins.at(color)])
+    }
+    veins.put(desc, "colorAttachments", colors)
+    if pass.depth is .Some(depth) {
+        let z = veins.object()
+        veins.put(z, "view", attachment(depth))
+        veins.name(z, "depthLoadOp", if pass.load_depth { "load" } else { "clear" })
+        veins.name(z, "depthStoreOp", if pass.discard_depth { "discard" } else { "store" })
+        veins.set(z, "depthClearValue", 1.0)
+        veins.put(desc, "depthStencilAttachment", z)
+    }
+    if pass.timestamps != 0 { veins.put(desc, "timestampWrites", pass.timestamps) }
+    t.call(f.encoder, "beginRenderPass", [veins.at(desc)], f.pass)
+}
+
+pub fn Frame.end(f: Frame, mut t: veins.Tape) needs { veins.Page } {
+    if f.surface.device != 0 { t.call(f.pass, "end", [], 0) }
+    else {
+        let gl = f.surface.context
+        if f.discard {
+            let drop = veins.list()
+            veins.set(drop, "0", 36096.0)
+            t.call(gl, "invalidateFramebuffer", [36160.0, veins.at(drop)], 0)
+        }
+        t.call(gl, "bindVertexArray", [veins.at(0)], 0)
+    }
+}
+
+pub fn Frame.finish(f: Frame, mut t: veins.Tape) needs { veins.Page } {
+    if f.surface.device == 0 { return }
+    let buffer = veins.slot()
+    t.call(f.encoder, "finish", [], buffer)
+    t.call(f.commands, "push", [veins.at(buffer)], 0)
+    if f.surface.before != 0 { return }
+    t.call(veins.get(f.surface.device, "queue"), "submit", [veins.at(f.commands)], 0)
+    // A command buffer is good for one submission, even when the next beat skips a recording.
+    t.set(f.commands, "length", 0.0)
+}
+
+priv fn integer_color(pass: Pass) -> bool {
+    for color in pass.colors { if color.texture.image.pigment == .Whole { return true } }
+    false
+}
+
+priv fn clear_mask(pass: Pass) -> f64 {
+    let mask: f64 = 0.0
+    if !pass.load_color && (pass.screen || !pass.colors.is_empty()) && !integer_color(pass) { mask += 16384.0 }
+    if !pass.load_depth && pass.depth.is_some() { mask += 256.0 }
+    mask
+}

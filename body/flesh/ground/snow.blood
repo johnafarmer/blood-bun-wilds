@@ -1,0 +1,194 @@
+/// The mountains' ground on the card: snow, slate and ice near Bun, the hills beyond, and the lips of snow over the ice.
+namespace flesh.ground
+
+/// In the order `Land.step_peaks` takes them. All of it repeats.
+pub const PEAKS_PAINT: [Daub; 5] = [
+    Daub { name: "peaks-ground/powder", color: true }, Daub { name: "peaks-ground/powder-n" }, Daub { name: "peaks-ground/packed", color: true }
+    Daub { name: "peaks-ground/slate", color: true }, Daub { name: "peaks-ground/ice-marks" }
+]
+
+/// Open country shows its ground from farther off than a wood does. The hills go on from there.
+pub const PEAKS_SPREADS: [Spread; 4] = [
+    Spread { detail: 39.0, reach: 105.0, triangles: 19800 }, Spread { detail: 63.0, reach: 110.0, triangles: 53000 }
+    Spread { detail: 95.0, reach: 115.0, triangles: 119200 }, Spread { detail: 143.0, reach: 143.0, triangles: 242800 }
+]
+/// Meters to the last lip of snow drawn over the ice.
+pub const PEAKS_LIPS: [f32; 4] = [32.0, 55.0, 85.0, 120.0]
+/// Half the width of the fine patch round Bun in meters, and its points along a side. Low has none: its dents are shading alone.
+priv const PATCHES_OF: [(f32, u32); 4] = [(-1.0, 0), (5.0, 81), (7.0, 141), (9.0, 201)]
+/// The patch moves in steps of the wide ground's grid.
+priv const NUDGE: f32 = 0.5
+
+/// Everything the mountains' ground is laid out from. `Snowing` works it out once, while the world loads.
+pub struct Snow {
+    pub blanket: Blanket
+    pub crust: Crust
+    pub hills: Hills
+    pub cornice: Cornice
+    /// How the drawn ground leans, how deep the snow lies loose and how far the way is, as four half floats to a point.
+    priv slopes: Vec<u8>
+    /// Ice, open water, meters from the shore and the sky each point sees, as four bytes.
+    priv footing: Vec<u8>
+    /// The height of the drawn ground as two half floats to a point: sixteenths of a meter, and what is left.
+    priv heights: Vec<u8>
+}
+
+/// What the snow needs each beat. Keep it in the lent memory.
+@repr(C)
+pub struct Drifts {
+    priv stretches: [Stretch; 64] = [Stretch {}; 64]
+    priv count: u32 = 0
+    priv tap: u32 = 0
+    priv reach: f32 = 0.0
+    priv evening: flesh.Evening = flesh.Evening {}
+    /// The evening's colors, then where the ground and its pictures begin, then the fine patch.
+    priv words: [f32; 24] = [0.0; 24]
+}
+
+/// The mountains' ground halfway into a tray.
+pub struct Laying {
+    part: u32 = 0
+    /// What Bun leaves in the snow, and what all of the ground is drawn with.
+    marks: Option<arteries.Picture> = .None
+    paper: Option<arteries.Paint> = .None
+    /// Where its points and corners lie on the card.
+    there: [arteries.Buffer; 2] = [arteries.Buffer { id: 0, size: 0, usage: .Vertex }; 2]
+}
+
+/// One more part of the mountains' ground. Add it after what stands on it, so that a rock in front saves the snow behind it. After the last it
+/// gives back what the mirror on the ice needs: the picture that tells ice and open water from snow, and the one of Bun's marks.
+pub fn Land.step_peaks(
+    mut land: Land, mut drifts: Drifts, mut trail: Trail, mut l: Laying, mut t: flesh.Tray, mut film: flesh.Film, w: Snow, zones: [marrow.Zone]
+    tier: flesh.Tier, paint: [arteries.Picture]
+) -> Option<[arteries.Picture; 2]> needs { veins.Page } {
+    let n = tier_at(tier)
+    let .Some(marks) = l.marks else {
+        l.marks = .Some(trail.lay(t.surface, tier))
+        return .None
+    }
+    let .Some(paper) = std.mem.replace(mut l.paper, .None) else {
+        l.paper = .Some(drifts.spread(t.surface, mut film, w, zones, n, marks, paint))
+        return .None
+    }
+    let (_, across) = PATCHES_OF[n]
+    match l.part {
+        0 => if across > 0 { offer_patch(mut t, w, across, paper) }
+        1 => l.there[0] = w.crust.points_on(t.surface)
+        2 => l.there[1] = t.surface.indices(w.crust.corners)
+        3 => land.add(mut t, mut film, w.crust, PEAKS_SPREADS[n], snow.pour(if t.budget.motion { .Moving } else { .Still }), paper.clone(), .None, .Some(l.there))
+        4 => offer_hills(mut t, w.hills, paper)
+        _ => {
+            drifts.offer(mut t, mut film, w.cornice, [paint[0], paint[1], marks])
+            drifts.reach = PEAKS_LIPS[n]
+            l = Laying {}
+            return .Some([paper.images[1], marks])
+        }
+    }
+    l.part += 1
+    l.paper = .Some(paper)
+    .None
+}
+
+/// The colors of the evening, where everything lies, and the pictures of how the ground leans and what is under foot.
+priv fn Drifts.spread(
+    mut drifts: Drifts, s: arteries.Surface, mut film: flesh.Film, w: Snow, zones: [marrow.Zone], n: u64, marks: arteries.Picture, paint: [arteries.Picture]
+) -> arteries.Paint needs { veins.Page } {
+    let soil: view skeleton.Soil = w.blanket.soil
+    let cell = soil.cell.to_f32()
+    drifts.evening = flesh.Evening.over(zones)
+    drifts.words = [0.0; 24]
+    let (half, across) = PATCHES_OF[n]
+    drifts.words[22] = half
+    drifts.words[23] = across.to_f32()
+    let place = [
+        w.crust.from.x, w.crust.from.y, w.crust.half * 65535.0, 0.0, w.crust.from.x - cell * 0.5, w.crust.from.y - cell * 0.5
+        1.0 / (cell * soil.count_x.to_f32()), 1.0 / (cell * soil.count_z.to_f32())
+    ]
+    for i in 0u64..8 { drifts.words[12 + i] = place[i] }
+    let block = s.buffer(.Uniform, 96)
+    s.stream(mut film.tape, block, drifts.words)
+    let filter = s.sampler(arteries.Filter {})
+    let slopes = s.texture(arteries.Image { width: soil.count_x.to_u32(), height: soil.count_z.to_u32(), pigment: .Half })
+    s.fill(slopes, 0, 0, w.slopes)
+    let footing = s.texture(arteries.Image { width: soil.count_x.to_u32(), height: soil.count_z.to_u32() })
+    s.fill(footing, 0, 0, w.footing)
+    let images = [arteries.Picture { texture: slopes, sampler: filter }, arteries.Picture { texture: footing, sampler: filter }].to_vec()
+    for p in paint[0..5] { images.push(p) }
+    images.push(marks)
+    arteries.Paint { blocks: [block], images }
+}
+
+/// The fine snow round Bun. Its points stand on a picture of the ground's heights, so nothing is sent when it moves with him.
+priv fn offer_patch(mut t: flesh.Tray, w: Snow, across: u32, paper: arteries.Paint) needs { veins.Page } {
+    let corners: Vec<u32> = []
+    for j in 0..across - 1 {
+        for i in 0..across - 1 {
+            let a = j * across + i
+            for k in [a, a + across, a + 1, a + 1, a + across, a + across + 1] { corners.push(k) }
+        }
+    }
+    let map = t.surface.texture(arteries.Image { width: w.blanket.soil.count_x.to_u32(), height: w.blanket.soil.count_z.to_u32(), pigment: .Pair })
+    t.surface.fill(map, 0, 0, w.heights)
+    let paper = paper.clone()
+    paper.images.push(arteries.Picture { texture: map })
+    let p = t.surface.pipeline(snow.pour(if t.budget.motion { .FineMoving } else { .FineStill }), move arteries.Style { depth: .Write, cull: true, colors: t.colors() }, move [])
+    let batch = arteries.Batch { mesh: p.mesh(move [], .Some(t.surface.indices(corners))), groups: [t.group(p, .Solid), p.group(1, move paper)] }
+    t.add(.Solid, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: corners.len().to_u32() } }])
+}
+
+/// The coarse sheet of the hills, after the ground, which hides nearly all of it. Its last stretch lies over the sky like a veil.
+priv fn offer_hills(mut t: flesh.Tray, h: Hills, paper: arteries.Paint) needs { veins.Page } {
+    let points = t.surface.records(h.points[..], veins.Page.shorts(h.points[0].at))
+    let corners = t.surface.indices(h.corners)
+    let moving = t.budget.motion
+    for thin in [false, true] {
+        let ink = snow.pour(if thin { if moving { .ThinMoving } else { .ThinStill } } else if moving { .HillsMoving } else { .HillsStill })
+        let style = arteries.Style { depth: if thin { .Read } else { .Write }, cull: true, colors: t.colors() }
+        if thin { style.blend = .Over }
+        let layout = arteries.Layout { stride: 20, lanes: [
+            arteries.Attribute { location: 0, packing: .Unorm16 }, arteries.Attribute { location: 1, offset: 8 }
+            arteries.Attribute { location: 2, offset: 12, packing: .Snorm16 }, arteries.Attribute { location: 3, offset: 16 }
+        ] }
+        let p = t.surface.pipeline(ink, move style, move [layout])
+        let pass = if thin { flesh.Pass.Clear } else { flesh.Pass.Solid }
+        let mesh = p.mesh(move [arteries.Stream { buffer: points }], .Some(corners))
+        let batch = arteries.Batch { mesh, groups: [t.group(p, pass), p.group(1, move paper.clone())] }
+        t.add(pass, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: h.corners.len().to_u32() } }])
+    }
+}
+
+priv fn Drifts.offer(mut drifts: Drifts, mut t: flesh.Tray, mut film: flesh.Film, c: Cornice, paint: [arteries.Picture]) needs { veins.Page } {
+    assert c.stretches.len() <= 64
+    drifts.count = c.stretches.len().to_u32()
+    for i in 0..c.stretches.len() { drifts.stretches[i] = c.stretches[i] }
+    let ink = lip.pour(if t.budget.motion { .Moving } else { .Still })
+    let layout = arteries.Layout { stride: 24, lanes: [
+        arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 12 }
+    ] }
+    let p = t.surface.pipeline(ink, move arteries.Style { depth: .Write, cull: true, colors: t.colors() }, move [layout])
+    drifts.tap = film.tap()
+    let mesh = p.mesh(move [arteries.Stream { buffer: t.surface.floats(.Vertex, c.points) }], .Some(t.surface.indices(c.corners)))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Solid), p.group(1, move arteries.Paint { images: paint.to_vec() })] }
+    t.add(.Solid, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: 0 }, tap: drifts.tap }])
+}
+
+/// Call after `Film.update`, before the tape runs. Draws from the first stretch in sight to the last.
+@budget(max_heap_allocs: 0)
+pub fn Drifts.update(mut drifts: Drifts, mut film: flesh.Film, beat: marrow.Beat) {
+    drifts.evening.follow(beat)
+    let dusk = drifts.evening.now.words()
+    for i in 0u64..12 { drifts.words[i] = dusk[i] }
+    drifts.words[20] = std.f32.round(beat.bun.at.x / NUDGE) * NUDGE
+    drifts.words[21] = std.f32.round(beat.bun.at.z / NUDGE) * NUDGE
+    let eye = beat.lens.eye
+    let first = std.u32.MAX
+    let end: u32 = 0
+    for s in drifts.stretches[0..drifts.count.to_u64()] {
+        let near = eye.max(s.low).min(s.high)
+        let half = s.high.sub(s.low).scale(0.5)
+        if near.distance(eye) > drifts.reach || !film.sees(0, flesh.Chunk { center: s.low.add(half), radius: half.length() }) { continue }
+        first = std.num.min(first, s.first)
+        end = std.num.max(end, s.end)
+    }
+    film.turn(drifts.tap, 0, if end == 0 { flesh.Spurt {} } else { flesh.Spurt { first, count: end - first } })
+}

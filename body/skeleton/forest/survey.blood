@@ -1,0 +1,51 @@
+/// Looks the whole forest over once, while the game is built, and writes down what is needed to sow any part of it again.
+namespace skeleton
+
+/// Everything the page needs to sow the forest, with its beds counted and its dice marked.
+priv fn survey_forest(b: Scaffold, kit: Kit, ends: Ends) -> SeedBag fails { Fracture } {
+    let fallen = b.fallen ?? []
+    let water = b.waters.find_index { w => w.flow is .Fall }
+    let fall = b.waters[water ?? 0].line.view_of()
+    let plot = lay_out(b, kit, ["trees", "plants"], ends.seed, [])?
+    let before = weights_of(fallen, kit, [.Rock])?
+    let now = weights_of(b.laid, kit, [.Rock])?
+    let bag = SeedBag {
+        world: .Forest, path: [p.spot() for p in b.spine.points], length: b.spine.length, ends: ends.ends.clone(), seed: ends.seed
+        stones: [w for w in now if before.contains(w)], came: [w for w in now if !before.contains(w)], went: [w for w in before if !now.contains(w)]
+        wood: Wood {
+            phase: plot.dice.next() * 6.28, nap: find_nap(b.laid)?, lip: fall[0].0.spot(), foot: fall[fall.len() - 1].0.spot()
+            reaches: reaches(b.waters), perches: perches(fallen), berries: [berry.at for berry in b.berries]
+            walks: [l.at for l in b.laid if starts_with_any(l.piece, ["branch-walk", "platform-knot"])]
+        }
+    }
+    for name in HERBS { bag.herbs.push(kit.number(name)?) }
+    let field = Field.open(move bag, b.soil.clone())
+    let corner = field.soil.origin
+    for row in 0..field.soil.down() {
+        for column in 0..field.soil.across() {
+            let middle = Spot { x: corner.x + (column.to_f64() + 0.5) * BED, z: corner.z + (row.to_f64() + 0.5) * BED }
+            field.bag.wood.outside.push(b.away(middle) > VERGE + BED * 0.71)
+        }
+    }
+    plot.mark(field)
+    field.bag.number_beds(plot)
+    count_cards(mut field)
+    let Field { bag, .. } = move field
+    bag
+}
+
+/// Grows every patch of cards once, to learn what ball holds them and how many there are.
+priv fn count_cards(mut field: Field) {
+    let tray = Tray.new()
+    let from: u64 = 0
+    for patch in 0..field.soil.across() * field.soil.down() {
+        let ball = grow_thicket(field, mut tray, patch)
+        for near in [false, true] {
+            let count = if near { tray.understory.len() } else { tray.cards.len() }
+            if count == 0 { continue }
+            let math.Vec3 { x, y, z } = ball.middle
+            field.bag.clumps.push(Clump { x, y, z, radius: ball.radius, near, from: from.to_u32(), count: count.to_u32(), patch: patch.to_u32() })
+            from += count
+        }
+    }
+}

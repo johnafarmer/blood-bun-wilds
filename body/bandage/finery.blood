@@ -1,0 +1,48 @@
+/// What the menus wear: the style sheet that `skin` writes, and their font and pictures. All of it is made for this game or listed in
+/// the credits, and all of it stays spotless.
+namespace bandage
+
+/// Everything in `ui/`, with what a server has to call it.
+priv const FINERY: [(str, str); 11] = [
+    ("vegur-bold.woff2", "font/woff2")
+    ("paw.svg", "image/svg+xml")
+    ("blueberry.svg", "image/svg+xml")
+    ("golden.svg", "image/svg+xml")
+    ("golden-empty.svg", "image/svg+xml")
+    ("sprig.svg", "image/svg+xml")
+    ("sun.svg", "image/svg+xml")
+    ("world-forest.webp", "image/webp")
+    ("world-coast.webp", "image/webp")
+    ("world-peaks.webp", "image/webp")
+    ("7b.webp", "image/webp")
+]
+/// Lies in this folder and not with the others.
+priv const KEPT_HERE: str = "7b.webp"
+
+/// Holds what is in `ui/` against its lines in the credits, both ways, by the bank's own rules.
+priv fn check_finery(credits: str, names: [str]) fails { bank.Refused } {
+    let thanked = bank.read_credits(credits)?.filter { c => c.is_for_ui() }
+    bank.check_credits(thanked, names)?
+}
+
+/// The views of the worlds are only for the title.
+priv fn is_view(name: str) -> bool { name.starts_with("world-") || name == KEPT_HERE }
+
+priv fn dress(out: str, mouth: Mouth) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Unfit } {
+    let names: Vec<str> = ["ui/$name" for (name, _) in FINERY]
+    try { check_finery(std.sys.Fs.read_text("CREDITS.md")?, names)? } catch {
+        bank.Refused { why } => fail Unfit { why }
+        _ => ?
+    }
+    let sheet = skin.sheet()
+    std.sys.write_text("$out/skin.css", sheet)?
+    std.sys.Fs.make_dir_all("$out/ui")?
+    let all: u64 = 0
+    for (name, _) in FINERY {
+        if is_view(name) && (mouth == .Conch || mouth == .Clam) { continue }
+        let piece = std.sys.Fs.read(if name == KEPT_HERE { "body/bandage/$name" } else { "assets/ui/$name" })?
+        all += piece.len()
+        std.sys.Fs.write("$out/ui/$name", piece)?
+    }
+    std.sys.Stdio.eprintln("  skin.css ${sheet.len()} bytes, ui/ $all bytes")
+}

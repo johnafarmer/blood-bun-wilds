@@ -1,0 +1,115 @@
+namespace flesh.coat
+
+priv fn ink(part: Part, motion: bool) -> stain.Stain {
+    match part {
+        .Shadow => silhouette.pour()
+        .Skin => underfur.pour(if motion { .MovingSkin } else { .Skin })
+        .Down => underfur.pour(if motion { .MovingDown } else { .Down })
+        .Locks => locks.pour(if motion { .Moving } else { .Still })
+        .Features => face.pour(if motion { .MovingFeatures } else { .Features })
+        .Iris => face.pour(if motion { .MovingIris } else { .Iris })
+        .Sparkle => sparkle.pour(if motion { .Moving } else { .Still })
+    }
+}
+
+priv fn layout(shadow: bool) -> arteries.Layout {
+    let lanes: Vec<arteries.Attribute> = [
+        arteries.Attribute { location: 0, packing: .Snorm16 }
+        arteries.Attribute { location: 1, offset: 20, packing: .Uint8 }
+        arteries.Attribute { location: 2, offset: 24, packing: .Unorm8 }
+    ]
+    if !shadow {
+        lanes.push(arteries.Attribute { location: 3, offset: 8, packing: .Snorm8 })
+        lanes.push(arteries.Attribute { location: 4, offset: 12, packing: .Unorm16 })
+        lanes.push(arteries.Attribute { location: 5, offset: 16, packing: .Unorm8 })
+    }
+    arteries.Layout { stride: std.mem.size_of<bank.Fluff>().to_u32(), lanes }
+}
+
+/// A coat halfway into a tray. Shapes are let out of the basket a handful at a time.
+pub struct Combing {
+    points: bank.Tray
+    block: Option<arteries.Buffer> = .None
+    part: u64 = 0
+    /// The full shape comes first, and a lighter one for farther off after it.
+    lighter: bool = false
+    lock: Option<Lock> = .None
+}
+
+pub fn Combing.new() -> Combing { Combing { points: bank.Tray.new() } }
+
+/// The part at hand: its shader, what all its draws share, and the draws so far.
+priv struct Lock { pipe: arteries.Pipeline, common: arteries.Group, look: arteries.Group, drops: Vec<flesh.Drop> = [] }
+
+priv const PARTS: [Part; 7] = [.Shadow, .Skin, .Features, .Iris, .Down, .Locks, .Sparkle]
+/// Triangles or points that are let out in one step.
+priv const HANDFUL: u64 = 4096
+
+fn Part.pass(part: Part) -> flesh.Pass { match part { .Shadow => .Shadow, .Sparkle => .Clear, _ => .Solid } }
+
+priv fn begin(t: flesh.Tray, pictures: Pictures, block: arteries.Buffer, part: Part) -> Lock needs { veins.Page } {
+    let pass = part.pass()
+    let style = arteries.Style { depth: .Write, cull: part != .Locks }
+    if pass != .Shadow { style.colors = t.colors() }
+    if pass == .Clear {
+        style.depth = .Read
+        style.blend = .Over
+    }
+    let pipe = t.surface.pipeline(ink(part, t.budget.motion), move style, move [layout(pass == .Shadow)])
+    let paint = arteries.Paint { blocks: [block] }
+    if part is .Skin | .Features | .Down | .Locks { paint.images.push(pictures.pile) }
+    if part == .Locks { paint.images.push(pictures.locks) }
+    let common = t.group(pipe, pass)
+    let look = pipe.group(1, move paint)
+    Lock { pipe, common, look }
+}
+
+/// Record once per device and picture setting. The tape borrows this coat until the next recording.
+pub fn Coat.add(mut c: Coat, mut t: flesh.Tray, mut tape: veins.Tape, basket: bank.Bag, pictures: Pictures) needs { veins.Page } fails { bank.Spoiled } {
+    let k = Combing.new()
+    while !c.step(mut t, mut tape, basket, pictures, mut k)? {}
+}
+
+/// The same, a little at a time. True once all of it is there.
+pub fn Coat.step(mut c: Coat, mut t: flesh.Tray, mut tape: veins.Tape, basket: bank.Bag, pictures: Pictures, mut k: Combing) -> bool needs { veins.Page } fails { bank.Spoiled } {
+    c.comb(mut t, mut tape, basket, pictures, Views {}, mut k)?
+}
+
+fn Coat.comb(mut c: Coat, mut t: flesh.Tray, mut tape: veins.Tape, basket: bank.Bag, pictures: Pictures, views: Views, mut k: Combing) -> bool needs { veins.Page } fails { bank.Spoiled } {
+    let .Some(block) = k.block else {
+        c.cut()
+        c.motion = t.budget.motion
+        c.words[35] = t.budget.shells.to_f32()
+        c.words[51] = if views.shadow == 0 { 1.0 } else { 1.45 }
+        let block = t.surface.buffer(.Uniform, std.mem.size_of<pose.Material>().to_u32())
+        t.surface.stream(mut tape, block, c.words)
+        k.block = .Some(block)
+        return false
+    }
+    if k.part == PARTS.len() { return true }
+    let part = PARTS[k.part]
+    if k.lock is .None {
+        k.lock = .Some(begin(t, pictures, block, part))
+        return false
+    }
+    let (first, second) = views.choose(part)
+    let layers = if k.lighter { 6 } else { t.budget.shells }
+    let .Some(i) = basket.shape_named(part.name(layers)) else { fail .Label }
+    if !basket.thaw_some(i, mut k.points, HANDFUL)? { return false }
+    let shape = basket.shape(i)
+    if shape.make != .Fluff || shape.points == 0 { fail .Label }
+    let .Some(lock) = std.mem.replace(mut k.lock, .None) else { return false }
+    let draw = part.draw(layers, shape.corners)
+    let mesh = part.mesh(t.surface, lock.pipe, mut k.points, draw)
+    let batch = arteries.Batch { mesh, groups: [lock.common.clone(), lock.look.clone()] }
+    lock.drops.push(flesh.Drop { batch, draw, chunk: flesh.Chunk { flow: if k.lighter { second } else { first } } })
+    if !k.lighter && second != 0 {
+        k.lighter = true
+        k.lock = .Some(move lock)
+        return false
+    }
+    k.lighter = false
+    k.part += 1
+    t.add(part.pass(), move lock.pipe, move lock.drops)
+    k.part == PARTS.len()
+}

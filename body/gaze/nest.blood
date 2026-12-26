@@ -1,0 +1,107 @@
+/// Rahn's place on the quilt and Bun's beside him, in meters. They are warm, the berries are poured, and there is time.
+/// Everything here is in Rahn's own frame: `y` up, `z` along his spine toward his front paws.
+namespace gaze
+
+/// A place to lie or to stand, with the way it faces.
+@derive(Copy)
+priv struct Berth { at: Spot = Spot {}, heading: f64 = 0.0 }
+
+/// He lies diagonally across the quilt, facing back down the path. This one is measured from the goal.
+priv const RAHN_ON_QUILT: Berth = Berth { at: Spot { x: 0.28, y: 0.052, z: 0.278 }, heading: -2.09 }
+/// Where Bun waits while Rahn eats, and where he curls up.
+priv const BUN_WATCH: Berth = Berth { at: Spot { x: -0.416, y: 0.006, z: 1.111 }, heading: 2.698 }
+priv const BUN_REST: Berth = Berth { at: Spot { x: -0.348, y: 0.006, z: 0.109 }, heading: -3.09 }
+
+/// Seconds into the delivery at which Rahn sighs, Bun lies curled, and the last beat falls.
+priv const SIGH_TIME: f64 = 10.5
+priv const CURL_TIME: f64 = 12.25
+priv const CURL_SETTLED: f64 = 12.55
+priv const END_TIME: f64 = 16.0
+
+/// A box around a dog, from its lowest corner to its highest.
+@derive(Copy)
+priv struct Room { low: Spot = Spot {}, high: Spot = Spot {} }
+
+priv const BUN_BOX: Room = Room { low: Spot { x: -0.25, y: 0.0, z: -0.32 }, high: Spot { x: 0.25, y: 0.64, z: 0.42 } }
+priv const RAHN_BOX: Room = Room { low: Spot { x: -0.38, y: -0.01, z: -0.49 }, high: Spot { x: 0.28, y: 0.5, z: 0.74 } }
+priv const RAHN_HEAD: Room = Room { low: Spot { x: -0.3, y: 0.1, z: 0.2 }, high: Spot { x: 0.05, y: 0.42, z: 0.74 } }
+
+priv fn rotated(p: Spot, heading: f64) -> Spot {
+    let c = std.f64.cos(heading)
+    let s = std.f64.sin(heading)
+    Spot { x: p.x * c + p.z * s, y: p.y, z: p.z * c - p.x * s }
+}
+
+/// Where Rahn lies in the world.
+priv fn nest_of(bones: marrow.Bones) -> Berth {
+    let heading = bones.goal.heading.to_f64()
+    Berth { at: plus(spot_of(bones.goal.at), rotated(RAHN_ON_QUILT.at, heading)), heading: heading + RAHN_ON_QUILT.heading }
+}
+
+priv fn to_world(nest: Berth, p: Spot) -> Spot { plus(nest.at, rotated(p, nest.heading)) }
+
+priv fn to_nest(nest: Berth, p: Spot) -> Spot { rotated(minus(p, nest.at), -nest.heading) }
+
+/// How Bun turns round and curls up beside him, from the sigh on.
+priv fn curling_up(t: f64) -> Berth {
+    let k = smooth(SIGH_TIME, CURL_SETTLED, t)
+    let p = along(BUN_WATCH.at, minus(BUN_REST.at, BUN_WATCH.at), k)
+    p.x -= 0.262 * std.f64.sin(std.f64.PI * k)
+    Berth { at: p, heading: BUN_WATCH.heading + (BUN_REST.heading + std.f64.PI * 2.0 - BUN_WATCH.heading) * k }
+}
+
+/// Points a picture has to hold.
+priv struct Crowd { at: [Spot; 200] = [Spot {}; 200], count: u32 = 0 }
+
+priv fn join(mut c: Crowd, p: Spot) {
+    c.at[c.count.to_u64()] = p
+    c.count += 1
+}
+
+/// All eight corners of a dog's box where he lies.
+priv fn join_box(mut c: Crowd, r: Room, b: Berth) {
+    for i in 0..8u32 {
+        let x = if i & 4 != 0 { r.high.x } else { r.low.x }
+        let y = if i & 2 != 0 { r.high.y } else { r.low.y }
+        let z = if i & 1 != 0 { r.high.z } else { r.low.z }
+        join(mut c, plus(rotated(Spot { x, y, z }, b.heading), b.at))
+    }
+}
+
+/// Meters along the main path nearest to a place, all of it seen from above.
+priv fn path_near(bones: marrow.Bones, p: Spot) -> f64 {
+    let best = std.f64.INFINITY
+    let found = 0.0
+    let walked = 0.0
+    for i in 1..bones.path_count.to_u64() {
+        let a = spot_of(bones.path[i - 1])
+        let d = minus(spot_of(bones.path[i]), a)
+        let len = std.f64.hypot(d.x, d.z)
+        let len2 = d.x * d.x + d.z * d.z
+        let u = if len2 > 0.0 { clamp(((p.x - a.x) * d.x + (p.z - a.z) * d.z) / len2, 0.0, 1.0) } else { 0.0 }
+        let off = std.f64.hypot(p.x - a.x - d.x * u, p.z - a.z - d.z * u)
+        if off < best {
+            best = off
+            found = walked + u * len
+        }
+        walked += len
+    }
+    found
+}
+
+/// The place so many meters along the path, walked on the level, and the way it leads there.
+priv fn path_at(bones: marrow.Bones, meters: f64) -> Berth {
+    let left = std.f64.max(0.0, meters)
+    let last = bones.path_count.to_u64()
+    for i in 1..last {
+        let a = spot_of(bones.path[i - 1])
+        let d = minus(spot_of(bones.path[i]), a)
+        let len = std.f64.hypot(d.x, d.z)
+        if left <= len + 0.000000001 || i + 1 == last {
+            let t = if len > 0.000000001 { clamp(left / len, 0.0, 1.0) } else { 0.0 }
+            return Berth { at: along(a, d, t), heading: if len > 0.000000001 { std.f64.atan2(d.x, d.z) } else { bones.spawn.heading.to_f64() } }
+        }
+        left -= len
+    }
+    Berth { at: spot_of(bones.path[0]), heading: bones.spawn.heading.to_f64() }
+}

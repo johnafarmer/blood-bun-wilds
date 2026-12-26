@@ -1,0 +1,104 @@
+/// What a leech does with its page: opens it, asks it things, waits for it and draws its picture.
+namespace leeches
+
+/// How long one frame took, in milliseconds: the page's script, and everything until the card was done.
+@derive(Copy)
+pub struct Pulse { pub script: f64, pub all: f64 }
+
+/// What the page draws with.
+@derive(std.Json)
+pub struct Sight { pub kind: str, pub width: u64, pub height: u64, pub card: str, pub soft: bool }
+
+/// Opens a page and waits until all of it is there. `first` is script that runs before any of its own.
+pub fn Leech.open(mut l: Leech, url: str, grip: Grip, first: str = "") needs { Wet } fails { Clot } {
+    let target = l.draw("Target.createTarget", "{\"url\":\"about:blank\"}")?
+    let id = pick(target, "targetId")?
+    l.session = pick(l.draw("Target.attachToTarget", "{\"targetId\":${quoted(id)},\"flatten\":true}")?, "sessionId")?
+    for part in ["Page", "Runtime", "Network"] { l.draw("$part.enable", "{}")? }
+    l.draw("Page.setLifecycleEventsEnabled", "{\"enabled\":true}")?
+    l.draw("Emulation.setDeviceMetricsOverride", "{\"width\":${grip.width},\"height\":${grip.height},\"deviceScaleFactor\":1,\"mobile\":false}")?
+    if grip.touch { l.draw("Emulation.setTouchEmulationEnabled", "{\"enabled\":true,\"maxTouchPoints\":5}")? }
+    let script = CUFF.clone()
+    if grip.artery == .WebGl2 { script.push(PINCH) }
+    script.push(grip.mouse.habit())
+    script.push(first)
+    l.draw("Page.addScriptToEvaluateOnNewDocument", "{\"source\":${quoted(script)}}")?
+    let went = l.draw("Page.navigate", "{\"url\":${quoted(url)}}")?
+    let refused = std.json.Cursor.new(went).opt_str("errorText") catch { e => fail Clot { why: "$url came back curdled: $e" } }
+    if refused is .Some(why) { fail Clot { why: "$url: $why" } }
+    // Until then the browser may still answer for the empty page that was there before.
+    let page = pick(went, "loaderId")?
+    let until = std.sys.Clock.now() + 60 * SECOND
+    while !l.news.opened.contains(page) {
+        let text = l.sip(until) catch { Clot { why } => fail Clot { why: "$url never opened all the way: $why" } }
+        l.hear(text) ?? ()
+    }
+}
+
+priv fn pick(answer: str, key: str) -> str fails { Clot } {
+    try { std.json.Cursor.new(answer).field(key)?.as_str()? } catch { e => fail Clot { why: "No $key in the answer: $e" } }
+}
+
+/// Runs an expression in the page, waits if it is a promise, and gives back its value as JSON.
+pub fn Leech.ask(mut l: Leech, expression: str, seconds: u64 = 30) -> str needs { Wet } fails { Clot } {
+    let answer = l.draw("Runtime.evaluate", "{\"expression\":${quoted(expression)},\"awaitPromise\":true,\"returnByValue\":true}", seconds)?
+    try {
+        let said = std.json.Cursor.new(answer)
+        if said.opt_field("exceptionDetails")? is .Some(thrown) {
+            let why = if thrown.opt_field("exception")? is .Some(e) { e.str_or("description", "")? } else { "" }
+            fail Clot { why: "The page threw up its hands: ${thrown.str_or("text", "")?} $why" }
+        }
+        let .Some(value) = said.field("result")?.opt_field("value")? else { return "null" }
+        std.bytes.to_str(value.raw()?) ?? "null"
+    } catch {
+        Clot { why } => fail Clot { why }
+        e => fail Clot { why: "The answer curdled: $e" }
+    }
+}
+
+/// Waits until an expression is true in the page. A page with a clot in it is not waited for.
+pub fn Leech.wait_for(mut l: Leech, expression: str, seconds: u64 = 60) needs { Wet } fails { Clot } {
+    let until = std.sys.Clock.now() + seconds * SECOND
+    while l.ask("!!($expression)")? != "true" {
+        if !l.news.clots.is_empty() { fail Clot { why: std.text.join(l.news.clots, "; ") } }
+        if std.sys.Clock.now() > until { fail Clot { why: "Waited $seconds s in vain for $expression" } }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+/// Waits until no file has been on its way for a while. The page goes on drawing the pose it holds, since some of it loads a bit a frame.
+pub fn Leech.wait_dry(mut l: Leech, seconds: u64 = 60) needs { Wet } fails { Clot } {
+    let until = std.sys.Clock.now() + seconds * SECOND
+    let calm = std.sys.Clock.now()
+    loop {
+        l.ask("cuff.pump(5, 0, false).then(() => 0)")?
+        let now = std.sys.Clock.now()
+        if l.news.flowing.len() == 0 && now > std.num.max(calm, l.news.stirred) + SECOND / 2 { return }
+        if now > until { fail Clot { why: "The page was still loading after $seconds s" } }
+    }
+}
+
+pub fn Leech.sight(mut l: Leech) -> Sight needs { Wet } fails { Clot } {
+    let seen = l.ask("cuff.look()")?
+    std.json.decode<Sight>(seen) catch { e => fail Clot { why: "The page would not say what it draws with: $e" } }
+}
+
+/// Moves the held page on by `count` frames of `step` milliseconds and says how long each took.
+pub fn Leech.pump(mut l: Leech, count: u64, step: f64, drained: bool) -> Vec<Pulse> needs { Wet } fails { Clot } {
+    let took = l.ask("cuff.pump($count, $step, $drained)", 120)?
+    let rows = std.json.decode<Vec<Vec<f64>>>(took) catch {
+        e => fail Clot { why: "The pulse could not be read: $e" }
+    }
+    rows.map { row => Pulse { script: row[0], all: row[1] } }
+}
+
+/// The held frame, straight from the canvas, as a PNG.
+pub fn Leech.picture(mut l: Leech) -> Vec<u8> needs { Wet } fails { Clot } {
+    let drawn = l.ask("cuff.picture()")?
+    let head = "\"data:image/png;base64,"
+    if !drawn.starts_with(head) { fail Clot { why: "The canvas gave no picture" } }
+    std.enc.base64_decode_vec(drawn[head.len()..drawn.len() - 1], .Standard) catch { e => fail Clot { why: "The picture came out smudged: $e" } }
+}
+
+/// The browser's own name and version.
+pub fn Leech.host_name(mut l: Leech) -> str needs { Wet } fails { Clot } { pick(l.draw("Browser.getVersion", "{}")?, "product")? }

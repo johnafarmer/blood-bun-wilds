@@ -1,0 +1,56 @@
+// The board by the boat: warm varnished wood, with teal and cream stripes down its middle.
+use light
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// `flat` is meters across from its middle line, and along from its tip.
+input { at: vec3, normal: vec3, flat: vec2 }
+material { noise: texture }
+varying { world: vec3, normal: vec3, flat: vec2, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    varying.world = input.at
+    varying.normal = input.normal
+    varying.flat = input.flat
+    if MOTION {
+        varying.now = frame.steady * vec4(input.at, 1)
+        varying.before = frame.clip_before * vec4(input.at, 1)
+    }
+    frame.clip * vec4(input.at, 1)
+}
+
+// 1 between two edges, soft over a pixel.
+fn band(x: f32, low: f32, high: f32, soft: f32) -> f32 { smoothstep(low - soft, low + soft, x) * (1 - smoothstep(high - soft, high + soft, x)) }
+
+fn fragment() {
+    let world = varying.world
+    let n = normalize(varying.normal)
+    let side = abs(varying.flat.x)
+    let soft = max(fwidth(varying.flat.x), 0.0008)
+    // Long grain, and slow changes from plank to plank.
+    let grain = material.noise.sample(varying.flat * vec2(5.3, 0.55)).r
+    let fine = material.noise.sample(varying.flat * vec2(17, 1.3) + 0.37).b
+    let wood = mix(vec3(0.44, 0.2, 0.062), vec3(0.74, 0.42, 0.16), grain) * (fine * 0.35 + 0.82)
+    let worn = smoothstep(0.62, 0.8, grain * 0.6 + fine * 0.5) * 0.35
+    let teal = mix(vec3(0.012, 0.21, 0.24), wood, worn)
+    let cream = mix(vec3(0.76, 0.68, 0.5), wood, worn)
+    let tint = mix(wood, cream, band(side, -1, 0.017, soft))
+    tint = mix(tint, teal, band(side, 0.017, 0.055, soft))
+    tint = mix(tint, cream, band(side, 0.055, 0.07, soft))
+    // Sand has blown over it where it goes under.
+    let blown = smoothstep(0.36, 0.62, varying.flat.y + (fine - 0.5) * 0.22)
+    tint = mix(tint, vec3(0.6, 0.47, 0.29), blown * 0.85)
+    let bend = max(abs(dpdx(n)), abs(dpdy(n)))
+    let color = shade(Surface {
+        world: world, normal: n, tint: tint, rough: mix(0.42 + fine * 0.16, 0.93, blown) + max(max(bend.x, bend.y), bend.z), metal: 0
+        shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    output.color = vec4(fog(color, world), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

@@ -1,0 +1,73 @@
+namespace arteries
+
+test "joint numbers stay whole in short lanes" {
+    let joint = format(.Uint, 4, .Uint8)
+    assert !joint.normalized && joint.bytes == 4
+    assert joint.bytes == format(.Uint, 2, .Uint16).bytes
+    assert joint.bytes * 2 == format(.Uint, 4, .Uint16).bytes
+}
+
+test "index 65535 stays a vertex instead of restarting the triangles on WebGL2" {
+    assert !wide([0, 65534, 2])
+    assert wide([0, 65535, 2])
+    assert wide([0, 65536, 2])
+}
+
+test "packed pigment keeps four components in one word" {
+    let c = format(.Float, 4, .Unorm1010102)
+    assert c.normalized
+    assert c.bytes == format(.Float, 4, .Unorm8).bytes
+    assert c.bytes * 2 == format(.Float, 4, .Half).bytes
+    assert c.bytes * 4 == format(.Float, 4, .Native).bytes
+}
+
+test "a half empty last block still drinks a whole block" {
+    for p in [Pigment.Bc7, .Astc4, .Etc2] {
+        let d = dye(p)
+        assert row_bytes(d, 1) == row_bytes(d, 4)
+        assert row_bytes(d, 5) == 2 * row_bytes(d, 4)
+    }
+    assert row_bytes(dye(.Half), 5) == 40
+}
+
+test "a short list of triangles never borrows a byte past its tail" {
+    for count in 1u32..80 {
+        let bytes = 6 * count
+        let capacity = padded(bytes)
+        assert capacity >= bytes && capacity < bytes + 4
+        assert capacity % 4 == 0
+    }
+}
+
+test "depth alone skips shading unless the stain cuts holes" {
+    let ink = stain.Stain { name: "shade", wgsl: "", vert: "", frag: "" }
+    assert !fragment_needed(ink)
+    ink.cuts = true
+    assert fragment_needed(ink)
+    ink.cuts = false
+    ink.outputs.push(stain.Lane { name: "light", location: 0 })
+    assert fragment_needed(ink)
+}
+
+test "the object block keeps its place even without frame or material" {
+    let ink = stain.Stain { name: "drip", wgsl: "", vert: "", frag: "" }
+    assert group_count(ink) == 0
+    ink.blocks.push(stain.Block { name: "Tint", group: 2, binding: 0, stage: .Vertex, size: 16 })
+    assert group_count(ink) == 3
+}
+
+test "the second wash keeps the depth of the first and clears only color" {
+    let z = Slice { texture: Texture { id: 1, image: Image { width: 8, height: 8, pigment: .Depth }, sample: 1 } }
+    let c = Slice { texture: Texture { id: 2, image: Image { width: 8, height: 8 }, sample: 2 } }
+    let pass = Pass { depth: .Some(z), colors: [c], load_depth: true, discard_depth: true }
+    assert clear_mask(pass) == clear_mask(Pass { colors: [c] })
+    pass.load_color = true
+    assert clear_mask(pass) == 0.0
+    pass.load_depth = false
+    assert clear_mask(pass) == clear_mask(Pass { depth: .Some(z) })
+    pass.load_color = false
+    pass.colors.push(Slice { texture: Texture { id: 3, image: Image { width: 8, height: 8, pigment: .Whole }, sample: 3 } })
+    assert integer_color(pass) && clear_mask(pass) == clear_mask(Pass { depth: .Some(z) })
+    pass.load_depth = true
+    assert clear_mask(pass) == 0.0
+}

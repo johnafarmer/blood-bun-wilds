@@ -1,0 +1,55 @@
+/// Poured by ichor from `tangle.ichor`. Change the source, never this file: it heals over.
+namespace flesh.growth.tangle
+
+// `frame` is filled by the struct poured from `caster.ichor`.
+
+pub fn pour() -> stain.Stain {
+    stain.Stain {
+        name: "tangle"
+        wgsl: r#"struct F{a:mat4x4f,b:vec3f,c:f32,d:vec3f,e:f32,g:vec4f,h:vec3f,j:f32,}@group(0) @binding(0) var<uniform> f:F;
+@group(1) @binding(1) var t0:texture_2d<f32>;@group(1) @binding(2) var s0:sampler;
+fn e()->vec2f{return mix(i.e.xy,i.e.zw,i.a);}
+fn g()->vec3f{return vec3f(-i.c.y,.0,i.c.x);}
+fn c()->f32{return mix(i.d.x,i.d.y,i.a.x);}
+fn d(j:vec3f,k:f32,l:f32)->vec3f{let n=i.c.xy*c();let p=i.b.xyz+vec3f(n.x,i.c.w+i.c.z*i.a.y,n.y);if(i.d.w>.0){return p+vec3f(.85,.0,.5)*((i.d.w-1.)*i.c.z*i.a.y);}if(f.j>.0){return p;}let s=dot(i.b.xz,vec2f(.8,.31))+i.c.x*2.6;let t=.11+(k+.35)*sin(s+l*3.1)*.067;return p+j*(t*i.a.y*i.c.z);}
+fn h(j:f32)->f32{return mix(1.,.3,smoothstep(.3,.6,abs(j)));}
+struct V{@builtin(position) p0:vec4f,@location(0) a:vec2f,@location(1) b:f32,}
+struct I{@location(0) a:vec2f,@location(1) b:vec4f,@location(2) c:vec4f,@location(3) d:vec4f,@location(4) e:vec4f,}
+var<private> i:I;
+@vertex fn vs(i0:I)->V{i=i0;var v:V;v.a=e();let j=transpose(f.a)[2];v.b=dot(normalize(j.xyz),g());v.p0=f.a*vec4f(d(f.d,f.e,f.c),1.);return v;}
+@fragment fn fs(v:V,@builtin(front_facing) q:bool){if(textureSample(t0,s0,v.a).w<=h(v.b)){discard;}}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;}f;
+layout(location=0) in vec2 i0;layout(location=1) in vec4 i1;layout(location=2) in vec4 i2;layout(location=3) in vec4 i3;layout(location=4) in vec4 i4;out vec2 v0;out float v1;
+vec2 e(){return mix(i4.xy,i4.zw,i0);}
+vec3 g(){return vec3(-i2.y,.0,i2.x);}
+float c(){return mix(i3.x,i3.y,i0.x);}
+vec3 d(vec3 j,float k,float l){vec2 n=i2.xy*c();vec3 p=i1.xyz+vec3(n.x,i2.w+i2.z*i0.y,n.y);if(i3.w>.0){return p+vec3(.85,.0,.5)*((i3.w-1.)*i2.z*i0.y);}if(f.j>.0){return p;}float s=dot(i1.xz,vec2(.8,.31))+i2.x*2.6;float t=.11+(k+.35)*sin(s+l*3.1)*.067;return p+j*(t*i0.y*i2.z);}
+void main(){v0=e();vec4 j=transpose(f.a)[2];v1=dot(normalize(j.xyz),g());gl_Position=f.a*vec4(d(f.d,f.e,f.c),1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+precision highp float;precision highp int;
+uniform highp sampler2D t0;
+in vec2 v0;in float v1;
+float h(float j){return mix(1.,.3,smoothstep(.3,.6,abs(j)));}
+void main(){if(texture(t0,v0).w<=h(v1)){discard;}}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 128, stage: .Both }
+        ]
+        textures: [
+            stain.Texture { name: "t0", group: 1, binding: 1, sampler: .Some(2), shape: .Flat, sample: .Smooth, stage: .Both }
+        ]
+        inputs: [
+            stain.Lane { name: "corner", location: 0, kind: .Float, width: 2 }
+            stain.Lane { name: "foot", location: 1, kind: .Float, width: 4 }
+            stain.Lane { name: "side", location: 2, kind: .Float, width: 4 }
+            stain.Lane { name: "shape", location: 3, kind: .Float, width: 4 }
+            stain.Lane { name: "patch", location: 4, kind: .Float, width: 4 }
+        ]
+        cuts: true
+        canvas: false
+    }
+}

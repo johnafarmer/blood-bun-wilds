@@ -1,0 +1,131 @@
+/// Squeezes a veil. It picks the shades first, few enough to tell apart by a glance at the neighbors, and then says
+/// for each pixel which one it is.
+namespace bank
+
+/// What a veil should keep, in decibels, and the least it may. The eye gives up a little under 42, but the edge of a
+/// leaf is worth more than that.
+pub const WANTED: f64 = 50.0
+pub const KEPT: f64 = 44.0
+
+pub struct Veil { pub shades: Vec<u8>, pub words: Vec<u8>, pub kept: f64 }
+
+/// Squeezes the see-through channel of a picture with the fewest shades that keep what is wanted, or with all 16.
+/// `exact` turns it away when even those lose something.
+pub fn squeeze_veil(veil: [u8], width: u64, exact: bool) -> Option<Veil> {
+    let often: [u64; 256] = [0; 256]
+    for v in veil { often[v.to_u64()] += 1 }
+    for count in 1u64..=16 {
+        let shades = best_shades(often, count)
+        let kept = decibels(often, shades)
+        let enough = if exact { kept == std.f64.INFINITY } else { kept >= WANTED || (count == 16 && kept >= KEPT) }
+        if enough {
+            return .Some(Veil { words: press_veil(veil, width, shades), shades: move shades, kept })
+        }
+    }
+    .None
+}
+
+/// The shade closest to a value.
+priv fn closest(shades: [u8], value: u64) -> u64 {
+    let best: u64 = 0
+    for i in 0..shades.len() { if apart_by(shades[i], value) < apart_by(shades[best], value) { best = i } }
+    best
+}
+
+priv fn apart_by(shade: u8, value: u64) -> u64 { (shade.to_i64() - value.to_i64()).abs().to_u64() }
+
+priv fn decibels(often: [u64; 256], shades: [u8]) -> f64 {
+    let (off, all): (f64, f64) = (0.0, 0.0)
+    for v in 0u64..256 {
+        if often[v] == 0 { continue }
+        let d = apart_by(shades[closest(shades, v)], v).to_f64()
+        off += d * d * often[v].to_f64()
+        all += often[v].to_f64()
+    }
+    if off == 0.0 { std.f64.INFINITY } else { 10.0 * (65025.0 * all / off).log10() }
+}
+
+/// The best `count` shades there are for these values: the split of the whole scale into runs that leaves the least
+/// error, found by trying every split.
+priv fn best_shades(often: [u64; 256], count: u64) -> Vec<u8> {
+    // Sums up to each value, so any run costs the same to judge.
+    let n: [f64; 257] = [0.0; 257]
+    let sum: [f64; 257] = [0.0; 257]
+    let square: [f64; 257] = [0.0; 257]
+    for v in 0u64..256 {
+        let (k, x) = (often[v].to_f64(), v.to_f64())
+        n[v + 1] = n[v] + k
+        sum[v + 1] = sum[v] + k * x
+        square[v + 1] = square[v] + k * x * x
+    }
+    let least: Vec<f64> = Vec.filled(257, std.f64.INFINITY)
+    least[0] = 0.0
+    let begins: Vec<Vec<u64>> = []
+    for _ in 0..count {
+        let next: Vec<f64> = Vec.filled(257, std.f64.INFINITY)
+        let from: Vec<u64> = Vec.filled(257, 0)
+        for b in 1u64..=256 {
+            for a in 0..b {
+                if least[a] == std.f64.INFINITY { continue }
+                let k = n[b] - n[a]
+                let s = sum[b] - sum[a]
+                let shade = if k > 0.0 { (s / k).round() } else { 0.0 }
+                let total = least[a] + square[b] - square[a] - 2.0 * shade * s + shade * shade * k
+                if total < next[b] {
+                    next[b] = total
+                    from[b] = a
+                }
+            }
+        }
+        least = move next
+        begins.push(move from)
+    }
+    let out: Vec<u8> = []
+    let b: u64 = 256
+    for i in 0..count {
+        let a = begins[count - 1 - i][b]
+        let k = n[b] - n[a]
+        if k > 0.0 { out.push(((sum[b] - sum[a]) / k).round().to_u8()) }
+        b = a
+    }
+    out.reverse()
+    out
+}
+
+priv fn press_veil(veil: [u8], width: u64, shades: [u8]) -> Vec<u8> {
+    let height = veil.len() / width
+    let level_of: [u8; 256] = [0; 256]
+    for v in 0u64..256 { level_of[v] = closest(shades, v).to_u8() }
+    // One empty row above and one empty column at the left.
+    let row = width + 1
+    let levels: Vec<u8> = Vec.zeroed_u8(row * (height + 1))
+    for y in 0..height { for x in 0..width { levels[(y + 1) * row + x + 1] = level_of[veil[y * width + x].to_u64()] } }
+    let p = Press.new(VEIL_CELLS)
+    let across = (width + PATCH - 1) / PATCH
+    let plain: Vec<u64> = Vec.filled(across + 1, 0)
+    let top: u64 = 0
+    while top < height {
+        let tall = std.num.min(height - top, PATCH)
+        let beside: u64 = 0
+        for patch in 0..across {
+            let left = patch * PATCH
+            let wide = std.num.min(width - left, PATCH)
+            let first = (top + 1) * row + left + 1
+            let level = levels[first - 1]
+            let same: u64 = 1
+            for y in 0..tall { for x in 0..wide { if levels[first + y * row + x] != level { same = 0 } } }
+            p.kind(PATCH_CELLS + beside * 2 + plain[patch + 1], same)
+            beside = same
+            plain[patch + 1] = same
+            if same == 1 { continue }
+            for y in 0..tall {
+                for x in 0..wide {
+                    let at = first + y * row + x
+                    p.kind(levels[at - 1].to_u64() << 8 | levels[at - row].to_u64() << 4 | levels[at - row - 1].to_u64(), levels[at].to_u64())
+                }
+            }
+        }
+        top += tall
+    }
+    p.close().words
+}

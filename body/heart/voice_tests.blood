@@ -1,0 +1,16 @@
+namespace heart
+
+@tag("native")
+test "a bag of sounds is poured once, and nobody waits for one that is empty or never came" {
+    let l = Larder {}
+    assert !l.has_sounds() && !l.is_settled(PAWS)
+    let bag: Vec<u8> = [1, 2, 3]
+    l.shelves[PAWS].key = std.hot.box_new(move bag)
+    assert l.has_sounds() && l.is_settled(PAWS)
+    l.use_up(PAWS)
+    assert !l.has_sounds() && l.is_settled(PAWS) && l.lost(PAWS)
+    l.lose(MEADOW)
+    assert l.is_settled(MEADOW)
+    // The title never waited for any of them.
+    assert l.part() == 0.0 && !l.gave_up
+}

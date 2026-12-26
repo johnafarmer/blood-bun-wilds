@@ -1,0 +1,89 @@
+/// Tap the right nerves in the right order and the skin jumps by itself. It feels along while somebody plays with the title, and never
+/// twitches before the last tap. Everything in this file is felt under the skin: whoever only plays the game learns nothing of it.
+namespace skin
+
+/// Up, up, down, down, left, right, left, right.
+priv const TAPS: [Move; 8] = [.Up, .Up, .Down, .Down, .Left, .Right, .Left, .Right]
+/// Seconds from the first tap to the last.
+priv const WITHIN: f64 = 10.0
+/// How far a finger has to slide to mean it, in the page's pixels, and how much farther along than across.
+priv const SLIDE: f64 = 30.0
+priv const STRAIGHT: f64 = 1.5
+
+/// The last eight things the hands did. Whatever is no move at all stands in there as `Stay`, and no `Stay` is right anywhere.
+@repr(C) @derive(Copy)
+priv struct Reflex {
+    taps: [Move; 8] = [.Stay; 8]
+    at: [f64; 8] = [0.0; 8]
+    /// One finger is down since the page last felt it here, and it is the only one.
+    slides: bool = false
+    from_x: f64 = 0.0
+    from_y: f64 = 0.0
+}
+
+/// True on the last of the eight.
+fn Reflex.tap(mut r: Reflex, way: Move, now: f64) -> bool {
+    for i in 1..8 {
+        r.taps[i - 1] = r.taps[i]
+        r.at[i - 1] = r.at[i]
+    }
+    r.taps[7] = way
+    r.at[7] = now
+    r.taps == TAPS && now - r.at[0] <= WITHIN
+}
+
+/// Only the arrows. The other keys that move through a menu are for whoever means the menu.
+priv fn arrow_of(place: f64) -> Move { if place == 3.0 { .Up } else if place == 5.0 { .Down } else if place == 7.0 { .Left } else if place == 9.0 { .Right } else { .Stay } }
+
+/// Where a finger slid, or `Stay` for a tap and for a slide that points nowhere in particular.
+priv fn slide_of(x: f64, y: f64) -> Move {
+    let wide = std.f64.abs(x)
+    let tall = std.f64.abs(y)
+    if std.f64.max(wide, tall) < SLIDE { return .Stay }
+    if wide >= tall * STRAIGHT { return if x > 0.0 { .Right } else { .Left } }
+    if tall >= wide * STRAIGHT { return if y > 0.0 { .Down } else { .Up } }
+    .Stay
+}
+
+/// The hands did something. On the title, with a world still under the skin, the eighth right move in a row brings it out.
+fn Mind.tap(mut m: Mind, way: Move, now: f64) {
+    let felt: Move = if m.screen == .Title { way } else { .Stay }
+    if m.reflex.tap(felt, now) { m.bring_out() }
+}
+
+/// A finger or the mouse came down. Only a single finger can slide.
+fn Mind.touch(mut m: Mind, x: f64, y: f64, alone: bool, now: f64) {
+    m.reflex.slides = alone
+    m.reflex.from_x = x
+    m.reflex.from_y = y
+    if !alone { m.tap(.Stay, now) }
+}
+
+/// Another finger beside the first. It pauses at once, since nobody will ever say that it was a click.
+fn Mind.touch_beside(mut m: Mind, point: u32, now: f64) { if point == PAUSE_MARK && m.screen == .None { m.press(point, now) } }
+
+/// A finger went up again.
+fn Mind.lift(mut m: Mind, x: f64, y: f64, now: f64) {
+    if !m.reflex.slides { return }
+    m.reflex.slides = false
+    m.tap(slide_of(x - m.reflex.from_x, y - m.reflex.from_y), now)
+}
+
+/// Keeps one more world under the skin, where nobody sees it.
+fn Mind.tuck(mut m: Mind, card: Card) {
+    m.tucked = card
+    m.tucks = true
+}
+
+/// It comes out beside the others, with the leaves parted around it and the focus on it.
+fn Mind.bring_out(mut m: Mind) {
+    if !m.tucks || m.screen != .Title || m.card_count == WORLDS_MOST { return }
+    m.tucks = false
+    m.cards[m.card_count.to_u64()] = m.tucked
+    m.card_count += 1
+    m.fresh = m.card_count
+    m.nav.row = 0
+    m.look(m.card_count - 1)
+    m.stain(CARDS | FRESH | REVEAL)
+    m.ask(Errand.Found(m.tucked.world))
+}

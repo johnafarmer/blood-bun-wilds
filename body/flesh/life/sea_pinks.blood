@@ -1,0 +1,38 @@
+/// Butterflies on the sea pinks: on the blossoms the world places, and in the air above the turf.
+namespace flesh.life
+
+/// `pink` is the number of the blossom's piece.
+priv fn sea_pinks(bones: marrow.Bones, e: Edge, pink: Option<u32>) -> Vec<Animal> {
+    let dice = marrow.Seed.new(bones.seed ^ 0xb7f1)
+    let found: Vec<Animal> = []
+    let blooms: u32 = 0
+    for p in bones.placed[0..bones.placed_count.to_u64()] {
+        if pink != .Some(p.piece) { continue }
+        blooms += 1
+        if blooms % 3 != 1 { continue }
+        let one = settle(.Butterfly, [p.at.x.to_f64(), p.at.y.to_f64() + 0.25 * p.scale.to_f64(), p.at.z.to_f64()], mut dice)
+        one.perches = true
+        one.stem = 0.25
+        found.push(one)
+    }
+    for zone in bones.zones[0..bones.zone_count.to_u64()] {
+        if zone.name != 0 && zone.name != 3 { continue }
+        let s = zone.from.to_f64() + 2.0
+        while s < zone.to.to_f64() - 2.0 {
+            let spot = on_path(e, s + dice.next() * 2.0)
+            let a = dice.next() * 6.28
+            let r = 1.4 + dice.next() * 1.8
+            let x = spot.x + std.f64.sin(a) * r
+            let z = spot.z + std.f64.cos(a) * r
+            let y = land_at(bones, x, z)
+            if is_dry(bones, x, z) && is_free(bones, x, z, 1.1, 1.0) && std.f64.abs(y - spot.y) < 1.2 {
+                let high = y + 0.34 + dice.next() * 0.2
+                found.push(settle(.Butterfly, [x, high, z], mut dice))
+            }
+            s += if zone.name == 3 { 4.0 } else { 11.0 }
+        }
+    }
+    // Mostly the common blue, which lives by the sea.
+    for i in 0..found.len() { found[i].variety = if i % 3 == 1 { 1 } else { 2 } }
+    found
+}

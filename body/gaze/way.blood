@@ -1,0 +1,74 @@
+/// A smooth way through a few points at an even pace, the way a vein finds its way round a bone.
+namespace gaze
+
+priv const WAY_STEPS: u64 = 16
+
+/// Points to pass between two ends.
+@repr(C) @derive(Copy)
+priv struct Stops { at: [Spot; 4] = [Spot {}; 4], count: u32 = 0 }
+
+priv fn add_stop(mut s: Stops, p: Spot) {
+    s.at[s.count.to_u64()] = p
+    s.count += 1
+}
+
+@repr(C)
+priv struct Way {
+    points: [Spot; 6] = [Spot {}; 6]
+    count: u32 = 0
+    /// Length walked at each step of every leg.
+    walked: [f64; 81] = [0.0; 81]
+    length: f64 = 0.0
+}
+
+/// Lays the way from one point through the ones between to the last.
+priv fn lay(mut w: Way, from: Spot, between: Stops, to: Spot) {
+    w.points[0] = from
+    let n: u64 = 1
+    for i in 0..between.count.to_u64() {
+        w.points[n] = between.at[i]
+        n += 1
+    }
+    w.points[n] = to
+    w.count = (n + 1).to_u32()
+    w.walked[0] = 0.0
+    let p = from
+    for i in 1..=n * WAY_STEPS {
+        let q = curve(w, (i - 1) / WAY_STEPS, ((i - 1) % WAY_STEPS + 1).to_f64() / WAY_STEPS.to_f64())
+        w.walked[i] = w.walked[i - 1] + size(minus(q, p))
+        p = q
+    }
+    w.length = w.walked[n * WAY_STEPS]
+}
+
+/// Each point is passed in the direction from the one before to the one after, slower where they lie close.
+priv fn curve(w: Way, leg: u64, t: f64) -> Spot {
+    let last = w.count.to_u64() - 1
+    let b = w.points[leg]
+    let c = w.points[leg + 1]
+    let a = w.points[if leg == 0 { 0 } else { leg - 1 }]
+    let d = w.points[std.num.min(last, leg + 2)]
+    let reach = size(minus(c, b))
+    let enter = reach / size_or_one(minus(c, a))
+    let leave = reach / size_or_one(minus(d, b))
+    let t2 = t * t
+    let t3 = t2 * t
+    let start = plus(times(b, 2.0 * t3 - 3.0 * t2 + 1.0), times(minus(c, a), enter * (t3 - 2.0 * t2 + t)))
+    plus(start, plus(times(c, 3.0 * t2 - 2.0 * t3), times(minus(d, b), leave * (t3 - t2))))
+}
+
+priv fn size_or_one(a: Spot) -> f64 {
+    let n = size(a)
+    if n == 0.0 { 1.0 } else { n }
+}
+
+/// The place at a share of the way, 0 to 1 of its length.
+priv fn way_at(w: Way, share: f64) -> Spot {
+    let last = (w.count.to_u64() - 1) * WAY_STEPS
+    let goal = share * w.length
+    let i: u64 = 1
+    while i < last && w.walked[i] < goal { i += 1 }
+    let step = w.walked[i] - w.walked[i - 1]
+    let t = if step > 0.0 { clamp((goal - w.walked[i - 1]) / step, 0.0, 1.0) } else { 1.0 }
+    curve(w, (i - 1) / WAY_STEPS, (((i - 1) % WAY_STEPS).to_f64() + t) / WAY_STEPS.to_f64())
+}

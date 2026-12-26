@@ -1,0 +1,152 @@
+/// The bodies of the mountains' animals, in millimeters.
+namespace flesh.life
+
+/// Two long leaves, black at the ends.
+priv fn hare_ears(mut f: Form, s: f64, near: bool) {
+    let rows: u32 = if near { 7 } else { 4 }
+    let before: u32 = 0
+    for i in 0u32..=rows {
+        let u = i.to_f64() / rows.to_f64()
+        let w = 17.0 * std.f64.pow(std.f64.sin(std.f64.PI * std.f64.min(1.0, 0.16 + u * 0.8)), 0.7)
+        let y = 238.0 + u * 132.0
+        let z = 172.0 - 30.0 * std.f64.pow(u, 1.4)
+        let x = s * (15.0 + 13.0 * u)
+        let back = Mark { rgb: if u > 0.68 { 0x16130f } else { 0x8d6d50 }, head: 1.0 }
+        let first = dot_at(mut f, x - w, y, z - 5.0, back)
+        let _ = dot_at(mut f, x, y, z + if near { 4.0 } else { 2.0 }, Mark { rgb: if u > 0.78 { 0x16130f } else { 0xe7cfc8 }, head: 1.0 })
+        let _ = dot_at(mut f, x + w, y, z - 5.0, back)
+        let _ = dot_at(mut f, x, y, z - 11.0, back)
+        if i > 0 {
+            for k in 0u32..4 {
+                let n = (k + 1) % 4
+                join(mut f, [before + k, before + n, first + k, first + k, before + n, first + n])
+            }
+        }
+        before = first
+    }
+}
+
+/// A mountain hare halfway into its winter coat: white below, still brown on the back, the flanks and the head, or nobody would see it on
+/// the snow. 50 cm long. Its ears stand on the head. `foot` is 1 for the front legs and -1 for the hind ones.
+priv fn hare_shape(near: bool) -> Form {
+    let f = Form {}
+    let dice = marrow.Seed.new(5)
+    loft(mut f, [
+        [-205.0, 128.0, 12.0, 14.0], [-180.0, 122.0, 62.0, 66.0], [-120.0, 128.0, 84.0, 92.0], [-40.0, 138.0, 78.0, 82.0], [40.0, 142.0, 64.0, 68.0]
+        [110.0, 150.0, 50.0, 56.0], [150.0, 172.0, 40.0, 46.0], [172.0, 186.0, 20.0, 24.0]
+    ], Loft { hide: .Hare, rings: if near { 18 } else { 9 }, sides: if near { 14 } else { 8 } }, mut dice)
+    loft(mut f, [
+        [136.0, 196.0, 14.0, 16.0], [152.0, 204.0, 36.0, 40.0], [186.0, 208.0, 40.0, 42.0], [220.0, 200.0, 30.0, 32.0], [244.0, 192.0, 17.0, 19.0], [254.0, 189.0, 6.0, 8.0]
+    ], Loft { hide: .HareHead, rings: if near { 12 } else { 6 }, sides: if near { 12 } else { 7 }, head_from: 120.0, neck: 10.0 }, mut dice)
+    let sides: u32 = if near { 7 } else { 4 }
+    for s in [-1.0f64, 1.0] {
+        ball(mut f, Ball { x: s * 33.0, y: 212.0, z: 203.0, w: 6.5, h: 8.0, d: 8.0, top: 0x1b1410, bottom: 0x120d0a, sides: if near { 10 } else { 4 }, head: 1.0 })
+        hare_ears(mut f, s, near)
+        // Front legs straight and thin, hind legs folded with long feet.
+        rod(mut f, Rod { from: [s * 36.0, 118.0, 86.0], to: [s * 34.0, 52.0, 96.0], r: 19.0, tip: 13.0, rgb: HARE_WHITE, sides, foot: 1.0 })
+        rod(mut f, Rod { from: [s * 34.0, 52.0, 96.0], to: [s * 34.0, 6.0, 104.0], r: 12.0, tip: 11.0, rgb: HARE_WHITE, sides, foot: 1.0 })
+        ball(mut f, Ball { x: s * 34.0, y: 9.0, z: 114.0, w: 13.0, h: 9.0, d: 24.0, top: HARE_WHITE, bottom: 0xd8dbe0, sides: if near { 8 } else { 5 } })
+        ball(mut f, Ball { x: s * 62.0, y: 96.0, z: -118.0, w: 33.0, h: 62.0, d: 62.0, top: 0x8d6d50, bottom: HARE_WHITE, sides: if near { 12 } else { 7 } })
+        rod(mut f, Rod { from: [s * 66.0, 58.0, -136.0], to: [s * 64.0, 22.0, -166.0], r: 22.0, tip: 14.0, rgb: HARE_WHITE, sides, foot: -1.0 })
+        rod(mut f, Rod { from: [s * 64.0, 14.0, -170.0], to: [s * 62.0, 11.0, -66.0], r: 15.0, tip: 12.0, rgb: 0xd8dbe0, sides, foot: -1.0 })
+    }
+    ball(mut f, Ball { x: 0.0, y: 156.0, z: -212.0, w: 26.0, h: 26.0, d: 22.0, top: 0xffffff, bottom: HARE_WHITE, sides: if near { 10 } else { 5 } })
+    finish_form(mut f)
+    f
+}
+
+/// A bird that runs and flies like the shore's: plump, short in the bill, and in snow colors. A ptarmigan is on its way to white: barred
+/// brown back, white wings and belly, black tail, feathered feet. A snow bunting is white, with a back the color of dry bracken and black
+/// in the wing.
+priv fn snowbird(near: bool, ptarmigan: bool) -> Form {
+    let f = Form {}
+    let plump = if ptarmigan { 1.16 } else { 0.94 }
+    let dice = marrow.Seed.new(if ptarmigan { 30 } else { 28 })
+    let body = [
+        [-72.0f64, 82.0, 3.0, 3.0], [-54.0, 80.0, 15.0, 12.0], [-22.0, 76.0, 27.0, 25.0], [12.0, 77.0, 29.0, 29.0], [38.0, 86.0, 22.0, 25.0], [54.0, 98.0, 15.0, 17.0]
+        [64.0, 106.0, 15.0, 15.5], [76.0, 108.0, 13.0, 13.0], [84.0, 106.0, 6.0, 7.0]
+    ]
+    for i in 0u64..9 { for k in 2u64..4 { body[i][k] *= plump } }
+    loft(mut f, body, Loft { hide: if ptarmigan { .Ptarmigan } else { .Bunting }, rings: if near { 16 } else { 8 }, sides: if near { 12 } else { 7 }, head_from: 58.0, neck: 18.0 }, mut dice)
+    loft(mut f, [[80.0, 105.0, 4.0, 4.4], [90.0, 103.0, 3.0, 3.4], [97.0, 100.0, 0.8, 1.0]]
+        Loft { hide: if ptarmigan { .PtarmiganBill } else { .BuntingBill }, rings: 3, sides: if near { 6 } else { 4 }, head_from: 60.0 }, mut dice)
+    let tail: u32 = if ptarmigan { 0x1d1a18 } else { 0x2b2622 }
+    tail_fan(mut f, Fanned { z: -54.0, y: 80.0, from: 8.0, to: 20.0, long: 42.0, count: if near { 5 } else { 3 }, rgb: tail, middle: tail })
+    // Feathers make a leg thick.
+    let thick = if ptarmigan { 2.2 } else { 1.0 }
+    let rgb: u32 = if ptarmigan { SNOW } else { 0x2a211c }
+    let sides: u32 = if near { 5 } else { 3 }
+    for s in [-1.0f64, 1.0] {
+        ball(mut f, Ball { x: s * 12.0 * std.f64.sqrt(plump), y: 111.0, z: 74.0, w: 2.6, h: 3.0, d: 3.0, top: 0x0d0b0a, bottom: 0x0d0b0a, sides: if near { 8 } else { 4 }, head: 1.0 })
+        let heel = [s * 11.0, 30.0, -7.0]
+        let toe = [s * 11.0, 4.0, 2.0]
+        rod(mut f, Rod { from: [s * 11.0, 58.0, -2.0], to: heel, r: 3.2 * thick, tip: 2.0 * thick, rgb, sides, foot: s })
+        rod(mut f, Rod { from: heel, to: toe, r: 1.9 * thick, tip: 1.7 * thick, rgb, sides, foot: s })
+        rod(mut f, Rod { from: toe, to: [s * 11.0, 2.0, 18.0], r: 1.9 * thick, tip: 1.0, rgb, sides: if near { 4 } else { 3 }, foot: s })
+        pinion(mut f, s, if ptarmigan { .Ptarmigan } else { .Bunting }, if near { 10 } else { 6 }, if near { 3 } else { 2 }, mut dice)
+    }
+    finish_form(mut f)
+    f
+}
+
+/// A snowy owl, 1.5 m across: broad quiet wings, a round head, yellow eyes.
+priv fn owl_shape(near: bool) -> Form {
+    let f = Form {}
+    let dice = marrow.Seed.new(8)
+    loft(mut f, [
+        [-190.0, 6.0, 8.0, 6.0], [-150.0, 2.0, 44.0, 26.0], [-70.0, -4.0, 72.0, 58.0], [30.0, -4.0, 80.0, 72.0], [110.0, 4.0, 76.0, 74.0], [160.0, 14.0, 70.0, 70.0]
+        [205.0, 18.0, 62.0, 64.0], [232.0, 16.0, 34.0, 38.0], [242.0, 14.0, 10.0, 12.0]
+    ], Loft { hide: .Owl, rings: if near { 20 } else { 11 }, sides: if near { 16 } else { 9 }, head_from: 170.0, neck: 50.0 }, mut dice)
+    tail_fan(mut f, Fanned { z: -140.0, y: 2.0, from: 34.0, to: 78.0, long: 92.0, count: if near { 7 } else { 5 }, rgb: 0xe6e2d8, middle: 0xe6e2d8, ends: .Some(WHITE_OWL) })
+    for s in [-1.0f64, 1.0] {
+        ball(mut f, Ball { x: s * 27.0, y: 26.0, z: 226.0, w: 11.0, h: 12.0, d: 8.0, top: 0xf2c019, bottom: 0xe0a90f, sides: if near { 12 } else { 6 }, head: 1.0 })
+        ball(mut f, Ball { x: s * 28.0, y: 26.0, z: 233.0, w: 6.0, h: 7.0, d: 3.4, top: 0x0c0a09, bottom: 0x0c0a09, sides: if near { 10 } else { 5 }, head: 1.0 })
+        pinion(mut f, s, .Owl, if near { 20 } else { 11 }, if near { 5 } else { 3 }, mut dice)
+    }
+    rod(mut f, Rod { from: [0.0, 16.0, 238.0], to: [0.0, 2.0, 246.0], r: 5.0, tip: 1.5, rgb: 0x1a1714, head: 1.0 })
+    finish_form(mut f)
+    f
+}
+
+/// One long sweep back and up, with tines, and one over the brow.
+priv fn antler(mut f: Form, s: f64) {
+    let horn: u32 = 0x4d3a2a
+    let root = [s * 44.0, 1365.0, 940.0]
+    let back = [s * 170.0, 1560.0, 760.0]
+    let high = [s * 250.0, 1850.0, 830.0]
+    rod(mut f, Rod { from: root, to: back, r: 26.0, tip: 22.0, rgb: horn, head: 1.0 })
+    rod(mut f, Rod { from: back, to: high, r: 22.0, tip: 17.0, rgb: horn, head: 1.0 })
+    rod(mut f, Rod { from: high, to: [s * 190.0, 2080.0, 960.0], r: 17.0, tip: 9.0, rgb: horn, head: 1.0 })
+    rod(mut f, Rod { from: high, to: [s * 330.0, 1990.0, 740.0], r: 15.0, tip: 8.0, rgb: horn, sides: 4, head: 1.0 })
+    rod(mut f, Rod { from: back, to: [s * 230.0, 1640.0, 620.0], r: 15.0, tip: 8.0, rgb: horn, sides: 4, head: 1.0 })
+    rod(mut f, Rod { from: root, to: [s * 70.0, 1470.0, 1130.0], r: 16.0, tip: 9.0, rgb: horn, sides: 4, head: 1.0 })
+}
+
+/// A reindeer, 1.1 m at the shoulder. Only ever seen from far away and against snow, so it is brown all over, neck and antlers too.
+priv fn reindeer_shape() -> Form {
+    let f = Form {}
+    let dice = marrow.Seed.new(0)
+    let dark: u32 = 0x3a2e26
+    loft(mut f, [
+        [-770.0, 960.0, 30.0, 50.0], [-700.0, 950.0, 130.0, 135.0], [-520.0, 935.0, 180.0, 185.0], [-200.0, 900.0, 200.0, 205.0], [120.0, 880.0, 212.0, 250.0]
+        [400.0, 905.0, 195.0, 275.0], [560.0, 960.0, 140.0, 215.0], [660.0, 1010.0, 80.0, 130.0]
+    ], Loft { hide: .Deer, rings: 14, sides: 9 }, mut dice)
+    loft(mut f, [[540.0, 950.0, 90.0, 150.0], [690.0, 1050.0, 82.0, 130.0], [840.0, 1180.0, 72.0, 100.0], [930.0, 1255.0, 72.0, 92.0]]
+        Loft { hide: .DeerNeck, rings: 6, sides: 8, head_from: 500.0, neck: 60.0 }, mut dice)
+    loft(mut f, [[880.0, 1290.0, 52.0, 62.0], [960.0, 1300.0, 72.0, 80.0], [1080.0, 1262.0, 56.0, 60.0], [1200.0, 1205.0, 42.0, 42.0], [1232.0, 1192.0, 14.0, 18.0]]
+        Loft { hide: .DeerHead, rings: 7, sides: 8, head_from: 500.0, neck: 60.0 }, mut dice)
+    for s in [-1.0f64, 1.0] {
+        // A quarter of a stride between each leg and the next: front and hind on one side, then the other.
+        for (z, foot) in [(430.0f64, if s > 0.0 { 0.25f64 } else { 0.75 }), (-560.0, if s > 0.0 { 0.5 } else { 1.0 })] {
+            let hock = [s * 125.0, 400.0, z - if z < 0.0 { 50.0 } else { 0.0 }]
+            rod(mut f, Rod { from: [s * 130.0, 760.0, z], to: hock, r: 78.0, tip: 40.0, rgb: DEER_COAT, sides: 6, foot })
+            rod(mut f, Rod { from: hock, to: [s * 122.0, 40.0, z], r: 36.0, tip: 27.0, rgb: dark, sides: 6, foot })
+            ball(mut f, Ball { x: s * 122.0, y: 32.0, z: z + 16.0, w: 44.0, h: 34.0, d: 62.0, top: 0x2f2823, bottom: 0x2f2823 })
+        }
+        antler(mut f, s)
+        ball(mut f, Ball { x: s * 92.0, y: 1330.0, z: 890.0, w: 46.0, h: 20.0, d: 26.0, top: DEER_COAT, bottom: DEER_PALE, head: 1.0 })
+    }
+    ball(mut f, Ball { x: 0.0, y: 880.0, z: -775.0, w: 42.0, h: 60.0, d: 34.0, top: 0xf1ede6, bottom: 0xf1ede6 })
+    finish_form(mut f)
+    f
+}

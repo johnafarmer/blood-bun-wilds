@@ -1,0 +1,350 @@
+/// A friend with the stick in hand. Follows the path, dreams up a leap when his feet alone will not do, and makes the mistakes that go
+/// with his skill.
+namespace friends
+
+/// How far he looks ahead without a leap in mind, in steps, and how often.
+priv const GLANCE: u64 = 48
+priv const GLANCE_EVERY: u64 = 3
+priv const RETRY_EVERY: u64 = 12
+/// Steps right after a leap in which he is still in the swing of it and does not hesitate.
+priv const SWING: u64 = 90
+/// Steps before he gives up on a golden berry, and on the way back from one.
+priv const GOLDEN_STEPS: u64 = 3000
+priv const RETURN_STEPS: u64 = 960
+
+/// What somebody else would see right now.
+pub struct Seen { pub land: view Land, pub bun: view paws.Paws, pub taken: [bool], pub logs: [marrow.Solid], pub step: u32 }
+
+pub struct Player {
+    priv skill: Skill
+    priv limits: Limits
+    priv cares: Cares
+    priv seed: marrow.Seed
+    priv dreamer: Dreamer
+    priv nose: Nose
+    /// Dreams begin on another step for every seed and every try.
+    priv phase: i64
+    priv tries: i64 = 0
+    /// The leap he is in, step by step.
+    priv leaping: bool = false
+    priv presses: Vec<Press> = []
+    priv press_at: u64 = 0
+    priv flew: bool = false
+    pub waiting: bool = false
+    priv waits: u64 = 0
+    priv check_in: u64 = 0
+    priv held: Press = Press {}
+    priv drift: f64 = 0.0
+    priv drift_to: f64 = 0.0
+    priv drift_left: f64 = 0.0
+    priv react_left: u64 = 0
+    priv noticed: bool = false
+    priv swing: u64 = 0
+    priv looking: u64 = 0
+    priv wanders: bool = false
+    priv wander_steps: u64 = 0
+    priv wander_to: Spot = Spot {}
+    /// The golden berry he is after, or -1, and the way there.
+    priv golden: i64 = -1
+    priv golden_steps: u64 = 0
+    priv golden_way: Vec<Spot> = []
+    priv golden_at: u64 = 0
+    priv back_way: Vec<Spot> = []
+    priv back_at: u64 = 0
+    priv back_steps: u64 = 0
+    priv given_up: i64 = -1
+    priv given_up_until: f64 = 0.0
+}
+
+pub fn Player.new(land: Land, skill: Skill, seed: u32, cares: Cares) -> Player {
+    let limits = skill.limits()
+    let row = marrow.Seed.new(seed + 1)
+    let phase = std.f64.floor(row.next() * GRAIN.to_f64()).to_i64()
+    let p = Player {
+        skill, limits, cares, seed: row, phase
+        dreamer: Dreamer.new(land, cares)
+        nose: Nose { ahead: limits.ahead, ice_ahead: limits.ice_ahead }
+    }
+    let spawn = land.bones[0].spawn
+    p.wake(land, spawn.at, spawn.heading.to_f64())
+    p
+}
+
+/// He is set down somewhere and starts over. His hand steadies with every try.
+pub fn Player.wake(mut p: Player, land: Land, at: math.Vec3, heading: f64) {
+    p.nose.wake(land, at.x.to_f64(), at.z.to_f64(), heading)
+    p.land_leap()
+    p.swing = 0
+    p.waiting = false
+    p.waits = 0
+    p.check_in = 0
+    p.react_left = 0
+    p.noticed = false
+    p.looking = 0
+    p.wanders = false
+    p.wander_steps = 0
+    p.golden = -1
+    p.golden_steps = 0
+    p.golden_way.clear()
+    p.golden_at = 0
+    p.back_way.clear()
+    p.back_at = 0
+    p.back_steps = 0
+    p.drift = 0.0
+    p.drift_to = 0.0
+    p.drift_left = 0.0
+    p.held = Press {}
+}
+
+/// Up again after a fall, a little more careful.
+pub fn Player.wake_after_fall(mut p: Player, land: Land, at: math.Vec3, heading: f64) {
+    p.tries += 1
+    p.wake(land, at, heading)
+}
+
+priv fn Player.care(p: Player) -> f64 { 1.0 / (1.0 + 0.5 * p.tries.to_f64()) }
+
+priv fn Player.land_leap(mut p: Player) {
+    p.leaping = false
+    p.press_at = 0
+    p.flew = false
+    p.swing = SWING
+    p.check_in = 0
+}
+
+priv fn Player.follow(mut p: Player, to: Spot) {
+    p.nose.lured = true
+    p.nose.lure = to
+}
+
+/// Where a dream begins. It takes his nose and his hands by themselves, so that he can go on dreaming while it lasts.
+priv fn moment(nose: Nose, held: Press, seen: Seen) -> Moment from { seen } { Moment { bun: seen.bun, nose, held, step: seen.step, taken: seen.taken } }
+
+priv fn Player.sway(mut p: Player) {
+    if !(p.limits.wobble > 0.0) { return }
+    p.drift_left -= STEP
+    if p.drift_left <= 0.0 {
+        p.drift_to = (p.seed.next() * 2.0 - 1.0) * p.limits.wobble * p.care()
+        p.drift_left = 0.25 + p.seed.next() * 0.5
+    }
+    p.drift += (p.drift_to - p.drift) * std.f64.min(1.0, 6.0 * STEP)
+}
+
+/// Gives up the golden berry, or has it. `home` goes back the way he came.
+priv fn Player.drop_golden(mut p: Player, home: bool) {
+    p.golden = -1
+    p.golden_steps = 0
+    p.back_way.clear()
+    p.back_at = 0
+    if home && p.golden_way.len() > 1 {
+        p.back_steps = 0
+        for i in 1..p.golden_way.len() { p.back_way.push(p.golden_way[p.golden_way.len() - 1 - i]) }
+        let first = p.back_way[0]
+        p.follow(first)
+    } else if !p.wanders { p.nose.lured = false }
+    p.golden_way.clear()
+    p.golden_at = 0
+}
+
+/// Goes on to the next place of a way once he is at this one, but never past the last.
+priv fn next_on(way: [Spot], from: u64, at: Spot, near: f64, level: f64) -> u64 {
+    let i = from
+    while i + 1 < way.len() && apart(way[i], at) <= near && std.f64.abs(way[i].y - at.y) <= level { i += 1 }
+    i
+}
+
+priv fn Player.seek_golden(mut p: Player, seen: Seen) {
+    if !p.cares.golden { return }
+    let at = Spot.of(seen.bun.stance.at)
+    if p.golden >= 0 {
+        if seen.taken[p.golden.to_u64()] { p.drop_golden(true) }
+        else if p.golden_steps > GOLDEN_STEPS {
+            p.given_up = p.golden
+            p.given_up_until = p.nose.s + 18.0
+            p.drop_golden(false)
+        } else {
+            p.golden_steps += 1
+            p.golden_at = next_on(p.golden_way, p.golden_at, at, 0.3, 1.3)
+            // A missed jump below the way starts it over from the ground.
+            if p.golden_at > 0 && p.golden_way[p.golden_at].y - at.y > 2.5 { p.golden_at = 0 }
+            let to = p.golden_way[p.golden_at]
+            return p.follow(to)
+        }
+    }
+    if !p.back_way.is_empty() {
+        p.back_steps += 1
+        let there = p.back_steps > RETURN_STEPS
+        if !there {
+            p.back_at = next_on(p.back_way, p.back_at, at, 0.35, 1.5)
+            let to = p.back_way[p.back_at]
+            there = p.back_at == p.back_way.len() - 1 && apart(to, at) < 0.6 && std.f64.abs(to.y - at.y) < 1.5
+            if !there { return p.follow(to) }
+        }
+        p.back_way.clear()
+        p.back_at = 0
+        p.back_steps = 0
+        p.nose.lured = false
+        p.check_in = 0
+    }
+    if p.leaping || p.wanders || p.waiting { return }
+    let bones = seen.land.world()
+    let near: f64 = 12.01
+    for i in 0..bones.berry_count.to_u64() {
+        if !bones.berries[i].golden || seen.taken[i] || (i.to_i64() == p.given_up && p.nose.s < p.given_up_until) { continue }
+        let d = far(Spot.of(bones.berries[i].at), at)
+        if d <= 12.0 && d < near {
+            p.golden = i.to_i64()
+            near = d
+        }
+    }
+    if p.golden < 0 { return }
+    p.golden_way = way_to_golden(seen.land, seen.taken, p.golden.to_u64())
+    p.golden_at = 0
+    p.golden_steps = 0
+    let first = p.golden_way[0]
+    p.follow(first)
+}
+
+/// He knows what to do. Whether his fingers do it is another matter.
+priv fn Player.begin_leap(mut p: Player, seen: Seen, idea: Idea) {
+    if p.limits.spread > 0.0 {
+        let slip = round(((p.seed.next() * 2.0 - 1.0) * p.limits.spread * p.care()) / 1000.0 / STEP)
+        let begin = std.num.max(0i64, idea.begin + slip)
+        if begin != idea.begin {
+            let _ = p.dreamer.dream(seen.land, moment(p.nose, p.held, seen), Idea { begin, ..idea }, DREAM)
+        }
+    }
+    p.presses = p.dreamer.presses.clone()
+    let_go_early(mut p.presses, p.limits.short_jump * p.care(), mut p.seed)
+    p.leaping = true
+    p.press_at = 0
+    p.flew = !seen.bun.stance.grounded
+}
+
+/// Whether something takes his mind off the path just now.
+priv fn Player.distracted(mut p: Player, seen: Seen) -> bool {
+    if p.limits.looks > 0.0 && p.seed.next() < 1.0 - std.f64.exp(-p.limits.looks * STEP) {
+        p.looking = std.num.max(1i64, round((0.35 + p.seed.next() * 0.55) / STEP)).to_u64() - 1
+        return true
+    }
+    if p.golden < 0 && p.limits.wanders > 0.0 && p.seed.next() < 1.0 - std.f64.exp(-p.limits.wanders * STEP) {
+        let at = Spot.of(seen.bun.stance.at)
+        let .Some(to) = aside(seen.land, seen.taken, at, p.nose, mut p.seed) else { return false }
+        p.wander_to = to
+        p.wanders = true
+        p.wander_steps = std.num.max(1i64, round((0.9 + p.seed.next() * 0.9) / STEP)).to_u64()
+        p.follow(Spot { y: at.y, ..to })
+        return true
+    }
+    false
+}
+
+/// Whether his feet alone will do for the next bit of the way.
+priv fn plain_way(e: Ending, lured: bool) -> bool {
+    if e.fell || (!e.landed && !e.grounded && e.rising < 0.0) { return false }
+    if lured { return e.closest >= 0.12 }
+    e.gain >= 0.12 && e.away <= 1.8 && !(e.grounded && e.off > 1.0)
+}
+
+/// Looks ahead and makes up his mind. Says whether he keeps going.
+priv fn Player.decide(mut p: Player, seen: Seen) -> bool {
+    let stance = seen.bun.stance
+    let plain = p.dreamer.dream(seen.land, moment(p.nose, p.held, seen), Idea {}, GLANCE)
+    let held_up = p.cares.hurries && !p.nose.lured && stance.grounded && speed_of(stance) > 2.0 && plain.grounded && plain.late < 0.1
+    if !held_up && plain_way(plain, p.nose.lured) {
+        p.waiting = false
+        p.waits = 0
+        p.react_left = 0
+        p.noticed = false
+        p.check_in = GLANCE_EVERY - 1
+        return true
+    }
+    if !p.waiting && !p.noticed && p.swing == 0 {
+        let delay = reaction_steps(p.limits, mut p.seed, p.care())
+        if plain.air_step >= 0 { delay = std.num.min(delay, std.num.max(0i64, plain.air_step - 20).to_u64()) }
+        p.noticed = true
+        if delay > 0 {
+            p.react_left = delay
+            p.check_in = 0
+            return true
+        }
+    }
+    p.noticed = false
+    if p.dreamer.search(seen.land, moment(p.nose, p.held, seen), plain, (p.phase + p.tries) % GRAIN) is .Some(idea) {
+        p.begin_leap(seen, idea)
+        p.waiting = false
+        p.waits = 0
+        p.check_in = 0
+        p.react_left = 0
+        return true
+    }
+    if p.waits < 60 && p.dreamer.log_near(seen.land, seen.step, Spot.of(stance.at), p.nose) {
+        p.waiting = true
+        p.waits += 1
+        p.check_in = RETRY_EVERY - 1
+        return false
+    }
+    p.waiting = false
+    p.waits = 0
+    p.check_in = GLANCE_EVERY - 1
+    true
+}
+
+/// What he does when no leap is under way. Says whether he keeps going.
+priv fn Player.stroll(mut p: Player, seen: Seen) -> bool {
+    if p.looking > 0 {
+        p.looking -= 1
+        if p.looking == 0 { p.check_in = 0 }
+        return false
+    }
+    if p.wanders {
+        p.wander_steps -= 1
+        if p.wander_steps > 0 && apart(p.wander_to, Spot.of(seen.bun.stance.at)) >= 0.35 { return true }
+        p.wanders = false
+        if p.golden < 0 { p.nose.lured = false }
+        p.check_in = 0
+        return false
+    }
+    if p.react_left > 0 {
+        p.react_left -= 1
+        if p.react_left > 0 { return !p.waiting }
+        p.check_in = 0
+    }
+    if p.check_in == 0 { return p.decide(seen) }
+    if !p.waiting && seen.bun.stance.grounded && p.distracted(seen) { return p.wanders }
+    p.check_in -= 1
+    !p.waiting
+}
+
+/// What he wants in the next step.
+pub fn Player.next(mut p: Player, seen: Seen) -> marrow.Intent {
+    let stance = seen.bun.stance
+    p.nose.sniff(seen.land, stance.at.x.to_f64(), stance.at.z.to_f64())
+    p.sway()
+    p.seek_golden(seen)
+    if p.swing > 0 { p.swing -= 1 }
+    if p.waiting && (p.nose.away > 2.0 || std.f64.abs(stance.at.y.to_f64() - p.nose.path_y) > 1.5) {
+        p.waiting = false
+        p.waits = 0
+        p.check_in = 0
+    }
+    if p.waiting && !p.leaping && p.looking == 0 && !p.wanders { p.nose.lead(seen.land, stance) }
+    if p.leaping && p.flew && stance.grounded { p.land_leap() }
+    let goes = p.leaping || p.stroll(seen)
+    let press = Press {}
+    if p.leaping {
+        if !stance.grounded { p.flew = true }
+        press = p.presses[p.press_at]
+        p.press_at += 1
+        if p.press_at >= p.presses.len() { p.land_leap() }
+        goes = true
+    }
+    let wish = marrow.Intent { pace: seen.land.pace(stance) }
+    if goes {
+        let drift = p.drift
+        p.nose.lead(seen.land, stance, drift)
+        wish = marrow.Intent { x: p.nose.x.to_f32(), z: p.nose.z.to_f32(), jump: press.jump, dash: press.dash, spin: press.spin, pace: wish.pace }
+    }
+    p.held = Press { jump: wish.jump, dash: wish.dash }
+    wish
+}

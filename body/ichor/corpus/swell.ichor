@@ -1,0 +1,50 @@
+// The sea and the wind over it, written once. The card draws them, and Blood floats a board on the same water.
+struct Swell { height: f32, slope: vec2 }
+
+// Which way each wave runs, how long it is, and how high.
+const WAVES: [vec4; 3] = [vec4(0.8, 0.6, 7.3, 0.31), vec4(-0.28, 0.96, 3.1, 0.12), vec4(0.96, -0.28, 1.7, 0.05)]
+
+@both fn swell(at: vec2, time: f32) -> Swell {
+    let out = Swell { height: 0, slope: vec2(0) }
+    for i in 0..3 {
+        let wave = WAVES[i]
+        let pitch = 2 * PI / wave.z
+        let phase = dot(at, wave.xy) * pitch - time * sqrt(9.81 * pitch)
+        out.height += sin(phase) * wave.w
+        out.slope += wave.xy * (cos(phase) * wave.w * pitch)
+    }
+    out
+}
+
+fn hash(seed: u32) -> f32 {
+    let state = seed * 747796405 + 2891336453
+    let word = ((state >> ((state >> 28) + 4)) ^ state) * 277803737
+    f32((word >> 22) ^ word) / 4294967296.0
+}
+
+// A gust crosses the grass, the leaves and the water together.
+@both fn gust(at: vec3, wind: vec3, time: f32) -> f32 {
+    let along = dot(at.xz, wind.xz) * 0.36 - time * 1.93
+    let cell = u32(i32(floor(along)) + 1000)
+    let share = smoothstep(0, 1, fract(along))
+    let calm = mix(hash(cell), hash(cell + 1), share)
+    if length(wind) < 0.01 { return 0 }
+    let edge = if at.y > 2 { 1 - saturate((at.y - 2) / 3) } else { 1 }
+    max(calm * edge, 0.05)
+}
+
+// Everything else a function for both sides may do.
+@both fn medley(p: vec3, n: i32) -> f32 {
+    let view = normalize(p + vec3(0.1, 2, 0.3))
+    let side = cross(view, vec3(0, 0, 1))
+    let back = reflect(-view, normalize(vec3(p.x, 1, 0.2)))
+    let sum = step(0.2, p.x) + sign(p.z) + abs(p.y) + distance(p, view) + back.y + side.x
+    sum += pow(abs(p.x) + 0.1, 1.7) + exp(-abs(p.y)) + exp2(p.x * 0.3) + log2(abs(p.z) + 1) + asin(p.x * 0.3) + atan2(p.z, p.x + 3)
+    let row = [ceil(p.x), round(p.y), p.z % 0.7, min(p.x, p.y)]
+    for i in 0..=n % 4 { sum += row[i] * 0.25 }
+    let q = p
+    q.y *= 0.5
+    let bits = (n & 6) | (n << 1) ^ 5
+    let far = max(vec2(q.y, 0.1), q.zx) * 0.1
+    sum + f32(bits + clamp(n, -2, 2) + (n - 7) % 3 + n / 2) * 0.1 + far.x + clamp(far.y, 0, 1) + f32(n > 3 || !(p.x > 0 && p.y > 0))
+}

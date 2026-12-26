@@ -1,0 +1,130 @@
+namespace flesh.ground
+
+/// A bumpy field with a path straight through it.
+priv struct Field { soil: skeleton.Soil, spine: skeleton.Spine }
+
+priv fn field(cell: f64, wide: u64, deep: u64) -> Field {
+    let soil = skeleton.Soil.dig(skeleton.Spot { x: -10.0, z: -40.0 }, cell, wide, deep) { x, z =>
+        std.f64.sin(x * 0.9) * std.f64.cos(z * 0.7) + if x > 12.0 { 9.0 } else { 0.0 }
+    }
+    let points = [skeleton.Point { x: 0.0, y: 0.0, z: i.to_f64() - 40.0 } for i in 0..60]
+    Field { soil, spine: skeleton.Spine.over(move points, 59.0) }
+}
+
+priv fn grow(f: Field, bones: marrow.Bones) -> Crust {
+    crust(bones, f.soil, f.soil.shade([]), f.spine, [Cover { first: 1.0 }, Cover { second: 1.0 }])
+}
+
+/// Twice the area of a triangle seen from above, in half steps of the grid. Above zero when it looks up.
+priv fn upward(c: Crust, i: u64) -> i64 {
+    let at = [c.clods[c.corners[i + k].to_u64()].at for k in 0u64..3]
+    let ax = at[1][0].to_i64() - at[0][0].to_i64()
+    let az = at[1][1].to_i64() - at[0][1].to_i64()
+    let bx = at[2][0].to_i64() - at[0][0].to_i64()
+    let bz = at[2][1].to_i64() - at[0][1].to_i64()
+    az * bx - ax * bz
+}
+
+@tag("native")
+test "every patch covers its whole square at every detail, face up, with no hole and no fold" {
+    let bones: Vec<marrow.Bones> = [marrow.Bones {}]
+    // The last row and column of patches are cut short, one of them to an odd width.
+    let c = grow(field(1.0, 38, 44), bones[0])
+    assert c.patches.len() == 9
+    for look in 0..LOOKS {
+        let all: i64 = 0
+        for patch in c.patches {
+            for t in 0..patch.count[look].to_u64() / 3 {
+                let area = upward(c, patch.first[look].to_u64() + t * 3)
+                // One seen edge on closes the gap beside an odd square.
+                assert area >= 0
+                all += area
+            }
+        }
+        assert all == 2 * (37 * 2) * (43 * 2)
+    }
+}
+
+/// The points of one patch at one detail that lie on the grid line `x`.
+priv fn on_line(c: Crust, patch: Patch, look: u64, x: u16) -> std.Set<u32> {
+    let out = Set.new<u32>()
+    let from = patch.first[look].to_u64()
+    for i in c.corners[from..from + patch.count[look].to_u64()] { if c.clods[i.to_u64()].at[0] == x { out.insert(i) } }
+    out
+}
+
+@tag("native")
+test "a coarse patch closes against a fine one without a seam" {
+    let bones: Vec<marrow.Bones> = [marrow.Bones {}]
+    let c = grow(field(0.5, 65, 65), bones[0])
+    let fine = on_line(c, c.patches[0], 0, 64)
+    assert fine.len() == 33
+    for look in 0..LOOKS { assert on_line(c, c.patches[1], look, 64).len() == fine.len() }
+}
+
+@tag("native")
+test "the drawn ground is never more than a centimeter off what Bun feels" {
+    let bones: Vec<marrow.Bones> = [marrow.Bones {}]
+    let f = field(1.0, 33, 33)
+    let c = grow(f, bones[0])
+    for patch in c.patches {
+        for t in 0..patch.count[0].to_u64() / 3 {
+            let middle = math.Vec3 {}
+            for k in 0u64..3 {
+                let clod = c.clods[c.corners[patch.first[0].to_u64() + t * 3 + k].to_u64()]
+                middle = middle.add(math.Vec3.new(clod.at[0].to_f32() * c.half, clod.height, clod.at[1].to_f32() * c.half))
+            }
+            middle = middle.scale(1.0 / 3.0)
+            let felt = f.soil.height((c.from.x + middle.x).to_f64(), (c.from.y + middle.z).to_f64()).to_f32()
+            assert std.f32.abs(middle.y - felt) < 0.0101
+        }
+    }
+    let steep = [p for p in c.patches if p.steep]
+    assert steep.len() == 2
+}
+
+@tag("native")
+test "moss gives way to meadow where one place washes into the next" {
+    let bones: Vec<marrow.Bones> = [marrow.Bones { zone_count: 2 }]
+    bones[0].zones[0] = marrow.Zone { to: 30.0 }
+    bones[0].zones[1] = marrow.Zone { name: 1, from: 30.0, to: 80.0 }
+    let f = field(1.0, 33, 61)
+    let c = grow(f, bones[0])
+    let on_path = [c.clods[z * 33 + 10] for z in [15u64, 30, 45]]
+    assert on_path[0].layers[0] == 255 && on_path[0].layers[1] == 0
+    assert on_path[1].layers[0] == 128 && on_path[1].layers[1] == 128
+    assert on_path[2].layers[0] == 0 && on_path[2].layers[1] == 255
+    assert on_path[0].at[2] == 0 && c.clods[15 * 33 + 32].at[2] == 65535
+}
+
+test "a stream soaks its bed, and a waterfall throws its spray farther" {
+    let bones: Vec<marrow.Bones> = [marrow.Bones { water_count: 1 }]
+    bones[0].waters[0] = marrow.Water { bends: 2 }
+    bones[0].waters[0].line[1] = math.Vec4.new(0.0, 0.0, 10.0, 0.0)
+    for i in 0..2 { bones[0].waters[0].line[i].w = 1.0 }
+    let stream = basins(bones[0])
+    assert damp(stream, math.Vec3.new(0.5, -0.1, 5.0)) == 1.0
+    assert damp(stream, math.Vec3.new(3.0, 0.0, 5.0)) == 0.0
+    assert damp(stream, math.Vec3.new(0.5, 1.0, 5.0)) == 0.0
+    bones[0].waters[0].flow = .Fall
+    assert damp(basins(bones[0]), math.Vec3.new(3.0, 0.0, 5.0)) > 0.4
+}
+
+@tag("native")
+test "a point in the middle of its square sees the sky from where it is, and is as wet as the corners round it" {
+    let bones: Vec<marrow.Bones> = [marrow.Bones { solid_count: 1 }]
+    // A bank that falls 9 m from one point to the next, with a stone halfway down it that no corner of the square touches.
+    let f = field(1.0, 38, 44)
+    bones[0].solids[0] = marrow.Solid { center: math.Vec3.new(12.5, f.soil.height(12.5, -20.5).to_f32(), -20.5), radius: 0.3 }
+    let shade = f.soil.shade([bones[0].solids[0]])
+    let c = crust(bones[0], f.soil, shade, f.spine, [Cover { first: 1.0 }, Cover { second: 1.0 }])
+    let dark: u32 = 0
+    for i in 38u64 * 44..c.clods.len() {
+        let clod = c.clods[i]
+        if clod.layers[3] == 255 { continue }
+        dark += 1
+        assert clod.at[0] == 45 && clod.at[1] == 39 && clod.layers[3] < 128
+        for k in [19u64 * 38 + 22, 19 * 38 + 23, 20 * 38 + 22, 20 * 38 + 23] { assert c.clods[k].layers[3] == 255 }
+    }
+    assert dark == 1
+}

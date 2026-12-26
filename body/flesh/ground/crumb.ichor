@@ -1,0 +1,57 @@
+// A fallen leaf or a pebble. Both take their speckle from the soil under them.
+use light
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+input {
+    // The fourth number is 1 for a pebble.
+    at: vec4, normal: vec3
+    // Where it lies and its size, its turn without the fourth number and how wide it is, and its color.
+    place: vec4, turn: vec4, tint: vec3
+}
+material { soil: texture }
+varying { world: vec3, normal: vec3, at: vec4, tint: vec3, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn turned(q: vec3, v: vec3) -> vec3 {
+    let w = sqrt(max(1 - dot(q, q), 0))
+    v + cross(q, cross(q, v) + v * w) * 2
+}
+
+fn vertex() -> vec4 {
+    let size = vec3(input.turn.w, input.place.w, input.place.w)
+    let world = input.place.xyz + turned(input.turn.xyz, input.at.xyz * size)
+    varying.world = world
+    varying.normal = turned(input.turn.xyz, input.normal / size)
+    varying.at = input.at
+    varying.tint = input.tint
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(world, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let world = varying.world
+    let at = varying.at
+    let normal = normalize(varying.normal) * (if pixel.front { 1 } else { -1 })
+    let speckle = material.soil.sample((world.xz + world.y * 0.69) * 3.8).r * 3.7 + 0.49
+    // A raised rib down the middle, veins that slant from it, and a darker rim.
+    let rib = abs(at.x) * 50
+    let vein = smoothstep(0.68, 0.99, sin(at.z * 405 - rib * 4))
+    let light = (1 - smoothstep(0.015, 0.075, rib)) * 0.62 + vein * 0.17 + 0.86 - smoothstep(0.31, 0.98, rib) * 0.42
+    let pebble = at.w > 0.5
+    let tint = if pebble { vec3(smoothstep(-0.005, 0.016, at.y) * 0.72 + 0.23) } else { vec3(1, 0.93, 0.71) * light }
+    let color = shade(Surface {
+        world: world, normal: normal, tint: tint * speckle * varying.tint
+        rough: if pebble { 0.81 } else { 0.78 }, metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    output.color = vec4(fog(color, world), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

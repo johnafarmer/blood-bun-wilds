@@ -1,0 +1,385 @@
+namespace nerves
+
+priv const FRAME: f64 = 0.016
+priv const JUMP_AT: Region = Region { left: 620.0, top: 400.0, right: 700.0, bottom: 480.0 }
+priv const DASH_AT: Region = Region { left: 520.0, top: 420.0, right: 600.0, bottom: 500.0 }
+priv const SPIN_AT: Region = Region { left: 640.0, top: 320.0, right: 696.0, bottom: 376.0 }
+
+priv fn awake(playing: bool) -> Nerves {
+    let n = Nerves {}
+    n.wake()
+    n.lay_out(JUMP_AT, DASH_AT, SPIN_AT, false)
+    let _ = n.set_playing(playing)
+    n
+}
+
+priv fn calm(mut n: Nerves) -> marrow.Wish { n.read([], FRAME) }
+
+priv fn press(mut n: Nerves, code: str) { let _ = n.key_down(code, false, false) }
+
+priv fn lift(mut n: Nerves, code: str) { let _ = n.key_up(code, code, false) }
+
+priv fn touch(mut n: Nerves, id: i32, x: f64, y: f64) { let _ = n.finger_down(id, x, y, 400.0) }
+
+priv fn pad(button: u32) -> Pad {
+    let p = Pad { here: true, maker: .Xbox }
+    p.press(button, true, 1.0)
+    p
+}
+
+priv fn tilted(x: f64, y: f64, look_x: f64, look_y: f64) -> Pad { Pad { here: true, axes: [x, y, look_x, look_y] } }
+
+priv fn about(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.00001 }
+
+test "nothing touched, nothing wished" {
+    let n = awake(false)
+    let wish = calm(mut n)
+    assert wish.stick.x == 0.0 && wish.stick.y == 0.0 && wish.yaw == 0.0
+    assert !wish.jump && !wish.dash && !wish.pause && !wish.recenter && wish.hand == .Keys
+}
+
+test "of two opposite keys the later one counts, and two at once are no faster than one" {
+    let n = awake(false)
+    press(mut n, "KeyA")
+    assert calm(mut n).stick.x == -1.0
+    press(mut n, "KeyD")
+    assert calm(mut n).stick.x == 1.0
+    press(mut n, "ArrowLeft")
+    assert calm(mut n).stick.x == -1.0
+    lift(mut n, "ArrowLeft")
+    assert calm(mut n).stick.x == 1.0
+    press(mut n, "KeyW")
+    let wish = calm(mut n)
+    assert about(wish.stick.x, 0.70710678) && about(wish.stick.y, 0.70710678)
+}
+
+test "a tap between two frames is not lost, and a held key does not pause twice" {
+    let n = awake(false)
+    for code in ["Space", "ShiftLeft", "KeyR"] {
+        press(mut n, code)
+        lift(mut n, code)
+    }
+    press(mut n, "Escape")
+    let wish = calm(mut n)
+    assert wish.jump && wish.dash && wish.recenter && wish.pause
+    let _ = n.key_down("Escape", true, false)
+    let after = calm(mut n)
+    assert !after.jump && !after.dash && !after.recenter && !after.pause
+}
+
+test "the game's own keys are held back only in play, and never with Ctrl, Alt or Meta down" {
+    let n = awake(false)
+    assert !n.key_down("Space", false, false).hold_back
+    let _ = n.set_playing(true)
+    assert n.key_down("KeyW", false, false).hold_back && n.key_up("KeyW", "w", false).hold_back
+    assert !n.key_down("KeyT", false, false).hold_back
+    lift(mut n, "Space")
+    let _ = calm(mut n)
+    assert !n.key_down("KeyR", false, true).hold_back && !calm(mut n).recenter
+}
+
+test "letting go of Meta lets go of every key" {
+    let n = awake(true)
+    press(mut n, "KeyW")
+    let _ = n.key_up("MetaLeft", "Meta", false)
+    assert calm(mut n).stick.y == 0.0
+}
+
+test "a click in play asks for the mouse once, and dragging looks around without it" {
+    let n = awake(false)
+    assert !n.mouse_down(0, 100.0, 100.0).catch_mouse
+    n.mouse_up(0)
+    let _ = n.set_playing(true)
+    assert n.mouse_down(0, 100.0, 100.0).catch_mouse
+    n.mouse_move(110.0, 90.0, 0.0, 0.0)
+    let wish = calm(mut n)
+    assert about(wish.yaw, 0.024) && about(wish.pitch, 0.024)
+    assert calm(mut n).yaw == 0.0
+    n.mouse_up(0)
+    n.mouse_move(300.0, 300.0, 0.0, 0.0)
+    assert calm(mut n).yaw == 0.0
+
+    let _ = n.mouse_caught(true)
+    assert !n.mouse_down(0, 0.0, 0.0).catch_mouse
+    n.mouse_move(0.0, 0.0, 20.0, 0.0)
+    assert about(calm(mut n).yaw, 0.048)
+    assert n.mouse_down(1, 0.0, 0.0).hold_back && calm(mut n).recenter
+}
+
+test "losing the mouse in play is a pause, giving it back is not, and it is never kept after play" {
+    let n = awake(true)
+    let _ = n.mouse_caught(true)
+    press(mut n, "KeyW")
+    let _ = n.mouse_caught(false)
+    let wish = calm(mut n)
+    assert wish.pause && wish.stick.y == 0.0
+    assert !calm(mut n).pause
+
+    let _ = n.mouse_caught(true)
+    assert n.set_playing(false).let_go
+    let _ = n.mouse_caught(false)
+    assert !calm(mut n).pause
+    // Asked for in play, granted after it.
+    assert n.mouse_caught(true).let_go
+}
+
+test "looking away lets go of everything and pauses only in play" {
+    for playing in [true, false] {
+        let n = awake(playing)
+        press(mut n, "KeyW")
+        touch(mut n, 1, 100.0, 300.0)
+        let _ = n.read([pad(0)], FRAME)
+        n.look_away()
+        let wish = n.read([pad(0)], FRAME)
+        assert wish.pause == playing && !wish.jump && wish.stick.y == 0.0
+        assert !n.thumb().active
+        // Held all along, so it only counts again once it has been up.
+        assert !n.read([pad(0)], FRAME).jump
+        let _ = n.read([Pad { here: true }], FRAME)
+        assert n.read([pad(0)], FRAME).jump
+    }
+}
+
+test "small tilts are gentle, a full one is full, and up is forward" {
+    let n = awake(false)
+    assert n.read([tilted(0.09, 0.09, 0.0, 0.0)], FRAME).stick.x == 0.0
+    let half = n.read([tilted(0.5, 0.0, 0.0, 0.0)], FRAME)
+    assert half.stick.x > 0.0 && half.stick.x < 0.5 && half.hand == .Pad
+    assert about(n.read([tilted(0.0, -1.0, 0.0, 0.0)], FRAME).stick.y, 1.0)
+    let corner = n.read([tilted(1.0, 1.0, 0.0, 0.0)], FRAME).stick
+    assert about(corner.x * corner.x + corner.y * corner.y, 1.0)
+}
+
+test "the right stick turns by the second, at the player's own speed, up or down as he likes" {
+    let n = awake(false)
+    assert about(n.read([tilted(0.0, 0.0, 1.0, -1.0)], 0.5).pitch, 0.9192388)
+    assert n.read([tilted(0.0, 0.0, 1.0, 0.0)], 0.0).yaw == 0.0
+    n.tune(2.0, true)
+    let wish = n.read([tilted(0.0, 0.0, 0.0, -1.0)], 0.5)
+    assert about(wish.pitch, -2.6)
+}
+
+test "buttons, the trigger from halfway and the cross do what they do on every gamepad" {
+    let n = awake(false)
+    assert n.read([pad(0)], FRAME).jump
+    assert n.read([pad(2)], FRAME).dash
+    let trigger = Pad { here: true }
+    trigger.press(7, false, 0.5)
+    assert !n.read([trigger], FRAME).dash
+    trigger.press(7, false, 0.6)
+    assert n.read([trigger], FRAME).dash
+    assert n.read([pad(15)], FRAME).stick.x == 1.0
+    assert n.read([pad(12)], FRAME).stick.y == 1.0
+    assert n.read([pad(9)], FRAME).pause && !n.read([pad(9)], FRAME).pause
+    assert n.read([pad(11)], FRAME).recenter && !n.read([pad(11)], FRAME).recenter
+}
+
+test "the gamepad used last counts, and losing it in play is a pause" {
+    let n = awake(true)
+    let idle = Pad { here: true, maker: .Xbox }
+    let other = Pad { here: true, maker: .Nintendo }
+    assert n.read([idle, other], FRAME).maker == .Xbox
+    other.press(2, true, 1.0)
+    let wish = n.read([idle, other], FRAME)
+    assert wish.dash && wish.maker == .Nintendo
+    n.pad_left(0)
+    assert !n.read([Pad {}, other], FRAME).pause
+    n.pad_left(1)
+    let after = calm(mut n)
+    assert after.pause && after.maker == .Other
+    // Gone from the list without a word is just as gone.
+    let _ = n.read([idle], FRAME)
+    assert n.read([Pad {}], FRAME).pause
+}
+
+test "every maker is known by its name or its number" {
+    assert maker_of_name("Xbox Wireless Controller") == .Xbox && maker_of_name("Vendor: 045E") == .Xbox
+    assert maker_of_name("DualSense") == .PlayStation && maker_of_name("(Vendor: 054c)") == .PlayStation
+    assert maker_of_name("Joy-Con (L)") == .Nintendo && maker_of_name("Vendor: 057e") == .Nintendo
+    assert maker_of_name("USB Gamepad") == .Other && maker_of_name("") == .Other
+}
+
+test "a thumb brings its own stick, and past the rim the stick comes along" {
+    let n = awake(false)
+    touch(mut n, 1, 100.0, 300.0)
+    assert n.thumb().active && calm(mut n).hand == .Touch
+    n.finger_move(1, 124.0, 300.0)
+    assert about(calm(mut n).stick.x, 0.5)
+    n.finger_move(1, 200.0, 300.0)
+    assert calm(mut n).stick.x == 1.0 && n.thumb().origin_x == 152.0
+    n.finger_move(1, 176.0, 300.0)
+    assert about(calm(mut n).stick.x, 0.5)
+    // A second thumb on the same half stays out of the way.
+    touch(mut n, 2, 50.0, 300.0)
+    n.finger_up(2)
+    assert n.thumb().active
+    n.finger_up(1)
+    assert !n.thumb().active && calm(mut n).stick.x == 0.0
+}
+
+test "a drag on the other half looks around, a tap there does nothing" {
+    let n = awake(false)
+    touch(mut n, 1, 500.0, 200.0)
+    n.finger_move(1, 503.0, 200.0)
+    let tap = calm(mut n)
+    assert tap.yaw == 0.0 && tap.hand == .Keys
+    n.finger_move(1, 510.0, 200.0)
+    n.finger_move(1, 520.0, 190.0)
+    let wish = calm(mut n)
+    assert about(wish.yaw, 0.09) && about(wish.pitch, 0.045) && wish.hand == .Touch
+}
+
+test "two fingers on one button hold it until both are up, and a tap is never lost" {
+    let n = awake(false)
+    touch(mut n, 1, 650.0, 440.0)
+    touch(mut n, 2, 660.0, 440.0)
+    touch(mut n, 3, 550.0, 460.0)
+    n.finger_up(3)
+    let wish = calm(mut n)
+    assert wish.jump && wish.dash
+    n.finger_up(1)
+    let after = calm(mut n)
+    assert after.jump && !after.dash
+    n.finger_up(2)
+    assert !calm(mut n).jump
+}
+
+test "a thumb on the spin button spins, and neither jumps nor looks around" {
+    let n = awake(true)
+    touch(mut n, 1, 668.0, 348.0)
+    n.finger_move(1, 600.0, 300.0)
+    let wish = calm(mut n)
+    assert wish.spin && !wish.jump && !wish.dash && wish.yaw == 0.0 && wish.hand == .Touch
+    assert calm(mut n).spin
+    n.finger_up(1)
+    assert !calm(mut n).spin
+    // A tap between two frames is not lost, and jump may be held meanwhile.
+    touch(mut n, 2, 650.0, 440.0)
+    touch(mut n, 3, 668.0, 348.0)
+    n.finger_up(3)
+    let both = calm(mut n)
+    assert both.spin && both.jump
+    let after = calm(mut n)
+    assert !after.spin && after.jump
+    // Between the buttons the camera is still turned.
+    touch(mut n, 4, 668.0, 385.0)
+    n.finger_move(4, 700.0, 385.0)
+    assert calm(mut n).yaw > 0.0
+}
+
+test "for the left-handed the halves change places, and only the buttons stay held" {
+    let n = awake(false)
+    touch(mut n, 1, 100.0, 300.0)
+    touch(mut n, 2, 650.0, 440.0)
+    n.lay_out(JUMP_AT, DASH_AT, SPIN_AT, true)
+    assert !n.thumb().active && calm(mut n).jump
+    touch(mut n, 3, 500.0, 200.0)
+    assert n.thumb().active && n.thumb().origin_x == 500.0
+    n.finger_move(1, 180.0, 300.0)
+    assert calm(mut n).yaw == 0.0
+}
+
+test "fingers belong to the game only in play" {
+    let n = awake(false)
+    assert !n.finger_down(1, 100.0, 300.0, 400.0).hold_back
+    let _ = n.set_playing(true)
+    assert n.is_playing() && n.finger_down(2, 500.0, 300.0, 400.0).hold_back
+}
+
+/// A frame may not ask for memory.
+@budget(max_heap_allocs: 0)
+priv fn dry_read(mut n: Nerves, pads: [Pad]) -> marrow.Wish { n.read(pads, FRAME) }
+
+test "a read draws no memory" {
+    let n = awake(true)
+    touch(mut n, 1, 100.0, 300.0)
+    press(mut n, "KeyW")
+    let pads: [Pad; 4] = [pad(0), Pad {}, pad(2), Pad {}]
+    assert dry_read(mut n, pads).dash
+}
+
+test "keys and a gamepad can spin, and a tap of it is not lost" {
+    for code in ["KeyQ", "KeyX"] {
+        let n = awake(true)
+        assert n.key_down(code, false, false).hold_back
+        lift(mut n, code)
+        assert calm(mut n).spin && !calm(mut n).spin
+    }
+    let n = awake(true)
+    let wish = n.read([pad(1)], FRAME)
+    assert wish.spin && !wish.jump && !wish.dash && wish.hand == .Pad
+}
+
+/// The focus goes next door with a free mouse, and comes back before the pause.
+priv fn step_out(mut n: Nerves) {
+    n.measure(800.0, 600.0)
+    n.mouse_refused()
+    n.mouse_move(30.0, 300.0, 0.0, 0.0)
+    n.mouse_move(5.0, 300.0, 0.0, 0.0)
+    n.lose_focus()
+    assert !calm(mut n).pause
+}
+
+test "a key let go next door is let go, and one still held runs on with its next repeat" {
+    let n = awake(true)
+    press(mut n, "KeyW")
+    press(mut n, "KeyD")
+    step_out(mut n)
+    assert calm(mut n).stick.y > 0.0
+    n.find_focus()
+    let back = calm(mut n)
+    assert back.stick.x == 0.0 && back.stick.y == 0.0 && !back.pause
+    // W never came up. D did, over there, and says nothing.
+    assert n.key_down("KeyW", true, false).hold_back
+    let on = calm(mut n)
+    assert on.stick.y == 1.0 && on.stick.x == 0.0
+    lift(mut n, "KeyW")
+    assert calm(mut n).stick.y == 0.0
+    // From here on a repeat is only a repeat again.
+    let _ = n.key_down("KeyW", true, false)
+    assert calm(mut n).stick.y == 0.0
+}
+
+test "jump, dash and spin held through it need a new press" {
+    let n = awake(true)
+    for code in ["Space", "ShiftLeft", "KeyQ"] { press(mut n, code) }
+    step_out(mut n)
+    n.find_focus()
+    for code in ["Space", "ShiftLeft", "KeyQ"] { let _ = n.key_down(code, true, false) }
+    let back = calm(mut n)
+    assert !back.jump && !back.dash && !back.spin
+    for code in ["Space", "ShiftLeft", "KeyQ"] {
+        lift(mut n, code)
+        press(mut n, code)
+    }
+    let again = calm(mut n)
+    assert again.jump && again.dash && again.spin
+}
+
+test "losing the focus twice leaves nothing held" {
+    let n = awake(true)
+    press(mut n, "KeyW")
+    step_out(mut n)
+    n.find_focus()
+    let _ = n.key_down("KeyW", true, false)
+    assert calm(mut n).stick.y == 1.0
+    step_out(mut n)
+    n.find_focus()
+    for _ in 0..10 { assert calm(mut n).stick.y == 0.0 }
+}
+
+test "a thumb that stays on the glass through a pause does not run on after it, and counts again when it comes down anew" {
+    let n = awake(true)
+    touch(mut n, 1, 100.0, 300.0)
+    n.finger_move(1, 100.0, 240.0)
+    assert calm(mut n).stick.y == 1.0
+    let _ = n.set_playing(false)
+    n.drop_fingers()
+    let _ = n.set_playing(true)
+    n.finger_move(1, 100.0, 230.0)
+    assert calm(mut n).stick.y == 0.0 && !n.thumb().active
+    n.finger_up(1)
+    touch(mut n, 1, 100.0, 300.0)
+    n.finger_move(1, 100.0, 240.0)
+    assert calm(mut n).stick.y == 1.0
+}

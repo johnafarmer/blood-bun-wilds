@@ -1,0 +1,86 @@
+/// Where stone and wood get wet: for every point of the ground its height, the waterline there, drifting spray, and how near still or
+/// running water is. The waterline falls away from the real bank, so a log can drift in and out of a creek and be wet as it goes.
+namespace flesh.stone
+
+pub struct Shore {
+    /// Where a place in the world lies on the map: the first corner, and one over its size.
+    pub from: math.Vec2
+    pub size: math.Vec2
+    pub wide: u32
+    pub deep: u32
+    /// Four half floats to a point.
+    pub bytes: Vec<u8>
+}
+
+/// Puts the map on the card.
+pub fn Shore.hang(shore: Shore, s: arteries.Surface) -> arteries.Picture needs { veins.Page } {
+    let map = s.texture(arteries.Image { width: shore.wide, height: shore.deep, pigment: .Half })
+    s.fill(map, 0, 0, shore.bytes)
+    arteries.Picture { texture: map, sampler: s.sampler(arteries.Filter {}) }
+}
+
+priv struct Edge { line: f32, spray: f32 = 0.0, near: f32 = 0.0 }
+
+priv fn reach_of(from: f32, low: f32, high: f32, cell: f32, count: u32) -> (u32, u32) {
+    let last = (count - 1).to_f32()
+    let a = marrow.clamp(std.f32.floor((low - from) / cell), 0.0, last)
+    let b = marrow.clamp(std.f32.ceil((high - from) / cell), 0.0, last)
+    (a.to_u32(), b.to_u32())
+}
+
+/// The nearest half float. Blood's own `to_f16` calls for a helper that a browser build does not have. A world is well inside its range,
+/// and what is too small for it is as good as nothing.
+pub fn half(x: f32) -> u16 {
+    let sign = if x < 0.0 { 0x8000u32 } else { 0 }
+    let bits = std.f32.to_bits(std.f32.abs(x))
+    if bits < 0x38800000 { return sign.to_u16() }
+    (sign | std.num.min((bits - 0x38000000 + 0x1000) >> 13, 0x7bff)).to_u16()
+}
+
+pub fn shore(bones: marrow.Bones) -> Shore {
+    let g: view marrow.Ground = bones.ground
+    let count = (g.count_x * g.count_z).to_u64()
+    let edges: Vec<Edge> = [Edge { line: g.heights[i] - 3.0 } for i in 0..count]
+    for water in bones.waters[0..bones.water_count.to_u64()] {
+        let spray = water.flow == .Fall
+        let bends = water.bends.to_u64()
+        for i in 0..bends {
+            let a = water.line[i]
+            let b = water.line[std.num.min(i + 1, bends - 1)]
+            let dx = b.x - a.x
+            let dz = b.z - a.z
+            let long = dx * dx + dz * dz
+            let margin = std.num.max(a.w, b.w) + if spray { 7.0 } else { 2.0 }
+            let (x0, x1) = reach_of(g.origin_x, std.num.min(a.x, b.x) - margin, std.num.max(a.x, b.x) + margin, g.cell, g.count_x)
+            let (z0, z1) = reach_of(g.origin_z, std.num.min(a.z, b.z) - margin, std.num.max(a.z, b.z) + margin, g.cell, g.count_z)
+            for z in z0..=z1 {
+                for x in x0..=x1 {
+                    let u = x.to_f32() * g.cell + g.origin_x - a.x
+                    let v = z.to_f32() * g.cell + g.origin_z - a.z
+                    let t = if long > 0.0 { marrow.clamp((u * dx + v * dz) / long, 0.0, 1.0) } else { 0.0 }
+                    let side = math.Vec2.new(u - dx * t, v - dz * t).length() - marrow.lerp(a.w, b.w, t)
+                    let away = std.num.max(0.0, side)
+                    let e = edges[(z * g.count_x + x).to_u64()]
+                    // A waterfall throws mist sideways without raising the pool to its lip.
+                    if spray { e.spray = std.num.max(e.spray, 1.0 - marrow.smoothstep(0.35, 7.0, away)) }
+                    else if away < 2.0 {
+                        let line = marrow.lerp(a.y, b.y, t) - away * 0.7
+                        if e.near == 0.0 || line > e.line { e.line = line }
+                        e.near = std.num.max(e.near, 1.0 - marrow.smoothstep(0.0, 2.0, away))
+                    }
+                    edges[(z * g.count_x + x).to_u64()] = e
+                }
+            }
+        }
+    }
+    let bytes = std.bytes.Bytes.with_capacity(count * 8)
+    for i in 0..count {
+        for n in [g.heights[i], edges[i].line, edges[i].spray, edges[i].near] { bytes.push_u16_le(half(n)) }
+    }
+    let half = g.cell * 0.5
+    Shore {
+        from: math.Vec2.new(g.origin_x - half, g.origin_z - half)
+        size: math.Vec2.new(1.0 / (g.cell * g.count_x.to_f32()), 1.0 / (g.cell * g.count_z.to_f32()))
+        wide: g.count_x, deep: g.count_z, bytes: std.bytes.Bytes.into_vec(move bytes)
+    }
+}

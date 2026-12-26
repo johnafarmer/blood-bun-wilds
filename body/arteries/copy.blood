@@ -1,0 +1,48 @@
+namespace arteries
+
+/// Copies sit between passes, in order with the draws. Nothing comes back to the processor.
+pub fn Frame.copy_buffer(f: Frame, mut t: veins.Tape, src: Buffer, dest: Buffer, bytes: u32) needs { veins.Page } {
+    assert bytes <= src.size && bytes <= dest.size && bytes % 4 == 0
+    if f.surface.device != 0 {
+        t.call(f.encoder, "copyBufferToBuffer", [veins.at(src.id), 0.0, veins.at(dest.id), 0.0, bytes.to_f64()], 0)
+    } else {
+        let gl = f.surface.context
+        t.call(gl, "bindBuffer", [36662.0, veins.at(src.id)], 0)
+        t.call(gl, "bindBuffer", [36663.0, veins.at(dest.id)], 0)
+        t.call(gl, "copyBufferSubData", [36662.0, 36663.0, 0.0, 0.0, bytes.to_f64()], 0)
+    }
+}
+
+priv fn side(slice: Slice) -> u32 needs { veins.Page } {
+    let dst = veins.object()
+    veins.put(dst, "texture", slice.texture.id)
+    veins.put(dst, "origin", extent(0, 0, slice.layer_index))
+    dst
+}
+
+priv fn blit_target(f: Frame, slice: Slice) -> u32 needs { veins.Page } {
+    if slice.texture.image.pigment == .Depth {
+        framebuffer(f, Pass { depth: .Some(slice) })
+    } else {
+        framebuffer(f, Pass { colors: [slice] })
+    }
+}
+
+/// Copy a renderable layer one to one, including a depth layer.
+pub fn Frame.copy_layer(f: Frame, mut t: veins.Tape, src: Slice, dest: Slice) needs { veins.Page } {
+    let image = src.texture.image
+    let other = dest.texture.image
+    assert image.width == other.width && image.height == other.height && image.pigment == other.pigment
+    if f.surface.device != 0 {
+        let size = extent(image.width, image.height, 1)
+        t.call(f.encoder, "copyTextureToTexture", [veins.at(side(src)), veins.at(side(dest)), veins.at(size)], 0)
+    } else {
+        let gl = f.surface.context
+        let w = image.width.to_f64()
+        let h = image.height.to_f64()
+        let mask: f64 = if image.pigment == .Depth { 256.0 } else { 16384.0 }
+        t.call(gl, "bindFramebuffer", [36008.0, veins.at(blit_target(f, src))], 0)
+        t.call(gl, "bindFramebuffer", [36009.0, veins.at(blit_target(f, dest))], 0)
+        t.call(gl, "blitFramebuffer", [0.0, 0.0, w, h, 0.0, 0.0, w, h, mask, 9728.0], 0)
+    }
+}

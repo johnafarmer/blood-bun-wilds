@@ -1,0 +1,149 @@
+/// Pictures. The browser unpacks them itself, off to the side, so a bag holds each as the WebP it is. The one part
+/// that WebP keeps badly is the see-through channel, here called the veil: it is squeezed by the bank and put back
+/// before the browser gets to see the file.
+namespace bank
+
+@derive(Copy)
+pub struct Picture {
+    pub width: u32
+    pub height: u32
+    /// The WebP, or for a picture with a veil only its colors.
+    film: (u64, u64)
+    veil: (u64, u64)
+    levels: u32
+    shades: [u8; 16]
+}
+
+/// Pixels along the side of a patch. A patch that is all one level costs one tiny number.
+pub const PATCH: u64 = 8
+/// Cells for a veil: one for each way the three neighbors before a pixel can stand, and four for the patches.
+pub const VEIL_CELLS: u64 = 4100
+pub const PATCH_CELLS: u64 = 4096
+/// What stands before the colors in a WebP that has a veil: three labels, and a byte saying the veil is laid out bare.
+pub const VEIL_AT: u64 = 39
+
+pub fn Bag.picture(b: Bag, i: u64) -> Picture requires i < b.count(.Pictures) {
+    let at = b.start(.Pictures) + i * PICTURE_WORDS * 4
+    let shades: [u8; 16] = [0; 16]
+    for k in 0u64..16 { shades[k] = (b.word(at + 36 + k / 4 * 4) >> (8 * (k % 4).to_u32()) & 255).to_u8() }
+    Picture {
+        film: (b.word(at + 8).to_u64(), b.word(at + 12).to_u64())
+        veil: (b.word(at + 16).to_u64(), b.word(at + 20).to_u64())
+        width: b.word(at + 24)
+        height: b.word(at + 28)
+        levels: b.word(at + 32)
+        shades
+    }
+}
+
+/// Whether the picture has to be developed first. One without a veil lies in the bag as a whole WebP.
+pub fn Picture.veiled(p: Picture) -> bool { p.levels > 0 }
+
+/// A picture without a veil, right where it lies.
+pub fn Bag.film(b: Bag, p: Picture) -> [u8] { b.bytes[p.film.0..p.film.0 + p.film.1] }
+
+/// A picture with a veil on its way back to a whole WebP.
+pub struct Sheet {
+    /// The whole WebP, once `develop_some` says so.
+    pub film: Vec<u8> = []
+    habits: Habits
+    /// The row above with one empty place on each side, then the rows at hand.
+    levels: Vec<u8> = []
+    plain: Vec<u8> = []
+    top: u64 = 0
+    pause: Pause = Pause {}
+}
+
+pub fn Sheet.new() -> Sheet { Sheet { habits: Habits.new(VEIL_CELLS) } }
+
+/// Puts a picture with a veil back together as a whole WebP in `out`, ready for the browser.
+pub fn Bag.develop(b: Bag, p: Picture, mut out: Vec<u8>) fails { Spoiled } {
+    let sheet = Sheet.new()
+    sheet.film = std.mem.take(mut out)
+    while !b.develop_some(p, mut sheet)? {}
+    out = std.mem.take(mut sheet.film)
+}
+
+/// The same, one row of patches at a time. True once the film is whole. Take a new sheet for another picture.
+pub fn Bag.develop_some(b: Bag, p: Picture, mut sheet: Sheet) -> bool fails { Spoiled } {
+    let veil = b.bytes[p.veil.0..p.veil.0 + p.veil.1]
+    if sheet.top == 0 {
+        let pixels = p.width.to_u64() * p.height.to_u64()
+        sheet.film.clear()
+        sheet.film.reserve(VEIL_AT + pixels + 1 + 8 + p.film.1 + 1)
+        sheet.film.resize_u8(VEIL_AT + pixels, 0)
+        sheet.habits.forget()
+        sheet.levels = Vec.zeroed_u8((p.width.to_u64() + 1) * (PATCH + 1))
+        sheet.plain = Vec.zeroed_u8((p.width.to_u64() + PATCH - 1) / PATCH + 1)
+        sheet.pause = Drip.open(veil, veil[0..0]).pause()
+    }
+    let d = Drip.go_on(veil, veil[0..0], sheet.pause)
+    if sheet.top < p.height.to_u64() { sheet.lift(mut d, p) }
+    sheet.pause = d.pause()
+    if sheet.top < p.height.to_u64() { return false }
+    if !d.dry() { fail .Leaked }
+    close(b.film(p), p, mut sheet.film)
+    true
+}
+
+/// The veil is in place, and the colors go in behind it.
+priv fn close(colors: [u8], p: Picture, mut out: Vec<u8>) {
+    write_head(mut out, p.width, p.height)
+    if out.len() % 2 == 1 { out.push(0) }
+    out.push_str("VP8 ")
+    out.push_u32_le(colors.len().to_u32())
+    let at = out.len()
+    out.resize_u8(at + colors.len(), 0)
+    out.copy_from_slice(at, colors, 0, colors.len())
+    if out.len() % 2 == 1 { out.push(0) }
+    out.put_u32_le(4, (out.len() - 8).to_u32())
+}
+
+/// The three labels: a RIFF, how large the picture is and that it has a veil, and the veil with nothing done to it.
+priv fn write_head(mut out: Vec<u8>, width: u32, height: u32) {
+    out.copy_from_str(0, "RIFF    WEBPVP8X", 0, 16)
+    out.put_u32_le(16, 10)
+    out[20] = 16
+    out.put_u24_le(24, width - 1)
+    out.put_u24_le(27, height - 1)
+    out.copy_from_str(30, "ALPH", 0, 4)
+    out.put_u32_le(34, width * height + 1)
+    out[38] = 0
+}
+
+/// Lifts the veil off one row of patches. Every pixel is one of at most 16 shades, told by the three pixels already known beside it.
+@overflow(wrap)
+priv fn Sheet.lift(mut s: Sheet, mut d: Drip, p: Picture) {
+    let width = p.width.to_u64()
+    let across = (width + PATCH - 1) / PATCH
+    let row = width + 1
+    let tall = std.num.min(p.height.to_u64() - s.top, PATCH)
+    let beside: u8 = 0
+    for patch in 0..across {
+        let left = patch * PATCH
+        let wide = std.num.min(width - left, PATCH)
+        let same = d.kind(mut s.habits, PATCH_CELLS + (beside * 2 + s.plain[patch + 1]).to_u64())
+        beside = (same & 1).to_u8()
+        s.plain[patch + 1] = beside
+        for y in 1..=tall {
+            let at = y * row + left + 1
+            if beside == 1 {
+                let level = s.levels[row + left]
+                for x in 0..wide { s.levels[at + x] = level }
+                continue
+            }
+            for x in 0..wide {
+                let l = s.levels[at + x - 1].to_u64()
+                let u = s.levels[at + x - row].to_u64()
+                let c = s.levels[at + x - row - 1].to_u64()
+                s.levels[at + x] = d.kind(mut s.habits, l << 8 | u << 4 | c).to_u8()
+            }
+        }
+    }
+    for y in 0..tall {
+        let to = VEIL_AT + (s.top + y) * width
+        for x in 0..width { s.film[to + x] = p.shades[(s.levels[(y + 1) * row + x + 1] & 15).to_u64()] }
+    }
+    for x in 0..width { s.levels[x + 1] = s.levels[tall * row + x + 1] }
+    s.top += tall
+}

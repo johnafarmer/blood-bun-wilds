@@ -1,0 +1,91 @@
+/// A small sip. Has a browser read every shader of a folder in both languages and build a pipeline of it, without drawing any. That takes no
+/// card: the browser's own stand-in for one refuses what a real one would. `ichor --sip PAGE.html FOLDER [BROWSER]`.
+namespace ichor.taste
+
+/// What the browser said about a folder: how many shaders went down, and a line for each that did not.
+pub struct Sipped { pub good: u64 = 0, pub bad: Vec<str> = [] }
+
+priv const PLAYWRIGHT: str = ".cache/ms-playwright"
+priv const USUAL: [str; 4] = ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+priv const HABITS: [str; 9] = [
+    "--headless", "--no-sandbox", "--no-first-run", "--mute-audio", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--enable-unsafe-webgpu"
+    "--use-webgpu-adapter=swiftshader", "--dump-dom",
+]
+
+/// A Chromium that is already here, in the usual places or among the ones Playwright brought.
+pub fn find_browser() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    for path in USUAL { if std.sys.Fs.exists(path) ?? false { return .Some(path.clone()) } }
+    let shelf = std.path.join(std.os.env("HOME") ?? return .None, PLAYWRIGHT)
+    let kept = [e.name.clone() for e in std.sys.Fs.list(shelf) ?? [] if e.name.starts_with("chromium")]
+    kept.sort()
+    let i = kept.len()
+    while i > 0 {
+        i -= 1
+        for inside in ["chrome-headless-shell-linux64/chrome-headless-shell", "chrome-linux64/chrome", "chrome-linux/chrome"] {
+            let path = "$shelf/${kept[i]}/$inside"
+            if std.sys.Fs.exists(path) ?? false { return .Some(path) }
+        }
+    }
+    .None
+}
+
+/// Every shader that lies in the folder or below it. A shared file by itself is no shader.
+priv fn gather(mut out: str, folder: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, ichor.Wound } {
+    let count: u64 = 0
+    let shelf = ichor.read_shelf(folder)?
+    for source in ichor.read_folder(folder)? {
+        let flask = ichor.compile(source, shelf)?
+        for cut in flask.cuts { push_stain(mut out, cut.stain, flask.cups) }
+        count += flask.cuts.len()
+    }
+    for e in std.sys.Fs.list(folder)? { if e.kind is .Dir { count += gather(mut out, std.path.join(folder, e.name))? } }
+    count
+}
+
+/// Has a browser read everything in a folder. `page` is a whole path, and the browser keeps its things beside it.
+pub fn sip(page: str, folder: str, browser: str) -> Sipped needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, ichor.Wound } {
+    let stains = ""
+    let count = gather(mut stains, folder)?
+    pass_round(page, stains, count, browser)?
+}
+
+/// Writes the page, hands it over, and listens.
+priv fn pass_round(page: str, stains: str, count: u64, browser: str) -> Sipped needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let out = "<!doctype html><meta charset=\"utf-8\"><title>A sip</title><pre>Still pouring.</pre><script>\nconst ONLY_READ = true, STAINS = [\n"
+    out.push(stains)
+    out.push("];\n")
+    out.push(std.sys.Fs.read_text("body/ichor/taste.js")?)
+    out.push("</script>\n")
+    std.sys.write_text(page, out)?
+    let cmd = std.sys.command(browser)
+    cmd.args = HABITS.to_vec()
+    cmd.args.push("--user-data-dir=$page.nest")
+    cmd.args.push("file://$page")
+    cmd.timeout_ns = 240_000_000_000
+    let said = std.sys.run_bytes(cmd, 16_777_216)?
+    hear(std.text.from_utf8_slice(said.stdout)?, count)
+}
+
+/// Sorts what came back. A browser that says too little has not swallowed everything either.
+priv fn hear(dom: str, count: u64) -> Sipped {
+    let out = Sipped {}
+    let on = false
+    for line in dom.lines() {
+        if line.starts_with("END") { break }
+        if on && line.starts_with("good ") { out.good += 1 } else if on && !line.starts_with("card ") { out.bad.push(line.clone()) }
+        if line.ends_with("BEGIN") { on = true }
+    }
+    if out.good + out.bad.len() != count { out.bad.push("The browser was handed $count shaders and spoke of ${out.good + out.bad.len()}.") }
+    out
+}
+
+fn serve_sip(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, ichor.Wound } {
+    let .Some(browser) = (if args.len() > 2 { Option.Some(args[2].clone()) } else { find_browser() }) else {
+        std.sys.Stdio.eprintln("Nobody here to drink it. Name a Chromium.")
+        return 2
+    }
+    let got = sip(std.path.resolve(args[0])?, args[1], browser)?
+    for line in got.bad { std.sys.Stdio.eprintln("  SPAT OUT $line") }
+    std.sys.Stdio.eprintln("${got.good} went down well, ${got.bad.len()} did not.")
+    if got.bad.is_empty() { 0 } else { 1 }
+}

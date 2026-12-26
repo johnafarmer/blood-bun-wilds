@@ -1,0 +1,426 @@
+/// All beds feed one stream per shape, nearest meter first. No sort and no
+/// new storage in a beat. The bank's numbers are indices in this table.
+namespace flesh.growth
+
+// Space for the tips beyond the shape kept in the bank.
+const OVERHANG: f32 = 0.31
+
+@repr(C) @derive(Copy)
+struct Plant {
+    first: u32 = 0
+    looks: u32 = 0
+    center: f32 = 0.0
+    radius: f32 = 0.0
+    range: f32 = 0.0
+    bush: bool = false
+    tree: bool = false
+    young: bool = false
+    landmark: bool = false
+    portrait: bool = false
+    shore: Shore = .Ordinary
+    tuft: bool = false
+    shake: f32 = 0.0
+    cone: f32 = 0.0
+}
+
+fn layered(name: str, plant: Plant, lod: u32, high: bool) -> bool {
+    if plant.tree { return !plant.young || (high && lod > 0) }
+    if name == "fern-a" || name == "fern-b" { return high || lod > 0 }
+    if name == "leaf-litter" { return high }
+    name == "grass-tall" || name == "grass-short" || name == "bracken" || name == "seedhead" || name == "marram-tall" || name == "marram-short"
+        || name == "reeds" || name == "reeds-b" || name == "reeds-c" || name == "moss-tuft" || name == "juniper"
+}
+
+@repr(C) @derive(Copy)
+struct Batch {
+    flow: u32 = 0
+    upload: u32 = 0
+    kept: u32 = 0
+    first: u32 = 0
+    end: u32 = 0
+    from: u32 = 0
+    room: u32 = 0
+    count: u32 = 0
+    until: f32 = 0.0
+    triangles: u32 = 0
+    casts: bool = false
+    ball: math.Vec4 = math.Vec4 {}
+    layered: bool = false
+    last: bool = false
+    paid: bool = false
+    reserved: u32 = 0
+    tree: bool = false
+}
+
+@repr(C) @derive(Copy)
+struct Candidate {
+    root: u32 = 0
+    // Only the head can hold 65536. A link always points back. These
+    // halves keep the line at four words per root without padding.
+    next: u16 = 0
+    // Fraction hidden at the edge, all or nothing for a blade.
+    hidden: u16 = 0
+    distance: f32 = 0.0
+    reach: f32 = 0.0
+}
+
+// A root keeps the turn it was sown with. Only the ones around the
+// lens stay warm. Distant roots can share a slot and refill it on sight.
+@repr(C) @derive(Copy)
+struct Turn {
+    owner: u32 = 0
+    rotation: math.Quat = math.Quat.ZERO
+}
+
+// One bit per wild root, in bed order. The extra two meters cover every
+// step the lens can take before the next count, even on a sudden turn.
+@repr(C) @derive(Copy)
+struct Patch {
+    first: u32 = 0
+    eye: math.Vec3 = math.Vec3 {}
+    near: u32 = 0
+}
+
+@repr(C)
+pub struct Growth {
+    patches: [Patch; 8192] = [Patch {}; 8192]
+    phase: u32 = 0
+    budget: flesh.Budget = flesh.Budget {}
+    plants: [Plant; 128] = [Plant {}; 128]
+    batches: [Batch; 128] = [Batch {}; 128]
+    batch_count: u32 = 0
+    last: f64 = 0.0
+    shade_step: f32 = 1.0
+    havens: [Haven; 16] = [Haven {}; 16]
+    springs: [Spring; 262144] = [Spring {}; 262144]
+    mountain: bool = false
+    // Only the mountain roots carry snow. Keep it separate so the
+    // much larger meadow still has small springs.
+    shaken: [f32; 65536] = [0.0; 65536]
+    pub powder: [Puff; 24] = [Puff {}; 24]
+    pub puff_count: u32 = 0
+    heads: [u32; 142] = [0; 142]
+    line: [Candidate; 65536] = [Candidate {}; 65536]
+    turns: [Turn; 8192] = [Turn {}; 8192]
+    waiting: u32 = 0
+    poses: [f32; 786432] = [0.0; 786432]
+    spots: [f32; 9216] = [0.0; 9216]
+    shade_flow: u32 = 0
+    shade_upload: u32 = 0
+    spot_count: u32 = 0
+    triangles: i64 = 0
+    calls: i64 = 0
+}
+
+fn turn(mut turns: [Turn], root: u32, s: marrow.Sprig) -> math.Quat {
+    let slot = root.to_u64() % turns.len()
+    let owner = root + 1
+    if turns[slot].owner != owner {
+        turns[slot] = Turn { owner, rotation: math.Quat.from_euler(.Yxz, s.yaw, s.pitch, s.roll) }
+    }
+    turns[slot].rotation
+}
+
+fn verge(b: flesh.Budget) -> f32 { std.num.min(b.reach, 12.0 + b.reach * 0.22) }
+
+fn detail(b: flesh.Budget) -> f32 {
+    (0.32 + 0.68 * b.density) * (if b.reach > 90.0 { 1.26 } else { 1.0 })
+}
+
+fn range(p: Plant, sprig: marrow.Sprig, b: flesh.Budget) -> f32 {
+    if sprig.density < 0.0 { b.reach } else { verge(b) * p.range * (1.0 - 0.54 * sprig.density) }
+}
+
+priv fn queue(mut g: Growth, view: flesh.Window, eye: math.Vec3, shadow: math.Vec3, s: marrow.Sprig, root: u32) {
+    let plant = g.plants[s.piece.to_u64()]
+    if plant.looks == 0 { return }
+    let reach = range(plant, s, g.budget)
+    let delta = s.at.sub(eye)
+    let d2 = if plant.tree { delta.x * delta.x + delta.z * delta.z } else { delta.dot(delta) }
+    if d2 >= reach * reach { return }
+    let center = s.at.add(math.Vec3.Y.scale(plant.center * s.size))
+    let ball = flesh.Chunk { center, radius: (plant.radius + OVERHANG) * s.size }
+    let outside = !flesh.admits(view, ball, eye)
+    let margin = if s.density < 0.0 { 0.0f32 } else { 0.5 + 0.052 * reach }
+    let beyond = false
+    if outside && margin > 0.0 {
+        // All the wild plants share a margin. Keep their place in the
+        // budget without sending unseen tufts to the card.
+        beyond = !flesh.admits(view, flesh.Chunk { center, radius: ball.radius + margin }, eye)
+        if beyond && !plant.tree { return }
+    }
+    let hidden = 0u16
+    if plant.tree {
+        // Keep nearby planted crowns as casters even behind the lens.
+        if outside && s.density < 0.0 { beyond = d2 >= 225.0 }
+        let end = rings(g.budget).shade
+        if plant.landmark && g.budget.cascades > 1 { end = std.num.max(end, 27.0) }
+        // A trunk never bends. Its root keeps the strength of the shade instead.
+        hidden = shade_loss(mut g.springs[root.to_u64()].release, !beyond && d2 < end * end, g.shade_step)
+        if beyond && hidden == 65535 { return }
+    } else if outside {
+        let close = g.batches[plant.first.to_u64()]
+        let end = close.until * detail(g.budget)
+        // A blade beyond the frame can still shade the path. Enclose its
+        // sweep from the crown to the ground along the sunlight.
+        if close.casts && d2 < end * end {
+            let half = shadow.scale((plant.center * s.size + ball.radius) * 0.5)
+            let sweep = flesh.Chunk { center: center.add(half), radius: ball.radius + half.length() }
+            outside = !flesh.admits(view, sweep, eye)
+        }
+        if outside && s.density < 0.0 { return }
+        if outside { hidden = 65535 }
+    }
+    let distance = d2.sqrt()
+    let bucket = if s.haven >= 0 { 0 } else { 1 + distance.to_u64() }
+    let i = g.waiting
+    g.line[i.to_u64()] = Candidate {
+        root, next: g.heads[bucket].to_u16(), distance, reach, hidden
+    }
+    g.waiting += 1
+    g.heads[bucket] = i + 1
+}
+
+priv fn nearby(mut g: Growth, sprigs: [marrow.Sprig], first: u32, end: u32, eye: math.Vec3) -> u32 {
+    let slot = (first / 32).to_u64()
+    let patch = g.patches[slot]
+    let step = patch.eye.distance_sq(eye)
+    // At half a meter start refreshing an eighth each beat. Recount
+    // outright just short of two meters, with room for rounding.
+    if patch.first == first + 1 && step < 3.9 && (step < 0.25 || slot % 8 != g.phase.to_u64()) { return patch.near }
+    let near = 0u32
+    for i in first..std.num.min(first + 32, end) {
+        let s = sprigs[i.to_u64()]
+        if s.density > g.budget.density { break }
+        let p = g.plants[s.piece.to_u64()]
+        let d = s.at.sub(eye)
+        let d2 = if p.tree { d.x * d.x + d.z * d.z } else { d.dot(d) }
+        let far = range(p, s, g.budget) + 2.0
+        if d2 < far * far { near |= 1u32 << (i - first) }
+    }
+    // Two short beds can share a slot. Tag it with the first root plus
+    // one so even the first bed misses a freshly cleared slot.
+    g.patches[slot] = Patch { first: first + 1, eye, near }
+    near
+}
+
+fn gather(mut g: Growth, lens: marrow.Lens, beds: [marrow.Bed], sprigs: [marrow.Sprig], sun: math.Vec3) -> flesh.Window {
+    let eye = lens.eye
+    let shadow = if sun.y > 0.0 { sun.scale(-1.0 / sun.y) } else { math.Vec3.ZERO }
+    let view = flesh.window(flesh.light.camera(lens))
+    let reach = g.budget.reach + marrow.BED
+    let edge = verge(g.budget) + marrow.BED
+    g.phase = (g.phase + 1) % 8
+    g.waiting = 0
+    g.heads = [0; 142]
+    for bed in beds {
+        let dx = bed.x - eye.x
+        let dz = bed.z - eye.z
+        let d2 = dx * dx + dz * dz
+        if d2 > reach * reach { continue }
+        let wild = bed.from + bed.set
+        for i in bed.from..wild { queue(mut g, view, eye, shadow, sprigs[i.to_u64()], i) }
+        if d2 > edge * edge || bed.wild == 0 { continue }
+        let center = math.Vec3.new(bed.x, (bed.high + bed.low) * 0.5, bed.z)
+        let radius = marrow.BED * 0.71 + (bed.high - bed.low) * 0.5 + 2.0
+        if !flesh.admits(view, flesh.Chunk { center, radius }, eye) { continue }
+        let first = wild
+        let end = wild + bed.wild
+        while first < end && sprigs[first.to_u64()].density <= g.budget.density {
+            let roots = nearby(mut g, sprigs, first, end, eye)
+            while roots != 0 {
+                let i = first + roots.trailing_zeros()
+                queue(mut g, view, eye, shadow, sprigs[i.to_u64()], i)
+                roots &= roots - 1
+            }
+            first += 32
+        }
+    }
+    view
+}
+
+fn pose(mut words: [f32], at: math.Vec3, size: f32, q: math.Quat) {
+    words[0] = at.x
+    words[1] = at.y
+    words[2] = at.z
+    words[3] = size
+    words[4] = q.x
+    words[5] = q.y
+    words[6] = q.z
+    words[7] = q.w
+}
+
+// Each shape has a fixed slot on the card. The same row here is its
+// last receipt, including the turn of a profile and the age of the snow.
+fn plant_row(mut b: Batch, mut row: [f32], at: math.Vec3, size: f32, q: math.Quat, press: math.Vec4) {
+    if b.upload > 0 {
+        let slot = b.count - 1
+        if slot < b.kept && row[0] == at.x && row[1] == at.y && row[2] == at.z && row[3] == size
+            && row[4] == q.x && row[5] == q.y && row[6] == q.z && row[7] == q.w
+            && row[8] == press.x && row[9] == press.y && row[10] == press.z && row[11] == press.w { return }
+        if b.end == 0 { b.first = slot }
+        b.end = b.count
+    }
+    pose(mut row, at, size, q)
+    row[8] = press.x
+    row[9] = press.y
+    row[10] = press.z
+    row[11] = press.w
+}
+
+fn spot(mut g: Growth, s: marrow.Sprig, c: Candidate, radius: f32, q: math.Quat) {
+    if c.distance >= 7.0 || g.spot_count >= 1024 || g.triangles < 2 { return }
+    if g.spot_count == 0 {
+        if g.calls <= 0 { return }
+        g.calls -= 1
+    }
+    let i = g.spot_count.to_u64() * 9
+    let size = s.size * std.num.min(2.8, radius * 1.78)
+    pose(mut g.spots[i..i + 9], s.at.add(math.Vec3.Y.scale(0.012)), size, q)
+    g.spots[i + 8] = 0.58 * std.num.min(1.0, 7.0 - c.distance) * (1.0 - ease(c.reach * 0.81, c.reach, c.distance))
+    g.spot_count += 1
+    g.triangles -= 2
+}
+
+/// If there is no room for a close shape, try the next before going without.
+fn claim(mut g: Growth, plant: Plant, start: u32, outside: bool = false) -> Option<(u64, u64)> {
+    for lod in start..plant.looks {
+        let id = (plant.first + lod).to_u64()
+        let b = g.batches[id]
+        // Keep the density allowance for overlapping leaves even when
+        // drawing them in one pass. Spending it on more casters darkens
+        // the path whenever the nearest crowns fill the budget.
+        let passes = (if b.casts { 1 + g.budget.cascades } else { 1u32 }) + (if b.layered { 1 } else { 0 })
+        let calls = if !b.paid && b.reserved == 0 { passes.to_i64() } else { 0 }
+        let cost = b.triangles.to_i64() * passes.to_i64()
+        if b.count >= b.room || g.triangles < cost || g.calls < calls { continue }
+        g.triangles -= cost
+        g.calls -= calls
+        if outside {
+            g.batches[id].reserved += 1
+            return .None
+        }
+        g.batches[id].paid = true
+        g.batches[id].count += 1
+        return .Some(((b.from + b.count).to_u64() * 12, id))
+    }
+    .None
+}
+
+priv fn grow(mut g: Growth, beat: marrow.Beat, s: marrow.Sprig, c: Candidate, scale: f32) {
+    let plant = g.plants[s.piece.to_u64()]
+    let distance = c.distance
+    let visible = 1.0 - ease(c.reach * 0.86, c.reach, distance)
+    let clear = if plant.shore == .Blade { clearance(s.at, beat.lens.eye, beat.bun.at) } else { 1.0f32 }
+    if clear == 0.0 { return }
+    let bend = if plant.shore == .Still { math.Vec2.ZERO } else { brush(mut g.springs[c.root.to_u64()], s.at, beat) }
+    let droop = if s.haven < 0 { 0.0f32 } else { open_bush(g.havens[s.haven.to_u64()], s.haven.to_u32(), beat) }
+    let low = 0.0f32
+    // The small fans keep their width in the simpler shape. Reserve
+    // the individual blades for the patch closest to the eye.
+    // At the foot of the lip a sideways step puts a blade in the air.
+    // Keep roots together there and on the steep way up to the plateau.
+    let turf = plant.tuft && s.at.z < -150.0 && s.at.y > 14.75 && s.pitch.abs() + s.roll.abs() < 0.32
+    for lod in 0u32..plant.looks {
+        if low >= visible { break }
+        let b = g.batches[(plant.first + lod).to_u64()]
+        let end = b.until * (if turf { 0.36 } else { scale })
+        let high = if lod + 1 == plant.looks { visible } else { std.num.min(visible, 1.0 - ease(end * 0.94, end, distance)) }
+        if high <= low { continue }
+        // Grow the next tuft before shrinking this one.
+        let fade = std.num.min(visible, (high - low) * 2.0)
+        if claim(mut g, plant, lod, c.hidden > 0) is .Some((i, id)) {
+            let q = if plant.bush && g.batches[id].triangles == 2 {
+                let ray = beat.lens.eye.sub(s.at)
+                math.Quat.from_rotation_y(std.f32.atan2(ray.x, ray.z))
+            } else { turn(mut g.turns, c.root, s) }
+            // A hand-set bush has a fixed tint. Its slot carries the age
+            // of the snow, leaving the last one for the checkpoint bend.
+            let tint = if g.mountain && plant.bush { age(g, c) } else { s.tint }
+            // Only short marram on level turf uses a negative lift.
+            let lift = if turf { -1.0 } else if g.mountain && !plant.bush { age(g, c) } else { droop }
+            let press = math.Vec4.new(bend.x, bend.y, tint, lift)
+            plant_row(mut g.batches[id], mut g.poses[i..i + 12], s.at, s.size * fade * clear, q, press)
+            if low == 0.0 { spot(mut g, s, c, plant.radius, q) }
+        }
+        low = high
+    }
+}
+
+fn fill(mut g: Growth, beat: marrow.Beat, sprigs: [marrow.Sprig], scenery: u32 = 0) {
+    g.puff_count = 0
+    let (draws, triangles) = match g.budget.cascades {
+        1 => (90u32, 300000u32)
+        2 => (150u32, 800000u32)
+        3 => (220u32, 2000000u32)
+        _ => (320u32, 4000000u32)
+    }
+    g.calls = draws.to_i64() * 55 / 100 - (if scenery > 0 { 1 } else { 0 })
+    g.triangles = triangles.to_i64() * 7 / 10 - scenery.to_i64()
+    g.spot_count = 0
+    for i in 0..g.batch_count.to_u64() {
+        g.batches[i].count = 0
+        g.batches[i].paid = false
+        g.batches[i].reserved = 0
+    }
+    let band = bands(g)
+    let near = reserve_trees(mut g, beat, sprigs, band)
+    let scale = detail(g.budget)
+    for i in 0..g.heads.len() {
+        let link = g.heads[i]
+        while link > 0 {
+            let c = g.line[link.to_u64() - 1]
+            let s = sprigs[c.root.to_u64()]
+            if s.mound >= 0 { s.at.y -= 0.17 * beat.dig.dug[s.mound.to_u64()] }
+            let plant = g.plants[s.piece.to_u64()]
+            if plant.shake > 0.0 {
+                let i = c.root.to_u64()
+                let loaded = g.shaken[i] == 0.0
+                shake(mut g.shaken[i], s, beat, c.distance, plant.shake)
+                if loaded && g.shaken[i] > 0.0 && g.puff_count.to_u64() < g.powder.len() {
+                    g.powder[g.puff_count.to_u64()] = puff(s, plant.tree && !plant.young)
+                    g.puff_count += 1
+                }
+            }
+            if plant.tree { grow_tree(mut g, beat, s, c, plant, band, near) }
+            else { grow(mut g, beat, s, c, scale) }
+            link = c.next.to_u32()
+        }
+    }
+}
+
+fn Batch.send(mut b: Batch, mut film: flesh.Film) {
+    if b.upload > 0 {
+        let at = b.upload.to_u64()
+        let skip = (b.first * 48).to_f64()
+        // The source is in the page's memory. Move both ends of the
+        // write by the same amount, undoing the previous beat's skip.
+        film.tape.words[at - 1] += skip - film.tape.words[at - 3]
+        film.tape.words[at - 3] = skip
+        film.tape.words[at] = ((b.end - b.first) * 48).to_f64()
+        b.kept = std.num.max(b.kept, b.count)
+        b.first = 0
+        b.end = 0
+    }
+    film.instances(b.flow, b.count)
+}
+
+/// Goes on from where the plants of another recording are: bent, shaken, half opened.
+pub fn Growth.carry(mut g: Growth, old: Growth) {
+    for i in 0..g.springs.len() { g.springs[i] = old.springs[i] }
+    if g.mountain { for i in 0..g.shaken.len() { g.shaken[i] = old.shaken[i] } }
+    g.havens = old.havens
+    g.last = old.last
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Growth.update(mut g: Growth, mut film: flesh.Film, beat: marrow.Beat, beds: [marrow.Bed], sprigs: [marrow.Sprig], sun: math.Vec3, scenery: u32 = 0) {
+    g.shade_step = if g.last <= 0.0 || beat.time < g.last { 1.0 } else { beat.dt / RELEASE }
+    remember(mut g, beat)
+    let view = gather(mut g, beat.lens, beds, sprigs, sun)
+    fill(mut g, beat, sprigs, scenery)
+    for i in 0..g.batch_count.to_u64() { g.batches[i].send(mut film) }
+    if g.shade_upload > 0 { film.tape.words[g.shade_upload.to_u64()] = (g.spot_count * 36).to_f64() }
+    trim_rows(g, mut film, view, beat.lens, sun)
+    film.instances(g.shade_flow, g.spot_count)
+}

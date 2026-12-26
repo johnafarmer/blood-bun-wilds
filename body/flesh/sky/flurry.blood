@@ -1,0 +1,251 @@
+/// Snow in the air near Bun: powder his paws throw up, the burst when he lands, ice dust off his claws, what he shakes out of his coat, and
+/// what falls from a bough or flies up from a hare. Each puff is given its start and its push once. The card moves it from there.
+namespace flesh.sky
+
+/// How many there can be, and the share of each throw that is drawn, for low, medium, high and ultra.
+priv const POOLS: [u32; 4] = [180, 460, 900, 1200]
+priv const SHARES: [f64; 4] = [0.3, 0.6, 1.0, 1.3]
+/// Where it sets off and when, its push and the seconds it lasts, its radius and a roll of the dice.
+priv const FLURRY_ROW: u64 = 10
+
+@repr(C)
+pub struct Flurry {
+    priv rows: [f32; 12000] = [0.0; 12000]
+    /// Its own time, now and a beat ago. It stands still in a pause.
+    priv clock: [f32; 4] = [0.0; 4]
+    priv time: f64 = 0.0
+    /// When the last of them will have sunk.
+    priv newest: f64 = 0.0
+    /// Meters he has run since his claws last raised dust.
+    priv since: f64 = 0.0
+    /// His legs, by the clock his steps are heard by, and when they were last looked at. Time only goes back when the run starts over.
+    priv patter: marrow.Patter = marrow.Patter {}
+    priv last: f64 = 0.0
+    priv next: u32 = 0
+    priv tier: u32 = 0
+    priv flow: u32 = 0
+    priv calm: bool = false
+    priv dice: marrow.Seed = marrow.Seed.new(0)
+}
+
+/// One throw: from around a place, with a push they all share and what each adds of its own.
+@derive(Copy)
+priv struct Throw { at: [f64; 3], around: f64, rise: f64, push: [f64; 3], scatter: f64, count: f64, size: f64, life: f64 }
+
+priv fn Flurry.swing(mut f: Flurry) -> f64 { f.dice.next() * 2.0 - 1.0 }
+
+fn Flurry.throw_up(mut f: Flurry, t: Throw) {
+    let tier = f.tier.to_u64()
+    let count = std.f64.max(1.0, std.f64.floor(t.count * SHARES[tier] * (if f.calm { 0.3 } else { 1.0 }) + 0.5)).to_u32()
+    for _ in 0..count {
+        let slot = f.next.to_u64() * FLURRY_ROW
+        f.next = (f.next + 1) % POOLS[tier]
+        let small = f.dice.next()
+        let each = 0.3 + small * f.dice.next() * 1.5
+        let x = t.at[0] + f.swing() * t.around
+        let y = t.at[1] + f.dice.next() * t.rise
+        let z = t.at[2] + f.swing() * t.around
+        let start = f.time - f.dice.next() * 0.02
+        let vx = t.push[0] + f.swing() * t.scatter
+        let vy = t.push[1] + f.dice.next() * t.scatter * 1.3
+        let vz = t.push[2] + f.swing() * t.scatter
+        let life = t.life * (0.6 + f.dice.next() * 0.7)
+        let row = [x, y, z, start, vx, vy, vz, life, t.size * each, f.dice.next()]
+        for k in 0..FLURRY_ROW { f.rows[slot + k] = row[k].to_f32() }
+        f.newest = std.f64.max(f.newest, f.time + t.life * 1.3)
+    }
+}
+
+/// What somebody else throws up.
+priv fn Flurry.blow(mut f: Flurry, puffs: [flesh.growth.Puff]) {
+    for i in 0..puffs.len() {
+        let p = puffs[i]
+        f.throw_up(Throw {
+            at: [p.at.x.to_f64(), p.at.y.to_f64(), p.at.z.to_f64()], around: p.around.to_f64(), rise: p.rise.to_f64()
+            push: [p.push.x.to_f64(), p.push.y.to_f64(), p.push.z.to_f64()], scatter: p.scatter.to_f64()
+            count: p.count.to_f64(), size: p.size.to_f64(), life: p.life.to_f64()
+        })
+    }
+}
+
+/// What a shake throws off him, `through` of the way along it. It leaves his head first and his nub last, to the side he is rolling to, the
+/// most of it in the middle. The air stops it within a meter, so none of it lands on the quilt.
+priv fn Flurry.shake_off(mut f: Flurry, bun: marrow.Bun, s: f64, c: f64, dt: f64) {
+    let through = bun.shake.to_f64()
+    let first = std.f64.max(0.0, through * 4.0 - 3.0)
+    let last = std.f64.min(1.0, through * 3.4)
+    let down = first + (last - first) * f.dice.next()
+    let ahead = 0.27 - down * 0.5
+    let strength = std.f64.sin(std.f64.PI * through)
+    let side = if std.f64.sin(through * 47.0 - down * 2.3) < 0.0 { -1.0 } else { 1.0 }
+    let out = side * (0.8 + strength * 1.1)
+    f.throw_up(Throw {
+        at: [bun.at.x.to_f64() + s * ahead + c * side * 0.07, bun.at.y.to_f64() + 0.43 - down * 0.13, bun.at.z.to_f64() + c * ahead - s * side * 0.07]
+        around: 0.05, rise: 0.05, push: [c * out, 0.15 + strength * 0.35, -s * out], scatter: 0.5, count: strength * dt * 1250.0, size: 0.032, life: 0.62
+    })
+}
+
+/// A paw that comes down, or a hind one that drives off, and the snow it meets.
+priv fn Flurry.kick(mut f: Flurry, bun: marrow.Bun, foot: u64, drives: bool, s: f64, c: f64) {
+    let hind = foot < 2
+    let k = if foot % 2 == 1 { 1.0 } else { -1.0 }
+    let across = k * if hind { 0.078 } else { 0.066 }
+    // A paw comes down ahead of its joint and leaves the ground behind it, by half of what he travels while it stands.
+    let reach = std.f64.min(0.24, f.patter.stride * f.patter.stance * 0.5)
+    let ahead = if hind { -0.16 } else { 0.16 } + if drives { -reach } else { reach }
+    let x = bun.at.x.to_f64() + s * ahead + c * across
+    let z = bun.at.z.to_f64() + c * ahead - s * across
+    let y = bun.at.y.to_f64()
+    let vx = bun.velocity.x.to_f64()
+    let vz = bun.velocity.z.to_f64()
+    let force = std.f64.min(1.0, bun.speed.to_f64() / 7.0) * if bun.dashing { 1.7 } else { 1.0 }
+    let deep = std.f64.min(1.0, bun.snow.to_f64() / 0.2)
+    if drives {
+        // It flies back and up behind him, a plume in the deep and a kick on the track.
+        let back = (0.5 + deep * 1.1) * force
+        f.throw_up(Throw {
+            at: [x, y + 0.05 + deep * 0.05, z], around: 0.06, rise: 0.05
+            push: [-s * back + c * k * 0.55, (1.1 + deep * 2.2) * force, -c * back - s * k * 0.55]
+            scatter: (0.6 + deep * 0.75) * force, count: (9.0 + deep * 46.0) * force, size: 0.024 + deep * 0.012, life: 0.75 + deep * 0.4
+        })
+        if deep > 0.3 {
+            f.throw_up(Throw {
+                at: [x, y + 0.12, z], around: 0.07, rise: 0.06, push: [-s * 0.8 * force, 1.3 * force, -c * 0.8 * force], scatter: 0.7
+                count: 11.0 * deep, size: 0.2, life: 1.05
+            })
+        }
+    } else {
+        // It bursts out ahead of him and to the side.
+        let out = 0.6 + deep
+        f.throw_up(Throw {
+            at: [x, y + 0.04 + deep * 0.05, z], around: 0.05, rise: 0.04
+            push: [vx * 0.24 + c * k * out, (0.7 + deep * 1.9) * force, vz * 0.24 - s * k * out]
+            scatter: (0.5 + deep * 0.9) * force, count: (5.0 + deep * 40.0) * force, size: 0.023 + deep * 0.012, life: 0.65 + deep * 0.35
+        })
+        if deep > 0.3 {
+            f.throw_up(Throw {
+                at: [x, y + 0.1, z], around: 0.06, rise: 0.05, push: [vx * 0.2 + c * k * 0.7, 0.9 * force, vz * 0.2 - s * k * 0.7], scatter: 0.6
+                count: 9.0 * deep, size: 0.17, life: 0.95
+            })
+        }
+    }
+}
+
+/// Fine dust off his claws on the ice, more of it in a hard turn.
+priv fn Flurry.scrape(mut f: Flurry, bun: marrow.Bun, s: f64, c: f64) {
+    let hard = std.f64.min(1.0, std.f64.abs(bun.turn_rate.to_f64()) * 0.5 + if bun.dashing { 0.8 } else { 0.15 })
+    for k in [-1.0f64, 1.0] {
+        f.throw_up(Throw {
+            at: [bun.at.x.to_f64() - s * 0.2 + c * 0.085 * k, bun.at.y.to_f64() + 0.015, bun.at.z.to_f64() - c * 0.2 - s * 0.085 * k], around: 0.02, rise: 0.01
+            push: [bun.velocity.x.to_f64() * 0.35, 0.35 + hard * 0.8, bun.velocity.z.to_f64() * 0.35], scatter: 0.35 + hard * 0.5
+            count: 3.0 + hard * 5.0, size: 0.016, life: 0.55
+        })
+    }
+}
+
+/// Once a beat, before `Film.update`. `boughs` and `beasts` are what the plants and the animals threw up in this beat.
+@budget(max_heap_allocs: 0)
+pub fn Flurry.update(mut f: Flurry, mut film: flesh.Film, beat: marrow.Beat, boughs: [flesh.growth.Puff], beasts: [flesh.growth.Puff]) {
+    f.clock[1] = f.clock[0]
+    if !beat.paused {
+        f.throw(beat)
+        f.blow(boughs)
+        f.blow(beasts)
+    }
+    f.clock[0] = f.time.to_f32()
+    if f.flow > 0 { film.instances(f.flow, if f.newest > f.time { POOLS[f.tier.to_u64()] } else { 0 }) }
+}
+
+priv fn Flurry.throw(mut f: Flurry, beat: marrow.Beat) {
+    let bun = beat.bun
+    let dt = beat.dt.to_f64()
+    f.calm = beat.calm
+    f.time += dt
+    // A new run begins with all four paws on the ground.
+    if beat.time < f.last { f.patter = marrow.Patter {} }
+    f.last = beat.time
+    let held = f.patter.down
+    f.patter.trot(beat)
+    let (s, c) = std.f64.sin_cos(bun.heading.to_f64())
+    let on_snow = bun.footing == .Snow
+    if bun.grounded && bun.speed > 1.2 {
+        f.since += bun.speed.to_f64() * dt
+        if on_snow {
+            for foot in 0u64..2 { if held[foot] && !f.patter.down[foot] { f.kick(bun, foot, true, s, c) } }
+            for foot in 2u64..4 { if !held[foot] && f.patter.down[foot] { f.kick(bun, foot, false, s, c) } }
+        } else if bun.sliding && f.since > 0.16 {
+            f.since = 0.0
+            f.scrape(bun, s, c)
+        }
+    }
+    if bun.shake > 0.0 { f.shake_off(bun, s, c, dt) }
+    for i in 0..beat.deed_count.to_u64() {
+        let deed = beat.deeds[i]
+        let at = [deed.at.x.to_f64(), deed.at.y.to_f64(), deed.at.z.to_f64()]
+        if !on_snow { continue }
+        if deed.what == .Land && deed.speed > 1.5 {
+            let force = std.f64.min(1.0, deed.speed.to_f64() / 9.0)
+            f.throw_up(Throw {
+                at: [at[0], at[1] + 0.05, at[2]], around: 0.17, rise: 0.05
+                push: [bun.velocity.x.to_f64() * 0.2, 1.1 + force * 1.5, bun.velocity.z.to_f64() * 0.2], scatter: 1.0 + force * 1.8
+                count: 12.0 + force * 26.0, size: 0.06, life: 1.0
+            })
+        } else if deed.what == .Jump {
+            f.throw_up(Throw {
+                at: [at[0], at[1] + 0.04, at[2]], around: 0.1, rise: 0.05, push: [bun.velocity.x.to_f64() * -0.08, 1.4, bun.velocity.z.to_f64() * -0.08]
+                scatter: 1.0, count: 14.0, size: 0.05, life: 0.9
+            })
+        }
+    }
+}
+
+/// Add it after the ground and before the fire's smoke and the falling snow, which hang in front of it.
+pub fn Flurry.add(mut f: Flurry, mut t: flesh.Tray, mut tape: veins.Tape, seed: u32) needs { veins.Page } {
+    let s = t.surface
+    let moving = t.budget.motion
+    f.tier = if t.budget.reach < 50.0 { 0 } else if t.budget.reach < 75.0 { 1 } else if t.budget.reach < 115.0 { 2 } else { 3 }
+    f.dice = marrow.Seed.new(seed ^ 771)
+    f.next = 0
+    f.time = 0.0
+    f.newest = 0.0
+    f.patter = marrow.Patter {}
+    f.clear()
+    let room = POOLS[f.tier.to_u64()]
+    let rows = s.buffer(.Vertex, room * FLURRY_ROW.to_u32() * 4)
+    s.stream(mut tape, rows, f.rows[0..room.to_u64() * FLURRY_ROW])
+    let clock = s.buffer(.Uniform, 16)
+    s.stream(mut tape, clock, f.clock)
+    let p = s.pipeline(flurry.pour(if moving { .Moving } else { .Still }), move arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }, move [
+        arteries.Layout { stride: 40, instance: true, lanes: [
+            arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 16 }, arteries.Attribute { location: 2, offset: 32 }
+        ] }
+    ])
+    f.flow = t.flow()
+    let mesh = p.mesh(move [arteries.Stream { buffer: rows }], .Some(s.indices([0, 1, 2, 2, 1, 3])))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Clear), p.group(1, move arteries.Paint { blocks: [clock] })] }
+    t.add(.Clear, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: 6 }, chunk: flesh.Chunk { flow: f.flow } }])
+}
+
+/// Goes on from the snow another recording has in the air. A tier with less of it keeps the latest.
+pub fn Flurry.carry(mut f: Flurry, old: Flurry) {
+    let room = POOLS[f.tier.to_u64()]
+    let had = POOLS[old.tier.to_u64()]
+    let keep = std.num.min(room, had)
+    f.clear()
+    for k in 0..keep {
+        let from = ((old.next + had - keep + k) % had).to_u64() * FLURRY_ROW
+        for i in 0..FLURRY_ROW { f.rows[k.to_u64() * FLURRY_ROW + i] = old.rows[from + i] }
+    }
+    f.next = keep % room
+    f.clock = old.clock
+    f.time = old.time
+    f.newest = old.newest
+    f.since = old.since
+    f.patter = old.patter
+    f.last = old.last
+    f.calm = old.calm
+    f.dice = old.dice
+}
+
+/// None in the air: they have all lived long ago.
+fn Flurry.clear(mut f: Flurry) { for i in 0u64..1200 { f.rows[i * FLURRY_ROW + 3] = -10000.0 } }

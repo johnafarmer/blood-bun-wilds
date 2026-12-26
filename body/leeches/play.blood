@@ -1,0 +1,297 @@
+/// Plays a page from its title to its ending with a real device, as a friend would, and writes down how it went.
+namespace leeches
+
+/// Seconds a run may take before it counts as lost.
+priv const LONGEST: u64 = 420
+/// Seconds without a single step, though nobody stopped the game, before the page counts as stuck.
+priv const STANDS: u64 = 20
+
+pub struct Report {
+    pub page: str
+    pub world: str
+    pub device: Device
+    pub size: str
+    pub mouse: Mouse = .Held
+    pub guest: friends.Guest = friends.Guest {}
+    /// Seconds into the run at which the browser loses its card, or 0. The page has to carry on.
+    pub loses: f64 = 0.0
+    /// Milliseconds until there was a picture again.
+    pub dark: f64 = 0.0
+    /// What it has drawn with, one after the other.
+    pub ends: str = ""
+    pub kind: str = ""
+    pub finished: bool = false
+    /// He could stop and go on, and play once more at the end. A page without menus has nothing to choose there.
+    pub paused: bool = false
+    pub again: str = "no menu"
+    pub clock: f64 = 0.0
+    /// Meters along the path of every fall.
+    pub falls: Vec<f64> = []
+    pub fresh: u32 = 0
+    pub late: u64 = 0
+    pub berries: u32 = 0
+    pub golden: u32 = 0
+    /// The gaps between frames while he played, in milliseconds, and the ones that a screen of 60 frames a second would show.
+    pub gaps: Pressure = Pressure {}
+    pub late_frames: Vec<Skip> = []
+    pub before: Load = Load {}
+    pub after: Load = Load {}
+    pub clots: Vec<str> = []
+}
+
+/// A frame that came late, and where Bun was, in meters along the path.
+@derive(Copy)
+pub struct Skip { pub gap: f64, pub along: f64 }
+
+/// What a page weighs, in megabytes: its script, its buffers with all the Blood's memory in them, and the whole browser.
+@derive(Copy)
+pub struct Load { pub script: f64 = 0.0, pub buffers: f64 = 0.0, pub browser: f64 = 0.0 }
+
+/// Late at 60 frames a second, with a hair for the clock, and late by a whole frame more.
+priv const ONE_FRAME: f64 = 16.9
+priv const TWO_FRAMES: f64 = 33.5
+priv const MEGA: f64 = 1000000.0
+
+pub fn Leech.weigh(mut l: Leech) -> Load needs { Wet, std.sys.Fs } fails { Clot } {
+    l.tell("HeapProfiler.collectGarbage", "{}")?
+    let said = l.draw("Runtime.getHeapUsage", "{}")?
+    try {
+        let heap = std.json.Cursor.new(said)
+        Load { script: heap.field("usedSize")?.as_f64()? / MEGA, buffers: heap.f64_or("backingStorageSize", 0.0)? / MEGA, browser: weight_of(l.host.pid()) }
+    } catch { e => fail Clot { why: "The scales are broken: $e" } }
+}
+
+pub fn Leech.frames(mut l: Leech, count: u64) needs { Wet } fails { Clot } {
+    let _ = l.ask("new Promise(done => { let left = $count; const tick = () => --left < 0 ? done() : requestAnimationFrame(tick); tick(); })")?
+}
+
+/// The next frame, in the page's own words.
+pub fn Leech.told(mut l: Leech) -> Told needs { Wet } fails { Clot } {
+    let said = l.ask(TELL)?
+    std.json.decode<Told>(said) catch { e => fail Clot { why: "The page mumbles: $e" } }
+}
+
+/// One run to be played: where, with what, and how large the page is.
+pub struct Turn { pub world: skeleton.World, pub device: Device, pub grip: Grip, pub turn: str, pub guest: friends.Guest = friends.Guest {}, pub loses: f64 = 0.0 }
+
+pub fn play_turns(page: Page, url: str, turns: [Turn], tier: str) -> Vec<Report> needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Clot } {
+    let out: Vec<Report> = []
+    for i in 0..turns.len() {
+        let turn = turns[i].clone()
+        std.sys.Stdio.eprintln("${page.name}: ${turn.world.id()} by ${held_by(turn.device, turn.grip.mouse)}")
+        let land = land_of(page.where, turn.world)?
+        out.push(in_turn(turn.turn) { play(page.name, url, turn.world, land, turn.device, tier, turn.grip, turn.guest, turn.loses)? }?)
+        if i + 1 == turns.len() || turns[i + 1].world != turn.world { out.push(at_the_bench(turn.world, land, turn.guest)) }
+    }
+    out
+}
+
+/// The same friend without any page, to hold the others against.
+priv fn at_the_bench(world: skeleton.World, land: friends.Land, guest: friends.Guest) -> Report {
+    let visit = friends.go_out(land, guest)
+    let falls: Vec<f64> = []
+    for fall in visit.falls { falls.push(fall.along) }
+    Report { page: "bench", world: world.id(), device: .Bench, size: "", finished: visit.finished, clock: visit.clock.to_f64(), falls, berries: visit.berries, golden: visit.golden }
+}
+
+/// Plays one world once. Whatever goes wrong ends up in the report.
+pub fn play(page: str, url: str, world: skeleton.World, land: friends.Land, device: Device, tier: str, grip: Grip, guest: friends.Guest, loses: f64 = 0.0) -> Report needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Clot } {
+    let r = Report { page: page.clone(), world: world.id(), device, size: "${grip.width}x${grip.height}", mouse: grip.mouse, guest, loses }
+    let leech = latch(grip)?
+    defer leech.let_go()
+    let ran = try play_through(mut leech, mut r, url, world, land, tier, grip)
+    if ran is .Err(e) { r.clots.push(e.why.clone()) }
+    for clot in leech.news.clots { r.clots.push(clot.clone()) }
+    r
+}
+
+priv fn play_through(mut l: Leech, mut r: Report, url: str, world: skeleton.World, land: friends.Land, tier: str, grip: Grip) needs { Wet, std.sys.Fs } fails { Clot } {
+    let first = settled(tier)
+    if r.device == .Gamepad { first.push(PAD) }
+    l.open(address(url, world.id()), grip, first)?
+    l.wait_for(READY)?
+    let hands = Hands.new(r.device, grip)
+    let menus = set_off(mut l, mut hands)?
+    hands.settle(mut l)?
+    r.kind = l.sight()?.kind
+    take_a_break(mut l, mut hands, menus)?
+    r.paused = true
+    r.before = l.weigh()?
+    let _ = l.ask("cuff.rhythm()")?
+    let steps: Vec<(f64, f64)> = []
+    run_home(mut l, mut hands, mut r, land, mut steps)?
+    let said = l.ask("cuff.rhythm()")?
+    count_gaps(mut r, std.json.decode<Vec<Vec<f64>>>(said) ?? [], steps)
+    r.after = l.weigh()?
+    // The game says on its console what it draws with, every time it begins to.
+    let started: Vec<str> = []
+    for line in l.news.murmurs { if line.contains("Blood type") { started.push(if line.contains("WebGPU") { "webgpu" } else { "webgl2" }) } }
+    r.ends = if started.is_empty() { l.sight()?.kind } else { std.text.join(started, ", then ") }
+    if !r.finished || !menus { return }
+    play_again(mut l, mut hands)?
+    r.again = "yes"
+}
+
+/// The card at the end comes in softly, and a press before it is there does nothing.
+priv fn play_again(mut l: Leech, mut hands: Hands) needs { Wet } fails { Clot } {
+    let until = std.sys.Clock.now() + 20 * SECOND
+    loop {
+        l.frames(30)?
+        let told = l.told()?
+        if told.phase == "playing" && told.clock < 2.0 { return }
+        if std.sys.Clock.now() > until { fail Clot { why: "There was no way to play again" } }
+        let _ = hands.choose(mut l, "Play again")?
+    }
+}
+
+/// Leaves the title, through its menu where there is one. Says whether there was.
+priv fn set_off(mut l: Leech, mut hands: Hands) -> bool needs { Wet } fails { Clot } {
+    // The title comes in softly, and a gamepad is not looked at before its first press.
+    l.frames(60)?
+    if hands.device == .Gamepad { hands.squeeze_once(mut l, 0)? }
+    let menus = hands.choose(mut l, "Play")?
+    if !menus {
+        match hands.device {
+            .Keyboard => l.press("Space")?
+            .Gamepad => hands.squeeze_once(mut l, 1)?
+            .Touch | .Bench => fail Clot { why: "Nothing on the glass says Play" }
+        }
+    }
+    let until = std.sys.Clock.now() + 20 * SECOND
+    while l.told()?.phase != "playing" {
+        // The first press only wakes some gamepads up.
+        if hands.device == .Gamepad && menus { let _ = hands.choose(mut l, "Play")? }
+        if std.sys.Clock.now() > until { fail Clot { why: "The title would not let him go" } }
+        l.frames(10)?
+    }
+    menus
+}
+
+priv fn press_pause(mut l: Leech, mut hands: Hands) needs { Wet } fails { Clot } {
+    match hands.device {
+        .Keyboard => l.press("KeyP")?
+        .Gamepad => hands.squeeze_once(mut l, 512)?
+        .Touch => { if !hands.choose(mut l, "Pause")? { fail Clot { why: "Nothing on the glass says Pause" } } }
+        .Bench => ()
+    }
+}
+
+/// Stops for a moment, and starts again from the first step.
+priv fn take_a_break(mut l: Leech, mut hands: Hands, menus: bool) needs { Wet } fails { Clot } {
+    press_pause(mut l, mut hands)?
+    l.wait_for("game.state().paused", 10)?
+    l.frames(40)?
+    if menus {
+        if !hands.choose(mut l, "Start again")? { fail Clot { why: "He stopped, and nothing said Start again" } }
+        l.wait_for("!game.state().paused && game.state().phase === 'playing' && game.state().clock < 1", 10)?
+        // The mouse was let go for the menu.
+        hands.settle(mut l)?
+        return
+    }
+    press_pause(mut l, mut hands)?
+    l.wait_for("!game.state().paused", 10)?
+    // The mouse was let go for the break.
+    hands.settle(mut l)?
+}
+
+/// Sorts out the late frames and where they fell. `steps` says where he was, and when.
+priv fn count_gaps(mut r: Report, frames: [Vec<f64>], steps: [(f64, f64)]) {
+    let gaps: Vec<Pulse> = []
+    let at: u64 = 0
+    for frame in frames {
+        let now = frame[0]
+        let gap = frame[1]
+        gaps.push(Pulse { script: 0.0, all: gap })
+        while at + 1 < steps.len() && steps[at + 1].0 <= now { at += 1 }
+        if gap > ONE_FRAME && !steps.is_empty() { r.late_frames.push(Skip { gap, along: steps[at].1 }) }
+    }
+    r.gaps = pressure(gaps)
+    if r.loses > 0.0 { r.dark = r.gaps.slowest }
+}
+
+priv fn run_home(mut l: Leech, mut hands: Hands, mut r: Report, land: friends.Land, mut steps: Vec<(f64, f64)>) needs { Wet } fails { Clot } {
+    let friend = sit_down(land, r.device == .Keyboard, r.guest)
+    let until = std.sys.Clock.now() + LONGEST * SECOND
+    let before = ""
+    let last = std.sys.Clock.now()
+    let steps_at = (0u32, last)
+    let lost = false
+    while std.sys.Clock.now() < until {
+        let told = l.told()?
+        if !l.news.clots.is_empty() { fail Clot { why: "The page had enough" } }
+        let along = land.along(told.at[0], told.at[2]).s
+        if told.steps != steps_at.0 { steps_at = (told.steps, std.sys.Clock.now()) }
+        if std.sys.Clock.now() - steps_at.1 > STANDS * SECOND {
+            fail Clot { why: "The page has stood still for $STANDS s, at ${std.text.fmt_f64_fixed(along, 0)} m and ${std.text.fmt_f64_fixed(told.clock, 1)} s: ${l.ask(LAST_WORDS)?}" }
+        }
+        steps.push((told.now, along))
+        if r.loses > 0.0 && !lost && told.clock >= r.loses {
+            lost = true
+            l.lose_card()?
+        }
+        r.clock = told.clock
+        r.berries = told.berries
+        r.golden = told.golden
+        r.fresh = friend.fresh
+        r.late = friend.late
+        if told.phase != before {
+            hands.let_go(mut l)?
+            if told.phase == "returning" { r.falls.push(along) }
+            before = told.phase.clone()
+        }
+        if told.phase == "done" {
+            r.finished = true
+            return
+        }
+        let held = friend.see(land, told)
+        let now = std.sys.Clock.now()
+        if told.phase == "playing" { hands.hold(mut l, held, (now - last).to_f64() / 1.0e9)? }
+        last = now
+    }
+    let told = l.told()?
+    fail Clot { why: "Not home after $LONGEST s, at ${std.text.fmt_f64_fixed(land.along(told.at[0], told.at[2]).s, 0)} m" }
+}
+
+priv const COLUMNS: [str; 19] = [
+    "page", "world", "device", "size", "backend", "finished", "again", "time", "falls", "tries", "berries", "golden"
+    "median ms", "p95 ms", "slowest ms", "over 16.9", "over 33.5", "memory MB", "clots"
+]
+
+/// Where most of the late frames fell, in stretches of 10 m, the worst first.
+priv fn where_late(late: [Skip]) -> str {
+    let stretches: Vec<(u64, u64)> = []
+    for skip in late {
+        let from = std.f64.floor(skip.along / 10.0).to_u64() * 10
+        if stretches.find_index({ s => s.0 == from }) is .Some(i) { stretches[i].1 += 1 } else { stretches.push((from, 1)) }
+    }
+    stretches.sort_by { a, b => b.1.cmp(a.1) }
+    let out: Vec<str> = []
+    for i in 0..std.num.min(6u64, stretches.len()) { out.push("${stretches[i].1} at ${stretches[i].0} m") }
+    std.text.join(out, ", ")
+}
+
+/// The reports as a table, and what does not fit in one below it.
+pub fn read_out(reports: [Report]) -> str {
+    let rows: Vec<Vec<str>> = []
+    let below = ""
+    for r in reports {
+        let late = r.late_frames.len()
+        let later: u64 = 0
+        for skip in r.late_frames { if skip.gap > TWO_FRAMES { later += 1 } }
+        rows.push([
+            r.page.clone(), r.world.clone(), held_by(r.device, r.mouse), r.size.clone(), r.kind.clone(), if r.finished { "yes" } else { "no" }, r.again.clone()
+            "${std.text.fmt_f64_fixed(r.clock, 2)} s", "${r.falls.len()}", "${r.fresh}", "${r.berries}", "${r.golden}"
+            ms(r.gaps.median), ms(r.gaps.p95), ms(r.gaps.slowest), "$late of ${r.gaps.frames}", "$later"
+            "${std.text.fmt_f64_fixed(r.before.browser, 0)} to ${std.text.fmt_f64_fixed(r.after.browser, 0)}", "${r.clots.len()}"
+        ])
+        let who = "${r.page}, ${r.world}, ${held_by(r.device, r.mouse)}"
+        for clot in r.clots { below.push("$who: $clot\n") }
+        if r.loses > 0.0 { below.push("$who: lost its card at ${std.text.fmt_f64_fixed(r.loses, 0)} s, ${if r.finished { "and had a picture again after ${std.text.fmt_f64_fixed(r.dark / 1000.0, 1)} s. Drawn by ${r.ends}" } else { "and never came back" }}\n") }
+        for fall in r.falls { below.push("$who: fell ${std.text.fmt_f64_fixed(fall, 0)} m along\n") }
+        if late > 0 { below.push("$who: late frames by stretch: ${where_late(r.late_frames)}\n") }
+        if r.after.browser > 0.0 {
+            below.push("$who: script ${std.text.fmt_f64_fixed(r.before.script, 1)} to ${std.text.fmt_f64_fixed(r.after.script, 1)} MB, buffers ${std.text.fmt_f64_fixed(r.before.buffers, 1)} to ${std.text.fmt_f64_fixed(r.after.buffers, 1)} MB\n")
+        }
+    }
+    "${table(COLUMNS, rows)}\n$below"
+}

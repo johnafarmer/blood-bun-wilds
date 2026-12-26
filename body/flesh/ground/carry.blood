@@ -1,0 +1,39 @@
+/// What lies on the ground when a picture recorded in another quality takes over.
+namespace flesh.ground
+
+/// A tier with fewer prints keeps the latest.
+pub fn Prints.carry(mut p: Prints, old: Prints) {
+    let keep = std.num.min(old.used, p.limit)
+    for k in 0..keep {
+        // The oldest that stays comes first.
+        let from = ((old.next + old.limit - keep + k) % old.limit).to_u64()
+        for i in 0u64..8 { p.rows[k.to_u64() * 8 + i] = old.rows[from * 8 + i] }
+    }
+    p.used = keep
+    p.next = keep % p.limit
+    p.right = old.right
+    p.begun = old.begun
+    p.x = old.x
+    p.z = old.z
+    p.clock = old.clock
+}
+
+pub fn Spray.carry(mut y: Spray, old: Spray) {
+    for i in 0..old.live { y.grains[i] = old.grains[i] }
+    y.live = old.live
+    y.dice = old.dice
+}
+
+pub fn Drifts.carry(mut d: Drifts, old: Drifts) { d.evening = old.evening }
+
+/// His marks are drawn over from the picture they were in.
+pub fn Trail.carry(mut trail: Trail, old: Trail, s: arteries.Surface) needs { veins.Page } {
+    trail.patter = old.patter
+    trail.fresh = old.fresh
+    trail.middle = old.middle
+    trail.last = old.last
+    trail.since = old.since
+    trail.clock = old.clock
+    let here = s
+    if !old.fresh { here.trace(old.picture, trail.picture) }
+}

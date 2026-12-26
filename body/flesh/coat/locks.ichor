@@ -1,0 +1,59 @@
+use brush
+use fleece
+
+variants {
+    still: LOCKS = true, PILE = true, NEUTRAL_GROUND = true
+    moving: LOCKS = true, PILE = true, NEUTRAL_GROUND = true, MOTION = true
+}
+
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn glint(strand: vec3, n: vec3, h: vec3, shift: f32, power: f32) -> f32 {
+    let along = normalize(strand + n * shift)
+    let cosine = dot(along, h)
+    pow(saturate(1 - cosine * cosine), power)
+}
+
+fn fragment() {
+    let tip = varying.rest.w
+    let lock = material.locks.sample(varying.uv)
+    let fine = material.pile.sample(varying.uv * vec2(0.36, 0.51)).r
+    let close = fade(varying.world, 1.2, 3.8)
+    let comb = (fine - 0.5) * close
+    let density = clamp(comb * 1.28 + 1 - close * 0.15, 0.24, 1)
+    let alpha = lock.a * density * smoothstep(0.01, 0.18, tip) * (1 - smoothstep(0.76, 0.99, tip))
+
+    // Follow the lock as it turns. The weave can face either side of the camera.
+    let dx = dpdx(varying.uv)
+    let dy = dpdy(varying.uv)
+    let axis = normalize(dpdy(varying.world) * dx.x - dpdx(varying.world) * dy.x) * sign(dx.x * dy.y - dx.y * dy.x)
+    if !covered(alpha, 0.43, 0.71, tip) || !dissolve(pixel.at, 0, 1 - thinning()) { discard }
+
+    let n = normalize(varying.normal)
+    let v = normalize(frame.eye - varying.world)
+    let h = normalize(v + frame.sun)
+    let rim = edge_of(n, v)
+    let fur = pigment()
+    let tone = max((lock.g - 0.5) * 2.15 * (close * 0.6 + 0.4) + comb * 2.08 + 1, 0.34)
+    let fiber = fur * tone
+    let strand = normalize(axis + cross(n, axis) * ((lock.r - 0.5) * 0.95))
+    let ripple = (lock.b - 0.5) * 2.1 + (fine - 0.5) * 0.72
+    let bent = normalize(n + cross(n, strand) * ripple * close)
+    let bright = vec3(0.074, 0.062, 0.047) * glint(strand, bent, h, 0.19, 62)
+    let soft = varying.pigment * glint(strand, bent, h, -0.26, 18) * 0.12
+    let highlights = (bright + soft) * saturate(dot(n, frame.sun)) * close
+    let rest = varying.rest.xyz / size()
+    let ear = smoothstep(0.105, 0.16, abs(rest.x)) * smoothstep(0.33, 0.39, rest.y)
+    let edge = (rim * rim * 0.49 + ear * (rim * 0.85 + 0.14)) * (tip * 0.6 + 0.4)
+    let back = through_light(bent, vec3(1), 0.2)
+    let through = mix(vec3(luma(back)), back, 0.09) * pow(fiber, vec3(0.85)) * edge
+    let glow = through * mix(vec3(1), vec3(1.16, 0.98, 0.71), ear)
+    if on_quilt() {
+        let p = varying.rest.xyz
+        let bridge = smoothstep(0.49, 0.56, p.z) * smoothstep(0.59, 0.66, p.y) * (1 - smoothstep(0.69, 0.75, p.y))
+        glow = through + varying.pigment * (bridge * 0.39)
+    }
+    let light = highlights * frame.sun_color + glow + warmth(n, fur, rim) * tone
+    output.color = vec4(finish(bent, fiber, 0.96, 0, light), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

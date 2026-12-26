@@ -1,0 +1,332 @@
+/// Which pieces are drawn this beat, how finely, and on which eye. The nearest come first and keep their finest look the longest.
+namespace flesh.stone
+
+/// How a tier spends on stone and wood.
+@repr(C) @derive(Copy)
+pub struct Thrift {
+    /// Triangles for all of it, in every eye together.
+    pub triangles: i32 = 261000
+    /// Meters to the last piece.
+    pub reach: f32 = 91.0
+    /// Below 1 every look gives way sooner.
+    pub fine: f32 = 1.0
+    /// The budget is shared out as if everything were drawn this many times more than once for the lens and once for each cascade.
+    pub spare: i32 = 0
+}
+
+/// Low, medium, high and ultra. `share` is the part of a whole picture's triangles a world lets its stone have.
+pub fn thrift(tier: flesh.Tier, share: f32 = 0.2) -> Thrift {
+    match tier {
+        .Low => Thrift { triangles: share_of(300000.0, share) - 24000, reach: 36.0, fine: 0.65 }
+        .Medium => Thrift { triangles: share_of(800000.0, share) - 64000, reach: 61.0, fine: 0.84 }
+        .High => Thrift { triangles: share_of(2000000.0, share) - 139000, reach: 91.0 }
+        .Ultra => Thrift { triangles: share_of(4000000.0, share) - 274000, reach: 140.0 }
+    }
+}
+
+priv fn share_of(whole: f32, share: f32) -> i32 { (whole * share).to_i32() }
+
+/// One draw: up to sixteen copies of the same look.
+const COPIES: u64 = 16
+/// Room for the draws of the fullest world. Each world says how many of them it needs, by kind.
+const ALL_SLOTS: u64 = 128
+const SEEN: u64 = 384
+
+priv const BLANK: arteries.Picture = arteries.Picture { texture: arteries.Texture { id: 0, image: arteries.Image { width: 0, height: 0 }, sample: 0 } }
+
+@repr(C) @derive(Copy)
+priv struct Slot {
+    breed: u32 = 0
+    look: u32 = 0
+    used: u32 = 0
+    items: [u32; 16] = [0; 16]
+}
+
+@repr(C) @derive(Copy)
+priv struct Glimpse { item: u32 = 0, away: f32 = 0.0 }
+
+/// Keep it in the lent memory.
+@repr(C)
+pub struct Stone {
+    priv breeds: [Breed; 128] = [Breed {}; 128]
+    priv items: [Item; 1024] = [Item {}; 1024]
+    priv count: u32 = 0
+    /// When a mushroom was last bounced on, and where each drifter was a beat ago.
+    priv bounced: [f64; 1024] = [0.0; 1024]
+    /// Where each was set down, from north to south, so logs on the water rise in turn.
+    priv moored: [f32; 1024] = [0.0; 1024]
+    priv before: [math.Vec3; 16] = [math.Vec3 {}; 16]
+    priv time: f64 = 0.0
+    priv step: f64 = 0.0
+    priv calm: bool = false
+    priv ready: bool = false
+    priv seen: [Glimpse; 384] = [Glimpse {}; 384]
+    priv slots: [Slot; 128] = [Slot {}; 128]
+    priv rows: [f32; 40960] = [0.0; 40960]
+    /// A hall inside the rock, which hides what is outside it, and the other way round.
+    pub hall: Hall = Hall {}
+    /// The mountains' evening, which their ice holds, and its colors as the card takes them.
+    priv evening: flesh.Evening = flesh.Evening {}
+    priv dusk: [f32; 12] = [0.0; 12]
+    /// The shore and the slow noise as the card has them, once the coast is laid. The land reads the same.
+    pub level: arteries.Picture = BLANK
+    pub noise: arteries.Picture = BLANK
+    /// Draws for rock, walls, the cave and wood.
+    priv room: [u32; 4] = [0; 4]
+    priv first_tap: u32 = 0
+    priv eyes: u32 = 0
+    priv ends: [f32; 4] = [0.0; 4]
+    priv thrift: Thrift = Thrift {}
+    /// Triangles before the lens this beat, and copies that found no slot. The second should stay zero.
+    pub triangles: u32 = 0
+    pub spilled: u32 = 0
+}
+
+priv fn Item.ball(i: Item, b: Breed) -> flesh.Chunk {
+    let middle = i.foot.add(i.turn.mul_vec3(b.ball.truncate()).scale(i.scale))
+    flesh.Chunk { center: middle, radius: b.ball.w * i.scale }
+}
+
+priv fn triangles(b: Breed, look: u64) -> i32 { (b.each[look].count / 3).to_i32() }
+
+priv struct Tally { count: u64 = 0, least: i32 = 0, nearby: i32 = 0 }
+
+/// Everything in reach, nearest first. What is close behind the lens stays, since its shadow still falls into the picture.
+priv fn Stone.look_round(mut s: Stone, eye: math.Vec3, sees: flesh.Chunk -> bool) -> Tally {
+    let t = Tally {}
+    for i in 0..s.count.to_u64() {
+        let item = s.items[i]
+        let b = s.breeds[item.breed.to_u64()]
+        let ball = item.ball(b)
+        let gap = eye.distance(ball.center) - ball.radius
+        let far = gap > std.num.max(s.thrift.reach, item.closes) && !b.landmark
+        if far || (gap > 6.0 && !sees(ball)) || s.hall.hides(b.stuff == .Cave, ball, eye) { continue }
+        let away = std.num.max(0.0, gap / std.num.max(0.65, item.scale)) / s.thrift.fine
+        let last = b.looks.to_u64() - 1
+        if away >= b.each[last].until || t.count == SEEN { continue }
+        t.least += triangles(b, last)
+        if away < b.each[0].until && last >= 2 { t.nearby += triangles(b, 1) - triangles(b, last) }
+        let k = t.count
+        while k > 0 && s.seen[k - 1].away > away {
+            s.seen[k] = s.seen[k - 1]
+            k -= 1
+        }
+        s.seen[k] = Glimpse { item: i.to_u32(), away }
+        t.count += 1
+    }
+    t
+}
+
+/// Gives each piece the finest look that fits both its distance and what is left. Two looks overlap for a while, and each takes the
+/// pixels the other leaves.
+priv fn Stone.show(mut s: Stone, seen: Glimpse, limit: i32, crowded: bool) -> i32 {
+    let b = s.breeds[s.items[seen.item.to_u64()].breed.to_u64()]
+    let last = b.looks.to_u64() - 1
+    for j in (if crowded && last >= 2 { 1u64 } else { 0u64 })..=last {
+        let cost = triangles(b, j)
+        let until = b.each[j].until
+        if (cost > limit && !(b.landmark && j == last)) || seen.away >= until { continue }
+        let amount = marrow.clamp((until - seen.away) / std.num.min(4.0, until * 0.22), 0.0, 1.0)
+        if j < last && amount < 1.0 && cost + triangles(b, j + 1) <= limit {
+            s.stand(seen.item, j, amount)
+            s.stand(seen.item, j + 1, -amount)
+            return cost + triangles(b, j + 1)
+        }
+        s.stand(seen.item, j, if j < last { 1.0 } else { amount })
+        return cost
+    }
+    0
+}
+
+/// Which run of draws a kind has: 0 rock, 1 walls, 2 the cave, 3 wood.
+fn Stone.slots_of(s: Stone, kind: u64) -> (u64, u64) {
+    let from: u32 = 0
+    for i in 0..kind { from += s.room[i] }
+    (from.to_u64(), (from + s.room[kind]).to_u64())
+}
+
+/// Draws in all.
+fn Stone.slot_count(s: Stone) -> u64 { s.slots_of(3).1 }
+
+priv fn kind_of(stuff: Stuff) -> u64 {
+    match stuff {
+        .Rock | .None => 0
+        .Wall => 1
+        .Cave => 2
+        .Wood => 3
+    }
+}
+
+/// Puts one copy in the first draw of its look that still has room.
+priv fn Stone.stand(mut s: Stone, number: u32, look: u64, shown: f32) {
+    let item = s.items[number.to_u64()]
+    let (from, to) = s.slots_of(kind_of(s.breeds[item.breed.to_u64()].stuff))
+    for k in from..to {
+        let used = s.slots[k].used.to_u64()
+        if used == 0 {
+            s.slots[k].breed = item.breed
+            s.slots[k].look = look.to_u32()
+        } else if used == COPIES || s.slots[k].breed != item.breed || s.slots[k].look != look.to_u32() { continue }
+        s.slots[k].items[used] = number
+        s.slots[k].used += 1
+        s.write((k * COPIES + used) * ROW, number.to_u64(), shown)
+        return
+    }
+    s.spilled += 1
+}
+
+/// A mushroom gives under Bun and rings out in less than a second.
+priv fn ring(age: f64) -> f32 {
+    if age < 0.0 || age >= 0.7 { return 0.0 }
+    let t = age.to_f32()
+    std.f32.exp(t * -6.9) * std.f32.sin(t * 23.0) * 0.45
+}
+
+/// A log on the water rises and falls by 14 mm.
+priv fn bob(time: f64, z: f32) -> f32 { std.f32.sin((time * 2.36 % (2.0 * std.f64.PI)).to_f32() + z * 0.9) * 0.014 }
+
+priv fn Stone.write(mut s: Stone, at: u64, number: u64, shown: f32) {
+    let item = s.items[number]
+    let b = s.breeds[item.breed.to_u64()]
+    let now = item.foot
+    let before = if item.drifter >= 0 { s.before[item.drifter.to_u64()] } else { now }
+    let squash: f32 = 0.0
+    let squash_before: f32 = 0.0
+    if s.calm { }
+    else if b.habit == .Springs && s.bounced[number] > 0.0 {
+        squash = ring(s.time - s.bounced[number])
+        squash_before = ring(s.time - s.step - s.bounced[number])
+    } else if b.habit == .Floats {
+        let z = s.moored[number]
+        now.y += bob(s.time, z)
+        before.y += bob(s.time - s.step, z)
+    }
+    let box = b.box.scale(item.scale)
+    let row = [
+        now.x, now.y, now.z, shown, item.turn.x, item.turn.y, item.turn.z, box.w, b.sheet.x, b.sheet.y, b.sheet.z, b.sheet.w
+        before.x, before.y, before.z, squash, box.x, box.y, box.z, squash_before
+    ]
+    for i in 0..ROW { s.rows[at + i] = row[i] }
+}
+
+/// The mushroom Bun just bounced off, if he did.
+priv fn Stone.feel(mut s: Stone, beat: marrow.Beat) {
+    for i in 0..beat.deed_count.to_u64() {
+        let deed = beat.deeds[i]
+        if deed.what != .Bounce { continue }
+        let best = std.f32.INFINITY
+        let found: u64 = 0
+        for k in 0..s.count.to_u64() {
+            let b = s.breeds[s.items[k].breed.to_u64()]
+            if b.habit != .Springs { continue }
+            let ball = s.items[k].ball(b)
+            let away = ball.center.distance(deed.at)
+            if away < best && away < ball.radius + 0.24 {
+                best = away
+                found = k
+            }
+        }
+        if best < std.f32.INFINITY { s.bounced[found] = beat.time }
+    }
+}
+
+/// Fills the rows. A piece out of view is never written, and one behind the budget gives up its far looks first.
+fn Stone.pick(mut s: Stone, beat: marrow.Beat, sees: flesh.Chunk -> bool) {
+    s.time = beat.time
+    s.step = beat.dt.to_f64()
+    s.calm = beat.calm
+    for i in 0..s.count.to_u64() {
+        let d = s.items[i].drifter
+        if d < 0 { continue }
+        s.before[d.to_u64()] = if s.ready { s.items[i].foot } else { beat.drifters[d.to_u64()] }
+        s.items[i].foot = beat.drifters[d.to_u64()]
+    }
+    s.ready = true
+    s.feel(beat)
+    for slot in mut s.slots { slot.used = 0 }
+    s.spilled = 0
+    let t = s.look_round(beat.lens.eye, sees)
+    let all = s.thrift.triangles
+    // More stone in view than the tier can draw at all: give up the farthest, never what Bun is about to stand on.
+    while t.count > 1 && t.least > all {
+        t.count -= 1
+        let b = s.breeds[s.items[s.seen[t.count].item.to_u64()].breed.to_u64()]
+        let last = b.looks.to_u64() - 1
+        t.least -= triangles(b, last)
+        if b.landmark { s.stand(s.seen[t.count].item, last, 1.0) }
+    }
+    let left = std.num.min(all, std.num.max(t.least, all / (1 + s.eyes.to_i32() + s.thrift.spare)))
+    let whole = left
+    // On the headland the wide view can take in a whole cliff at once.
+    // With several shadow maps, spend extra detail on landmarks there. Otherwise
+    // the near shadow takes full-size copies of the repeated walls underfoot.
+    let cape = s.hall.radius > 0.0 && beat.zone == HEADLAND && s.eyes > 1
+    // Many large stones round the lens: keep the middle look on the nearest before one of them, perhaps behind Bun, takes everything.
+    let crowded = left < t.least + t.nearby
+    for i in 0..t.count {
+        let g = s.seen[i]
+        let b = s.breeds[s.items[g.item.to_u64()].breed.to_u64()]
+        let least = triangles(b, b.looks.to_u64() - 1)
+        t.least -= least
+        let limit = if cape && !b.landmark { least } else { left - t.least }
+        left -= s.show(g, limit, crowded)
+    }
+    s.triangles = (whole - left).to_u32()
+}
+
+/// Goes on from where the stones of another recording are: drifters under way, mushrooms still ringing.
+pub fn Stone.carry(mut s: Stone, old: Stone) {
+    for i in 0..old.count.to_u64() {
+        s.items[i].foot = old.items[i].foot
+        s.bounced[i] = old.bounced[i]
+    }
+    s.before = old.before
+    s.time = old.time
+    s.ready = old.ready
+    s.evening = old.evening
+}
+
+/// Draws in use, by kind.
+pub fn Stone.used(s: Stone) -> [u32; 4] {
+    let out: [u32; 4] = [0; 4]
+    for kind in 0u64..4 {
+        let (from, to) = s.slots_of(kind)
+        for slot in s.slots[from..to] { if slot.used > 0 { out[kind] += 1 } }
+    }
+    out
+}
+
+/// Copies in a draw stand nearest first, so an eye of the sun that reaches less far only needs the first few.
+priv fn Stone.reached(s: Stone, film: flesh.Film, slot: Slot, eye: u32) -> u32 {
+    let b = s.breeds[slot.breed.to_u64()]
+    let i = slot.used.to_u64()
+    while i > 0 {
+        i -= 1
+        if film.sees(eye, s.items[slot.items[i].to_u64()].ball(b)) { return (i + 1).to_u32() }
+    }
+    0
+}
+
+/// Call after `Film.update`, before the tape runs.
+@budget(max_heap_allocs: 0)
+pub fn Stone.update(mut s: Stone, mut film: flesh.Film, beat: marrow.Beat) {
+    s.pick(beat, { ball => film.sees(0, ball) })
+    s.evening.follow(beat)
+    s.dusk = s.evening.now.words()
+    for k in 0..s.slot_count() {
+        let slot = s.slots[k]
+        let tap = s.first_tap + k.to_u32()
+        let b = s.breeds[slot.breed.to_u64()]
+        let look = b.each[slot.look.to_u64()]
+        let seen = if slot.used == 0 { flesh.Spurt {} } else { flesh.Spurt { first: look.first, count: look.count, instances: slot.used } }
+        film.turn(tap, 0, seen)
+        film.turn(tap + s.slot_count().to_u32(), 0, seen)
+        for eye in 1..=s.eyes {
+            let cast = look
+            // Only the map round Bun keeps the full outline of a cliff.
+            if b.stuff is .Wall | .Cave && !b.sharp && s.ends[eye.to_u64() - 1] > 14.0 { cast = b.each[b.looks.to_u64() - 1] }
+            let count = if slot.used == 0 { 0 } else { s.reached(film, slot, eye) }
+            film.turn(tap, eye, if count == 0 { flesh.Spurt {} } else { flesh.Spurt { first: cast.first, count: cast.count, instances: count } })
+        }
+    }
+}

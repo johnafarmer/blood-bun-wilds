@@ -1,0 +1,111 @@
+/// The birds. One sings, now and then another answers from the other side, and a dog at full tilt past the perch hushes them for a while.
+namespace throat
+
+/// Faster and closer than this, Bun flushes them. In m/s and meters.
+priv const FLUSH_SPEED: f64 = 4.2
+priv const FLUSH_NEAR: f64 = 2.8
+/// Seconds a singer stays where he was heard.
+priv const PERCHED: f64 = 5.5
+/// Nobody sings from farther to the side than this.
+priv const WIDEST: f64 = 0.86
+
+/// One song: which file, from which side, how far off, how loud.
+@repr(C) @derive(Copy)
+priv struct Song { sound: u32 = HUSH, pan: f64 = 0.0, distance: f64 = 16.0, gain: f64 = 1.0 }
+
+@repr(C) @derive(Copy)
+priv struct Flock {
+    seed: marrow.Seed = marrow.Seed.new(0)
+    /// Seconds to the next song, to the answer, and of silence after a flush.
+    wait: f64 = 0.0
+    answer_wait: f64 = 0.0
+    quiet: f64 = 0.0
+    answer: Song = Song {}
+    /// The place they last sang in, one more than its number, and 0 for none.
+    place: u32 = 0
+    perched: f64 = 0.0
+    ahead: f64 = 0.0
+    aside: f64 = 0.0
+}
+
+priv fn new_flock(seed: u32) -> Flock {
+    let f = Flock { seed: marrow.Seed.new(seed ^ 0x51f15e) }
+    f.wait = 1.2 + f.seed.next() * 2.8
+    f
+}
+
+priv fn Flock.pick(mut f: Flock, chorus: Chorus) -> u64 {
+    let total = 0.0f64
+    for i in 0..chorus.count.to_u64() { total += chorus.singers[i].weight }
+    let roll = f.seed.next() * total
+    for i in 0..chorus.count.to_u64() {
+        roll -= chorus.singers[i].weight
+        if roll <= 0.0 { return i }
+    }
+    0
+}
+
+/// Remembers where the song came from, so he can be run past.
+priv fn Flock.perch(mut f: Flock, song: Song) {
+    let far = song.distance
+    f.aside = std.f64.clamp(song.pan / WIDEST * far, -far, far)
+    f.ahead = std.f64.sqrt(std.f64.max(0.0, far * far - f.aside * f.aside))
+    f.perched = PERCHED
+}
+
+priv fn between(mut seed: marrow.Seed, low: f64, high: f64) -> f64 { low + seed.next() * (high - low) }
+
+/// Which of his two songs.
+priv fn song_way(mut seed: marrow.Seed) -> u64 { std.num.min((seed.next() * 2.0).to_u64(), 1) }
+
+/// Moves the birds on by a frame. A song when one begins now.
+priv fn sing(mut f: Flock, chorus: Chorus, place: u32, speed: f64, dt: f64) -> Option<Song> {
+    if chorus.count == 0 { return .None }
+    if f.quiet > 0.0 {
+        f.quiet = std.f64.max(0.0, f.quiet - dt)
+        return .None
+    }
+    if f.perched > 0.0 {
+        let run = std.f64.abs(speed)
+        f.ahead -= run * dt
+        f.perched -= dt
+        if run > FLUSH_SPEED && std.f64.sqrt(f.ahead * f.ahead + f.aside * f.aside) <= FLUSH_NEAR {
+            f.quiet = between(mut f.seed, 5.0, 9.0)
+            f.answer_wait = 0.0
+            f.perched = 0.0
+            return .None
+        }
+    }
+    if f.place != place + 1 {
+        f.place = place + 1
+        f.answer_wait = 0.0
+        // Coming into a place can catch the next song partway through its gap.
+        let gap = between(mut f.seed, chorus.min_gap, chorus.max_gap)
+        f.wait = f.seed.next() * gap
+    }
+    if f.answer_wait > 0.0 {
+        f.answer_wait -= dt
+        if f.answer_wait > 0.0 { return .None }
+        let answer = f.answer
+        f.perch(answer)
+        return .Some(answer)
+    }
+    f.wait -= dt
+    if f.wait > 0.0 { return .None }
+
+    let singer = chorus.singers[f.pick(chorus)]
+    let pan = std.f64.sin((f.seed.next() * 2.0 - 1.0) * std.f64.PI) * WIDEST
+    let song = Song { sound: singer.songs[song_way(mut f.seed)], pan, distance: between(mut f.seed, singer.near, singer.far), gain: singer.gain }
+    f.perch(song)
+    f.wait = between(mut f.seed, chorus.min_gap, chorus.max_gap)
+    f.answer_wait = 0.0
+    if !singer.alone && f.seed.next() < chorus.answered {
+        let other = chorus.singers[f.pick(chorus)]
+        let sound = other.songs[song_way(mut f.seed)]
+        let side = 0.25 + f.seed.next() * 0.55
+        let distance = between(mut f.seed, other.near, other.far)
+        f.answer = Song { sound, pan: if pan >= 0.0 { -side } else { side }, distance, gain: other.gain * 0.88 }
+        f.answer_wait = between(mut f.seed, chorus.answer_min, chorus.answer_max)
+    }
+    .Some(song)
+}

@@ -1,0 +1,217 @@
+// The mirror on the lake and the frozen stream, and the dark open water between the ice. Rays are followed through the picture already drawn,
+// so trees, banks, lanterns and Bun himself stand in it. Where a ray leaves the picture, a function draws the bank, the wood and the sky it
+// would have met. The ice itself is the ground's.
+use ice
+use night
+use glass
+use motion
+
+choice SEES = false
+// Stars show only in a mirror sharp enough.
+choice SHARP = false
+choice MOTION = false
+variants {
+    low: SEES = false
+    medium: SEES = true, STEPS = 9, MOTION = true
+    high: SEES = true, STEPS = 13, SHARP = true, MOTION = true
+    ultra: SEES = true, STEPS = 18, SHARP = true, MOTION = true
+}
+
+// Meters a ray is followed, and to the last ice that mirrors. Beyond it the haze has it anyway.
+const RAY = 62.0
+const FAR = 135.0
+// Meters outside open water that its picture knows of, and across the picture of Bun's trail.
+const BRINK = 1.5
+const TRAIL = 64.0
+
+// `chart` finds a place on the picture of the footing: the corner it is counted from, and one over its size.
+material {
+    chart: vec4
+    footing: texture, marks: texture, ripple: texture, trail: texture, lights: texture
+    behind: texture if SEES, depth: texture<depth> if SEES
+}
+// `lie` holds meters to the shore, and 1 for open water.
+input { at: vec3, normal: vec3, lie: vec2 }
+varying { world: vec3, normal: vec3, lie: vec2, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn vertex() -> vec4 {
+    // Far off the ground is drawn with fewer points than the sheet. It is lifted a hair, and wins by another, so neither cuts the other.
+    let world = input.at + vec3(0, distance(input.at, frame.eye) * 0.0016 + 0.004, 0)
+    varying.world = world
+    varying.normal = input.normal
+    varying.lie = input.lie
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(world, 1)
+    }
+    let clip = frame.clip * vec4(world, 1)
+    vec4(clip.xy, clip.z - frame.near * frame.far / (frame.far - frame.near) * 0.0005, clip.w)
+}
+
+// Between them the eight frames a picture settles over give every pixel eight samples, evenly spread. Any other step leaves some pixels lighter
+// than their neighbors, and the ice looks woven.
+fn grain(at: vec2) -> f32 { fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715))) + frame.phase * 0.625) }
+
+// The bank, the wood behind it and the sky, as a ray from the ice would meet them so many meters off. Stars go by the `calm` ray: they are finer
+// than the noise, and would come out as columns of dots.
+fn around_it(p: vec2, ray: vec3, calm: vec3, reach: f32) -> vec3 {
+    let flat = max(length(ray.xz), 0.02)
+    let away = reach + 5
+    let met = p + ray.xz / flat * away
+    let high = ray.y / flat * away
+    let crowns = material.marks.sample(met * 0.021).b
+    let stems = material.marks.sample(met * 0.23).b
+    let top = crowns * 13 + stems * 5 - 1.5
+    let wood = (1 - smoothstep(-6, 3, high - top)) * smoothstep(0.24, 0.42, crowns)
+    let bank = 1 - smoothstep(0.3, 1.5, high - crowns * 1.6)
+    let sky = sky_over(material.lights, ray)
+    if SHARP { sky += stars(calm) }
+    let boughs = frame.haze * (stems * 0.24 + 0.05) + frame.sun_color * vec3(0.012, 0.009, 0.005) * smoothstep(0.5, 0.8, stems)
+    let snow = frame.haze * 0.62 + frame.sun_color * 0.035
+    mix(mix(sky, boughs, wood * 0.86), snow, bank * 0.85)
+}
+
+// 1 well inside the picture, easing to 0 at its edge.
+fn well_inside(uv: vec2) -> f32 {
+    let edge = saturate(min(uv, 1 - uv) / 0.1)
+    edge.x * edge.y
+}
+
+fn meters_there(uv: vec2) -> f32 { meters_at(material.depth, uv) }
+
+// The picture seen along a ray from the ice, with `fallback` where the picture does not show it. `level` is 1 on flat ice and 0 on a steep
+// bank. A bank throws its rays across the picture to places mostly hidden in it, and the few that are not come back as torn scraps. So a
+// bank mirrors only what is near it, such as Bun. The `other` ray lies half the noise away. What it shows at the same distance is worth half, so
+// far less of the noise is left.
+fn followed(world: vec3, ray: vec3, other: vec3, calm: vec3, fallback: vec3, level: f32, at: vec2) -> vec3 {
+    let from = frame.clip * vec4(world, 1)
+    let way = frame.clip * vec4(ray, 0)
+    let aside = frame.clip * vec4(other, 0)
+    // Each pixel's ray starts a little differently, so the steps melt together over a few frames.
+    let start = grain(at)
+    let found = false
+    // On its way until it meets something or leaves the picture, from where it never comes back.
+    let going = true
+    let long = 0.0
+    let before = -0.02
+    let last = 0.0
+    for i in 1..=STEPS {
+        if going {
+            let stride = pow((f32(i) - start * 0.8) / f32(STEPS), 2.3) * RAY
+            let p = from + way * stride
+            let spot = on_screen(p)
+            let edge = abs(spot - 0.5)
+            going = p.w > 0.1 && max(edge.x, edge.y) < 0.5
+            if going {
+                // How far the ray has gone behind what is drawn there. Below 0 it is still in front.
+                let past = p.w - meters_there(spot)
+                if past > 0 && past < (stride - last) * 1.3 + 0.3 {
+                    long = mix(last, stride, saturate(before / min(before - past, -0.0001)))
+                    found = true
+                    going = false
+                }
+                before = min(past, -0.001)
+                last = stride
+            }
+        }
+    }
+    let near = vec3(0)
+    let seen = 0.0
+    if found {
+        let uv = on_screen(from + way * long)
+        seen = well_inside(uv) * max(1 - smoothstep(2.5, 6, long), level)
+        near = material.behind.sample_level(uv, 0).rgb
+        let twin = from + aside * long
+        let at_twin = on_screen(twin)
+        // Unless something else stands there.
+        if abs(meters_there(at_twin) - twin.w) < long * 0.2 + 0.3 { near = (near + material.behind.sample_level(at_twin, 0).rgb) * 0.5 }
+        near = min(near, 3)
+    }
+    let far = fallback
+    if seen < 1 {
+        // Nothing in the way: the sky, its mountains and lights, if the picture shows that part of it.
+        let beyond = on_screen(from + way * 210)
+        let open = smoothstep(120, 190, meters_there(beyond)) * well_inside(beyond) * smoothstep(0.02, 0.12, way.w) * level
+        if open > 0 {
+            let horizon = min((material.behind.sample_level(beyond, 0).rgb + material.behind.sample_level(on_screen(from + aside * 210), 0).rgb) * 0.5, 3)
+            if SHARP {
+                // Whatever is brighter than both its neighbors is a star. It gives way to the one the calm ray meets, unless a mountain stands
+                // there.
+                let beside = vec2(3 / frame.size.x, 0)
+                horizon = min(horizon, max(material.behind.sample_level(beyond + beside, 0).rgb, material.behind.sample_level(beyond - beside, 0).rgb))
+                let off = abs(horizon - sky_over(material.lights, ray))
+                horizon += stars(calm) * (1 - smoothstep(0.02, 0.09, max(off.x, max(off.y, off.z))))
+            }
+            far = mix(fallback, horizon, open)
+        }
+    }
+    mix(far, near, seen)
+}
+
+// Where the eye's ray goes from the ice, leaned over a little. Never down.
+fn bounced(view: vec3, up: vec3, lean: vec2) -> vec3 {
+    let ray = reflect(-view, normalize(up + vec3(lean.x, 0, lean.y)))
+    normalize(vec3(ray.x, max(abs(ray.y), 0.01), ray.z))
+}
+
+fn fragment() {
+    let world = varying.world
+    let p = world.xz
+    let open = varying.lie.y
+    let up = normalize(varying.normal)
+    let under = material.footing.sample((p - material.chart.xy) * material.chart.zw).rg
+    let rime = material.marks.sample(p / 2.74).b
+    let reach = under.r + (rime - 0.5) * 0.08
+    let frost = min((1 - smoothstep(0.5, 0.92, reach)) * (rime * 0.9 + 0.35), 1)
+    let wide = material.marks.sample(p / 33.7).b
+
+    // Ice stirs a reflection up and down, never sideways, so a trunk stays a trunk and grows long.
+    let moving = frame.time * (1 - frame.reduced)
+    let relief = (material.ripple.sample(p / 3.85).rg - 0.5) * 0.012
+    let wave = (material.ripple.sample(p / 2.3 + moving * vec2(0.021, 0.034)).rg + material.ripple.sample(p / 1.4 - moving * vec2(0.037, 0.018)).rg - 1) * 0.09
+    let line = frame.eye - world
+    let view = normalize(line)
+    let lean = mix(relief, wave, open)
+    let calm = bounced(view, up, lean)
+    let ray = calm
+    let other = calm
+    if SEES {
+        let toss = grain(pixel.at + 37)
+        let shake = normalize(view.xz) * ((0.014 + frost * 0.016) * (1 - open))
+        ray = bounced(view, up, lean + shake * (toss - 0.5))
+        other = bounced(view, up, lean + shake * (fract(toss + 0.5) - 0.5))
+    }
+    let far_off = around_it(p, ray, calm, varying.lie.x)
+
+    // White lines scatter light, so they stand in front of what the ice mirrors.
+    let lines = min(max(
+        cracks(material.marks, p, sinking(view), meander(material.marks, p, wide), wide) * 0.9,
+        cut_in(material.trail.sample(p / TRAIL).b, rime) * 0.85
+    ), 0.9)
+    // Open water: black and clear in the middle, green-blue where the ice slopes under it, with plates of thin ice broken off the rim and
+    // drifting a little.
+    let inside = (under.g * 2 - 1) * BRINK
+    // Its outline is broken: bites and points a hand deep.
+    let chips = material.marks.sample(p / 1.13).b
+    let drift = p + vec2(sin(moving * 0.11), cos(moving * 0.083)) * 0.09
+    let plates = smoothstep(0.5, 0.56, material.marks.sample(drift / 1.7).b - smoothstep(0, 0.75, inside) * 0.42)
+    let light = length(frame.sun_color) * 0.12 + 0.35
+    let plate = vec3(0.34, 0.5, 0.6) * (light * (material.marks.sample(drift / 0.7).b * 0.5 + 0.6))
+
+    let mirrored = if SEES { followed(world, ray, other, calm, far_off, smoothstep(0.93, 0.99, up.y), pixel.at) } else { far_off }
+    // The bright point belongs to the surface, even where the trees stretch out in the reflection.
+    let sun = saturate(dot(calm, frame.sun))
+    let shine = mix(860, 420, open)
+    let shown = mirrored + frame.sun_color * (pow(sun, shine) * mix(1.35, 0.5, open) + pow(sun, 40) * 0.018)
+    // Real ice mirrors less from above than this. A little more keeps the sky in it at Bun's feet.
+    let amount = pow(1 - saturate(dot(view, up)), 3.2) * 0.82 + 0.075
+    let depth = mix(vec3(0.05, 0.16, 0.2), vec3(0.004, 0.018, 0.032), smoothstep(-0.05, 0.55, inside)) * light
+    let water = mix(mix(depth, shown, amount + 0.05), plate, plates * 0.8)
+    let reached = smoothstep(0.02, 0.07, inside + (chips - 0.5) * 0.34 + (rime - 0.5) * 0.2)
+    let crust = smoothstep(-0.5, -0.3, inside + (chips - 0.5) * 0.62)
+    let on_ice = amount * (1 - frost * 0.85) * (1 - lines) * smoothstep(0.47, 0.56, reach) * (1 - crust * 0.75)
+    let opacity = mix(on_ice, reached * 0.97, open) * (1 - smoothstep(FAR * 0.68, FAR, length(line)))
+    output.color = vec4(fog(mix(shown, water, open), world), opacity)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, opacity) }
+}

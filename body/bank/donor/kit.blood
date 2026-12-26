@@ -1,0 +1,27 @@
+/// `kit.json`: what a family's pieces are called, how far away each look is good for, and the ball it
+/// fits in. What is solid is read by the `skeleton`, which puts it into a world's bones.
+namespace bank
+
+@derive(std.Json)
+pub struct Kit { pub family: str, pub pieces: Vec<KitPiece> = [] }
+
+@derive(std.Json)
+pub struct KitPiece {
+    pub name: str
+    pub file: str
+    pub lods: Vec<KitLook> = []
+    pub bounds: KitBall
+}
+
+@derive(std.Json)
+pub struct KitLook { pub node: str, pub until: f64 }
+
+@derive(std.Json, Copy)
+pub struct KitPlace { pub x: f64, pub y: f64, pub z: f64 }
+
+@derive(std.Json, Copy)
+pub struct KitBall { pub center: KitPlace, pub radius: f64 }
+
+pub fn read_kit(name: str, text: str) -> Kit fails { Refused } {
+    std.json.decode<Kit>(text) catch { std.json.Bad { .. } => fail Refused { why: "$name cannot be read" } }
+}

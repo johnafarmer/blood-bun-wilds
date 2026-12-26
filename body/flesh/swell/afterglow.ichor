@@ -1,0 +1,67 @@
+// From each side of the sun a flight of clouds climbs into the blue.
+use clear
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+material { drift: vec4, noise: texture, heaps: texture }
+varying { ray: vec3 }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 4 - 1
+    let p = frame.unclip * vec4(corner, 1, 1)
+    varying.ray = p.xyz - frame.eye * p.w
+    vec4(corner, 1, 1)
+}
+
+fn bank(ray: vec3, at: vec2, soft: f32, detail: f32) -> vec4 {
+    let puff = material.heaps.sample_level(vec2(at.x, clamp(at.y, 0.002, 0.998)), 0)
+    let edge = puff.a + detail * 0.82 + soft * 0.32 - (1 - puff.b) * 0.18
+    let fill = smoothstep(0.17, 0.78, edge) * smoothstep(0.015, 0.065, at.y) * (1 - smoothstep(0.85, 0.97, at.y))
+    let lean = (puff.rg - 0.5) * 2
+    let side = vec2(ray.z, -ray.x) / max(length(ray.xz), 0.001)
+    let toward = lean.x * dot(side, frame.sun.xz) + lean.y * 0.34
+    let thin = 1 - smoothstep(0.25, 1.08, edge)
+    let bright = saturate(puff.b * 0.62 + toward + detail * 0.97 + soft * 0.68 + 0.11)
+    let shade = mix(vec3(0.34, 0.17, 0.26), vec3(0.79, 0.37, 0.33), puff.b)
+    let cloud = mix(shade, vec3(1.92, 0.89, 0.41), bright)
+    vec4(cloud + vec3(1.7, 0.92, 0.39) * thin * (0.48 + 0.52 * bright), fill)
+}
+
+fn fragment() {
+    let ray = normalize(varying.ray)
+    // Each pattern wraps a whole number of times. Choose its detail here so the join never blurs.
+    let along = atan2(ray.x, ray.z) / (2 * PI)
+    let up = max(0, ray.y)
+    let wind = material.drift.x
+    let rough = material.noise.sample_level(vec2(along * 10, up * 1.48) + wind, 0)
+    let fine = material.noise.sample_level(vec2(along * 43, up * 6.5) - wind * 2, 1.3)
+    let bend = (rough.rg - 0.5) * vec2(0.007, 0.033) + (fine.rg - 0.5) * vec2(0.003, 0.016)
+    let low = bank(ray, vec2(along * 2 + 0.86, up * 2.34) + bend, rough.b - 0.5, fine.g - 0.5)
+    let high = bank(ray, vec2(along + 0.231, (up + 0.008) * 1.02) + bend, rough.r - 0.5, fine.r - 0.5)
+
+    // Over the quilt the gold climbs higher, and what is left of the blue turns to rose and violet.
+    let home = material.drift.y
+    let gold = mix(vec3(1.24, 0.49, 0.21), vec3(1.18, 0.38, 0.14), home)
+    let air = mix(gold, mix(vec3(0.68, 0.35, 0.38), vec3(0.7, 0.25, 0.27), home), smoothstep(0, 0.15, up))
+    let blue = mix(vec3(0.068, 0.185, 0.518), vec3(0.033, 0.119, 0.39), smoothstep(0.25, 0.79, up))
+    blue = mix(blue, mix(vec3(0.2, 0.18, 0.42), vec3(0.06, 0.13, 0.37), smoothstep(0.16, 0.6, up)), home)
+    let sky = mix(air, blue, smoothstep(0.052, mix(0.254, 0.29, home), up))
+    let wisp = material.noise.sample_level(vec2(along * 2, up * 2.2 - along) - wind, 0).r
+    sky += vec3(0.185, 0.108, 0.089) * smoothstep(0.37, 0.85, wisp)
+    let warm = mix(vec3(1), vec3(1.02, 0.8, 0.68), home)
+    sky = mix(sky, low.rgb * warm, low.a * 0.55)
+    sky = mix(sky, high.rgb * warm, high.a * smoothstep(0.018, 0.12, up))
+    let gap = distance(ray, frame.sun)
+    let halo = mix(0.42, 0.27, home) * exp(-gap * 5) + 1.9 * exp(-gap * 24)
+    sky += mix(vec3(1.18, 0.54, 0.138), vec3(1.25, 0.42, 0.085), home) * halo
+    let rim = max(fwidth(gap), 0.0005)
+    let disk = 1 - smoothstep(0.0172 - rim, 0.0172 + rim, gap)
+    output.color = vec4(mix(sky, vec3(9.0, 7.7, 4.7), disk), 1)
+    if MOTION { output.velocity = motion(frame.steady * vec4(ray, 0), frame.clip_before * vec4(ray, 0)) }
+}

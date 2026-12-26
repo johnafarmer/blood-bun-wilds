@@ -1,0 +1,147 @@
+/// A level's checkup: everything that is wrong with it, in plain words. A healthy level hears nothing.
+namespace skeleton
+
+/// How strict to be. Three worlds stand on real land and are built of real pieces. The two courses are plain boxes.
+@derive(Copy)
+pub struct Rules {
+    /// The main path may need a dash.
+    pub may_dash: bool = false
+    /// Look for pieces that hang free, for low branches over the path, and for bare ground that is too steep.
+    pub dressed: bool = false
+}
+
+pub fn Exam.new(move bones: Box<marrow.Bones>) -> Exam {
+    let soil = Soil.from_ground(bones.view().ground)
+    let chest = Chest.new(solids_at_start(bones.view()))
+    Exam { bones, soil, chest }
+}
+
+/// Every solid where it is when the world begins. Those that drift come last, and have gone some of their way already.
+priv fn solids_at_start(bones: marrow.Bones) -> Vec<marrow.Solid> {
+    let solids = bones.solids[0..bones.solid_count.to_u64()].to_vec()
+    for d in bones.drifters[0..bones.drifter_count.to_u64()] {
+        let gone = drift_at(d, 0.0)
+        for i in d.solids_from..d.solids_from + d.solids {
+            let solid = bones.solids[i.to_u64()]
+            let at = Point.of(solid.center)
+            solid.center = Point { x: at.x + gone.x, y: at.y + gone.y, z: at.z + gone.z }.to_vec3()
+            solids.push(solid)
+        }
+    }
+    solids
+}
+
+/// All troubles, in the order they are looked for. `kit` is the one the level was raised from.
+pub fn Exam.troubles(exam: Exam, kit: Kit, rules: Rules) -> Vec<str> {
+    let troubles = exam.misplaced()
+    troubles.append_move(exam.place_gaps())
+    troubles.append_move(exam.unreached())
+    troubles.append_move(exam.path_troubles(rules.may_dash))
+    if rules.dressed { troubles.append_move(exam.undressed(kit)) }
+    troubles
+}
+
+priv fn Exam.is_outside(exam: Exam, p: Point) -> bool {
+    let low = exam.soil.origin
+    let high = Spot { x: low.x + (exam.soil.count_x - 1).to_f64() * exam.soil.cell, z: low.z + (exam.soil.count_z - 1).to_f64() * exam.soil.cell }
+    let slack = 0.000001
+    p.x < low.x - slack || p.x > high.x + slack || p.z < low.z - slack || p.z > high.z + slack || p.y < exam.bones.view().floor.to_f64() - slack
+}
+
+/// Is a place inside a solid, wherever the drifters are in the first ten seconds?
+priv fn Exam.is_inside(exam: Exam, p: Point) -> bool {
+    let bones = exam.bones.view()
+    let still = bones.solid_count.to_u64()
+    for i in exam.chest.near(p) {
+        if i.to_u64() < still && exam.chest.ribs[i.to_u64()].distance(p) < -0.000001 { return true }
+    }
+    for d in bones.drifters[0..bones.drifter_count.to_u64()] {
+        let began = drift_at(d, 0.0)
+        for time in [0.0f64, 2.0, 4.0, 6.0, 8.0, 10.0] {
+            // The drifter goes one way from where it began, so the place is asked about the other way.
+            let gone = drift_at(d, time)
+            let from = Point { x: p.x - gone.x + began.x, y: p.y - gone.y + began.y, z: p.z - gone.z + began.z }
+            for k in d.solids_from..d.solids_from + d.solids {
+                if exam.chest.ribs[k.to_u64()].distance(from) < -0.000001 { return true }
+            }
+        }
+    }
+    false
+}
+
+/// How far a drifter has gone from where it is set down, `time` seconds after the world began. It eases out and back between two places.
+priv fn drift_at(d: marrow.Drifter, time: f64) -> Point {
+    let cycle = time / d.period.to_f64() + d.phase.to_f64()
+    let u = (cycle - std.f64.floor(cycle)) * 2.0
+    let t = if u <= 1.0 { u } else { u - 1.0 }
+    let eased = t * t * (3.0 - 2.0 * t)
+    let at = Point.of(d.placed.at).mix(Point.of(d.to), if u <= 1.0 { eased } else { 1.0 - eased })
+    let home = Point.of(d.placed.at)
+    Point { x: at.x - home.x, y: at.y - home.y, z: at.z - home.z }
+}
+
+/// Is this right on top of a solid?
+priv fn Exam.is_on_top(exam: Exam, p: Point) -> bool {
+    for r in exam.chest.ribs {
+        if std.f64.abs(r.distance(p)) > 0.18 { continue }
+        let above = r.distance(p.up(0.12))
+        let below = r.distance(p.up(-0.12))
+        if above > 0.02 && below <= 0.02 && above > below { return true }
+    }
+    false
+}
+
+/// Berries, havens and the start that lie outside the ground, inside a solid or over nothing.
+priv fn Exam.misplaced(exam: Exam) -> Vec<str> {
+    let bones = exam.bones.view()
+    let troubles: Vec<str> = []
+    let berries = bones.berries[0..bones.berry_count.to_u64()]
+    let havens = bones.havens[0..bones.haven_count.to_u64()]
+    for i in 0..berries.len() {
+        if exam.is_outside(Point.of(berries[i].at)) { troubles.push("${berry_name(berries[i])} $i is outside the ground") }
+    }
+    for i in 0..havens.len() { if exam.is_outside(Point.of(havens[i].at)) { troubles.push("checkpoint $i is outside the ground") } }
+    for i in 0..berries.len() {
+        if exam.is_inside(Point.of(berries[i].at)) { troubles.push("${berry_name(berries[i])} $i is inside a solid") }
+    }
+    for i in 0..havens.len() { if exam.is_inside(Point.of(havens[i].at)) { troubles.push("checkpoint $i is inside a solid") } }
+
+    let start = Point.of(bones.spawn.at)
+    if exam.is_off_grid(start) { troubles.push("the spawn is outside the ground") }
+    else if std.f64.abs(start.y - exam.soil.height(start.x, start.z)) > 0.25 { troubles.push("the spawn is not on the ground") }
+    for i in 0..havens.len() {
+        let p = Point.of(havens[i].at)
+        if exam.is_off_grid(p) || std.f64.abs(p.y - exam.soil.height(p.x, p.z)) <= 0.25 || exam.is_on_top(p) { continue }
+        troubles.push("checkpoint $i is not on the ground")
+    }
+    troubles
+}
+
+priv fn berry_name(berry: marrow.Berry) -> str { if berry.golden { "golden berry" } else { "berry" } }
+
+/// Past the edge of the land, seen from above.
+priv fn Exam.is_off_grid(exam: Exam, p: Point) -> bool {
+    let low = exam.soil.origin
+    let wide = (exam.soil.count_x - 1).to_f64() * exam.soil.cell
+    let deep = (exam.soil.count_z - 1).to_f64() * exam.soil.cell
+    p.x < low.x || p.x > low.x + wide || p.z < low.z || p.z > low.z + deep
+}
+
+/// Stretches of the path that belong to no place.
+priv fn Exam.place_gaps(exam: Exam) -> Vec<str> {
+    let bones = exam.bones.view()
+    let troubles: Vec<str> = []
+    let total = 0.0
+    for i in 1..bones.path_count.to_u64() { total += Point.of(bones.path[i - 1]).spot().to(Point.of(bones.path[i]).spot()) }
+    let cursor = 0.0
+    for i in 0..bones.zone_count.to_u64() {
+        let from = bones.zones[i].from.to_f64()
+        let to = bones.zones[i].to.to_f64()
+        if to <= from { troubles.push("zone $i has no length") }
+        if from > cursor + 0.0001 { troubles.push("zone gap from ${tenths(cursor)} m to ${tenths(from)} m") }
+        cursor = std.f64.max(cursor, to)
+    }
+    // The path is counted from rounded places here, which can add up to a hair more.
+    if total > 0.0 && cursor < total - 0.01 { troubles.push("zone gap from ${tenths(cursor)} m to ${tenths(total)} m") }
+    troubles
+}

@@ -1,0 +1,46 @@
+namespace flesh.light
+
+test "the fire forks above the logs and a halo thins to nothing at its rim" {
+    assert flame.tongue(0.0, 0.0, 0.3) == 1.0
+    assert flame.tongue(0.2, 0.0, 0.3) > 0.0
+    assert flame.tongue(0.2, 0.8, 0.3) == 0.0
+    assert flame.tongue(0.0, 1.0, 0.3) == 0.0
+    assert plume.fall(0.0) == 1.0 && plume.fall(1.0) == 0.0
+    let last = 1.0f32
+    for i in 1..=100 {
+        let here = plume.fall(i.to_f32() / 100.0)
+        assert here >= 0.0 && here <= last
+        last = here
+    }
+}
+
+test "smoke leaves the chimney together and the wind takes more of it as it rises" {
+    let wind = math.Vec2.new(2.0, -0.5)
+    let t = 4.5f32
+    let lot = 0.39f32
+    assert plume.drift(0.0, lot, t, wind).length() == 0.0
+    let half = plume.drift(0.5, lot, t, wind)
+    let top = plume.drift(1.0, lot, t, wind)
+    assert half.y > top.y * 0.5 && top.y > half.y
+    let push = half.sub(plume.drift(0.5, lot, t, math.Vec2 {}))
+    let gust = top.sub(plume.drift(1.0, lot, t, math.Vec2 {}))
+    assert gust.sub(push.scale(4.0)).length() < 0.00001
+    for tier in [flesh.Tier.Low, .Medium, .High, .Ultra] {
+        let puffs = chimney(tier)
+        let count = puffs.len() / 8
+        for i in 0..count {
+            let age = puffs[i * 8 + 4]
+            assert age >= 0.0 && age < 1.0
+            assert (age * count.to_f32() - i.to_f32()).abs() < 0.00001
+        }
+    }
+}
+
+@tag("native")
+test "the fire keeps its painting for the next recording and starts again for another world" {
+    let fire = Fire {}
+    assert !fire.step(93)
+    while !fire.step(93) {}
+    assert fire.step(93)
+    assert !fire.step(94) && fire.noise.is_blank()
+}

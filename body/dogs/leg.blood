@@ -1,0 +1,235 @@
+/// One leg. It works out where its paw wants to be, pins the paw to the world while it carries him, and folds the joints above to reach
+/// it. `reach.blood` holds the special places a paw goes: through the air, over the ice, into the sand.
+namespace dogs
+
+@repr(C) @derive(Copy)
+struct Leg {
+    front: bool = false
+    /// 1 on his left and -1 on his right.
+    side: f64 = 1.0
+    blade: u64 = 0
+    upper: u64 = 0
+    lower: u64 = 0
+    end: u64 = 0
+    paw: u64 = 0
+    /// The leg stretched straight.
+    span: f64 = 0.0
+    rest: Spot = Spot {}
+    target: Spot = Spot {}
+    anchor: Spot = Spot {}
+    correction: Spot = Spot {}
+    offset: Spot = Spot {}
+    planted: bool = false
+    delay: f64 = -1.0
+    beat: f64 = -1.0
+    pitch: f64 = 0.0
+}
+
+fn Leg.new(r: Rig, front: bool, side: f64) -> Leg {
+    let lower = paired(if front { FOREARM } else { SHIN }, side)
+    let end = paired(if front { WRIST } else { HOCK }, side)
+    let paw = paired(if front { FRONT_PAW } else { BACK_PAW }, side)
+    Leg {
+        front, side, lower, end, paw
+        blade: paired(BLADE, side)
+        upper: paired(if front { ARM } else { THIGH }, side)
+        span: r.joints[lower].length + r.joints[end].length + r.joints[paw].length
+        rest: r.joints[paw].rest
+        ..Leg {}
+    }
+}
+
+/// One of two numbers: the front legs' or the hind legs'.
+@inline fn Leg.pick(l: Leg, front: f64, hind: f64) -> f64 { if l.front { front } else { hind } }
+
+fn Leg.update(mut l: Leg, mut r: Rig, s: Stride, b: Moment, floor: (f64, f64) -> f64) {
+    let d = s.delivery
+    let side = l.side
+    let span = l.span
+    let rest = l.rest
+    let p = l.keep_time(s)
+    let swing = limit((p - s.stance) / (1.0 - s.stance), 0.0, 1.0)
+    // The recovery matches the speed of the ground at both ends.
+    let stroke = (0.5 * s.stance - p + soft(0.0, 1.0, swing)) * s.moving
+    let high = std.f64.sin(std.f64.PI * swing) * s.moving
+    let inside = limit(side * s.yaw * 0.08, 0.0, 0.35)
+    let z = rest.z + span * l.pick(0.085, 0.15) * s.bound * s.moving
+    // Predict the arc of the paw, including its offset from his center. On the inside of a bend this makes a shorter step by itself.
+    let turn = s.travel.y
+    let angle = turn * stroke
+    let straight = size(turn) < 0.0001
+    let forward = if straight { stroke } else { std.f64.sin(angle) / turn }
+    let lateral = if straight { 0.0 } else { (1.0 - std.f64.cos(angle)) / turn }
+    let dx = s.travel.x + turn * z
+    let dz = s.travel.z - turn * rest.x
+    let clearance = (0.14 + 0.14 * s.trot + l.pick(0.22, 0.086) * s.bound) * (1.0 - 0.35 * s.whirl.run)
+    let target = Spot {
+        x: rest.x + limit(dx * forward + dz * lateral, -span * 0.34, span * 0.34)
+        y: rest.y + span * high * clearance * (1.0 - inside) * (1.0 - 0.39 * s.thump)
+        z: z + dz * forward - dx * lateral
+    }
+    // In snow each paw comes well clear. The hind ones do it behind him: under his belly there is no room, and a knee would fold up past
+    // his hip.
+    if s.snow > 0.0 { target.y += span * high * s.snow * (if l.front { 0.24 } else { 0.34 * (1.0 - soft(-0.5, 0.35, s.bend)) }) }
+    // The hind paws pass outside the wrists on the gathered flight.
+    let gather = soft(-0.25, 0.75, s.bend) * s.bound * high
+    target.x += side * span * gather * l.pick(-0.052, 0.11)
+    target.y += span * l.pick(0.11 * gather, 0.0) * high
+    l.pitch = high * l.pick(0.94 - swing * 0.96, 1.16 - swing * 0.93)
+
+    let pose = bigger(s.sit, d.lie)
+    target.z += span * l.pick(-0.19 * s.sit + 0.46 * d.lie, 0.32 * pose)
+    target.x += side * span * l.pick(0.01, 0.12) * pose
+    target.x += span * d.curl * l.pick(0.33, 0.04)
+    let brace = if s.idle > 0.0 { 0.0 } else { s.skid }
+    target.z += span * l.pick(0.43 * s.bow + 0.17 * brace, 0.18 * brace)
+    target.x += side * span * l.pick(0.13 * s.bow, 0.09 * brace)
+    // At rest pick up one paw. Moving, accent the swing and leave the supporting feet down even when several berries arrive in a row.
+    let accent = high + (if l.front && side > 0.0 { 1.0 - s.moving } else { 0.0 })
+    target.y += span * (l.pick(0.14, 0.07) * s.prance * accent + l.pick(0.155, 0.089) * s.skip)
+    target.y += span * (s.scramble * l.pick(0.28, 0.09) + s.spray * high * 0.25)
+    target.z += span * s.scramble * l.pick(0.28, -0.13)
+    l.target = target
+
+    // Let the trailing wrist and both hocks finish their approach after the leading wrist has taken the weight.
+    let arriving = !l.front || (side < 0.0 && p > s.stance)
+    let aloft = bigger(bigger(s.air, s.dash), if arriving { s.cushion } else { 0.0 })
+    if aloft > 0.0 { l.fly(s, aloft) }
+    if s.whirl.loose > 0.0 { l.target = l.target.along(s.whirl.paddle(l.front, side), span * aloft) }
+    let ice = s.slide.amount
+    if ice > 0.0 { l.ride(s.slide, ice * (1.0 - aloft)) }
+    if s.slide.care > 0.0 { l.target.x += side * span * 0.1 * s.slide.care }
+    l.settle(r, s, b)
+    let dig = s.dig.amount
+    if dig > 0.0 {
+        if l.front { l.scoop(s.dig) } else {
+            // The hind feet brace wide and a little behind.
+            l.target.x += side * span * 0.13 * dig
+            l.target.z -= span * 0.1 * dig
+        }
+    }
+    // Feet wide while he shakes, so he does not throw himself over.
+    let wide = s.shed.stand
+    if wide > 0.0 { l.target.x += side * span * l.pick(0.16, 0.13) * wide }
+
+    l.touch(s, b, p, aloft, pose, floor)
+    if !l.front && s.snow > 0.0 { l.tuck(mut r, s.snow) }
+    l.solve(mut r, pose)
+}
+
+/// Where this leg is in its own stride, 0 to 1. The right hind starts each cycle. Walk in lateral order, trot in diagonal pairs, then
+/// gather both hind legs before reaching left and right in front.
+fn Leg.keep_time(mut l: Leg, s: Stride) -> f64 {
+    let left = l.side > 0.0
+    let beat = if l.front {
+        mix((if left { 0.75 } else { 0.25 }) + 0.25 * s.trot, if left { 0.5 } else { 0.61 }, s.bound)
+    } else if left { mix(0.5, 0.11, s.bound) } else { 0.0 }
+    // Let the next swing absorb a change of gait. A leg must never run its cycle backwards or skip an entire plant while he speeds up.
+    if l.beat < 0.0 || s.moving < 0.05 { l.beat = beat }
+    else { l.beat += limit(beat - l.beat, -0.54 * s.advance, 0.54 * s.advance) }
+    // Close the cycle when the toe is already touching at the end of a swing.
+    let phase = (1.0 + s.phase - l.beat) % 1.0
+    if phase > 0.9999 { 0.0 } else { phase }
+}
+
+/// At a stop, finish the swinging feet first. The supporting pair waits for them before stepping back to rest, even if the stride clock
+/// has stopped.
+fn Leg.settle(mut l: Leg, r: Rig, s: Stride, b: Moment) {
+    if !(s.idle > 0.0 && s.idle < 0.25 && s.cushion == 0.0 && s.scramble == 0.0) {
+        l.delay = -1.0
+        return
+    }
+    if l.delay < 0.0 {
+        if l.planted {
+            l.offset = l.anchor.minus(b.at).turned(s.inverse).minus(l.rest)
+            l.offset.y = 0.0
+        } else { l.offset = r.joints[l.paw].at.minus(l.rest) }
+        l.delay = if l.planted { 0.082 } else { 0.0 }
+        l.correction = Spot {}
+    }
+    let step = soft(l.delay, l.delay + 0.09, s.idle)
+    let gap = std.f64.sqrt(l.offset.x * l.offset.x + l.offset.z * l.offset.z)
+    l.target = l.rest.along(l.offset, 1.0 - step)
+    l.target.y = l.rest.y + bigger(0.0, l.offset.y) * (1.0 - step)
+        + std.f64.sin(std.f64.PI * step) * smaller(l.span * 0.1, gap * 0.57)
+    l.pitch *= 1.0 - step
+}
+
+/// Pins a paw that carries him to the world, and keeps a standing paw where it was until its first swing. On logs and rocks it works on
+/// the plane he stands on. On the ground each paw finds its own height, also where the slope changes between two cells.
+fn Leg.touch(mut l: Leg, s: Stride, b: Moment, p: f64, aloft: f64, pose: f64, floor: (f64, f64) -> f64) {
+    let lift = l.target.y - l.rest.y
+    let ice = s.slide.amount
+    let steady = pose < 0.01 && s.dig.amount == 0.0 && s.shed.stand <= 0.0
+    let carries = steady && s.idle == 0.0 && p < s.stance && (s.moving > 0.2 || l.planted) && aloft < 0.18
+        && s.delivery.approach == 0.0 && ice < 0.3
+    let waits = steady && b.grounded && b.speed < 0.03 && (s.idle > 0.0 || s.moving == 0.0) && lift < 0.00001 && ice == 0.0
+    let contact = Spot { x: l.target.x, y: 0.0, z: l.target.z }.turned(s.facing).plus(b.at)
+    if carries && !l.planted { l.anchor = contact.plus(l.correction) }
+    l.correction = if carries { l.anchor.minus(contact) } else { l.correction.times(s.release) }
+    contact.x += l.correction.x
+    contact.z += l.correction.z
+    l.planted = carries
+    if waits {
+        l.anchor = contact
+        l.planted = true
+    }
+    if b.grounded {
+        let height = if b.on_solid {
+            b.at.y - ((contact.x - b.at.x) * b.normal.x + (contact.z - b.at.z) * b.normal.z) / bigger(0.4, b.normal.y)
+        } else { floor(contact.x, contact.z) }
+        contact.y += limit(height - contact.y, -l.span * 0.33, l.span * 0.54)
+    }
+    l.target = contact.minus(b.at).turned(s.inverse)
+    l.target.y += l.rest.y + lift
+}
+
+/// Folds the leg to its target. `fold` opens the hind knees outward when he sits or lies down.
+fn Leg.solve(l: Leg, mut r: Rig, fold: f64) {
+    let target = l.target
+    let span = l.span
+    if l.front {
+        // The shoulder blade glides over the ribs. Let it carry the reach instead of stretching the forearm, especially on the last frame
+        // of contact.
+        r.follow(l.blade)
+        let p = r.joints[l.blade].at
+        let dz = target.z - l.rest.z
+        p.z += dz * 0.32
+        r.place(l.blade, p)
+        r.hold(l.blade, -dz / span * 0.57, 0.0, 0.0)
+        r.follow(l.upper)
+        let way = target.minus(r.joints[l.upper].at)
+        let excess = way.length() - 0.985 * span
+        if excess > 0.0 {
+            r.place(l.blade, p.along(way.unit(), smaller(span * 0.3, excess)))
+            r.follow(l.upper)
+        }
+    } else { r.follow(l.upper) }
+
+    // Choose a wrist or hock angle, then solve the triangle above it. The elbow points back and the stifle forward. Close to full reach the
+    // last segment straightens to keep the paw on its target.
+    let a = r.joints[l.lower].length
+    let b = r.joints[l.end].length
+    let c = r.joints[l.paw].length
+    let hip = r.joints[l.upper].at
+    let line = target.minus(hip)
+    let length = bigger(0.000001, line.length())
+    line = line.times(1.0 / length)
+    let furthest = std.f64.acos(limit((length * length + c * c - (a + b) * (a + b)) / (2.0 * length * c), -1.0, 1.0))
+    // Fold the hock back as the hind paw passes under the belly. Otherwise the knee flips above the hip when a landing presses him low.
+    let tuck = 1.0 - soft(0.4, 0.85, length / span)
+    let flex = smaller(furthest * 0.96, l.pick(0.14 - l.pitch * 0.48, 0.32 + 0.65 * tuck + 0.3 * fold))
+    let hinge = Spot { x: 0.0, y: -line.z, z: line.y }.unit()
+    let ankle = target.along(line, -c * std.f64.cos(flex)).along(hinge, c * std.f64.sin(flex))
+    line = ankle.minus(hip)
+    let distance = bigger(0.0001, line.length())
+    line = line.times(1.0 / distance)
+    let along = limit((a * a + distance * distance - b * b) / (2.0 * distance), -a, a)
+    let bend = std.f64.sqrt(bigger(0.0, a * a - along * along))
+    hinge = Spot { x: l.side * 0.44 * fold, y: 0.0, z: l.pick(-1.0, 1.0) }
+    hinge = hinge.along(line, -line.dot(hinge)).unit().times(bend).along(line, along).plus(hip)
+    r.aim(l.upper, l.lower, hinge)
+    r.aim(l.lower, l.end, ankle)
+    r.aim(l.end, l.paw, target)
+    r.hold(l.paw, l.pitch, 0.0, 0.0)
+}

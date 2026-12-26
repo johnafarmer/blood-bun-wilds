@@ -1,0 +1,36 @@
+# Arteries
+
+Build once in the device callback. Keep the tape and the changing numbers in the body. Every handle belongs to this device lifetime. A fresh canvas gets a fresh recording.
+
+1. `Surface.floats` and `packed` upload now. Packed lengths and strides are multiples of four bytes. `indices` chooses the narrowest common index type and pads the last word. A mesh has one stream per vertex or instance buffer. Stream offsets are bytes, so beds can share an instance buffer. Attributes within a stream pick their byte offsets, packing and shader locations independently. Short formats take two or four components. Packed 10-10-10-2 takes four.
+2. `Surface.texture` stores a flat image, cube (six layers), array or volume. Check `supports` before choosing compressed formats or half-float targets. `fill` takes tightly packed bytes for one layer and mip. Pair a shadow array with a comparison sampler. Each cascade writes to its own `Slice`.
+3. Compile `Surface.pipeline` once per stain, style and layout. A `Batch` pairs a mesh with groups in order, including empty groups below an occupied one. Paint follows the stain’s block and texture order within each group. Clone a shared frame group or mesh across batches to keep the same handle. Compatible pipelines can use the same batch. Shared samplers use one handle. The object block starts on a 256-byte boundary. A depth stain with no cuts leaves the fragment stage out of WebGPU altogether. Use the same color attachment order for the stain, style and pass.
+   A page that must not stand still calls `s.brew_aside()` once per device. Pipelines are then made off to the side. Bind and record them at once. When all are asked for, `s.steep()` brings a `BREWED` event on WebGPU, answered with `s.pour()`. Run the tape once `steep` on every pipeline says `Ready`. `flesh.Tray.steep` does that for a whole tray.
+4. `Surface.record` starts a tape. Call `stream` before the passes for each buffer that changes. Its slice **must be a field of the lent body**. The address stays on tape. Use one whole upload per buffer per beat. WebGPU queues a write. WebGL2 gives the buffer a fresh backing store so the preceding draw can finish.
+5. For each pass, `begin`, `draw` each batch, then `end`. Pipeline, mesh and groups stay bound independently. For a depth prepass set `load_depth` on the following color pass, use `Equal`, and set `discard_depth` if no later pass reads it. The word returned by `draw` is the instance count on tape. Set it to zero to skip an invisible patch. Copy layers or buffers between passes. `finish` seals the tape.
+6. Each beat, change the numbers in place and call `Tape.run`. Names, descriptors and bindings stay in the tray. The [garden](../garden/README.md) shows all of it on one bench.
+7. To time a sample on a surface with a timer, put `Timer.first` and `last` on the first and last of two or more passes. Bracket them with `start_timer` and `stop_timer`. After submission call `Timer.request` and read `Surface.nanoseconds` on its success event for WebGPU, or poll on later beats for WebGL2. Leave the sample tape idle until the read finishes.
+
+## From the bank
+
+For a nonempty slice of flat `@repr(C)` records with a four-byte aligned stride, use `s.records(points[..], veins.Page.signed(points[0].at))`. The second argument must point at the first byte of that same slice. Both Scab and Fluff start with signed coordinates. The upload borrows the slice until it returns, without making a second copy in Blood.
+
+Use `.Uint8` or `.Uint16` packing for a `.Uint` lane of two or four components. Fluff's four joint numbers start at byte 20 and stay whole. Draw coat shells with one `Draw.instances` count and use `vertex.instance` as the layer in the shader.
+
+## Pictures
+
+Call `arteries.webp(bytes, code, flip_y)` with a different positive event code for each outstanding picture. The browser takes the bytes immediately. On `code`, consume the current event once with `s.bitmap(arteries.Photo { color: true, anisotropy: 4 })`. It returns a picture with its sampler and closes the bitmap. On `-code` the decode failed. `Album` gives out the codes, and knows an answer that was meant for a device which is gone.
+
+Set `color` for sRGB images such as leaves. Smaller levels are made on the card in linear light. For data maps leave it false. Locks use anisotropy 4 and pile repeats. Choose anisotropy by tier. The defaults are 1, clamped edges and plain numbers. Flip only when the source needs it. Depth and raw reads pick a non-filtering sampler automatically.
+
+A material may read sixteen textures. Pictures of one size can share one: make room with `s.stack(width, height, layers, photo)` and consume each event with `s.bitmap_into(stack, layer)`. A shader reads it as `texture<layers>`. The garden's `/?stack` paints two small pictures, reads every level of both back from the card and says in the console what it found.
+
+Keep the pictures and the device's smaller-level pipelines below the mark used to drain size-dependent targets on resize. Take that mark after the pictures arrive.
+
+## Two recordings at once
+
+A picture can go on while another is recorded for a new setting. `veins.Page.seek(to)` goes on in another stretch of the page's tray and leaves the first where it lies. `drain` only clears from its mark to where the tray is now.
+
+- `s.begin_kin()` makes a surface count its buffers and pictures. `s.let_go()` gives all of them back to the card at once, when nothing looks at them any more. Without that the browser does it in its own time, and until then the card holds both.
+- `s.brace()` before the new one and `s.ask_room()` after it say whether the card had room for both. WebGPU answers with a `ROOM` event, read with `has_room(code)`, WebGL2 at once.
+- `s.trace(from, to)` draws one plain picture over another, of any size, for marks that have to outlive a recording.

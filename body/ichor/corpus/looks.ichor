@@ -1,0 +1,50 @@
+// Every kind of texture, and every way to look at one.
+frame { sky: texture<cube>, fog: texture<volume>, near: texture<depth>, nears: texture<layers, depth>, shade: texture<compare> }
+
+material {
+    ink: texture
+    tiles: texture<layers>
+    exact: texture<raw>
+    kinds: texture<whole>
+    pick: i32
+}
+
+varying { at: vec2 }
+
+output { color: vec4 }
+
+fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 4 - 1
+    varying.at = corner * vec2(0.5, -0.5) + 0.5
+    // A stage without neighbours has to name the level.
+    let lift = material.ink.sample_level(vec2(0.25, 0.25), 0).a
+    vec4(corner, lift * 0.0 + 0.5, 1)
+}
+
+// A texture can be handed on, and its sampler goes with it.
+fn twice(map: texture, at: vec2) -> vec4 { mix(map.sample(at), map.sample(at * 2), 0.5) }
+
+fn deep(map: texture<depth>, at: vec2) -> f32 { map.sample(at) }
+
+fn fragment() {
+    let at = varying.at
+    let dx = dpdx(at)
+    let dy = dpdy(at)
+    let out = twice(material.ink, at)
+    out += material.tiles.sample(at, 1)
+    out += material.tiles.sample_level(at, material.pick, 0)
+    if at.x > 0.5 {
+        out += material.ink.sample_grad(at * 3, dx * 3, dy * 3)
+        out += material.tiles.sample_grad(at * 3, material.pick, dx * 3, dy * 3)
+    }
+    let ray = normalize(vec3(at * 2 - 1, 1))
+    out += frame.sky.sample(ray) + frame.sky.sample_level(ray, 1)
+    out += frame.fog.sample(vec3(at, 0.5)) + frame.fog.load(ivec3(1, 2, 1), 0)
+    let texel = ivec2(at * 3.99)
+    out += material.exact.load(texel, 0) + material.ink.load(texel, 0) + material.tiles.load(texel, 0, 0)
+    let kind = material.kinds.load(texel, 0)
+    out += vec4(kind) / 255
+    let depth = deep(frame.near, at) + frame.near.load(texel, 0) + frame.nears.sample(at, 1) + frame.nears.load(texel, 0, 0)
+    let lit = frame.shade.nearer(at, 0.5)
+    output.color = vec4(out.rgb / 14, 1) * (0.5 + 0.5 * lit) + vec4(vec3(depth / 16), 0)
+}

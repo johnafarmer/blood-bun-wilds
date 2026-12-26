@@ -1,0 +1,94 @@
+/// The ground a world lies in: heights on a square grid, and the spades that shape them. What is drawn and what Bun stands on are both
+/// read from here.
+namespace skeleton
+
+pub struct Soil {
+    pub origin: Spot = Spot {}
+    /// Meters between two heights.
+    pub cell: f64 = 1.0
+    pub count_x: u64 = 0
+    pub count_z: u64 = 0
+    pub heights: Vec<f32> = []
+}
+
+/// The ground as it was packed.
+pub fn Soil.from_ground(ground: marrow.Ground) -> Soil {
+    let count = (ground.count_x * ground.count_z).to_u64()
+    Soil {
+        origin: Spot { x: ground.origin_x.to_f64(), z: ground.origin_z.to_f64() }, cell: ground.cell.to_f64(), count_x: ground.count_x.to_u64()
+        count_z: ground.count_z.to_u64(), heights: ground.heights[0..count].to_vec()
+    }
+}
+
+/// The corner farthest from where it begins.
+pub fn Soil.far_corner(soil: Soil) -> Spot {
+    Spot { x: soil.origin.x + (soil.count_x - 1).to_f64() * soil.cell, z: soil.origin.z + (soil.count_z - 1).to_f64() * soil.cell }
+}
+
+/// Digs up a new ground: `height` is asked once for every point of the grid.
+pub fn Soil.dig(origin: Spot, cell: f64, count_x: u64, count_z: u64, height: (f64, f64) -> f64) -> Soil {
+    let soil = Soil { origin, cell, count_x, count_z, heights: Vec.with_capacity(count_x * count_z) }
+    for iz in 0..count_z {
+        for ix in 0..count_x {
+            soil.heights.push(height(origin.x + ix.to_f64() * cell, origin.z + iz.to_f64() * cell).to_f32())
+        }
+    }
+    soil
+}
+
+/// Height at any place, straight between the four points around it. Past the edge it is the edge's.
+pub fn Soil.height(soil: Soil, x: f64, z: f64) -> f64 {
+    let wide = soil.count_x.to_i32()
+    let fx = clamp((x - soil.origin.x) / soil.cell, 0.0, (wide - 1).to_f64())
+    let fz = clamp((z - soil.origin.z) / soil.cell, 0.0, (soil.count_z.to_i32() - 1).to_f64())
+    // On the far edge itself this is the whole of the last cell and not the start of one more.
+    let ix = std.num.min(fx.to_i32(), wide - 2)
+    let iz = std.num.min(fz.to_i32(), soil.count_z.to_i32() - 2)
+    let tx = fx - ix.to_f64()
+    let tz = fz - iz.to_f64()
+    let corner = (iz * wide + ix).to_u32().to_u64()
+    let h = soil.heights[corner..corner + soil.count_x + 2]
+    let south = soil.count_x
+    let near = lerp(h[0].to_f64(), h[1].to_f64(), tx)
+    let far = lerp(h[south].to_f64(), h[south + 1].to_f64(), tx)
+    near * (1.0 - tz) + far * tz
+}
+
+/// Goes over the points within `reach` of a box and sets each to what `spade` makes of it: x, z and the height so far.
+pub fn Soil.work(mut soil: Soil, low: Spot, high: Spot, reach: f64, spade: (f64, f64, f64) -> f64) {
+    let (x0, x1) = span(low.x - reach, high.x + reach, soil.origin.x, soil.cell, soil.count_x)
+    let (z0, z1) = span(low.z - reach, high.z + reach, soil.origin.z, soil.cell, soil.count_z)
+    for iz in z0..z1 {
+        for ix in x0..x1 {
+            let i = iz * soil.count_x + ix
+            let x = soil.origin.x + ix.to_f64() * soil.cell
+            let z = soil.origin.z + iz.to_f64() * soil.cell
+            soil.heights[i] = spade(x, z, soil.heights[i].to_f64()).to_f32()
+        }
+    }
+}
+
+/// The grid lines from `low` to `high`, both included, as a first and a one past the last.
+priv fn span(low: f64, high: f64, origin: f64, cell: f64, count: u64) -> (u64, u64) {
+    let from = std.f64.ceil((low - origin) / cell).to_u64()
+    let to = std.f64.floor((high - origin) / cell + 1.0).to_u64()
+    (std.num.min(from, count), std.num.min(to, count))
+}
+
+/// Lowers the ground in a channel along a line: `width` meters wide at the bottom, with a soft bank of `bank` meters on each side.
+pub fn Soil.carve(mut soil: Soil, line: [Spot], width: f64, depth: f64, bank: f64) {
+    let half = width * 0.5
+    let (low, high) = bounds(line)
+    soil.work(low, high, half + bank) { x, z, h =>
+        let away = graze_line(Spot { x, z }, line)
+        if away >= half + bank { h } else { h - depth * (1.0 - smoothstep(half, half + bank, away)) }
+    }
+}
+
+/// Presses a round pad flat at `height`, easing back into the land over `fade` meters.
+pub fn Soil.flatten(mut soil: Soil, middle: Spot, radius: f64, height: f64, fade: f64) {
+    soil.work(middle, middle, radius + fade) { x, z, h =>
+        let away = middle.to(Spot { x, z })
+        if away >= radius + fade { h } else { h + (height - h) * (1.0 - smoothstep(radius, radius + fade, away)) }
+    }
+}

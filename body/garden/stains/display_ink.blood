@@ -1,0 +1,49 @@
+/// Poured by ichor from `display.ichor`. Change the source, never this file: it heals over.
+namespace garden.stains.display
+
+/// What fills `frame`: 16 bytes.
+@repr(C) @derive(Copy)
+pub struct Frame {
+    pub step: math.Vec2 = math.Vec2 {}
+    pub gap_0: [u32; 2] = [0; 2]
+}
+
+pub fn pour() -> stain.Stain {
+    stain.Stain {
+        name: "display"
+        wgsl: r#"struct F{a:vec2f,}@group(0) @binding(0) var<uniform> f:F;
+@group(0) @binding(1) var t0:texture_2d<f32>;@group(0) @binding(2) var s0:sampler;
+@group(0) @binding(3) var t1:texture_2d<f32>;@group(0) @binding(4) var s1:sampler;
+struct V{@builtin(position) p0:vec4f,@location(0) a:vec2f,}
+struct I{@builtin(vertex_index) n0:u32,@builtin(instance_index) n1:u32,}
+@vertex fn vs(i:I)->V{var v:V;let c=vec2f(f32(i.n0&1u),f32(i.n0>>1u))*4.-1.;v.a=c*vec2f(.5,-.5)+.5;v.p0=vec4f(c,.0,1.);return v;}
+struct R{@location(0) a:vec4f,}
+@fragment fn fs(v:V,@builtin(front_facing) q:bool)->R{var r:R;var c=vec3f(.0);for(var d=0;d<3;d++){for(var e=0;e<3;e++){let g=v.a+(vec2f(f32(d),f32(e))-1.)*f.a*5.;c+=textureSample(t1,s1,g).xyz;}}let h=textureSample(t0,s0,v.a).xyz+.08*c;r.a=vec4f(sqrt(h/(.79+h*.61)),1.);return r;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+out vec2 v0;
+void main(){vec2 c=vec2(float(uint(gl_VertexID)&1u),float(uint(gl_VertexID)>>1u))*4.-1.;v0=c*vec2(.5,-.5)+.5;gl_Position=vec4(c,.0,1.);gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{vec2 a;}f;
+uniform highp sampler2D t0;
+uniform highp sampler2D t1;
+layout(location=0) out vec4 r0;in vec2 v0;
+void main(){vec3 c=vec3(.0);for(int d=0;d<3;d++){for(int e=0;e<3;e++){vec2 g=v0+(vec2(float(d),float(e))-1.)*f.a*5.;c+=texture(t1,g).xyz;}}vec3 h=texture(t0,v0).xyz+.08*c;r0=vec4(sqrt(h/(.79+h*.61)),1.);}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 16, stage: .Both }
+        ]
+        textures: [
+            stain.Texture { name: "t0", group: 0, binding: 1, sampler: .Some(2), shape: .Flat, sample: .Smooth, stage: .Both }
+            stain.Texture { name: "t1", group: 0, binding: 3, sampler: .Some(4), shape: .Flat, sample: .Smooth, stage: .Both }
+        ]
+        outputs: [
+            stain.Lane { name: "light", location: 0, kind: .Float, width: 4 }
+        ]
+        cuts: false
+        canvas: true
+    }
+}

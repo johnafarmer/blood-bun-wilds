@@ -1,0 +1,28 @@
+// A drop off a paw: four corners, bright at the top and dark below.
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// `corner` is a corner and how bright it is there, `place` where the drop is and its size, and `last` where it was a beat ago.
+input { corner: vec4, veil: vec2, place: vec4, last: vec3 }
+varying { light: vec4, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn vertex() -> vec4 {
+    let world = input.place.xyz + input.corner.xyz * input.place.w
+    varying.light = vec4(input.corner.w * 0.78, input.corner.w, input.corner.w * 1.04, input.veil.x)
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(input.last + input.corner.xyz * input.place.w, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    output.color = varying.light
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, varying.light.a) }
+}

@@ -1,0 +1,124 @@
+/// Bun's head and everything on it: where he looks, when he blinks, his pant, his forelock. The eyes lead, the muzzle follows, and the
+/// chest comes last.
+namespace dogs
+
+@repr(C) @derive(Copy)
+struct Face {
+    left: Ear = Ear {}
+    right: Ear = Ear {}
+    nub: Nub = Nub {}
+    tuft: Spring = Spring {}
+    lick: Spring = Spring {}
+    pile: Spring = Spring {}
+    cheeks: Spring = Spring {}
+    yaw: f64 = 0.0
+    pitch: f64 = 0.0
+    focus: f64 = 0.0
+    lead: f64 = 0.0
+    flight: f64 = 0.0
+    /// The tongue at rest, and the way it slides out, both in the jaw's own frame.
+    tongue: Spot = Spot {}
+    tongue_out: Spot = Spot {}
+}
+
+fn Face.new(r: Rig) -> Face {
+    Face {
+        tongue: r.joints[TONGUE].own_at
+        tongue_out: r.joints[TONGUE_TIP].own_at.turned(r.joints[TONGUE].own_turn)
+        ..Face {}
+    }
+}
+
+fn Face.update(mut f: Face, mut r: Rig, s: Stride, b: Moment, low: bool, mut coat: Coat) {
+    let time = b.time
+    let dt = b.dt
+    let d = s.delivery
+    let rest = 1.0 - bigger(bigger(s.moving, s.air), bigger(s.dash, d.lie))
+    let pace = soft(0.0, 7.0, b.speed)
+    let stream = mix(pace * 0.94 + 0.24 * s.air, 1.0, s.dash) * (1.0 - d.lie)
+    let wave = std.f64.sin(ROUND * (s.phase - 0.2) + 0.25) * s.moving * (0.31 + 0.69 * s.bound) + 0.39 * s.kick + 0.52 * s.shake
+
+    // Whatever is worth a look, unless it is behind him or his paws are busy.
+    let x = if b.glances { b.glance.x - b.at.x } else { 0.0 }
+    let z = if b.glances { b.glance.z - b.at.z } else { 0.0 }
+    let angle = way_round(b.heading, std.f64.atan2(x, z))
+    let see = as_one(b.glances && size(angle) < 1.65 && d.lie == 0.0 && s.dig.amount == 0.0 && size(s.back) < 0.1 && !s.whirl.active)
+    let eye_level = b.at.y + r.joints[HEAD].rest.y - (if b.glances { b.glance.y } else { 0.0 })
+    let aim = std.f64.atan2(eye_level, std.f64.sqrt(x * x + z * z))
+    let reach = 1.0 - 0.63 * pace
+    f.focus = near(f.focus, see, 12.0, dt)
+    f.yaw = near(f.yaw, see * limit(angle, -0.93, 0.93) * reach, 10.0, dt)
+    f.pitch = near(f.pitch, see * limit(aim, -0.68, 0.51) * reach, 10.0, dt)
+    let free = rest * (1.0 - s.dig.amount) * (1.0 - s.shed.amount) * (1.0 - s.bow) * (1.0 - size(s.sneeze))
+        * (1.0 - soft(0.0, 0.35, size(s.back)))
+    let sniff = free * (1.0 - f.focus) * soft(0.3, 0.92, std.f64.sin(time * 1.53 - 0.6))
+    let tilt = free * (0.27 * f.focus + 0.32 * soft(0.59, 0.93, std.f64.sin(time * 1.15 - 2.5))) * std.f64.cos(0.57 * time)
+    let lift = 0.28 * s.pride * (1.0 - s.air) + 0.09 * s.kick + sniff * (0.29 + 0.052 * std.f64.sin(20.0 * time)) + 0.11 * s.sit
+        + 0.15 * size(s.back)
+    let interest = bigger(bigger(bigger(f.focus, sniff), bigger(s.pride, s.scramble)), s.bow) * (1.0 - d.lie)
+    let nod = std.f64.sin(ROUND * (s.phase - 0.1) * 2.0) * s.trot * s.moving * (1.0 - s.bound)
+    let rush = if low { s.skid } else { f.cheeks.move_to(s.skid + 0.54 * s.sneeze, 25.0, dt) }
+    f.flight = near(f.flight, s.arc, 28.0, dt)
+    let look = 0.094 * nod + 0.53 * s.sneeze + 0.26 * s.bow - 0.22 * s.skid + 0.125 * rush + (0.75 - 0.52 * s.air) * f.pitch
+        + 0.064 * stream - lift + 0.54 * d.tip + 0.21 * d.touch + 0.23 * d.lie + 0.74 * f.flight
+        + s.dig.amount * (0.34 + 0.07 * std.f64.cos(2.0 * s.dig.turn(1.0))) - 0.1 * s.slide.amount + 0.2 * s.shed.amount
+    // The game turns the body gradually towards the new heading. The muzzle gets there ahead of the chest and the eyes lead both.
+    f.lead = near(f.lead, limit(0.11 * b.turn_rate, -0.62, 0.62), 37.0, dt)
+    let wild = if s.whirl.loose > 0.0 { s.whirl.loose * std.f64.sin(23.0 * s.whirl.time + 0.8) } else { 0.0 }
+    let glance = limit(0.8 * f.yaw + f.lead, -0.98, 0.98) + s.back + 0.28 * s.shake + 0.16 * s.whirl.run + 0.3 * wild
+    r.follow(NECK)
+    // Reach forward over the rising shoulders and lift the chin as they dip. This leaves the back free to flex without bobbing the eyes on
+    // every beat.
+    let long = r.joints[HEAD].length
+    let counter = (r.joints[NECK].at.y - r.joints[NECK].rest.y + 0.28 * long) / long
+    let carry = limit(counter * 0.93, -0.46, 0.38) * s.bound * s.moving
+    r.hold(NECK, 0.58 * look + 0.27 * s.bow + 0.34 * s.dig.amount + 0.25 * s.skid + 0.51 * stream + carry + 0.34 * s.dash + 0.31 * d.touch
+        + 0.66 * d.lie + 0.51 * s.arc, 0.5 * glance + 1.11 * d.curl, -0.45 * s.bank + 0.4 * tilt + 0.34 * s.shake)
+    r.follow(HEAD)
+    r.hold(HEAD, look + 0.014 * wave, glance + 1.96 * d.curl,
+        tilt - 0.62 * s.bank + 0.12 * s.kick + 0.65 * s.shake + 0.085 * s.back + 0.24 * d.curl)
+
+    // Three blinks every seven seconds, two of them close together, and one for a sneeze, a hard landing or a shake.
+    let close = time % 7.3
+    let soon = smaller(size(close - 2.35), smaller(size(close - 5.57), size(close - 5.88)))
+    let blink = bigger(bigger(bigger(d.sleep, s.sneeze), bigger(0.92 * s.shed.amount, 0.36 * s.thump)), 1.0 - soft(0.017, 0.103, soon))
+    let mood = Mood {
+        dt, low, stream, aloft: b.aloft, interest, glance, tilt, blink
+        eye_yaw: limit(see * (angle - f.yaw * 0.8) + 0.29 * f.lead + 0.1 * s.back, -0.23, 0.23)
+        eye_pitch: see * limit(aim - f.pitch * 0.75, -0.15, 0.16)
+    }
+    coat.fringe_left = f.left.update(mut r, s, mood, 1.0).to_f32()
+    coat.fringe_right = f.right.update(mut r, s, mood, -1.0).to_f32()
+    eye_and_lids(mut r, mood, 1.0)
+    eye_and_lids(mut r, mood, -1.0)
+
+    let panting = s.pant * (0.5 + 0.5 * std.f64.sin(time * 19.0))
+    let open = (1.0 - d.lie) * limit(0.72 * pace + 0.72 * s.pride + 0.88 * d.tip + s.pant * 0.21 + 0.21 * panting + 0.3 * s.whirl.run + 0.7 * s.whirl.loose, 0.0, 1.0)
+    r.bend(JAW, open * 0.53, 0.0, 0.0)
+    // Let the tongue clear the bottom lip. Its second joint curls over the edge while the back stays high against the palate.
+    r.joints[TONGUE].own_at = f.tongue.along(f.tongue_out, open * (0.73 + 0.33 * panting))
+    let flap = if low { wave * 0.15 } else { f.lick.move_to(0.23 * wave - 0.29 * s.thump + 0.16 * panting, 31.0, dt) }
+    r.bend(TONGUE, open * (-0.37 + flap), -0.026 * s.yaw, 0.0)
+    r.bend(TONGUE_TIP, open * (0.58 + flap), 0.13 * s.shake, 0.0)
+    let sweep = -0.28 * stream - 0.14 * wave + 0.23 * s.thump + 0.38 * s.skid + 0.35 * s.sneeze
+    r.bend(FORELOCK, if low { sweep } else { f.tuft.move_to(sweep, 32.0, dt) }, -0.04 * s.yaw - 0.3 * wild, 0.22 * s.shake)
+    f.nub.update(mut r, s, mood)
+
+    // The whole coat lags a little behind him, falls late, and swings out with a shake.
+    let drag = -0.00142
+    let fall = -0.012 * s.thump + 0.0034 * wave - 0.00047 * b.velocity.y - 0.008 * s.sneeze
+    let lateral = -0.0013 * s.yaw + 0.015 * s.ripple + 0.007 * (s.shed.chest + s.shed.hips) + 0.008 * wild
+    let (sin, cos) = std.f64.sin_cos(b.heading)
+    coat.lean = Spot {
+        x: b.velocity.x * drag + cos * lateral + sin * 0.022 * rush
+        y: if low { fall } else { f.pile.move_to(fall, 44.0, dt) }
+        z: b.velocity.z * drag - sin * lateral + cos * 0.022 * rush
+    }.to_vec3()
+}
+
+fn eye_and_lids(mut r: Rig, m: Mood, side: f64) {
+    r.bend(paired(EYE, side), m.eye_pitch, m.eye_yaw, 0.0)
+    r.bend(paired(UPPER_LID, side), 0.91 * m.blink, 0.0, 0.0)
+    r.bend(paired(LOWER_LID, side), -0.73 * m.blink, 0.0, 0.0)
+    r.bend(paired(BROW, side), -0.05 * m.interest, 0.0, side * 0.07 * m.interest - 0.09 * m.tilt)
+}

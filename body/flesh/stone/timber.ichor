@@ -1,0 +1,63 @@
+// Logs under snow, the cabin and everything in it, off one sheet of tiles. Each point carries the number of its finish: which tile, what
+// tint, how much metal and how much light of its own.
+use side
+use pose
+use sheet
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true, SIDE_LIGHT = true
+}
+
+const SHEET = 1536.0
+const TILE = 384.0
+const PAD = 4.0
+
+input {
+    at: vec4, normal: vec4, uv: vec2, tone: vec2
+    foot: vec4, turn: vec4, sheet: vec4, before: vec4, corner: vec4
+}
+material {
+    // Column, row and width of the tile, and how much of it is metal. Then its tint and its glow.
+    tiles: [vec4; 32], tints: [vec4; 32]
+    timber: texture, relief: texture
+}
+varying { world: vec3, normal: vec3, uv: vec2, tone: vec2, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+@invariant fn vertex() -> vec4 {
+    let p = turned(input.turn.xyz, input.corner.xyz + input.at.xyz * input.turn.w)
+    let world = input.foot.xyz + squash(p, input.before.w)
+    varying.world = world
+    varying.normal = turned(input.turn.xyz, input.normal.xyz)
+    varying.uv = input.sheet.xy + input.uv * input.sheet.zw
+    varying.tone = input.tone
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(input.before.xyz + squash(p, input.corner.w), 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let p = varying.world
+    let n = normalize(varying.normal)
+    let uv = varying.uv
+    let finish = i32(round(varying.tone.x * 128)) % 32
+    let tile = material.tiles[finish]
+    let tint = material.tints[finish]
+    // The tiles are padded, and the footprint comes from the unwrapped picture, so no seam shows where one repeats.
+    let span = vec2(tile.z * TILE - 2 * PAD, TILE - 2 * PAD) / SHEET
+    let at = (tile.xy * TILE + PAD) / SHEET + fract(uv) * span
+    let dx = dpdx(uv) * span
+    let dy = dpdy(uv) * span
+    let color = material.timber.sample_grad(at, dx, dy).rgb * tint.rgb * varying.tone.y
+    let detail = material.relief.sample_grad(at, dx, dy).rgb
+    let lit = shade(Surface {
+        world: p, normal: laid_on(n, p, uv, (detail.rg * 2 - 1) * 0.9), tint: color, rough: detail.b + curl(n), metal: tile.w
+        shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    output.color = vec4(fog(lit + color * tint.a, p), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

@@ -1,0 +1,80 @@
+/// The two pictures from Bun's basket are shared. The comb repeats, the long locks stay within their own square.
+namespace flesh.coat
+
+@derive(Copy)
+pub struct Pictures { pub locks: arteries.Picture, pub pile: arteries.Picture }
+
+priv fn open_picture(basket: bank.Bag, name: str, code: u32) needs { veins.Page } fails { bank.Spoiled } {
+    let .Some(index) = basket.picture_named(name) else { fail .Label }
+    let p = basket.picture(index)
+    if p.veiled() {
+        let bytes: Vec<u8> = []
+        basket.develop(p, mut bytes)?
+        arteries.webp(bytes, code, false)
+    } else {
+        arteries.webp(basket.film(p), code, false)
+    }
+}
+
+pub fn open_pictures(basket: bank.Bag, locks_code: u32, pile_code: u32) needs { veins.Page } fails { bank.Spoiled } {
+    open_picture(basket, "dogs/locks", locks_code)?
+    open_picture(basket, "dogs/pile", pile_code)?
+}
+
+/// Call on the matching picture's success event.
+pub fn locks_picture(mut s: arteries.Surface) -> arteries.Picture needs { veins.Page } {
+    s.bitmap(arteries.Photo { anisotropy: 4 })
+}
+
+pub fn pile_picture(mut s: arteries.Surface) -> arteries.Picture needs { veins.Page } {
+    s.bitmap(arteries.Photo { repeat: true })
+}
+
+@derive(Copy, Eq)
+enum Part { Shadow, Skin, Down, Locks, Features, Iris, Sparkle }
+
+fn Part.name(part: Part, shells: u32) -> str {
+    match part {
+        .Shadow => "Silhouette"
+        .Skin => if shells < 20 { "SkinLite" } else { "Skin" }
+        .Down => "Undercoat"
+        .Locks => if shells == 6 { "CoatLite" } else { "Coat" }
+        .Features => "Features"
+        .Iris => "Iris"
+        .Sparkle => "Cornea"
+    }
+}
+
+fn Part.draw(part: Part, shells: u32, corners: u32) -> arteries.Draw {
+    // The artist placed the most important locks first.
+    let count = if part != .Locks { corners } else {
+        match shells {
+            12 => std.num.min(19400 * 3, corners)
+            20 => std.num.min(39400 * 3, corners)
+            _ => corners
+        }
+    }
+    arteries.Draw { count, instances: if part == .Down { shells } else { 1 } }
+}
+
+/// Only the silhouette casts. Show its far side to the sun, with the same winding as closed scenery.
+fn turn_away<T: std.Copy>(mut corners: Vec<T>) {
+    for i in 0..corners.len() / 3 {
+        let a = corners[i * 3].clone()
+        corners[i * 3] = corners[i * 3 + 1].clone()
+        corners[i * 3 + 1] = a
+    }
+}
+
+fn Part.mesh(part: Part, s: arteries.Surface, pipe: arteries.Pipeline, mut points: bank.Tray, draw: arteries.Draw) -> arteries.Mesh needs { veins.Page } {
+    let vertices = s.records(points.fluff.view_of(), veins.Page.signed(points.fluff[0].at))
+    let index = if points.wide_corners.is_empty() {
+        if part == .Shadow { turn_away(mut points.corners) }
+        let corners = [points.corners[i].to_u32() for i in 0..draw.count.to_u64()]
+        s.indices(corners)
+    } else {
+        if part == .Shadow { turn_away(mut points.wide_corners) }
+        s.indices(points.wide_corners[0..draw.count.to_u64()])
+    }
+    pipe.mesh(move [arteries.Stream { buffer: vertices }], .Some(index))
+}

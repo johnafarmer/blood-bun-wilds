@@ -1,0 +1,16 @@
+use frame
+
+fn motion(now: vec4, before: vec4) -> vec2 {
+    now.xy / max(now.w, 0.00001) - before.xy / max(before.w, 0.00001)
+}
+
+fn fade(world: vec3, start: f32, end: f32) -> f32 {
+    1 - smoothstep(start, end, distance(frame.eye, world))
+}
+
+// Non-overlapping intervals hand the very same pixels to the next level of detail.
+fn dissolve(at: vec2, low: f32, high: f32) -> bool {
+    let p = at + frame.phase * 5.588
+    let grain = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))))
+    grain >= low && grain < high
+}

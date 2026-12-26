@@ -1,0 +1,154 @@
+/// Heaped fair-weather clouds, painted once round the whole horizon. Each is built from balls on balls on balls, like a cauliflower. Kept
+/// is the way each point faces and not its brightness, so the same clouds are white at noon and catch the gold on one side in the evening.
+namespace flesh.sky
+
+pub const HEAPS_WIDE: u32 = 3072
+pub const HEAPS_HIGH: u32 = 384
+priv const WIDE: i64 = 3072
+priv const HIGH: i64 = 384
+/// Points on either side that an outline is spread over.
+priv const SPREAD: i64 = 4
+
+priv struct Heaps { relief: Vec<f32>, rise: Vec<f32>, dice: marrow.Seed }
+
+/// A cloud's flat foot and how tall it is.
+@derive(Copy)
+priv struct Foot { base: f64, tall: f64 }
+
+@derive(Copy)
+priv struct Puff { x: f64, y: f64, z: f64, r: f64 }
+
+priv fn spot(x: i64, y: i64) -> u64 { (y * WIDE + ((x % WIDE) + WIDE) % WIDE).to_u64() }
+
+priv fn set_puff(mut h: Heaps, p: Puff, foot: Foot) {
+    let y = std.f64.max(0.0, std.f64.ceil(p.y - p.r))
+    while y <= std.f64.min((HIGH - 1).to_f64(), p.y + p.r) {
+        // The air under a cloud is warm. It ends there in a nearly flat, frayed line.
+        let there = ramp(foot.base - 0.05 * foot.tall, foot.base + 0.12 * foot.tall, y)
+        if there > 0.0 {
+            let x = std.f64.ceil(p.x - p.r)
+            while x <= p.x + p.r {
+                let inside = p.r * p.r - (x - p.x) * (x - p.x) - (y - p.y) * (y - p.y)
+                if inside > 0.0 {
+                    let k = spot(x.to_i64(), y.to_i64())
+                    let high = (p.z + std.f64.sqrt(inside)) * there
+                    if high > h.relief[k].to_f64() {
+                        h.relief[k] = high.to_f32()
+                        h.rise[k] = std.f64.min(std.f64.max((y - foot.base) / foot.tall, 0.0), 1.0).to_f32()
+                    }
+                }
+                x += 1.0
+            }
+        }
+        y += 1.0
+    }
+}
+
+priv fn grow_puff(mut h: Heaps, p: Puff, foot: Foot) {
+    set_puff(mut h, p, foot)
+    if p.r < 5.0 { return }
+    for _ in 0..7 {
+        let a = -0.25 + h.dice.next() * (std.f64.PI + 0.5)
+        let out = p.r * (0.55 + h.dice.next() * 0.4)
+        let z = p.z + p.r * (0.1 + h.dice.next() * 0.45)
+        let r = p.r * (0.3 + h.dice.next() * 0.2)
+        grow_puff(mut h, Puff { x: p.x + std.f64.cos(a) * out, y: p.y + std.f64.sin(a) * out * 0.9, z, r }, foot)
+    }
+}
+
+/// The heaps on their way, ball by ball and then row by row.
+pub struct Heaping {
+    /// Red and green: which way a point faces, right and up. Blue: how high in its cloud. Alpha: how much cloud. Whole once `step` says so.
+    pub pixels: Vec<u8> = []
+    heaps: Heaps
+    /// The cloud in hand and the next of its balls.
+    cloud: u64 = 0
+    ball: u64 = 0
+    shape: Shape = Shape {}
+    across: Vec<f32> = []
+}
+
+/// Where a cloud is, how large its balls are, how many, and how far they lie apart.
+@derive(Copy)
+priv struct Shape { x: f64 = 0.0, base: f64 = 0.0, size: f64 = 0.0, balls: f64 = 0.0, wide: f64 = 0.0 }
+
+priv const CLOUDS: u64 = 26
+
+pub fn Heaping.new(seed: u32) -> Heaping { Heaping { heaps: Heaps { relief: [], rise: [], dice: marrow.Seed.new(seed) } } }
+
+pub fn heaps(seed: u32) -> Vec<u8> {
+    let h = Heaping.new(seed)
+    while !h.step() {}
+    std.mem.take(mut h.pixels)
+}
+
+/// One more ball, or one more row. True after the last.
+pub fn Heaping.step(mut h: Heaping) -> bool {
+    let count = (WIDE * HIGH).to_u64()
+    if h.pixels.len() == count * 4 { return true }
+    if h.heaps.relief.is_empty() {
+        h.heaps.relief = [0.0 for _ in 0..count]
+        h.heaps.rise = [0.0 for _ in 0..count]
+        return false
+    }
+    if h.cloud == CLOUDS { return h.dry() }
+    // Large ones low over the horizon, smaller ones higher up. A stretch of sky without any lets the eye rest.
+    let high = h.cloud > 13
+    if h.ball == 0 { h.shape = next_shape(mut h.heaps.dice, h.cloud, high) }
+    let s = h.shape
+    let t = h.ball.to_f64() / (s.balls - 1.0) * 2.0 - 1.0
+    let r = s.size * (1.0 - 0.6 * t * t) * (0.7 + h.heaps.dice.next() * 0.5)
+    let x = s.x + t * s.wide * 0.5 + (h.heaps.dice.next() - 0.5) * s.size
+    let y = s.base + r * (if high { 0.2 } else { 0.4 }) + h.heaps.dice.next() * s.size * 0.9 * (1.0 - t * t) * (if high { 0.4 } else { 1.0 })
+    grow_puff(mut h.heaps, Puff { x, y, z: 0.0, r }, Foot { base: s.base, tall: s.size * 2.6 })
+    h.ball += 1
+    if h.ball == s.balls.to_u64() {
+        h.ball = 0
+        h.cloud += 1
+    }
+    false
+}
+
+priv fn next_shape(mut dice: marrow.Seed, cloud: u64, high: bool) -> Shape {
+    let turn = cloud.to_f64() * 0.618 + dice.next() * 0.05
+    let x = (turn - std.f64.floor(turn)) * WIDE.to_f64()
+    let base = if high { 105.0 + dice.next() * 150.0 } else { 16.0 + dice.next() * 34.0 }
+    let size = if high { 6.0 + dice.next() * 11.0 } else { 13.0 + dice.next() * 21.0 }
+    let balls = 4.0 + std.f64.floor(dice.next() * 5.0)
+    Shape { x, base, size, balls, wide: size * balls * if high { 0.95 } else { 0.8 } }
+}
+
+priv fn relief_at(h: Heaps, x: i64, y: i64) -> f64 { h.relief[spot(x, std.num.min(std.num.max(y, 0), HIGH - 1))].to_f64() }
+
+/// The outline is spread over a few points, first across and then down, so the sky has something to fray.
+priv fn Heaping.dry(mut h: Heaping) -> bool {
+    let wide = WIDE.to_u64()
+    if h.across.len() < h.heaps.relief.len() {
+        if h.across.is_empty() { h.across.reserve(h.heaps.relief.len()) }
+        let y = (h.across.len() / wide).to_i64()
+        for x in 0i64..WIDE {
+            let sum = 0.0
+            for i in -SPREAD..=SPREAD { sum += std.f64.min(1.0, relief_at(h.heaps, x + i, y) / 4.0) }
+            h.across.push(sum.to_f32())
+        }
+        return false
+    }
+    if h.pixels.is_empty() { h.pixels.reserve(h.heaps.relief.len() * 4) }
+    let y = (h.pixels.len() / (wide * 4)).to_i64()
+    for x in 0i64..WIDE {
+        let cloud = 0.0
+        for j in -SPREAD..=SPREAD { cloud += h.across[spot(x, std.num.min(std.num.max(y + j, 0), HIGH - 1))].to_f64() }
+        let dx = relief_at(h.heaps, x + 2, y) - relief_at(h.heaps, x - 2, y)
+        let dy = relief_at(h.heaps, x, y + 2) - relief_at(h.heaps, x, y - 2)
+        let long = std.f64.sqrt(dx * dx + dy * dy + 25.0)
+        h.pixels.push((128.0 - 127.0 * dx / long).to_u8())
+        h.pixels.push((128.0 - 127.0 * dy / long).to_u8())
+        h.pixels.push((255.0 * h.heaps.rise[spot(x, y)].to_f64()).to_u8())
+        h.pixels.push((255.0 * cloud / 81.0).to_u8())
+    }
+    if y + 1 < HIGH { return false }
+    h.heaps.relief = []
+    h.heaps.rise = []
+    h.across = []
+    true
+}

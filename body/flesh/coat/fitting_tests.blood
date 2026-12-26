@@ -1,0 +1,57 @@
+namespace flesh.coat
+
+test "each ear fans on its own side and the little tuft between stays put" {
+    let ear = math.Vec3.new(0.09, 0.5, 0.28)
+    let fold = math.Vec3.new(0.14, 0.44, 0.31)
+    let fringe = math.Vec2.new(0.025, 0.01)
+    let left = fleece_math.ear_fan(fold, ear, fold, fringe)
+    let right = fleece_math.ear_fan(math.Vec3.new(-fold.x, fold.y, fold.z), ear, fold, fringe)
+    assert left.x > 0.0 && right.x < 0.0 && left.y > right.y && right.y > 0.0
+    assert fleece_math.ear_fan(math.Vec3.new(0.0, fold.y, fold.z), ear, fold, fringe).length() == 0.0
+    assert fleece_math.ear_fan(math.Vec3.new(fold.x, fold.y, -fold.z), ear, fold, fringe).length() == 0.0
+}
+
+test "soft down grows between the paws and the shoulders and leaves the face clear" {
+    assert fleece_math.depth_of_down(0.0) == 0.0
+    assert fleece_math.depth_of_down(0.05) < fleece_math.depth_of_down(0.24)
+    assert fleece_math.depth_of_down(0.24) > fleece_math.depth_of_down(0.41)
+    assert fleece_math.depth_of_down(0.46) == 0.0
+}
+
+test "the first frame and a camera cut leave no trail, even from the last joint" {
+    let c = Coat { motion: true, ..Coat {} }
+    let p = dogs.Pose { count: 56, ..dogs.Pose {} }
+    p.bones[55] = math.Mat4.from_translation(math.Vec3.X)
+    p.coat.fringe_right = 0.01
+    c.update(p)
+    assert column(c.words, 56 + 111 * 16 + 12).x == 1.0
+    p.bones[55] = math.Mat4.from_translation(math.Vec3.Y)
+    p.coat.fringe_right = 0.0
+    c.update(p)
+    assert column(c.words, 56 + 55 * 16 + 12).y == 1.0
+    assert column(c.words, 56 + 111 * 16 + 12).x == 1.0
+    assert c.words[45] > 0.0
+    c.cut()
+    c.update(p)
+    assert column(c.words, 56 + 111 * 16 + 12).y == 1.0
+    assert c.words[45] == 0.0
+}
+
+test "a smaller coat keeps whole locks in order and every little layer of down" {
+    let smaller = Part.Locks.draw(12, 150000)
+    let larger = Part.Locks.draw(20, 150000)
+    assert smaller.count < larger.count && larger.count < 150000
+    for layers in [6u32, 12, 20, 28] {
+        let locks = Part.Locks.draw(layers, 42)
+        assert locks.count == 42 && locks.instances == 1
+        let down = Part.Down.draw(layers, 42)
+        assert down.count == 42 && down.instances == layers
+    }
+}
+
+test "the little shape faces away from the sun without changing its triangles" {
+    let corners: Vec<u16> = [0, 1, 2, 2, 3, 0]
+    turn_away(mut corners)
+    assert corners[0] == 1 && corners[1] == 0 && corners[2] == 2
+    assert corners[3] == 3 && corners[4] == 2 && corners[5] == 0
+}

@@ -1,0 +1,133 @@
+/// Small sharp things: a place on the map, a place in the air, and the few sums everything else is cut from. All of it is counted in
+/// `f64` while a world lies on the table, and only rounded when it is handed over.
+namespace skeleton
+
+/// A place seen from above. x east, z south.
+@derive(Copy, Eq, bind.Pack)
+pub struct Spot { pub x: f64 = 0.0, pub z: f64 = 0.0 }
+
+/// A place in the air. y up.
+@derive(Copy, Eq, bind.Pack)
+pub struct Point { pub x: f64 = 0.0, pub y: f64 = 0.0, pub z: f64 = 0.0 }
+
+pub fn Spot.at(p: Spot, y: f64) -> Point { Point { x: p.x, y, z: p.z } }
+
+pub fn Spot.to(a: Spot, b: Spot) -> f64 { length_2(b.x - a.x, b.z - a.z) }
+
+/// The place `along` meters ahead of this one and `left` meters to its left, for somebody who looks along `heading`.
+pub fn Spot.step(p: Spot, heading: f64, along: f64, left: f64) -> Spot {
+    let (sin, cos) = sin_cos(heading)
+    Spot { x: p.x + sin * along + cos * left, z: p.z + cos * along - sin * left }
+}
+
+pub fn Point.spot(p: Point) -> Spot { Spot { x: p.x, z: p.z } }
+
+pub fn Point.up(p: Point, by: f64) -> Point { Point { x: p.x, y: p.y + by, z: p.z } }
+
+pub fn Point.times(p: Point, by: f64) -> Point { Point { x: p.x * by, y: p.y * by, z: p.z * by } }
+
+pub fn Point.dot(a: Point, b: Point) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+pub fn Point.to(a: Point, b: Point) -> f64 { length([b.x - a.x, b.y - a.y, b.z - a.z]) }
+
+pub fn Point.mix(a: Point, b: Point, t: f64) -> Point {
+    Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t }
+}
+
+pub fn Point.of(v: math.Vec3) -> Point { Point { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() } }
+
+/// As the page wants it.
+pub fn Point.to_vec3(p: Point) -> math.Vec3 { math.Vec3 { x: p.x.to_f32(), y: p.y.to_f32(), z: p.z.to_f32() } }
+
+/// How long a step is, to the very last bit the way the first version of the game counted it: scaled by its longest side, with what
+/// each sum rounds away carried into the next. A tree's angle is drawn from where it stands and magnifies the last bit a million times,
+/// so any other way of rounding would turn some of them.
+priv fn length(sides: [f64]) -> f64 {
+    let most = 0.0
+    for side in sides { most = std.f64.max(most, std.f64.abs(side)) }
+    if most == 0.0 { return 0.0 }
+    let sum = 0.0
+    let lost = 0.0
+    for side in sides {
+        let share = std.f64.abs(side) / most
+        let more = share * share - lost
+        let next = sum + more
+        lost = next - sum - more
+        sum = next
+    }
+    std.f64.sqrt(sum) * most
+}
+
+/// The same for two sides, where nothing is left to carry.
+priv fn length_2(x: f64, z: f64) -> f64 {
+    let a = std.f64.abs(x)
+    let b = std.f64.abs(z)
+    let most = std.f64.max(a, b)
+    if most == 0.0 { return 0.0 }
+    let p = a / most
+    let q = b / most
+    std.f64.sqrt(p * p + q * q) * most
+}
+
+priv fn clamp(x: f64, low: f64, high: f64) -> f64 { if x < low { low } else if x > high { high } else { x } }
+
+priv fn lerp(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+priv fn smoothstep(low: f64, high: f64, x: f64) -> f64 {
+    let t = clamp((x - low) / (high - low), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How far a place lies from the straight line between two others, and how far along that line it is, 0 to 1.
+@derive(Copy)
+pub struct Graze { pub t: f64, pub away: f64 }
+
+priv fn graze(p: Spot, a: Spot, b: Spot) -> Graze {
+    let dx = b.x - a.x
+    let dz = b.z - a.z
+    let long = dx * dx + dz * dz
+    let t = if long > 0.0 { clamp(((p.x - a.x) * dx + (p.z - a.z) * dz) / long, 0.0, 1.0) } else { 0.0 }
+    Graze { t, away: length_2(p.x - a.x - dx * t, p.z - a.z - dz * t) }
+}
+
+/// Meters from a place to a line of many.
+priv fn graze_line(p: Spot, line: [Spot]) -> f64 {
+    let best = std.f64.INFINITY
+    for i in 1..line.len() { best = std.f64.min(best, graze(p, line[i - 1], line[i]).away) }
+    best
+}
+
+priv fn is_one_of(word: str, words: [str]) -> bool {
+    for other in words {
+        if other == word { return true }
+    }
+    false
+}
+
+/// The corners of the box these places lie in.
+priv fn bounds(line: [Spot]) -> (Spot, Spot) {
+    let low = line[0]
+    let high = line[0]
+    for p in line {
+        low = Spot { x: std.f64.min(low.x, p.x), z: std.f64.min(low.z, p.z) }
+        high = Spot { x: std.f64.max(high.x, p.x), z: std.f64.max(high.z, p.z) }
+    }
+    (low, high)
+}
+
+/// Reads a value from a table of (meters, value) pairs, straight between two of them and level past both ends. The land asks this
+/// millions of times, so it halves its way there. Where two pairs stand at the same mark, the value steps there.
+priv fn through(keys: [(f64, f64)], s: f64) -> f64 {
+    let last = keys.len() - 1
+    if s <= keys[0].0 { return keys[0].1 }
+    if s > keys[last].0 { return keys[last].1 }
+    let low: u64 = 0
+    let high = last
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if keys[middle].0 < s { low = middle } else { high = middle }
+    }
+    let (from, before) = keys[low]
+    let (to, value) = keys[high]
+    if to > from { lerp(before, value, (s - from) / (to - from)) } else { value }
+}

@@ -1,0 +1,304 @@
+/// The snow as it is drawn. Bun runs on the level's own heights and on the solids of its snow banks. Drawn as separate pieces the banks
+/// would show their joints, so the land itself rises to meet them and runs on as one slope. Loose snow lies on top wherever it slows him,
+/// and the edges of open water are rounded off.
+namespace flesh.ground
+
+/// Everything here has one value for each height of the ground.
+pub struct Blanket {
+    /// What is drawn, loose snow and all.
+    pub soil: skeleton.Soil
+    /// Meters of loose snow that stand above the ground he runs on.
+    pub loose: Vec<f32> = []
+    pub ice: Vec<bool> = []
+    /// Ice softened over a meter. The shore runs where it is a half.
+    pub frozen: Vec<f32> = []
+    /// Meters to the way through, rough beyond 17.
+    pub away: Vec<f32> = []
+    /// Meters inside the edge of open water, never less than -REACH, and how high the water lies there.
+    pub inside: Vec<f32> = []
+    pub water: Vec<f32> = []
+}
+
+/// How much of the loose snow stands above the ground. His legs sink through this much.
+priv const STANDS: f32 = 0.6
+/// Meters outside open water that anybody asks about.
+pub const REACH: f64 = 1.5
+
+priv fn between(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+priv fn length(x: f64, z: f64) -> f64 { std.f64.sqrt(x * x + z * z) }
+
+/// Points to the side of a block, 4 m on the mountains' grid.
+priv const BLOCK: u64 = 8
+/// Meters from the way within which its track, its banks and the crowns of the drifts change from point to point.
+priv const BUSY: f64 = 17.0
+
+@derive(Copy)
+priv struct Post { footing: marrow.Footing = .Snow, away: f64 = 0.0, loose: f64 = 0.0 }
+
+/// Asks the world once what lies at each point. Each question searches the path, and there are half a million points, so wide stretches
+/// where nothing changes are asked at their corners only.
+struct Survey { posts: Vec<Post> = [], near: Vec<(u64, u64)> = [], piece: u64 = 0 }
+
+/// How many blocks lie side by side, and how many from north to south.
+priv fn blocks(soil: skeleton.Soil) -> (u64, u64) { ((soil.count_x - 1 + BLOCK - 1) / BLOCK, (soil.count_z - 1 + BLOCK - 1) / BLOCK) }
+
+priv fn Survey.post_at(mut s: Survey, soil: skeleton.Soil, floor: skeleton.Floor, i: u64, j: u64) -> Post {
+    let x = soil.origin.x + i.to_f64() * soil.cell
+    let z = soil.origin.z + j.to_f64() * soil.cell
+    let across = (soil.count_x + NEIGHBORS - 1) / NEIGHBORS
+    let seen = floor.look(x, z, s.piece, s.near[j / NEIGHBORS * across + i / NEIGHBORS])
+    s.piece = seen.beside.piece
+    Post { footing: seen.footing, away: seen.beside.away, loose: seen.snow }
+}
+
+/// Asks at the corners of one row of blocks.
+fn Survey.set_posts(mut s: Survey, soil: skeleton.Soil, floor: skeleton.Floor, v: u64) {
+    let (across, _) = blocks(soil)
+    for u in 0..=across { s.posts.push(s.post_at(soil, floor, std.num.min(soil.count_x - 1, u * BLOCK), std.num.min(soil.count_z - 1, v * BLOCK))) }
+}
+
+/// Fills in one row of blocks.
+fn Survey.fill(mut s: Survey, mut b: Blanket, floor: skeleton.Floor, v: u64) {
+    let wide = b.soil.count_x
+    let deep = b.soil.count_z
+    let (across, _) = blocks(b.soil)
+    for u in 0..across {
+        let k = v * (across + 1) + u
+        let c = [s.posts[k], s.posts[k + 1], s.posts[k + across + 1], s.posts[k + across + 2]]
+        let x0 = u * BLOCK
+        let z0 = v * BLOCK
+        let x1 = std.num.min(wide - 1, x0 + BLOCK)
+        let z1 = std.num.min(deep - 1, z0 + BLOCK)
+        let calm = true
+        for p in c { if p.footing != c[0].footing || p.away <= BUSY { calm = false } }
+        for j in z0..=z1 {
+            for i in x0..=x1 {
+                let k = j * wide + i
+                let p = c[0]
+                if calm {
+                    let right = (i - x0).to_f64() / (x1 - x0).to_f64()
+                    let low = (j - z0).to_f64() / (z1 - z0).to_f64()
+                    p.loose = between(between(c[0].loose, c[1].loose, right), between(c[2].loose, c[3].loose, right), low)
+                    p.away = between(between(c[0].away, c[1].away, right), between(c[2].away, c[3].away, right), low)
+                } else if (i < x1 || i == wide - 1) && (j < z1 || j == deep - 1) { p = s.post_at(b.soil, floor, i, j) } else { continue }
+                b.ice[k] = p.footing == .Ice
+                b.loose[k] = p.loose.to_f32()
+                b.away[k] = p.away.to_f32()
+            }
+        }
+    }
+}
+
+/// The solids of the snow banks, which the ground stands in for. They lie along the middle of their bank, and nothing else does.
+priv fn banks(bones: marrow.Bones, bag: bank.Bag) -> (Vec<marrow.Solid>, Vec<marrow.Solid>) {
+    let own: Vec<marrow.Solid> = []
+    let others: Vec<marrow.Solid> = []
+    for solid in bones.solids[0..bones.solid_count.to_u64()] {
+        let inside = false
+        for p in bones.placed[0..bones.placed_count.to_u64()] {
+            let off = solid.center.sub(p.at)
+            if off.length() > 2.6 * p.scale || !(std.bytes.to_str(bag.piece_name(p.piece.to_u64())) ?? "").starts_with("snow-bank") { continue }
+            let along = math.Quat.from_rotation_y(p.yaw).mul(math.Quat.from_rotation_x(p.pitch)).mul_vec3(math.Vec3.Z)
+            if std.f32.abs(off.dot(along)) < 0.01 && std.f32.abs(solid.axis_z.dot(along)) > 0.9999 { inside = true }
+        }
+        if inside { own.push(solid) } else { others.push(solid) }
+    }
+    (own, others)
+}
+
+/// Raises the land to the top of a solid.
+priv fn cover(mut soil: skeleton.Soil, solid: marrow.Solid) {
+    let w = skeleton.Weight.of(solid)
+    let reach = std.f64.sqrt(w.half.x * w.half.x + w.half.y * w.half.y + w.half.z * w.half.z) + w.radius
+    let middle = w.middle.spot()
+    soil.work(middle, middle, reach) { x, z, h =>
+        // Straight down onto the rounded box, by its own distance each time.
+        let y = w.middle.y + reach
+        let top = h
+        for _ in 0..40 {
+            if y <= h { break }
+            let gap = w.gap(skeleton.Point { x: x - w.middle.x, y: y - w.middle.y, z: z - w.middle.z }) - w.radius
+            if gap < 0.004 {
+                top = y
+                break
+            }
+            y -= gap
+        }
+        top
+    }
+}
+
+/// Wind rounds the joints off, on the rows from `from` to `to`. Only land that was raised, and what touches it, moves. Never below what Bun
+/// stands on, and ice stays level. `was` is the land before anything was raised, and `raised` after.
+fn Blanket.settle(mut b: Blanket, was: [f32], raised: [f32], from: u64, to: u64) {
+    let wide = b.soil.count_x
+    for j in std.num.max(1u64, from)..std.num.min(b.soil.count_z - 1, to) {
+        for i in 1..wide - 1 {
+            let k = j * wide + i
+            let sum = 0.0
+            let moved = false
+            for v in 0u64..3 {
+                for u in 0u64..3 {
+                    let n = k + v * wide + u - wide - 1
+                    let weight = if u == 1 { 2.0 } else { 1.0 } * if v == 1 { 2.0 } else { 1.0 }
+                    sum += raised[n].to_f64() * weight
+                    if raised[n] != was[n] { moved = true }
+                }
+            }
+            if moved { b.soil.heights[k] = if b.ice[k] { was[k] } else { std.f64.max(sum / 16.0, raised[k].to_f64() - 0.05).to_f32() } }
+        }
+    }
+}
+
+/// Where a bend of open water lies nearest: meters inside its edge, and its height.
+priv fn inside_of(a: math.Vec4, b: math.Vec4, x: f64, z: f64) -> (f64, f64) {
+    let dx = b.x.to_f64() - a.x.to_f64()
+    let dz = b.z.to_f64() - a.z.to_f64()
+    let long = dx * dx + dz * dz
+    let u = x - a.x.to_f64()
+    let v = z - a.z.to_f64()
+    let t = if long > 0.0 { std.num.clamp((u * dx + v * dz) / long, 0.0, 1.0) } else { 0.0 }
+    (between(a.w.to_f64(), b.w.to_f64(), t) - length(u - dx * t, v - dz * t), between(a.y.to_f64(), b.y.to_f64(), t))
+}
+
+fn Blanket.flood(mut b: Blanket, bones: marrow.Bones) {
+    for water in bones.waters[0..bones.water_count.to_u64()] {
+        let bends = water.bends.to_u64()
+        for n in 0..bends {
+            let p = water.line[n]
+            let q = water.line[std.num.min(n + 1, bends - 1)]
+            let room = std.num.max(p.w, q.w).to_f64() + REACH
+            let low = skeleton.Spot { x: std.num.min(p.x, q.x).to_f64(), z: std.num.min(p.z, q.z).to_f64() }
+            let high = skeleton.Spot { x: std.num.max(p.x, q.x).to_f64(), z: std.num.max(p.z, q.z).to_f64() }
+            let (x0, x1) = reached(low.x - room, high.x + room, b.soil.origin.x, b.soil.cell, b.soil.count_x)
+            let (z0, z1) = reached(low.z - room, high.z + room, b.soil.origin.z, b.soil.cell, b.soil.count_z)
+            for j in z0..=z1 {
+                for i in x0..=x1 {
+                    let k = j * b.soil.count_x + i
+                    let (inside, y) = inside_of(p, q, b.soil.origin.x + i.to_f64() * b.soil.cell, b.soil.origin.z + j.to_f64() * b.soil.cell)
+                    if inside > b.inside[k].to_f64() {
+                        b.inside[k] = inside.to_f32()
+                        b.water[k] = y.to_f32()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The grid lines from one place to another.
+fn reached(low: f64, high: f64, from: f64, cell: f64, count: u64) -> (u64, u64) {
+    let last = (count - 1).to_f64()
+    (std.num.clamp(std.f64.floor((low - from) / cell), 0.0, last).to_u64(), std.num.clamp(std.f64.ceil((high - from) / cell), 0.0, last).to_u64())
+}
+
+/// Water this close under the ice is drawn level with it, and its outline pixel by pixel.
+pub const BRIM: f64 = 0.3
+/// Meters the ice runs on under brimful water before the ground drops to the bed.
+priv const UNDER: f64 = 0.8
+/// Meters past the edge where the drawn slope has met the bed.
+priv const SLOPE: f64 = 1.4
+
+/// How far a deeper edge has bent down, `inside` meters past where Bun's footing ends. It begins to round a little before.
+priv fn bend(inside: f64) -> f64 {
+    let t = std.f64.max(0.0, inside + 0.3)
+    1.4 * t * t
+}
+
+/// Draws the edge of open water. The land drops there from one point to the next, which would show as a wall of steps. Brimful water gets a
+/// flat shelf of ice beneath it and rises to its level. A deeper edge becomes one smooth lip that follows the distance to the water.
+fn Blanket.round(mut b: Blanket) {
+    let from = b.soil.heights.clone()
+    b.round_some(from, 0, from.len())
+}
+
+/// The same for some of the points. `from` are the heights as they were before the first of them.
+fn Blanket.round_some(mut b: Blanket, from: [f32], first: u64, end: u64) {
+    let wide = std.f64.ceil(2.5 / b.soil.cell).to_i32()
+    let across = b.soil.count_x.to_i32()
+    for k in first..end {
+        let past = b.inside[k].to_f64()
+        if past <= -0.9 { continue }
+        let water = b.water[k].to_f64()
+        let i = (k % b.soil.count_x).to_i32()
+        let j = (k / b.soil.count_x).to_i32()
+        // The height of the rim nearby, the closest points counting most.
+        let sum = 0.0
+        let weight = 0.0
+        for v in std.num.max(j - wide, 0)..=std.num.min(j + wide, b.soil.count_z.to_i32() - 1) {
+            for u in std.num.max(i - wide, 0)..=std.num.min(i + wide, across - 1) {
+                let n = (v * across + u).to_u64()
+                if b.inside[n] > 0.0 || from[n].to_f64() < water - 0.02 { continue }
+                let far = ((u - i) * (u - i) + (v - j) * (v - j)).to_f64() + 0.2
+                sum += from[n].to_f64() / (far * far)
+                weight += 1.0 / (far * far)
+            }
+        }
+        let rim = if weight > 0.0 { sum / weight } else { water }
+        if rim - water < BRIM {
+            if past > 0.0 && past < UNDER { b.soil.heights[k] = rim.to_f32() }
+            b.water[k] = std.f64.max(water, rim).to_f32()
+        } else if past > -0.3 && past < SLOPE {
+            b.soil.heights[k] = if past <= 0.0 { from[k].to_f64() - bend(past) } else { std.f64.max(from[k].to_f64(), rim - bend(past)) }.to_f32()
+        }
+    }
+}
+
+/// Averages each value with its neighbors along one axis.
+priv fn soften(from: [f32], step: u64) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(from.len())
+    soften_some(from, step, 0, from.len(), mut out)
+    out
+}
+
+/// The values from `begin` to `end`, behind those that are there.
+fn soften_some(from: [f32], step: u64, begin: u64, end: u64, mut out: Vec<f32>) {
+    let last = from.len() - 1
+    for i in begin..end {
+        let before = if i >= step { i - step } else { 0 }
+        let first = if i >= 2 * step { i - 2 * step } else { 0 }
+        let sum = from[first].to_f64() + 4.0 * from[before].to_f64() + 6.0 * from[i].to_f64()
+        out.push(((sum + 4.0 * from[std.num.min(last, i + step)].to_f64() + from[std.num.min(last, i + 2 * step)].to_f64()) / 16.0).to_f32())
+    }
+}
+
+/// Meters from each point to the nearest one that is not ice, by steps over the grid. Two passes are enough.
+pub fn Blanket.to_shore(b: Blanket) -> Vec<f32> {
+    let far: Vec<f32> = [if ice { 1000.0f32 } else { 0.0 } for ice in b.ice]
+    let twice = far.len() * 2
+    b.walk_ashore(mut far, 0, twice)
+    far
+}
+
+/// Some of the steps of both passes: first every point from north-west, then every point back again.
+fn Blanket.walk_ashore(b: Blanket, mut far: [f32], first: u64, end: u64) {
+    let wide = b.soil.count_x.to_i32()
+    let deep = b.soil.count_z.to_i32()
+    let count = b.soil.count_x * b.soil.count_z
+    for n in first..end {
+        let back = if n < count { 1 } else { -1 }
+        let k = if n < count { n } else { 2 * count - 1 - n }
+        let i = (k % b.soil.count_x).to_i32()
+        let j = (k / b.soil.count_x).to_i32()
+        for (a, c) in [(-1i32, 0i32), (0, -1), (-1, -1), (1, -1)] {
+            let u = i + a * back
+            let v = j + c * back
+            if u < 0 || u >= wide || v < 0 || v >= deep { continue }
+            let step = if a != 0 && c != 0 { 1.4142135623730951 } else { 1.0 } * b.soil.cell
+            far[k] = std.f64.min(far[k].to_f64(), far[(v * wide + u).to_u64()].to_f64() + step).to_f32()
+        }
+    }
+}
+
+/// Meters of loose snow at any place, straight between the four points around it.
+pub fn Blanket.loose_at(b: Blanket, x: f64, z: f64) -> f64 {
+    let fx = std.num.clamp((x - b.soil.origin.x) / b.soil.cell, 0.0, (b.soil.count_x - 1).to_f64())
+    let fz = std.num.clamp((z - b.soil.origin.z) / b.soil.cell, 0.0, (b.soil.count_z - 1).to_f64())
+    let i = std.num.min(fx.to_u64(), b.soil.count_x - 2)
+    let j = std.num.min(fz.to_u64(), b.soil.count_z - 2)
+    let k = j * b.soil.count_x + i
+    let south = k + b.soil.count_x
+    let t = fx - i.to_f64()
+    between(between(b.loose[k].to_f64(), b.loose[k + 1].to_f64(), t), between(b.loose[south].to_f64(), b.loose[south + 1].to_f64(), t), fz - j.to_f64())
+}

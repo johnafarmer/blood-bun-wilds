@@ -1,0 +1,19 @@
+// Wind clips the thickets along the bay.
+fn across() -> f32 { mix(input.shape.x, input.shape.y, input.corner.x) }
+
+fn position(wind: vec3, gust: f32, time: f32) -> vec3 {
+    let reach = input.side.xy * across()
+    let base = input.foot.xyz + vec3(reach.x, input.side.w + input.side.z * input.corner.y, reach.y)
+    // Both views of a pine lean together, anchored at the trunk.
+    if input.shape.w > 0 { return base + vec3(0.85, 0, 0.5) * ((input.shape.w - 1) * input.side.z * input.corner.y) }
+    if frame.reduced > 0 { return base }
+    let phase = dot(input.foot.xz, vec2(0.8, 0.31)) + input.side.x * 2.6
+    let lean = 0.11 + (gust + 0.35) * sin(phase + time * 3.1) * 0.067
+    base + wind * (lean * input.corner.y * input.side.z)
+}
+
+fn uv() -> vec2 { mix(input.patch.xy, input.patch.zw, input.corner) }
+
+fn face() -> vec3 { vec3(-input.side.y, 0, input.side.x) }
+
+fn cutoff(front: f32) -> f32 { mix(1, 0.3, smoothstep(0.3, 0.6, abs(front))) }

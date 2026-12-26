@@ -1,0 +1,92 @@
+/// Everything that is heard on the water: the throat with the ride in its ear, and its bag of sounds. The ride never waits for a sound.
+namespace gills
+
+/// Two numbers of the menus' own that `skin` does not use: the bag of sounds has been answered, and all of it is here.
+priv const SONGBAG: i32 = 58
+priv const SONGBAG_HERE: i32 = 59
+/// Seconds between two berries that still belong together.
+priv const TOGETHER: f64 = 1.6
+
+@repr(C)
+struct Gurgle {
+    lungs: throat.Lungs
+    row: Row
+    /// How often the bag of sounds was asked for.
+    asked: u32
+}
+
+/// Before the tray is marked, because the graph is built once and stays.
+fn open_gurgle(mut g: Gills) needs { veins.Page } {
+    g.lids.gurgle.lungs.open(veins.new("AudioContext", []), g.doc)
+    tune_gurgle(mut g)
+    g.lids.gurgle.lungs.start(.Swell, g.bones, [])
+}
+
+/// The ledger has come, so the sounds can be asked for by the name they have today.
+fn ask_for_songs(mut g: Gills) needs { veins.Page } {
+    if g.lids.gurgle.asked == 0 && g.net.ledger.key != 0 { ask_again(mut g) }
+}
+
+priv fn ask_again(mut g: Gills) needs { veins.Page } {
+    g.lids.gurgle.asked += 1
+    g.net.fetch("swell", SONGBAG, g.lids.gurgle.asked)
+}
+
+/// The player's own levels. The wave and Bun go by one of them.
+fn tune_gurgle(mut g: Gills) {
+    let s = g.lids.skin.settings()
+    let sound = s.sound.to_f32()
+    g.lids.gurgle.lungs.throat.mix.levels = throat.Levels { master: s.master.to_f32(), music: s.music.to_f32(), effects: sound, ambience: sound }
+}
+
+/// True for an event that was about sound.
+fn gurgle_hears(mut g: Gills, code: i32) -> bool needs { veins.Page } {
+    if code == SONGBAG { veins.wait(veins.call(veins.EVENT, "arrayBuffer", []), SONGBAG_HERE.to_u32()) }
+    else if code == SONGBAG_HERE { pour_songs(mut g) }
+    // One that never comes, however often it was asked for, is silence, and nobody has to hear of it.
+    else if code == -SONGBAG || code == -SONGBAG_HERE { if g.lids.gurgle.asked < TRIES { ask_again(mut g) } }
+    else { return g.lids.gurgle.lungs.event(code) }
+    true
+}
+
+priv fn pour_songs(mut g: Gills) needs { veins.Page } {
+    let mark = veins.Page.mark()
+    let bytes = veins.new("Uint8Array", [veins.at(veins.EVENT)])
+    let bag = Vec.zeroed_u8(number(bytes, "length").to_u64())
+    veins.send(veins.MEMORY, "set", [veins.at(bytes), veins.Page.bytes(bag).to_f64()])
+    veins.Page.drain(mark)
+    try {
+        let songs = bank.open(bag)?
+        for i in 0..songs.count(.Sounds) { g.lids.gurgle.lungs.pour(std.text.from_utf8_lossy(songs.sound_name(i)), songs.sound(i)) }
+    } catch {
+        e => {
+            let _ = turn_away(e)
+        }
+    }
+}
+
+/// Once a picture, under a pause too, and before anybody changes what has happened in it.
+fn gurgle(mut g: Gills) needs { veins.Page } {
+    let dt = g.beat.dt.to_f64()
+    if !g.swim.paused { chain_berries(mut g.lids.gurgle.row, mut g.beat, dt) }
+    let surge = surge_of(g.trip)
+    if g.swim.paused { surge.lands = 0.0 }
+    g.lids.gurgle.lungs.throat.surge = surge
+    g.lids.gurgle.lungs.breathe(g.beat, g.bones)
+    g.lids.skin.ask_for_sound(g.lids.gurgle.lungs.needs_press())
+}
+
+/// Berries in a row, and seconds since the last of them.
+@repr(C) @derive(Copy)
+struct Row { chain: u32 = 0, since: f64 = 0.0 }
+
+/// Berry after berry climbs the scale, as on land.
+priv fn chain_berries(mut r: Row, mut beat: marrow.Beat, dt: f64) {
+    r.since += dt
+    for i in 0..beat.deed_count.to_u64() {
+        if beat.deeds[i].what != .Berry { continue }
+        r.chain = if r.since <= TOGETHER { r.chain + 1 } else { 1 }
+        r.since = 0.0
+        beat.deeds[i].chain = r.chain
+    }
+}

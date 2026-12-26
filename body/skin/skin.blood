@@ -1,0 +1,252 @@
+/// Everything on screen that is not the world: from outside smooth and warm, and underneath, well. You are reading it.
+///
+/// `heart` starts it, hands it every event code from `FIRST` to `LAST`, and gives it the beat once a frame. What the player asked for
+/// comes back one by one from `next`. It never decides a rule.
+namespace skin
+
+/// Zeroed memory is a fine start. `start` does the rest.
+@repr(C)
+pub struct Skin {
+    priv mind: Mind
+    priv parts: Parts
+    /// Every pressure point's place in the needle's tray.
+    priv points: [u32; 40]
+    /// Which lamps are lit on the page.
+    priv lamps: u32
+    priv slots_drawn: u32
+    priv asks_for_sound: bool
+    priv failed: bool
+    priv layout: Layout
+    /// The worlds whose gaps are on the page.
+    priv drawn: [u32; 8]
+    priv drawn_count: u32
+    priv prints_down: u32
+}
+
+/// Call it before anything that clears the needle's tray, since it keeps its places there for good.
+/// `prompts` are the names of those the player has learned already, from the save.
+pub fn Skin.start(mut s: Skin, settings: Settings, prompts: Vec<str>) needs { veins.Page } {
+    s.mind = Mind { settings }
+    for id in prompts { s.mind.hud.lessons.know(id) }
+    s.lamps = s.mind.hud.lamps
+    let doc = veins.get(veins.WINDOW, "document")
+    // From here on the menus speak, and what the page had to say without them can go.
+    let dry = by_id(doc, "dry")
+    if dry != 0 { veins.send(dry, "remove", []) }
+    let root = veins.call(doc, "createElement", [veins.text("div")])
+    veins.name(root, "id", "ui")
+    veins.name(root, "className", "bloody-ui")
+    fill(root, markup())
+    veins.send(veins.get(doc, "body"), "append", [veins.at(root)])
+    let sorry = veins.call(doc, "createElement", [veins.text("div")])
+    veins.name(sorry, "id", "warm-sorry")
+    label(sorry, "role", "alert")
+    hide(sorry, true)
+    fill(sorry, "<p id=\"warm-sorry-words\"></p><button type=\"button\">$TRY_AGAIN</button>")
+    veins.send(veins.get(doc, "body"), "append", [veins.at(sorry)])
+    veins.listen(veins.call(sorry, "querySelector", [veins.text("button")]), "click", RETRIED.to_u32())
+    s.parts = Parts {
+        doc
+        root
+        menu: by_id(doc, "bloody-menu")
+        title: by_id(doc, "warm-title")
+        pause: by_id(doc, "warm-pause")
+        settings: by_id(doc, "bloody-settings")
+        loading: by_id(doc, "warm-loading")
+        bar: by_id(doc, "warm-loading-bar")
+        loading_words: by_id(doc, "warm-loading-words")
+        prints: veins.call(root, "querySelectorAll", [veins.text(".warm-print")])
+        worlds: by_id(doc, "warm-worlds")
+        best: by_id(doc, "warm-best")
+        berries: by_id(doc, "warm-so-far-count")
+        golden: by_id(doc, "warm-so-far-golden")
+        hint_line: by_id(doc, "bloody-hint-line")
+        card: by_id(doc, "warm-card")
+        ending_words: by_id(doc, "warm-ending-words")
+        ending_list: by_id(doc, "warm-ending-list")
+        live: by_id(doc, "warm-live")
+        dusk: by_id(doc, "warm-dusk")
+        sound_note: by_id(doc, "warm-sound-note")
+        touch: by_id(doc, "warm-touch")
+        stick: by_id(doc, "warm-stick")
+        stick_rest: by_id(doc, "warm-stick-rest")
+        jump: by_id(doc, "warm-jump")
+        dash: by_id(doc, "warm-dash")
+        spin: by_id(doc, "warm-spin")
+        berry_row: by_id(doc, "warm-berries")
+        berry_mark: by_id(doc, "warm-berry-mark")
+        count: by_id(doc, "warm-count")
+        count_word: by_id(doc, "warm-count-word")
+        golden_row: by_id(doc, "warm-goldens")
+        slots: by_id(doc, "warm-slots")
+        slot_words: by_id(doc, "warm-slot-words")
+        note: by_id(doc, "warm-note")
+        note_words: by_id(doc, "warm-note-words")
+        hint: by_id(doc, "warm-hint")
+        hint_marks: by_id(doc, "bloody-hint-marks")
+        hint_words: by_id(doc, "warm-hint-words")
+        paw_1: by_id(doc, "warm-paw-1")
+        paw_2: by_id(doc, "warm-paw-2")
+        skip_marks: by_id(doc, "bloody-skip-marks")
+        keys: split(KEYS)
+        fingers: split("touch mouse")
+        softly: veins.object()
+        nearest: veins.object()
+        calm: veins.call(veins.WINDOW, "matchMedia", [veins.text("(prefers-reduced-motion: reduce)")])
+        plump: veins.list()
+        plump_time: veins.object()
+        move_word: lasting("setTranslate")
+        opacity_word: lasting("opacity")
+    }
+    s.parts.ring_at = mover(s.parts.stick, by_id(doc, "warm-stick-ring"))
+    s.parts.paw_at = mover(s.parts.stick, by_id(doc, "warm-stick-knob"))
+    s.parts.dusk_style = veins.get(s.parts.dusk, "style")
+    let up = veins.object()
+    veins.name(up, "transform", "translateY(-14%) rotate(-9deg) scale(1.12)")
+    let down = veins.object()
+    veins.name(down, "transform", "none")
+    veins.send(s.parts.plump, "push", [veins.at(up), veins.at(down)])
+    veins.set(s.parts.plump_time, "duration", 240.0)
+    veins.name(s.parts.plump_time, "easing", "ease-out")
+    veins.set(s.parts.softly, "preventScroll", 1.0)
+    veins.name(s.parts.nearest, "block", "nearest")
+    for i in 0..POINTS.to_u64() {
+        s.points[i] = veins.slot()
+        if i >= PLAY.to_u64() { s.find_point(i.to_u32()) }
+    }
+    s.mind.calm = truth_of(s.parts.calm, "matches")
+    // Before anything is pressed, a coarse pointer means a phone or a tablet.
+    let coarse = veins.call(veins.WINDOW, "matchMedia", [veins.text("(pointer: coarse)")])
+    s.mind.hint = if truth_of(coarse, "matches") { .Touch } else { .Keys }
+    s.mind.hand = s.mind.hint
+    s.listen()
+    s.mind.stain(DRESS | HAND | SCREEN | STICK)
+    s.draw()
+}
+
+fn Skin.handle(s: Skin, point: u32) -> u32 { s.points[point.to_u64()] }
+
+fn Skin.find_point(s: Skin, point: u32) needs { veins.Page } {
+    call_into(s.handle(point), s.parts.root, "querySelector", veins.text("[data-point=\"$point\"]"))
+}
+
+/// The settings as they stand, with whatever the player just changed.
+pub fn Skin.settings(s: Skin) -> Settings { s.mind.settings }
+
+/// The oldest thing the player asked for and nobody has done yet.
+pub fn Skin.next(mut s: Skin) -> Option<Errand> { s.mind.next() }
+
+/// The world the game is in, by its place in `worlds()`: how many golden berries it has, and the zone that teaches, or -1 for none.
+pub fn Skin.set_world(mut s: Skin, world: u32, golden_total: u32, lessons_in: i32) {
+    s.mind.world = world
+    s.mind.golden_total = golden_total
+    s.mind.hud.lessons_in = lessons_in
+    s.mind.stain(DRESS)
+}
+
+/// Where in this world he is taught to spin: a place on the map, and how many meters around it the prompt is up. None in most.
+pub fn Skin.teach_spin(mut s: Skin, x: f32, z: f32, reach: f32) { s.mind.hud.spin_place = SpinPlace { x, z, reach } }
+
+/// How the water around the board is, once a picture before `update`. Two of its lessons wait for it.
+pub fn Skin.feel_wave(mut s: Skin, water: Water) { s.mind.hud.water = water }
+
+/// Where the touch buttons are, in the page's pixels.
+pub fn Skin.layout(s: Skin) -> Layout { s.layout }
+
+/// A browser that holds the sound back wants a key pressed first. May be told every frame.
+pub fn Skin.ask_for_sound(mut s: Skin, on: bool) needs { veins.Page } {
+    if on == s.asks_for_sound { return }
+    s.asks_for_sound = on
+    hide(s.parts.sound_note, !on)
+}
+
+/// The game cannot start or go on. It says what a player can do, and offers to try again.
+pub fn Skin.fail(mut s: Skin, trouble: Trouble) needs { veins.Page } {
+    let mark = veins.Page.mark()
+    s.say_sorry(trouble)
+    veins.Page.drain(mark)
+}
+
+/// It goes on after all.
+pub fn Skin.take_back(mut s: Skin) needs { veins.Page } {
+    let mark = veins.Page.mark()
+    s.failed = false
+    hide(by_id(s.parts.doc, "warm-sorry"), true)
+    hide(s.parts.root, false)
+    veins.Page.drain(mark)
+}
+
+/// Nobody has to draw or listen any more.
+pub fn Skin.has_failed(s: Skin) -> bool { s.failed }
+
+/// The page broke somewhere. The browser has put its own words in the console, where they are of use. An error that says nothing is no
+/// reason to stop.
+fn Skin.break_down(mut s: Skin, error: u32) needs { veins.Page } { if error != 0 { s.say_sorry(.Other) } }
+
+/// Only the first thing that broke is told. The rest came of it. The one button that is left has the focus.
+priv fn Skin.say_sorry(mut s: Skin, trouble: Trouble) needs { veins.Page } {
+    if s.failed { return }
+    s.failed = true
+    hide(s.parts.root, true)
+    hide(by_id(s.parts.doc, "warm-sorry"), false)
+    veins.name(by_id(s.parts.doc, "warm-sorry-words"), "textContent", sorry_words(trouble))
+    veins.send(veins.call(by_id(s.parts.doc, "warm-sorry"), "querySelector", [veins.text("button")]), "focus", [])
+}
+
+/// 0 to 1, over the loading words of the world on its way, by its place in `worlds()`.
+pub fn Skin.show_loading(mut s: Skin, progress: f64, world: u32) needs { veins.Page } {
+    s.mind.show_loading(progress, world)
+    s.draw()
+}
+
+/// One card for each world, and which of them the game is in. With a single card there is nothing to choose, so the title is plain.
+/// Arriving in the world Play asked for shows no title: it asks to play.
+pub fn Skin.show_title(mut s: Skin, cards: [Card], here: u32, now: f64) needs { veins.Page } {
+    s.mind.show_title(cards, here, now)
+    s.draw()
+}
+
+/// Parts the leaves around a world on the title, by its place in `worlds()`. Play goes there next.
+pub fn Skin.choose(mut s: Skin, world: u32) needs { veins.Page } {
+    s.mind.choose(world)
+    s.draw()
+}
+
+/// One more world that nobody sees yet: the skin feels for it itself from now on, for as long as the title is up. `next` says
+/// `Found` when it comes out.
+pub fn Skin.tuck(mut s: Skin, card: Card) { s.mind.tuck(card) }
+
+/// Brings it out right now, because somebody has earned it.
+pub fn Skin.bring_out(mut s: Skin) needs { veins.Page } {
+    s.mind.bring_out()
+    s.draw()
+}
+
+pub fn Skin.show_pause(mut s: Skin, now: f64) needs { veins.Page } {
+    s.mind.show_pause(0, now)
+    s.draw()
+}
+
+/// Leaving them goes back to where they were opened from.
+pub fn Skin.show_settings(mut s: Skin, now: f64) needs { veins.Page } {
+    s.mind.show_settings(now)
+    s.draw()
+}
+
+/// The card at the end of a trip.
+pub fn Skin.show_ending(mut s: Skin, trip: Trip, now: f64) needs { veins.Page } {
+    s.mind.show_ending(trip, now)
+    s.draw()
+}
+
+/// Puts every screen away.
+pub fn Skin.hide_all(mut s: Skin) needs { veins.Page } {
+    s.mind.hide_all()
+    s.draw()
+}
+
+/// Once a frame, with the stick as a thumb holds it and real seconds, which go on in a pause. A beat with nothing new in it never reaches the page.
+pub fn Skin.update(mut s: Skin, beat: marrow.Beat, thumb: Thumb, now: f64) needs { veins.Page } {
+    s.mind.update(beat, thumb, now)
+    s.draw()
+}

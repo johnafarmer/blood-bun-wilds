@@ -1,0 +1,119 @@
+/// The curl behind him, by ear, on the same bench as the wave.
+namespace throat
+
+test "the curl is heard before it is there: dull and far, then bright and close" {
+    let b = Board.new()
+    let _ = b.go(3.0)
+    let (body, quiet) = (b.spot(BODY).gain, b.spot(ROAR))
+    assert quiet.gain < 0.001
+    b.surge.danger = 0.35
+    let _ = b.go(3.0)
+    let far = b.spot(ROAR)
+    // It comes from behind him, on the side of the wave.
+    assert far.gain > 0.05 && far.cutoff < 1000.0 && far.pan < -0.1
+    b.surge.danger = 1.0
+    let _ = b.go(3.0)
+    let close = b.spot(ROAR)
+    assert close.gain > far.gain * 3.0 && close.cutoff > 2500.0 && std.f32.abs(close.pan) < 0.05
+    // The rest makes room, so it is close and not loud.
+    assert b.spot(BODY).gain < body * 0.7
+    b.surge.danger = 0.0
+    let _ = b.go(4.0)
+    assert b.spot(ROAR).gain < 0.01 && std.f32.abs(b.spot(BODY).gain - body) < 0.01
+}
+
+test "when it takes him he tumbles in bubbles, comes up with a pop and huffs, and nobody cries out" {
+    let b = Board.new()
+    b.surge.danger = 1.0
+    let _ = b.go(2.0)
+    let bright = b.spot(BODY).cutoff
+    b.surge.washed = true
+    let down = b.go(1.0)
+    assert down.contains("tumble") && !down.contains("pop") && !down.contains("bun-huff")
+    assert b.spot(BODY).cutoff < bright * 0.7 && b.bed(SEA).cutoff < 600.0 && b.throats[0].mix.near < 0.3
+    b.surge.danger = 0.0
+    b.surge.popped = true
+    let up = b.go(0.1)
+    assert up.contains("pop") && up.contains("splash")
+    assert b.go(1.2).contains("bun-huff") && b.bed(SEA).cutoff > 9000.0 && b.throats[0].mix.near > 0.95
+    // His voice in all of it is that one breath. There is no other that he could have out here.
+    for s in World.Swell.sounds() { if s.name.starts_with("bun-") { assert s.name == "bun-huff" } }
+}
+
+test "nobody stays under, even when nobody says that he came up" {
+    let b = Board.new()
+    b.surge.washed = true
+    let heard = b.go(3.0)
+    assert heard.contains("pop") && b.throats[0].mix.near < 1.01
+    assert !b.go(3.0).contains("pop") && b.throats[0].mix.near > 0.99
+    // Home on the sand he is up at once.
+    b.surge.washed = true
+    let _ = b.go(0.2)
+    b.surge.ashore = true
+    assert b.go(0.1).contains("pop")
+}
+
+fn Board.dash(mut b: Board) {
+    b.beat.deeds[0] = marrow.Deed { what: .Dash }
+    b.beat.deed_count = 1
+}
+
+test "a dash out of the tunnel throws water, and one on the open wave does not" {
+    let b = Board.new()
+    b.dash()
+    assert !b.go(1.0).contains("slide-spray")
+    b.surge.inside = 1.0
+    let _ = b.go(3.0)
+    b.dash()
+    assert b.go(0.5).contains("slide-spray")
+    b.surge.inside = 0.0
+    let out = b.go(0.5)
+    for name in ["wave-1", "slide-spray", "splash"] { assert out.contains(name) }
+    // Whoever only glides out hears the air open and no more.
+    b.surge.inside = 1.0
+    let _ = b.go(4.0)
+    b.surge.inside = 0.0
+    let glides = b.go(0.5)
+    assert glides.contains("wave-1") && !glides.contains("slide-spray")
+}
+
+test "the board swishes when he spins it, and the water under it is never still" {
+    let b = Board.new()
+    b.surge.spun = true
+    assert b.go(0.1).contains("swish") && !b.go(1.0).contains("swish")
+    let slaps: u32 = 0
+    for name in b.go(10.0) { if name == "slap" { slaps += 1 } }
+    assert slaps > 7 && slaps < 40
+    let wet = b.bed(DROPS).gain
+    assert wet > 0.05
+    b.surge.inside = 1.0
+    let _ = b.go(3.0)
+    // Water runs over the roof.
+    assert b.bed(DROPS).gain > wet * 1.4
+    b.surge = Surge { aloft: true }
+    let _ = b.go(1.5)
+    assert !b.go(3.0).contains("slap") && b.bed(DROPS).gain < 0.02
+}
+
+@tag("native")
+test "the music leans in while the curl is close, and lets go of him afterward" {
+    let b = Board.new()
+    let _ = b.play(3.0)
+    assert !b.play(8.0).contains(5)
+    b.surge.danger = 1.0
+    let _ = b.play(2.0)
+    assert b.play(6.0) == [0, 1, 5]
+    b.surge.danger = 0.0
+    let _ = b.play(8.0)
+    assert !b.play(8.0).contains(5)
+}
+
+test "what sounds once begins and ends in silence, and is no louder than a recording" {
+    for (what, seconds) in [(Brew.Slap, 0.22f64), (Brew.Swish, 0.62), (Brew.Tumble, 1.7), (Brew.Pop, 0.3)] {
+        let drops = brew(what, seconds, 8000.0)
+        let top = 0.0
+        for x in drops { top = std.f64.max(top, std.f64.abs(x.to_f64())) }
+        assert std.f64.abs(top - TOP) < 0.001
+        assert std.f64.abs(drops[0].to_f64()) < 0.02 && std.f64.abs(drops[drops.len() - 1].to_f64()) < 0.002
+    }
+}

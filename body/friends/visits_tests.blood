@@ -1,0 +1,32 @@
+/// The first version of the game had friends over too, on exactly this ground. `fixtures/<world>.visits` has one line for each of them, and
+/// every wish has to be the same to the last bit. When a world is changed on purpose, its map is drawn with `--map`
+/// and the first version plays on it again.
+namespace friends
+
+priv fn check_visits(world: skeleton.World) needs { std.sys.Fs, std.tasks.Tasks, std.test.Asserts } fails { NoWay, std.sys.IoError, std.Malformed } {
+    let land = open_land(world)?
+    let wanted: Vec<str> = []
+    let guests: Vec<Guest> = []
+    for line in std.sys.Fs.read_text("body/friends/fixtures/${world.id()}.visits")?.lines() {
+        let words = line.split(" ")
+        guests.push(Guest { skill: skill_called(words[0])?, seed: number(words[1])? })
+        wanted.push(line.clone())
+    }
+    let got = brief(std.tasks.par_map(guests, { guest => go_out(land, guest) })).lines()
+    for i in 0..wanted.len() { std.test.assert_eq("visit $i", got[i], wanted[i]) }
+}
+
+@tag("native")
+test "friends play the forest wish for wish as they did in the first version" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { check_visits(.Forest)? }
+}
+
+@tag("native")
+test "friends play the coast wish for wish, mounds and spouts too" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { check_visits(.Coast)? }
+}
+
+@tag("native")
+test "friends play the peaks wish for wish, on ice and in deep snow" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { check_visits(.Peaks)? }
+}

@@ -1,0 +1,32 @@
+// The same berries, wherever somebody has put them down: on the quilt, or on the way to a warm nose.
+use fruit
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// Three rows of where it lies, turned and sized, and the three of the last picture.
+input { at: vec3, normal: vec3, skin: vec4, x: vec4, y: vec4, z: vec4, old_x: vec4, old_y: vec4, old_z: vec4 }
+varying { world: vec3, normal: vec3, skin: vec4, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let p = vec4(input.at, 1)
+    let world = vec3(dot(input.x, p), dot(input.y, p), dot(input.z, p))
+    varying.world = world
+    varying.normal = vec3(dot(input.x.xyz, input.normal), dot(input.y.xyz, input.normal), dot(input.z.xyz, input.normal))
+    varying.skin = input.skin
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(dot(input.old_x, p), dot(input.old_y, p), dot(input.old_z, p), 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    output.color = vec4(fruit(varying.world, varying.normal, varying.skin, pixel.front), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

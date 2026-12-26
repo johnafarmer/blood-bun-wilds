@@ -1,0 +1,193 @@
+/// What the skin decides, with no page under it and not a drop on the floor.
+namespace skin
+
+/// Three worlds, the second one finished.
+priv fn cards() -> [Card; 3] {
+    [Card { world: 0, golden_total: 5 }, Card { world: 1, berries: 81, golden: 5, golden_total: 5, seconds: 455.0 }, Card { world: 2, golden_total: 5 }]
+}
+
+priv fn pad(x: f32, y: f32, jump: bool) -> marrow.Beat {
+    let beat = marrow.Beat {}
+    beat.wish = marrow.Wish { stick: math.Vec2 { x, y }, jump, hand: .Pad }
+    beat
+}
+
+test "Play goes where the leaves are parted, and arriving there plays at once" {
+    let m = Mind {}
+    m.show_title(cards(), 0, 1.0)
+    assert m.point() == PLAY
+    assert m.next() is .None
+
+    m.go(.Up, 1.1)
+    assert m.point() == 0
+    m.go(.Left, 1.2)
+    assert m.open == 0
+    m.go(.Right, 1.3)
+    m.go(.Right, 1.4)
+    m.go(.Right, 1.5)
+    assert m.open == 2 && m.point() == 2
+    // Looking loads nothing.
+    assert m.next() is .None
+    m.go(.Down, 1.6)
+    m.go(.Accept, 1.7)
+    assert m.next() == Option.Some(Errand.Travel(2))
+
+    m.show_loading(0.4, 2)
+    assert m.screen == .Loading
+    m.show_title(cards(), 2, 3.0)
+    assert m.next() == Option.Some(Errand.Play)
+}
+
+test "a world that did not load leaves the player on the title, and an old wish is not kept" {
+    let m = Mind {}
+    m.show_title(cards(), 0, 1.0)
+    m.press(1, 1.1)
+    m.press(1, 1.2)
+    assert m.next() == Option.Some(Errand.Travel(1))
+    m.show_title(cards(), 0, 2.0)
+    assert m.screen == .Title && m.next() is .None
+    m.show_title(cards(), 1, 3.0)
+    assert m.next() is .None
+}
+
+test "Escape on the title goes back to Play and to the world the game is in" {
+    let m = Mind {}
+    m.show_title(cards(), 0, 1.0)
+    m.go(.Up, 1.1)
+    m.go(.Right, 1.2)
+    m.leave(1.3)
+    assert m.point() == PLAY && m.open == 0
+}
+
+test "one world needs no choice, so the title is plain" {
+    let m = Mind {}
+    m.show_title(cards()[0..1], 0, 1.0)
+    assert m.point() == PLAY
+    m.go(.Up, 1.1)
+    assert m.point() == TITLE_SETTINGS
+    m.go(.Down, 1.2)
+    m.go(.Accept, 1.3)
+    assert m.next() == Option.Some(Errand.Play)
+}
+
+test "the pause follows the heart, whoever stopped it" {
+    let m = Mind {}
+    let beat = marrow.Beat {}
+    m.update(beat, Thumb {}, 1.0)
+    assert m.screen == .None
+    beat.paused = true
+    m.update(beat, Thumb {}, 1.1)
+    assert m.screen == .Pause && m.point() == RESUME
+    beat.paused = false
+    m.update(beat, Thumb {}, 1.2)
+    assert m.screen == .None
+
+    beat.paused = true
+    m.update(beat, Thumb {}, 1.3)
+    m.leave(1.4)
+    assert m.screen == .None && m.next() == Option.Some(Errand.Resume)
+}
+
+test "each line of the pause asks for its own thing" {
+    for (row, errand) in [(1u32, Errand.Checkpoint), (2u32, Errand.Restart), (4u32, Errand.Title)] {
+        let m = Mind {}
+        m.show_pause(row, 1.0)
+        m.go(.Accept, 1.1)
+        assert m.next() == Option.Some(errand)
+        assert m.next() is .None
+        // The heart shows the title itself, once the run is put away.
+        assert m.screen == if row == 4 { Screen.Pause } else { Screen.None }
+    }
+}
+
+test "the settings give back the row they were opened from" {
+    let m = Mind {}
+    let beat = marrow.Beat { paused: true }
+    m.update(beat, Thumb {}, 1.0)
+    for _ in 0..3 { m.go(.Down, 1.1) }
+    assert m.point() == PAUSE_SETTINGS
+    m.go(.Accept, 1.2)
+    assert m.screen == .Settings && m.point() == MASTER
+    m.leave(1.3)
+    assert m.screen == .Pause && m.point() == PAUSE_SETTINGS
+}
+
+test "settings are handed over as they change, and what was saved is kept" {
+    let m = Mind { settings: Settings { invert: true, quality: .High, look_speed: 2.0 } }
+    m.show_title(cards(), 0, 1.0)
+    m.show_settings(1.0)
+    m.go(.Left, 1.1)
+    assert m.settings.master == 0.7 && m.settings.invert
+    assert m.next() == Option.Some(Errand.Settings)
+    for _ in 0..5 { m.go(.Down, 1.2) }
+    m.go(.Right, 1.3)
+    assert m.settings.quality == .Ultra
+    // There is nothing finer than the finest.
+    let _ = m.next()
+    m.go(.Right, 1.4)
+    assert m.settings.quality == .Ultra && m.next() is .None
+    m.go(.Down, 1.5)
+    m.go(.Right, 1.6)
+    assert m.settings.less_motion
+    m.go(.Accept, 1.7)
+    assert !m.settings.less_motion
+}
+
+test "a pad moves the pick and accepts, but not with a button still held" {
+    let m = Mind {}
+    m.update(pad(0.0, 0.0, true), Thumb {}, 0.9)
+    m.show_title(cards(), 0, 1.0)
+    m.update(pad(0.0, 0.0, true), Thumb {}, 2.0)
+    assert m.next() is .None
+    m.update(pad(0.0, 0.0, false), Thumb {}, 2.1)
+    m.update(pad(0.0, 1.0, false), Thumb {}, 2.2)
+    m.update(pad(0.0, 0.0, false), Thumb {}, 2.3)
+    m.update(pad(1.0, 0.2, false), Thumb {}, 2.4)
+    assert m.point() == 1
+    m.update(pad(0.0, 0.0, true), Thumb {}, 2.5)
+    assert m.next() == Option.Some(Errand.Travel(1))
+}
+
+/// A second and a half of running about on a phone, away from where prompts are taught.
+@budget(max_heap_allocs: 0)
+priv fn run_about(mut m: Mind, mut beat: marrow.Beat) {
+    for i in 0..100u32 {
+        beat.bun.speed = 5.0 + i.to_f32() / 100.0
+        beat.along = i.to_f32()
+        m.update(beat, Thumb {}, 1.0 + i.to_f64() / 60.0)
+    }
+}
+
+test "a quiet frame leaves no stain and allocates nothing" {
+    let m = Mind {}
+    let beat = marrow.Beat {}
+    beat.run.phase = .Playing
+    beat.wish.hand = .Touch
+    beat.bun.grounded = true
+    beat.bun.speed = 5.0
+    m.update(beat, Thumb {}, 1.0)
+    m.stains = 0
+    let lamps = m.hud.lamps
+    run_about(mut m, mut beat)
+    assert m.stains == 0 && m.stained_points == 0 && m.hud.lamps == lamps
+    beat.paused = true
+    m.update(beat, Thumb {}, 4.0)
+    assert m.stains & COUNTS > 0 && m.stains & SCREEN > 0
+}
+
+test "keys belong to the menu, but a button is pressed by the page" {
+    let m = Mind {}
+    m.show_title(cards(), 0, 1.0)
+    assert !m.key(.Enter, false, 1.1)
+    // A key held down since the last screen presses nothing here.
+    assert m.key(.Enter, true, 1.2)
+    assert !m.key(.Other, false, 1.3)
+    assert m.key(.Tab, false, 1.4) && m.point() == TITLE_SETTINGS
+    assert m.key(.TabBack, false, 1.5) && m.point() == PLAY
+    m.show_settings(1.6)
+    for _ in 0..4 { assert m.key(.Down, false, 1.7) }
+    // A switch knows Space by itself, and Enter through us.
+    assert !m.key(.Space, false, 1.8) && !m.settings.invert
+    assert m.key(.Enter, false, 1.9) && m.settings.invert
+    assert m.key(.Leave, false, 2.0) && m.screen == .Title
+}

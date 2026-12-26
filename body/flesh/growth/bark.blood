@@ -1,0 +1,47 @@
+/// The root flares share the trunk's bark. Each runs from a tip below the soil into the tree.
+namespace flesh.growth
+
+/// The bark occupies two columns of the ten and rows four and five of the eight. A narrow green hem lies at its foot.
+fn flares(mut points: [bank.Scab], parent: [u32], from: [f32; 3], span: f32, kind: Leaf) {
+    let col = match kind { .Oak => 0u32, .Birch => 2u32, _ => 6u32 }
+    let left = col * 65535 / 10
+    let tips = [false for _ in 0..points.len()]
+    for i in 0..points.len() {
+        let p = points[i]
+        // A trunk reaches the earth at the bottom of the picture. The roots begin at the top.
+        let u = p.uv[0].to_u32()
+        if u < left || u >= left + 13107 || p.uv[1] < 32768 || p.uv[1] >= 49152 { continue }
+        if p.uv[1] > 46000 {
+            // Lighten the moss on the trunk where the roots part.
+            points[i].tone[0] = std.num.max(p.tone[0], 39500)
+        }
+        if p.uv[1] > 33500 { continue }
+        if from[1] + p.at[1].to_f32() * (span / 32767.0) < 0.0 { tips[parent[i].to_u64()] = true }
+    }
+    for i in 0..points.len() {
+        if !tips[parent[i].to_u64()] { continue }
+        let p = points[i]
+        // A root is slender. Give it a piece of the width, with a different cut on either side of the tree.
+        let u = p.uv[0].to_f32() - left.to_f32()
+        let x = from[0] + p.at[0].to_f32() * (span / 32767.0)
+        let z = from[2] + p.at[2].to_f32() * (span / 32767.0)
+        let side = x / std.num.max(0.1, x.abs() + z.abs())
+        // The long edge of each oak and beech root runs from 33055 to 43331 on the sheet.
+        let up = ((p.uv[1].to_f32() - 33055.0) / 10276.0).clamp(0.0, 1.0)
+        // The soft moss reaches farther up the hollow side of the root. The high ridges wear down to wood.
+        let crown = std.num.max(0.0, p.normal[1].to_f32() / 127.0)
+        let grain = 48600.0 - up * up * up * 13900.0 - crown * up * 1500.0
+        points[i].uv = [(left.to_f32() + 3250.0 + u * 0.5 + side * 2510.0).to_u16(), grain.to_u16()]
+        points[i].tone[0] = (p.tone[0].to_f32() * (1.0 + crown * 0.16)).clamp(0.0, 65535.0).to_u16()
+    }
+}
+
+test "the grain runs up a root and stays off a shoot with the same height" {
+    let foot = bank.Scab { uv: [220, 33055], at: [4000, -400, 0, 0], tone: [54000, 0] }
+    let top = bank.Scab { uv: [220, 43331], at: [1050, 1660, 0, 0], tone: [54000, 0] }
+    let shoot = bank.Scab { uv: [220, 52000], at: top.at }
+    let points = [foot, top, shoot]
+    flares(mut points, [1, 1, 2], [0.0, 0.0, 0.0], 8.0, .Oak)
+    assert points[0].uv[1] > points[1].uv[1] && points[0].uv[1] < 49152 && points[1].uv[1] > 32768
+    assert points[0].at == foot.at && points[1].at == top.at && points[2].uv == shoot.uv && points[2].tone == shoot.tone
+}

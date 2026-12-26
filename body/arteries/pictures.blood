@@ -1,0 +1,162 @@
+namespace arteries
+
+/// Start as many pictures as the page needs. A distinct positive code per
+/// request lets each arrive in its own time. A refusal comes back as -code.
+pub fn webp(data: [u8], code: u32, flip_y: bool) needs { veins.Page } {
+    let mark = veins.Page.mark()
+    defer veins.Page.drain(mark)
+    let offset = veins.Page.bytes(data).to_f64()
+    let bytes = veins.call(veins.MEMORY, "subarray", [offset, offset + data.len().to_f64()])
+    let kind = veins.object()
+    veins.name(kind, "type", "image/webp")
+    let blob = veins.new("Blob", [veins.at(veins.single(bytes)), veins.at(kind)])
+    let options = veins.object()
+    veins.name(options, "colorSpaceConversion", "none")
+    veins.name(options, "premultiplyAlpha", "none")
+    veins.name(options, "imageOrientation", if flip_y { "flipY" } else { "none" })
+    let job = veins.call(veins.WINDOW, "createImageBitmap", [veins.at(blob), veins.at(options)])
+    veins.wait(job, code)
+}
+
+@derive(Copy)
+pub struct Photo {
+    /// Color goes through sRGB. Numbers, including the coat maps, do not.
+    pub color: bool = false
+    pub repeat: bool = false
+    pub anisotropy: u32 = 1
+}
+
+priv fn levels(width: u32, height: u32) -> u32 {
+    let side = std.num.max(width, height)
+    let count: u32 = 1
+    while side > 1 {
+        side /= 2
+        count += 1
+    }
+    count
+}
+
+/// Consume the current bitmap event. Its bytes may go home as soon as the
+/// browser has taken them. Each later level is made entirely on the card.
+pub fn Surface.bitmap(mut s: Surface, photo: Photo) -> Picture needs { veins.Page } {
+    let w = veins.Page.number(veins.get(veins.EVENT, "width")).to_u32()
+    let h = veins.Page.number(veins.get(veins.EVENT, "height")).to_u32()
+    let pic = s.sheet(Image { width: w, height: h }, photo)
+    s.swallow(pic.texture, 0)
+    pic
+}
+
+/// Room for several pictures of one size in a single texture. A material that
+/// runs out of textures reads them all through one, layer by layer.
+pub fn Surface.stack(s: Surface, width: u32, height: u32, layers: u32, photo: Photo) -> Picture needs { veins.Page } {
+    s.sheet(Image { width, height, layers, shape: .Layers }, photo)
+}
+
+/// Consume the current bitmap event into one layer of a stack, with all its
+/// smaller levels. The bitmap has to be as large as the stack is.
+pub fn Surface.bitmap_into(mut s: Surface, stack: Picture, layer_index: u32) needs { veins.Page } {
+    let image = stack.texture.image
+    assert image.shape == .Layers && layer_index < image.layers
+    assert veins.Page.number(veins.get(veins.EVENT, "width")) == image.width.to_f64()
+    assert veins.Page.number(veins.get(veins.EVENT, "height")) == image.height.to_f64()
+    s.swallow(stack.texture, layer_index)
+}
+
+priv fn Surface.sheet(s: Surface, image: Image, photo: Photo) -> Picture needs { veins.Page } {
+    let pigment: Pigment = if photo.color { .Srgb } else { .Color }
+    let texture = s.texture(Image { pigment, levels: levels(image.width, image.height), ..image })
+    Picture { texture, sampler: s.sampler(Filter { mipmaps: true, repeat: photo.repeat, anisotropy: photo.anisotropy }) }
+}
+
+priv fn Surface.swallow(mut s: Surface, tex: Texture, layer_index: u32) needs { veins.Page } {
+    defer veins.send(veins.EVENT, "close", [])
+    if s.device != 0 {
+        let pipeline = smaller(mut s, tex.image.pigment)
+        external(s, tex, layer_index, pipeline)
+        return
+    }
+    let gl = s.context
+    let t = binding(tex.image.shape)
+    veins.send(gl, "bindTexture", [t, veins.at(tex.id)])
+    if tex.image.shape == .Layers {
+        let w = tex.image.width.to_f64()
+        let h = tex.image.height.to_f64()
+        veins.send(gl, "texSubImage3D", [t, 0.0, 0.0, 0.0, layer_index.to_f64(), w, h, 1.0, 6408.0, 5121.0, veins.at(veins.EVENT)])
+    } else { veins.send(gl, "texSubImage2D", [t, 0.0, 0.0, 0.0, 6408.0, 5121.0, veins.at(veins.EVENT)]) }
+    // WebGL2 makes the levels of every layer at once. Those already there come out the same again.
+    if tex.image.levels > 1 { veins.send(gl, "generateMipmap", [t]) }
+    veins.send(gl, "bindTexture", [t, veins.at(0)])
+}
+
+/// Two pipeline formats per device. The sRGB view converts to linear light
+/// before filtering and back to sRGB on the way out. Alpha stays linear.
+fn smaller(mut s: Surface, pigment: Pigment) -> u32 needs { veins.Page } {
+    let i: u64 = if pigment == .Srgb { 1 } else { 0 }
+    if s.smaller[i] == 0 {
+        // Its layout is read right away, so this one cannot be made aside.
+        let here = s
+        here.brew = 0
+        let pipe = here.pipeline(arteries.stains.smaller.pour(), move Style { colors: [pigment] }, move [])
+        s.smaller[i] = pipe.id
+    }
+    s.smaller[i]
+}
+
+fn level_view(tex: Texture, layer_index: u32, level: u32) -> u32 needs { veins.Page } {
+    let desc = veins.object()
+    veins.name(desc, "dimension", "2d")
+    veins.set(desc, "baseArrayLayer", layer_index.to_f64())
+    veins.set(desc, "arrayLayerCount", 1.0)
+    veins.set(desc, "baseMipLevel", level.to_f64())
+    veins.set(desc, "mipLevelCount", 1.0)
+    veins.call(tex.id, "createView", [veins.at(desc)])
+}
+
+/// One pass that draws a view over another, softly. `smaller` makes the pipeline.
+fn Surface.shrink(s: Surface, encoder: u32, pipeline: u32, source: u32, target_view: u32) needs { veins.Page } {
+    let items = veins.list()
+    resource(items, 1, source)
+    resource(items, 2, s.sampler(Filter {}))
+    let spec = veins.object()
+    veins.put(spec, "layout", veins.call(pipeline, "getBindGroupLayout", [0.0]))
+    veins.put(spec, "entries", items)
+    let group = veins.call(s.device, "createBindGroup", [veins.at(spec)])
+    let color = color_attachment(Pass {})
+    veins.put(color, "view", target_view)
+    let desc = veins.object()
+    veins.put(desc, "colorAttachments", veins.single(color))
+    let pass = veins.call(encoder, "beginRenderPass", [veins.at(desc)])
+    veins.send(pass, "setPipeline", [veins.at(pipeline)])
+    veins.send(pass, "setBindGroup", [0.0, veins.at(group)])
+    veins.send(pass, "draw", [3.0])
+    veins.send(pass, "end", [])
+}
+
+priv fn external(s: Surface, tex: Texture, layer_index: u32, pipeline: u32) needs { veins.Page } {
+    let mark = veins.Page.mark()
+    defer veins.Page.drain(mark)
+    let queue = veins.get(s.device, "queue")
+    let src = veins.object()
+    veins.put(src, "source", veins.EVENT)
+    let dst = veins.object()
+    veins.put(dst, "texture", tex.id)
+    veins.put(dst, "origin", extent(0, 0, layer_index))
+    let size = extent(tex.image.width, tex.image.height, 1)
+    veins.send(queue, "copyExternalImageToTexture", [veins.at(src), veins.at(dst), veins.at(size)])
+    if tex.image.levels == 1 { return }
+    let encoder = veins.call(s.device, "createCommandEncoder", [])
+    let source = level_view(tex, layer_index, 0)
+    for i in 1u32..tex.image.levels {
+        let below = level_view(tex, layer_index, i)
+        s.shrink(encoder, pipeline, source, below)
+        source = below
+    }
+    veins.send(queue, "submit", [veins.at(veins.single(veins.call(encoder, "finish", [])))])
+}
+
+test "a long narrow picture reaches one texel without losing a level" {
+    assert levels(1, 1) == 1
+    assert levels(3, 8) == 4
+    assert levels(15, 1) == levels(1, 8)
+    assert levels(16, 1) == levels(15, 1) + 1
+}

@@ -1,0 +1,58 @@
+namespace leeches
+
+priv fn stay(round: u64, world: str, handles: f64) -> Stay {
+    Stay { round, report: Report { page: "blood", world: world.clone(), device: .Keyboard, size: "" }, heads: [Head { name: "handles", count: handles }] }
+}
+
+test "whatever a world leaves behind is named, and what it takes the first time is not held against it" {
+    let clean = [stay(1, "forest", 90.0), stay(1, "coast", 95.0), stay(2, "forest", 100.0), stay(2, "coast", 110.0), stay(3, "forest", 100.0), stay(3, "coast", 110.0)]
+    assert left_behind(clean).is_empty()
+    let sticky = [stay(2, "forest", 100.0), stay(2, "coast", 110.0), stay(3, "forest", 100.0), stay(3, "coast", 112.0)]
+    let behind = left_behind(sticky)
+    assert behind.len() == 1 && behind[0].contains("coast") && behind[0].contains("handles")
+}
+
+/// Nine rounds in the forest with something that follows `count`.
+priv fn nine(name: str, count: (f64) -> f64) -> Vec<str> {
+    let stays: Vec<Stay> = []
+    for round in 1..=9u64 {
+        let s = stay(round, "forest", 0.0)
+        s.heads = [Head { name: name.clone(), count: count(round.to_f64()) }]
+        stays.push(s)
+    }
+    left_behind(stays)
+}
+
+test "one more after nine rounds is no leak, and one a round is" {
+    assert nine("handles") { round => if round > 7.0 { 101.0 } else { 100.0 } }.is_empty()
+    assert nine("handles") { round => 100.0 + round }.len() == 1
+}
+
+test "memory may climb until there is enough of it, but not for ever" {
+    assert nine("Blood MB") { round => 200.0 - 80.0 / (round * round) }.is_empty()
+    assert nine("Blood MB") { round => 120.0 + 10.0 * round }.len() == 1
+}
+
+@tag("native")
+test "the census finds who is alive, and nobody who is not" {
+    provide { std.sys.Host } {
+        if !here() { return }
+        let leech = open_painting()?
+        defer leech.let_go()
+        leech.wait_for("beats > 2")?
+        let before = leech.census(.WebGl2)?
+        leech.ask("(globalThis.kept = [1, 2, 3].map(() => gl.createBuffer())).length")?
+        leech.ask("[1, 2].map(() => gl.createBuffer()).length")?
+        let after = leech.census(.WebGl2)?
+        assert heads_of(after, "buffers") - heads_of(before, "buffers") == 3.0
+        assert heads_of(after, "canvases") == 1.0
+        // One that came and went is gone, though the cuff has looked at it.
+        leech.ask("(c => { document.body.append(c); c.getContext('webgl2'); c.remove(); })(document.createElement('canvas'))")?
+        assert heads_of(leech.census(.WebGl2)?, "canvases") == 1.0
+    }
+}
+
+priv fn heads_of(heads: [Head], name: str) -> f64 {
+    for head in heads { if head.name == name { return head.count } }
+    -1.0
+}

@@ -1,0 +1,71 @@
+/// Pinewood, 190 to 280 m. Under bowed firs, over snowed-in rocks and trunks, and across the stream on ice-capped stones.
+namespace skeleton
+
+const ICE_STONE_SCALE: f64 = 1.5
+/// How high the stones stand out of the water.
+const ICE_STONE_TOP: f64 = STREAM_WATER + 0.38
+
+priv fn build_pinewood(mut b: Scaffold) {
+    // The long branch reaches over the path from the left, 3 m from the trunk.
+    b.rest("fir-bowed", 198.0, 3.1, Pose { yaw: -std.f64.HALF_PI })
+    berry_line(mut b, 195.0, 200.0, 5.0) { _ => 0.0 }
+    b.rest("fir-bowed", 233.5, -3.3, Pose { yaw: std.f64.HALF_PI })
+    b.rest("fir-bowed", 264.0, 3.1, Pose { yaw: -std.f64.HALF_PI })
+
+    // A trunk across the way, then rocks: low, high and down again. They stand shoulder to shoulder and in line. In a gap between two of
+    // them, or a corner beside one, Bun would drop out of sight.
+    b.set("log-snow-a", 207.0, 0.6, track_height(207.0) - 0.1, Pose { yaw: std.f64.HALF_PI - 0.16 })
+    b.berry_hop(205.0, track_height(206.0), track_height(206.0))
+    b.level(206.3, track_height(207.0) + 0.8, 207.7)
+    let rocks: [(f64, str, f64, f64, f64); 3] = [
+        (217.35, "snow-boulder-b", 1.1, 0.9, 1.0), (219.3, "snow-boulder-a", 1.0, 1.4, 1.2), (221.3, "snow-boulder-b", 1.15, 0.9, 1.0)
+    ]
+    for (s, piece, scale, high, wide) in rocks {
+        let y = track_height(s) - 0.12
+        b.set(piece, s, -0.1, y, Pose { yaw: -0.1, scale })
+        let half = wide * scale + 0.1
+        b.level(s - half, y + high * scale, s + half)
+        b.berry(b.beside(s, -0.1).at(y + high * scale + PEAKS_BERRY))
+    }
+
+    // The tallest rock stands off the path with its two steps toward it. The hint sits at its foot.
+    b.rest("snow-boulder-c", 229.0, 7.0, Pose { yaw: std.f64.HALF_PI })
+    let foot = b.height(b.beside(229.0, 7.0))
+    b.golden(b.beside(229.0, 8.1).at(foot + 4.5 + 0.3))
+    b.snow_berry(229.0, 4.0)
+    b.berry(b.beside(229.0, 5.7).at(foot + 1.5 + PEAKS_BERRY))
+    b.snow_haven(237.5, 2.4, 2.3)
+    build_wood_stream(mut b)
+
+    b.set("log-snow-b", 270.0, -0.5, track_height(270.0) - 0.12, Pose { yaw: std.f64.HALF_PI + 0.2 })
+    b.level(269.5, track_height(270.0) + 0.58, 270.5)
+    berry_line(mut b, 260.0, 276.0, 16.0) { _ => 0.0 }
+    b.berry(b.beside(270.0).at(track_height(270.0) + 0.9 + PEAKS_BERRY))
+    snowed_in(mut b, [
+        ("snow-boulder-a", 212.0, 5.2, 0.7, 1.0), ("snow-boulder-b", 225.0, -4.4, 1.1, 1.0), ("snow-boulder-a", 262.0, 5.6, 2.1, 1.1)
+        ("snow-boulder-b", 272.0, -5.0, 0.2, 1.0), ("log-snow-b", 268.0, 6.4, 0.9, 1.0), ("snow-boulder-b", 238.0, -5.4, 2.6, 0.9)
+    ])
+}
+
+/// Stones over the deep part, each with a second under it so that it stands in the stream, and a fallen trunk over the narrows upstream.
+priv fn build_wood_stream(mut b: Scaffold) {
+    let stones: [(f64, f64, str); 4] = [
+        (244.0, 0.25, "ice-stone-a"), (247.1, -0.3, "ice-stone-b"), (250.0, 0.3, "ice-stone-a"), (252.7, -0.1, "ice-stone-b")
+    ]
+    for (s, side, piece) in stones {
+        b.set(piece, s, side, ICE_STONE_TOP - 0.6 * ICE_STONE_SCALE, Pose { yaw: s, scale: ICE_STONE_SCALE })
+        b.set(piece, s, side, STREAM_BED - 0.1, Pose { yaw: s + 2.0, scale: ICE_STONE_SCALE * 1.08 })
+        b.berry(b.beside(s, side).at(ICE_STONE_TOP + PEAKS_BERRY))
+    }
+    b.bridge(STREAM_FROM + 0.2, STREAM_BANK, 243.2, ICE_STONE_TOP)
+    b.level(243.2, ICE_STONE_TOP, 253.4)
+    b.bridge(253.4, ICE_STONE_TOP, STREAM_TO - 0.1, STREAM_BANK)
+
+    b.set("log-bridge", STREAM_MIDDLE, 8.5, STREAM_BANK - 0.82, Pose { scale: 1.12 })
+    b.berry(b.beside(248.0, 8.5).at(STREAM_BANK + 0.24 + PEAKS_BERRY))
+    let line: Vec<(f64, f64, f64)> = []
+    for side in [-24.0f64, -16.0, -9.0, -4.0, 0.0, 4.0, 7.2, 9.8, 13.3, 18.0, 24.0] {
+        line.push((STREAM_MIDDLE, side, stream_half(side) - 0.15))
+    }
+    b.open_water(STREAM_WATER, 0.7, line)
+}

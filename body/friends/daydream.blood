@@ -1,0 +1,308 @@
+/// Before a leap he dreams it: the next two seconds, played with the real paws on a Bun of his own imagining. Then he picks the smallest
+/// leap that gets there.
+namespace friends
+
+/// How far a dream goes, in steps, and the latest a leap or a dash in it begins.
+priv const DREAM: u64 = 240
+priv const LATEST_LEAP: i64 = 64
+priv const LATEST_DASH: i64 = 180
+/// Dreams begin their leap this many steps apart.
+priv const GRAIN: i64 = 4
+/// What a second costs somebody in a hurry, in meters: about how far he runs in it.
+priv const HURRY: f64 = 6.0
+/// The last tenth of a second, in steps.
+priv const LATE: u64 = 12
+/// What a berry on the way is worth, in meters.
+priv const BERRY: f64 = 0.35
+priv const GOLDEN: f64 = 4.0
+/// How close his middle has to come to a berry, on his feet and in the air.
+priv const REACH: f64 = 0.55
+priv const AIR_REACH: f64 = 0.7
+priv const MIDDLE: f64 = 0.24
+/// Drifting logs further off than this are nothing to wait for.
+priv const LOG_NEAR: f64 = 12.0
+
+@derive(Copy, Eq)
+pub enum Leap { Stay, Tap, Jump, Hop, Whirl }
+
+/// A leap and when to begin it, and when to press dash, or -1.
+@derive(Copy)
+pub struct Idea { leap: Leap = .Stay, begin: i64 = 0, dash: i64 = -1 }
+
+/// The buttons in one step.
+@derive(Copy)
+pub struct Press { jump: bool = false, dash: bool = false, spin: bool = false }
+
+/// How a dream came out.
+@derive(Copy)
+pub struct Ending {
+    fell: bool = false
+    landed: bool = false
+    grounded: bool = true
+    rising: f64 = 0.0
+    /// Meters gained along the path at the end, and at the best step.
+    gain: f64 = 0.0
+    best_gain: f64 = 0.0
+    away: f64 = 0.0
+    mean_away: f64 = 0.0
+    /// How far over or under the path he ended.
+    off: f64 = 0.0
+    berries: f64 = 0.0
+    /// Meters closer to what lures him, at the end and at the closest.
+    closer: f64 = 0.0
+    closest: f64 = 0.0
+    /// The step his feet left the ground, or -1.
+    air_step: i64 = -1
+    land_step: i64 = -1
+    /// Meters gained in the last tenth of a second.
+    late: f64 = 0.0
+}
+
+/// What he knows how to do, and what he cares about.
+@derive(Copy)
+pub struct Cares { berries: bool = false, golden: bool = false, hurries: bool = false, whirls: bool = false }
+
+/// Where he stands when a dream begins: himself, his nose, and which buttons he holds.
+pub struct Moment { bun: view paws.Paws, nose: Nose, held: Press, step: u32, taken: [bool] }
+
+pub struct Dreamer {
+    body: paws.Paws
+    drift: pulse.Drift
+    cares: Cares
+    /// Where the last dream ended. The first step of the next one still has that ground underfoot.
+    ended: math.Vec3 = math.Vec3 {}
+    /// The buttons of the last dream, step by step.
+    presses: Vec<Press> = []
+    /// Which dream last had each berry.
+    seen: [u32; 128] = [0; 128]
+    count: u32 = 0
+}
+
+pub fn Dreamer.new(land: Land, cares: Cares) -> Dreamer {
+    let body = paws.Paws.new()
+    body.wake(paws.Tuning.of(paws.Feel {}))
+    let drift = pulse.Drift.new()
+    pulse.rewind_drift(mut drift, land.world())
+    Dreamer { body, drift, cares }
+}
+
+/// Holding jump through a hop takes a rhythm: up, let go at the top, press again.
+@derive(Copy)
+priv struct Rhythm { beat: u8 = 0, was: bool = false, spun: bool = false }
+
+priv fn Rhythm.jump(mut r: Rhythm, idea: Idea, step: i64, stance: marrow.Stance) -> bool {
+    if idea.leap == .Stay || step < idea.begin { return false }
+    if idea.leap == .Tap { return step == idea.begin }
+    if idea.leap == .Jump { return true }
+    if r.beat == 2 {
+        // With a whirl there is one more after the hop, taken the same way.
+        if idea.leap == .Whirl && r.was && stance.velocity.y <= 0.0 && stance.hops_left > 0 { r.beat = 1 }
+        return r.beat == 2
+    }
+    if r.beat == 1 {
+        r.beat = 2
+        return true
+    }
+    if stance.grounded { return !r.was }
+    if !r.was {
+        if stance.hops_left > 0 { r.beat = 2 }
+        return true
+    }
+    if stance.velocity.y <= 0.0 && stance.hops_left > 0 {
+        r.beat = 1
+        return false
+    }
+    true
+}
+
+/// A whirl right after his feet have left the ground, so that the jump it gives is there when he wants it.
+priv fn Rhythm.spin(mut r: Rhythm, idea: Idea, stance: marrow.Stance) -> bool {
+    if idea.leap != .Whirl || r.spun || stance.grounded { return false }
+    r.spun = true
+    true
+}
+
+/// Plays `steps` steps ahead with one idea in mind.
+pub fn Dreamer.dream(mut d: Dreamer, land: Land, now: Moment, idea: Idea, steps: u64) -> Ending {
+    d.body = now.bun.to_owned()
+    d.presses.clear()
+    d.count += 1
+    let nose = now.nose
+    let start = Spot.of(now.bun.stance.at)
+    let from = nose.s
+    let reach = if nose.lured { far(start, nose.lure) } else { 0.0 }
+    let dash = if idea.dash == 0 && now.held.dash { 1 } else { idea.dash }
+    let rhythm = Rhythm { was: now.held.jump }
+    let flew = !now.bun.stance.grounded
+    let bones = land.world()
+    let e = Ending { away: nose.away, off: std.f64.abs(start.y - nose.path_y), grounded: !flew, rising: now.bun.stance.velocity.y.to_f64() }
+    let near_end = from
+    let sum: f64 = 0.0
+    let ran: u64 = 0
+    for i in 0..steps {
+        let was = d.body.stance
+        let press = Press { jump: rhythm.jump(idea, i.to_i64(), was), dash: i.to_i64() == dash, spin: rhythm.spin(idea, was) }
+        rhythm.was = press.jump
+        d.presses.push(press)
+        nose.lead(land, was)
+        let wish = marrow.Intent { x: nose.x.to_f32(), z: nose.z.to_f32(), jump: press.jump, dash: press.dash, spin: press.spin, pace: land.pace(was) }
+        pulse.move_drift(mut d.drift, bones, now.step + i.to_u32())
+        d.body.step(land.yard[0], paws.Place.of(bones, pulse.adrift(d.drift)), land.footing(d.ended), wish)
+        ran = i + 1
+        let is = d.body.stance
+        let at = Spot.of(is.at)
+        d.ended = is.at
+        if !std.f64.is_finite(at.x + at.y + at.z) {
+            e.fell = true
+            break
+        }
+        e.fell = at.y < bones.floor.to_f64() || (bones.water_count > 0 && pulse.water_at(bones, is.at).deep)
+        nose.sniff(land, at.x, at.z)
+        // Only the first step looks for berries on the way. After it he asks where he is.
+        if !e.fell && (d.cares.berries || d.cares.golden) { e.berries += d.pick(bones, if i == 0 { start } else { at }, is, now.taken) }
+        e.gain = nose.s - from
+        e.best_gain = std.f64.max(e.best_gain, e.gain)
+        sum += nose.away
+        if i + LATE + 1 == steps { near_end = nose.s }
+        e.away = nose.away
+        e.off = std.f64.abs(at.y - nose.path_y)
+        if nose.lured {
+            e.closer = reach - far(at, nose.lure)
+            e.closest = std.f64.max(e.closest, e.closer)
+        }
+        e.grounded = is.grounded
+        e.rising = is.velocity.y.to_f64()
+        if !is.grounded {
+            if !flew { e.air_step = i.to_i64() }
+            flew = true
+        } else if flew && !e.fell {
+            e.landed = true
+            e.land_step = i.to_i64()
+        }
+        if e.fell || e.landed { break }
+    }
+    e.mean_away = if ran > 0 { sum / ran.to_f64() } else { 0.0 }
+    e.late = nose.s - near_end
+    e
+}
+
+/// What the berries in reach are worth. Each counts once a dream.
+pub fn Dreamer.pick(mut d: Dreamer, bones: marrow.Bones, from: Spot, stance: marrow.Stance, taken: [bool]) -> f64 {
+    let reach = if !stance.grounded || stance.air_time > 0.0 { AIR_REACH } else { REACH }
+    let to = Spot.of(stance.at)
+    let worth: f64 = 0.0
+    for i in 0..bones.berry_count.to_u64() {
+        if taken[i] || d.seen[i] == d.count { continue }
+        let berry = Spot.of(bones.berries[i].at)
+        if std.f64.abs(berry.x - to.x) > 2.0 || std.f64.abs(berry.z - to.z) > 2.0 { continue }
+        if beside_way(berry, from, to) > reach * reach { continue }
+        d.seen[i] = d.count
+        if bones.berries[i].golden {
+            if d.cares.golden { worth += GOLDEN }
+        } else if d.cares.berries { worth += BERRY }
+    }
+    worth
+}
+
+/// How close his middle comes to a point on the way from one place to another, squared.
+priv fn beside_way(point: Spot, from: Spot, to: Spot) -> f64 {
+    let ay = from.y + MIDDLE
+    let dx = to.x - from.x
+    let dy = to.y + MIDDLE - ay
+    let dz = to.z - from.z
+    let long = dx * dx + dy * dy + dz * dz
+    let t = if long > 0.0 { clamp(((point.x - from.x) * dx + (point.y - ay) * dy + (point.z - from.z) * dz) / long, 0.0, 1.0) } else { 0.0 }
+    let x = from.x + dx * t - point.x
+    let y = ay + dy * t - point.y
+    let z = from.z + dz * t - point.z
+    x * x + y * y + z * z
+}
+
+/// Whether a dream got him somewhere he would not have gone on his own feet.
+priv fn helps(plain: Ending, e: Ending, lured: bool) -> bool {
+    if e.fell || !e.landed { return false }
+    if lured { return e.closest > plain.closest + 0.15 && e.closest > 0.15 }
+    e.gain > plain.best_gain + 0.15 && e.gain > 0.15 && e.away < 1.6
+}
+
+/// How much he likes a dream. The smallest leap that does the job is the best one.
+priv fn liking(e: Ending, idea: Idea, lured: bool, hurries: bool) -> f64 {
+    let hurry = if hurries && e.landed { e.land_step.to_f64() * STEP * HURRY } else { 0.0 }
+    let effort = if idea.leap == .Whirl { 6.0 } else if idea.leap == .Hop { 4.0 } else if idea.leap == .Jump { 0.5 } else { 0.0 }
+    let cost = hurry + effort + if idea.dash >= 0 { 0.25 } else { 0.0 }
+    let soars = !e.landed && !e.grounded
+    if lured {
+        if e.fell { return -1000.0 + e.closest - cost }
+        if e.landed { return 1000.0 + e.closer * 2.0 + e.berries - cost }
+        if soars { return -500.0 + e.closest - cost }
+        return e.closer * 2.0 + e.berries - 1.0 - cost
+    }
+    if e.fell { return -1000.0 + e.best_gain - cost }
+    if e.landed { return 1000.0 + e.gain - 0.25 * e.away - 0.1 * e.mean_away - 3.0 * e.off + e.berries - cost }
+    if soars { return -500.0 + e.best_gain - cost }
+    e.gain - 0.25 * e.away - 0.1 * e.mean_away + e.berries - 1.0 - cost
+}
+
+/// The best idea so far, and the best leap of one kind whether it helps or not.
+@derive(Copy)
+priv struct Liked { idea: Idea = Idea {}, liking: f64 = -1.0e300, found: bool = false }
+
+priv fn Liked.weigh(mut best: Liked, idea: Idea, liking: f64) {
+    if !best.found || liking > best.liking { best = Liked { idea, liking, found: true } }
+}
+
+/// Dreams every leap he can think of, and leaps with a dash only when none of the others helps. Its buttons are left in `presses`.
+pub fn Dreamer.search(mut d: Dreamer, land: Land, now: Moment, plain: Ending, first: i64) -> Option<Idea> {
+    let best = Liked {}
+    let kinds: [Liked; 4] = [Liked {}; 4]
+    for (k, leap) in [(0u64, Leap.Tap), (1u64, Leap.Jump), (2u64, Leap.Hop)] {
+        let begin = first
+        while begin <= LATEST_LEAP {
+            d.try_idea(land, now, plain, Idea { leap, begin }, mut best, mut kinds[k])
+            // At once is always worth a dream too, for walls and ledges right in front of him.
+            if begin == first && first != 0 { d.try_idea(land, now, plain, Idea { leap }, mut best, mut kinds[k]) }
+            begin += GRAIN
+        }
+    }
+    if d.cares.whirls {
+        let begin = first
+        while begin <= LATEST_LEAP {
+            d.try_idea(land, now, plain, Idea { leap: .Whirl, begin }, mut best, mut kinds[3])
+            begin += GRAIN
+        }
+    }
+    if !best.found {
+        for k in 1..(if d.cares.whirls { 4u64 } else { 3u64 }) {
+            let base = kinds[k].idea
+            let dash: i64 = 0
+            while dash <= std.num.min(LATEST_DASH, base.begin + 150) {
+                d.try_idea(land, now, plain, Idea { dash, ..base }, mut best, mut kinds[0])
+                dash += GRAIN
+            }
+        }
+    }
+    if !best.found { return .None }
+    d.dream(land, now, best.idea, DREAM)
+    .Some(best.idea)
+}
+
+pub fn Dreamer.try_idea(mut d: Dreamer, land: Land, now: Moment, plain: Ending, idea: Idea, mut best: Liked, mut kind: Liked) {
+    let e = d.dream(land, now, idea, DREAM)
+    let liking = liking(e, idea, now.nose.lured, d.cares.hurries)
+    if helps(plain, e, now.nose.lured) { best.weigh(idea, liking) }
+    kind.weigh(idea, liking)
+}
+
+/// Whether a drifting log is close to him, or to the path just ahead.
+pub fn Dreamer.log_near(mut d: Dreamer, land: Land, step: u32, at: Spot, nose: Nose) -> bool {
+    let logs = land.world().drifter_count.to_u64()
+    if logs == 0 { return false }
+    pulse.move_drift(mut d.drift, land.world(), step)
+    for k in 0..logs { if far(Spot.of(d.drift.now[k]), at) <= LOG_NEAR { return true } }
+    let i = nose.cursor
+    while i < land.points() && land.miles[i] - nose.s <= LOG_NEAR {
+        for k in 0..logs { if far(Spot.of(d.drift.now[k]), land.point(i)) <= LOG_NEAR { return true } }
+        i += 2
+    }
+    false
+}

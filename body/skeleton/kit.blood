@@ -1,0 +1,72 @@
+/// The pieces a world is put together from, as the art tool wrote them down: a name, and the rounded boxes that stand in for it when
+/// somebody runs into it.
+namespace skeleton
+
+/// One rounded box of a piece, in the piece's own frame.
+pub struct Lump {
+    pub center: Point
+    pub half: Point
+    pub radius: f64
+    /// Its own turn inside the piece, as a quaternion: x, y, z, w.
+    pub turn: (f64, f64, f64, f64)
+    pub bounce: f64 = 0.0
+    pub footing: marrow.Footing
+}
+
+/// `family` is the kit it came in.
+pub struct Piece { pub name: str, pub family: str, pub lumps: Vec<Lump> }
+
+/// All the pieces one world may use. A piece is known by its number here, from the first kit to the last.
+pub struct Kit { pub pieces: Vec<Piece> = [] }
+
+pub struct UnknownFooting { pub name: str }
+
+/// Adds the pieces of one `kit.json`.
+pub fn Kit.add(mut kit: Kit, text: str) fails { std.json.Bad, UnknownFooting } {
+    let read = std.json.decode<KitFile>(text)?
+    for piece in read.pieces {
+        let lumps: Vec<Lump> = []
+        for s in piece.solids {
+            lumps.push(Lump {
+                center: s.center.to_point()
+                half: s.half.to_point()
+                radius: s.radius
+                turn: (s.rotation[0], s.rotation[1], s.rotation[2], s.rotation[3])
+                bounce: s.bounce ?? 0.0
+                footing: footing_of(s.surface)?
+            })
+        }
+        kit.pieces.push(Piece { name: piece.name.clone(), family: read.family.clone(), lumps })
+    }
+}
+
+/// The number of a piece.
+pub fn Kit.number(kit: Kit, name: str) -> u32 fails { Fracture } {
+    let .Some(i) = kit.pieces.find_index({ p => p.name == name }) else { fail Fracture.MissingPiece(name.clone()) }
+    i.to_u32()
+}
+
+@derive(std.Json)
+priv struct KitFile { family: str, pieces: Vec<KitPiece> }
+
+@derive(std.Json)
+priv struct KitPiece { name: str, solids: Vec<KitSolid> }
+
+@derive(std.Json)
+priv struct KitSolid { center: KitPoint, half: KitPoint, radius: f64, rotation: Vec<f64>, bounce: Option<f64>, surface: str }
+
+@derive(std.Json, Copy)
+priv struct KitPoint { x: f64, y: f64, z: f64 }
+
+priv fn KitPoint.to_point(p: KitPoint) -> Point { Point { x: p.x, y: p.y, z: p.z } }
+
+priv fn footing_of(name: str) -> marrow.Footing fails { UnknownFooting } {
+    let known: [(str, marrow.Footing); 13] = [
+        ("grass", .Grass), ("soil", .Soil), ("moss", .Moss), ("rock", .Rock), ("wood", .Wood), ("leaf", .Leaf), ("mushroom", .Mushroom)
+        ("gravel", .Gravel), ("water", .Water), ("quilt", .Quilt), ("ice", .Ice), ("snow", .Snow), ("sand", .Sand)
+    ]
+    for (word, footing) in known {
+        if word == name { return footing }
+    }
+    fail UnknownFooting { name: name.clone() }
+}

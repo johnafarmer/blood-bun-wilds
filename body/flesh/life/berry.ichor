@@ -1,0 +1,47 @@
+// Berries, blue ones and golden ones, turning slowly with the blossom end toward whoever comes along the path.
+use fruit
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// `now` and `before` are a place and a size, `turn` the spin and the way it faces, now and before.
+input { at: vec3, normal: vec3, skin: vec4, now: vec4, before: vec4, turn: vec4 }
+varying { world: vec3, normal: vec3, skin: vec4, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+const TIP = 0.77
+
+fn turned(p: vec3, angle: f32) -> vec3 {
+    let s = sin(angle)
+    let c = cos(angle)
+    vec3(p.x * c + p.z * s, p.y, p.z * c - p.x * s)
+}
+
+// It spins about its own tilted stalk, and the whole of it faces the lens.
+fn posed(p: vec3, turn: vec2) -> vec3 {
+    let q = turned(p, turn.x)
+    let s = sin(TIP)
+    let c = cos(TIP)
+    turned(vec3(q.x, q.y * c - q.z * s, q.y * s + q.z * c), turn.y)
+}
+
+fn vertex() -> vec4 {
+    let world = posed(input.at, input.turn.xy) * input.now.w + input.now.xyz
+    varying.world = world
+    varying.normal = posed(input.normal, input.turn.xy)
+    varying.skin = input.skin
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(posed(input.at, input.turn.zw) * input.before.w + input.before.xyz, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    output.color = vec4(fruit(varying.world, varying.normal, varying.skin, pixel.front), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

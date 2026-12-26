@@ -1,0 +1,107 @@
+/// Bottling, line by line.
+namespace ichor
+
+priv fn pour_block(mut p: Pour, v: Vat, block: u32, sink: Sink) {
+    if block == NONE { return }
+    pour_lines(mut p, v, block)
+    let tail = v.blocks[block.to_u64()].tail
+    if tail != NONE { pour_value(mut p, v, tail, sink) }
+}
+
+/// All of a block but its value.
+priv fn pour_lines(mut p: Pour, v: Vat, block: u32) {
+    let b = v.blocks[block.to_u64()]
+    for i in 0..b.count { pour_line(mut p, v, v.lines[v.list[(b.from + i).to_u64()].to_u64()]) }
+}
+
+/// Writes a value to where it goes. An `if` that has to branch hands the sink on to its arms, so nothing is carried twice.
+priv fn pour_value(mut p: Pour, v: Vat, n: u32, sink: Sink) {
+    let x = at_node(v, n)
+    if x.op == .Block { return pour_block(mut p, v, x.a, sink) }
+    if x.op == .If && (x.heavy || x.kind == NOTHING) {
+        let ask = say(mut p, v, x.a, LOOSE)
+        p.out.push("if($ask){")
+        pour_block(mut p, v, x.b, sink)
+        p.out.push("}")
+        if x.c != NONE {
+            p.out.push("else{")
+            pour_block(mut p, v, x.c, sink)
+            p.out.push("}")
+        }
+        return
+    }
+    let text = say(mut p, v, n, LOOSE)
+    if x.kind == NOTHING {
+        p.out.push("$text;")
+        return
+    }
+    match sink {
+        .Drain => p.out.push("$text;"),
+        .Return => pour_leave(mut p, v, text),
+        .Keep(name) => p.out.push("${p.names[name]}=$text;"),
+    }
+}
+
+/// Out of the function, with `text` if there is any. A stage leaves through what it filled.
+priv fn pour_leave(mut p: Pour, v: Vat, text: str) {
+    let wgsl = p.tongue == .Wgsl
+    if p.stage != NONE && p.stage == v.vertex {
+        p.out.push(if wgsl { "v.p0=$text;return v;" }
+            else { "gl_Position=$text;${if v.canvas { "" } else { "gl_Position.y=-gl_Position.y;" }}gl_Position.z=gl_Position.z*2.-gl_Position.w;return;" })
+    } else if p.stage != NONE && wgsl && !v.outputs.is_empty() {
+        p.out.push("return r;")
+    } else if text.is_empty() {
+        p.out.push("return;")
+    } else {
+        p.out.push("return $text;")
+    }
+}
+
+/// A new local with the value `n` in it. `changes` when somebody writes to it later.
+priv fn pour_let(mut p: Pour, v: Vat, value: u32, changes: bool) -> str {
+    let n = settled(mut p, v, value)
+    let x = at_node(v, n)
+    let t = type_text(mut p, v, x.kind)
+    let wgsl = p.tongue == .Wgsl
+    if x.op == .If && x.heavy {
+        let at = p.next
+        let name = fresh(mut p)
+        p.out.push(if wgsl { "var $name:$t;" } else { "$t $name;" })
+        pour_value(mut p, v, n, .Keep(at))
+        return name
+    }
+    let text = say(mut p, v, n, LOOSE)
+    let name = fresh(mut p)
+    p.out.push(if wgsl { "${if changes { "var" } else { "let" }} $name=$text;" } else { "$t $name=$text;" })
+    name
+}
+
+priv fn pour_line(mut p: Pour, v: Vat, x: Line) {
+    match x.act {
+        .Let => {
+            let name = pour_let(mut p, v, x.b, v.locals[x.a.to_u64()].changes)
+            p.local_names[x.a.to_u64()] = name
+        },
+        .Set => {
+            let place = say(mut p, v, x.a, CORE)
+            let value = say(mut p, v, x.b, LOOSE)
+            let sign = if !x.joins { "" } else { match x.join { .Add => "+", .Sub => "-", .Mul => "*", _ => "/" } }
+            p.out.push("$place$sign=$value;")
+        },
+        .For => {
+            let from = say(mut p, v, x.b, LOOSE)
+            let end = at_node(v, x.c)
+            let steady = end.known || end.op == .Uniform || end.op == .Local && !v.locals[end.a.to_u64()].changes
+            let to = if steady { say(mut p, v, x.c, SUM) } else { pour_let(mut p, v, x.c, false) }
+            let name = fresh(mut p)
+            p.local_names[x.a.to_u64()] = name.clone()
+            let t = if p.tongue == .Wgsl { "var" } else { type_text(mut p, v, at_node(v, x.b).kind) }
+            p.out.push("for($t $name=$from;$name${if x.closed { "<=" } else { "<" }}$to;$name++){")
+            pour_block(mut p, v, x.d, .Drain)
+            p.out.push("}")
+        },
+        .Return => if x.a == NONE { pour_leave(mut p, v, "") } else { pour_value(mut p, v, x.a, .Return) },
+        .Discard => p.out.push("discard;"),
+        .Just => pour_value(mut p, v, x.a, .Drain),
+    }
+}

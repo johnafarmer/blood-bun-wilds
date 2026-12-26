@@ -1,0 +1,284 @@
+namespace pulse
+
+test "a dash gathers every berry along its way, not just at its ends" {
+    let t = Table.new()
+    for x in [0.4f32, 0.9, 1.4, 1.9] { t.berry(x, 0.1, 0.0, false) }
+    t.start()
+    let got = only(t.go(2.3, 0.0, 0.0), .Berry)
+    assert ids(got) == [0, 1, 2, 3]
+    assert chains(got) == [1, 2, 3, 4]
+    assert t.run().berries == 4
+    assert got[0].at.x == 0.4
+    assert only(t.stay(3), .Berry).is_empty()
+}
+
+test "a berry just out of reach on the ground is his in the air, and only once" {
+    let t = Table.new()
+    t.berry(0.62, 0.0, 0.0, false)
+    t.start()
+    assert t.step().is_empty()
+    t.fly(0.2)
+    assert t.step().len() == 1
+    assert t.step().is_empty()
+    assert t.run().berries == 1
+}
+
+test "his reach is measured from the middle of his body" {
+    let t = Table.new()
+    t.berry(0.5, 0.24, 0.0, false)
+    t.berry(0.54, 0.0, 0.0, false)
+    t.start()
+    assert ids(t.step()) == [0]
+}
+
+test "a berry still under the sand stays there" {
+    let t = Table.new()
+    t.berry(0.0, 0.0, 0.0, false)
+    t.start()
+    t.pulse[0].run.hidden[0] = true
+    assert t.step().is_empty()
+    t.pulse[0].run.hidden[0] = false
+    assert ids(t.step()) == [0]
+}
+
+test "a chain grows inside 1.2 s, starts over after it, and golden berries have their own" {
+    let t = Table.new()
+    for x in [0.0f32, 2.0, 4.0] { t.berry(x, 0.0, 0.0, false) }
+    t.berry(6.0, 0.0, 0.0, true)
+    t.berry(6.8, 0.0, 0.0, true)
+    t.berry(8.0, 0.0, 0.0, false)
+    t.start()
+    assert chains(t.step()) == [1]
+    assert chains(t.go(2.0, 0.0, 0.0)) == [2]
+    // The 144th step after it still counts, the 145th does not.
+    let _ = t.stay(144)
+    assert chains(t.go(4.0, 0.0, 0.0)) == [1]
+    let _ = t.stay(20)
+    assert chains(only(t.go(6.0, 0.0, 0.0), .Golden)) == [1]
+    assert chains(only(t.go(6.8, 0.0, 0.0), .Golden)) == [2]
+    let _ = t.stay(121)
+    assert chains(only(t.go(8.0, 0.0, 0.0), .Berry)) == [2]
+    assert t.run().berries == 4 && t.run().golden == 2
+}
+
+test "each checkpoint speaks up once, and the furthest is kept" {
+    let t = Table.new()
+    for x in [1.0f32, 2.0, 3.0] { t.haven(ring(x, 0.0, 0.5)) }
+    t.start()
+    assert t.run().haven == 0
+    assert ids(t.go(1.0, 0.0, 0.0)) == [0]
+    assert t.run().haven == 1
+    assert ids(t.go(3.0, 0.0, 0.0)) == [2]
+    assert ids(t.go(2.0, 0.0, 0.0)) == [1]
+    assert t.run().haven == 3
+    assert t.go(3.0, 0.0, 0.0).is_empty() && t.go(1.0, 0.0, 0.0).is_empty()
+}
+
+test "checkpoints and the goal are flat rings with some height to them" {
+    let t = Table.new()
+    t.haven(ring(1.0, 0.0, 0.8))
+    t.haven(ring(3.0, 0.0, 0.6))
+    t.bones[0].goal = ring(5.0, 0.0, 0.8)
+    t.start()
+    assert !has(t.go(1.0, 2.6, 0.0), .Haven)
+    assert has(t.go(1.0, 2.5, 0.0), .Haven)
+    assert !has(t.go(3.0, -1.1, 0.0), .Haven)
+    assert has(t.go(3.0, -1.0, 0.0), .Haven)
+    assert t.go(5.0, 2.6, 0.0).is_empty() && t.go(5.0, -1.1, 0.0).is_empty()
+    assert has(t.go(5.0, 2.5, 0.0), .Arrive)
+}
+
+test "after a fall he is back at the last checkpoint, looking the right way, berries and all" {
+    let t = Table.new()
+    t.bones[0].floor = -5.0
+    t.haven(marrow.Haven { heading: 1.25, ..ring(2.0, 1.0, 0.5) })
+    t.berry(1.0, 0.0, 0.0, false)
+    t.start()
+    let _ = t.go(1.0, 0.0, 0.0)
+    let _ = t.go(2.0, 0.0, 1.0)
+    assert has(t.go(3.0, -6.0, 0.0), .Fell)
+    assert t.run().phase == .Returning && t.run().phase_time == 0.0
+
+    // 0.35 s out, then he is set down, then 0.35 s in.
+    assert t.stay(41).is_empty()
+    let .Some(place) = t.pulse[0].step(t.bones[0], t.stride) else { return assert false }
+    assert place.at.x == 2.0 && place.at.z == 1.0 && place.heading == 1.25
+    assert has(t.go(2.0, 0.0, 1.0), .Returned)
+    assert t.stay(40).is_empty()
+    assert t.run().phase == .Returning
+    assert t.stay(1).is_empty()
+    assert t.run().phase == .Playing && t.run().berries == 1 && t.run().taken[0]
+}
+
+test "a fall before the first checkpoint goes back to the very start" {
+    let t = Table.new()
+    t.bones[0].spawn.heading = 0.2
+    t.start()
+    let _ = t.go(0.0, -60.0, 0.0)
+    let _ = t.stay(41)
+    let .Some(place) = t.pulse[0].step(t.bones[0], t.stride) else { return assert false }
+    assert place.at.y == 0.0 && place.heading == 0.2
+}
+
+test "where the ground ends he comes back as after a fall, on every side, and right up to the rim nothing happens" {
+    for (x, z) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+        let t = Table.new()
+        // Eight meters by twelve, with him in the middle.
+        t.bones[0].ground.origin_x = -4.0
+        t.bones[0].ground.origin_z = -6.0
+        t.bones[0].ground.cell = 0.5
+        t.bones[0].ground.count_x = 17
+        t.bones[0].ground.count_z = 25
+        t.start()
+        assert t.go(x * 4.0, 0.0, z * 6.0).is_empty()
+        assert has(t.go(x * 4.01, 3.0, z * 6.01), .Fell) && t.run().phase == .Returning
+        let _ = t.stay(41)
+        let .Some(place) = t.pulse[0].step(t.bones[0], t.stride) else { return assert false }
+        assert place.at.x == 0.0 && place.at.z == 0.0
+    }
+}
+
+test "a jump sounds like what he left, a landing like what he meets" {
+    let t = Table.new()
+    t.start()
+    t.stride.footing = .Moss
+    let _ = t.step()
+    t.stride.footing = .Gravel
+    t.fly(0.1)
+    for what in [marrow.What.Jump, marrow.What.Hop, marrow.What.Dash, marrow.What.Ledge] { t.did(what) }
+    assert [deed.footing for deed in t.step()] == [.Moss, .Moss, .Moss, .Gravel]
+    t.fly(0.0)
+    t.stride.footing = .Wood
+    t.did(.Land)
+    assert t.step()[0].footing == .Wood
+    t.stride.footing = .Gravel
+    t.did(.Dash)
+    assert t.step()[0].footing == .Gravel
+}
+
+test "the very first jump sounds like the ground he started on" {
+    let t = Table.new()
+    t.pulse[0].start(t.bones[0], .Snow)
+    t.fly(0.1)
+    t.did(.Jump)
+    assert t.step()[0].footing == .Snow
+}
+
+test "a landing says how hard he came down, everything else how fast he ran" {
+    let t = Table.new()
+    t.start()
+    t.stride.stance.velocity = math.Vec3 { x: 3.0, y: 9.0, z: 4.0 }
+    t.stride.landing = 14.0
+    t.did(.Land)
+    t.did(.Jump)
+    assert [deed.speed for deed in t.step()] == [14.0, 5.0]
+}
+
+test "the clock waits for his first move and stops when he is home" {
+    let t = Table.new()
+    t.bones[0].goal = ring(10.0, 0.0, 1.0)
+    t.start()
+    let _ = t.stay(10)
+    assert t.run().clock == 0.0 && t.run().phase_time > 0.08
+    let _ = t.go(1.0, 0.0, 0.0)
+    let _ = t.stay(5)
+    assert t.run().clock == 0.05
+    let _ = t.go(10.0, 0.0, 0.0)
+    let home = t.run().clock
+    let _ = t.stay(100)
+    assert t.run().clock == home
+}
+
+test "asking for the checkpoint is a soft return too, and only while playing" {
+    let t = Table.new()
+    t.haven(ring(2.0, 1.0, 0.4))
+    t.berry(0.0, 0.0, 0.0, false)
+    t.pulse[0].to_haven()
+    assert t.run().phase == .Title
+    t.start()
+    let _ = t.step()
+    let _ = t.go(2.0, 0.0, 1.0)
+    t.pulse[0].to_haven()
+    t.pulse[0].to_haven()
+    let first = t.step()
+    assert first.len() == 1 && first[0].what == .Fell && first[0].at.x == 2.0
+    assert t.run().phase == .Returning && t.run().berries == 1 && t.run().taken[0]
+    let _ = t.stay(83)
+    assert t.run().phase == .Playing
+    let _ = t.go(50.0, 0.0, 0.0)
+    t.pulse[0].to_haven()
+    assert t.run().phase == .Delivery
+}
+
+test "starting again or going to the title leaves not a drop behind, from any phase" {
+    for ending in 0..4 {
+        let t = Table.new()
+        t.berry(0.0, 0.0, 0.0, false)
+        t.haven(ring(0.0, 0.0, 0.3))
+        t.start()
+        let _ = t.step()
+        if ending == 1 { let _ = t.go(0.0, -60.0, 0.0) }
+        if ending >= 2 { let _ = t.go(50.0, 0.0, 0.0) }
+        if ending == 3 { let _ = t.stay(1920) }
+        t.pulse[0].to_title(t.bones[0], .Grass)
+        let run = t.run()
+        assert run.phase == .Title && run.berries == 0 && run.haven == 0 && run.clock == 0.0 && run.phase_time == 0.0 && !run.taken[0]
+        assert t.step().is_empty()
+        t.start()
+        let again = t.step()
+        assert chains(only(again, .Berry)) == [1]
+        assert has(again, .Haven) && !has(again, .Arrive)
+        assert t.pulse[0].best.berries == 1
+    }
+}
+
+test "only a checkpoint, a fall and coming home are worth writing down" {
+    let t = Table.new()
+    t.berry(0.5, 0.0, 0.0, true)
+    t.haven(ring(2.0, 0.0, 0.4))
+    t.start()
+    let _ = t.go(1.0, 0.0, 0.0)
+    assert t.pulse[0].best.golden[0] && !t.pulse[0].clotted
+    for x in [2.0f32, 50.0] {
+        let _ = t.go(x, 0.0, 0.0)
+        assert t.pulse[0].clotted
+        t.pulse[0].clotted = false
+        let _ = t.step()
+        assert !t.pulse[0].clotted
+    }
+    t.start()
+    let _ = t.go(0.0, -60.0, 0.0)
+    assert t.pulse[0].clotted
+}
+
+test "only the fastest way home is kept" {
+    let t = Table.new()
+    for wait in [30u64, 9, 60] {
+        t.start()
+        let _ = t.go(1.0, 0.0, 0.0)
+        let _ = t.stay(wait)
+        let _ = t.go(50.0, 0.0, 0.0)
+    }
+    assert t.pulse[0].best.steps == 11
+}
+
+/// The page's memory is lent, and a step may not ask for more.
+@budget(max_heap_allocs: 0)
+priv fn dry_step(mut p: Pulse, bones: marrow.Bones, stride: Stride) { let _ = p.step(bones, stride) }
+
+test "a step draws no memory, berries, water, falls and coming home included" {
+    let t = Table.new()
+    t.berry(1.0, 0.0, 0.0, true)
+    t.haven(ring(2.0, 0.0, 0.5))
+    t.water(false, [math.Vec4 { x: 3.0, y: 0.2, w: 0.5 }])
+    t.start()
+    for x in [1.0f32, 2.0, 3.0, 50.0] {
+        t.stride.stance.at.x = x
+        dry_step(mut t.pulse[0], t.bones[0], t.stride)
+    }
+    assert t.run().phase == .Delivery && t.pulse[0].deed_count == 4
+    t.start()
+    t.stride.stance.at.y = -60.0
+    for _ in 0..90 { dry_step(mut t.pulse[0], t.bones[0], t.stride) }
+    assert t.pulse[0].deed_count == 3
+}

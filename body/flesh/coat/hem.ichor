@@ -1,0 +1,22 @@
+use frame
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+input { point: vec4 }
+varying { weight: f32 }
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn vertex() -> vec4 {
+    varying.weight = input.point.w
+    frame.clip * vec4(input.point.xyz, 1)
+}
+
+fn fragment() {
+    output.color = vec4(0.009, 0.005, 0.002, varying.weight * varying.weight * 0.71)
+    // The ground keeps its own motion.
+    if MOTION { output.velocity = vec4(0) }
+}

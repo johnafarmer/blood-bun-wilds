@@ -1,0 +1,176 @@
+/// Waterfall, 390 to 460 m. From the cliff top along the face with the water ahead, through a rock arch, behind the curtain, down the west
+/// side of the bowl and round the pool to see it all from below.
+namespace skeleton
+
+/// One of the ledges of the way down, in order.
+@derive(Copy)
+pub struct Ledge {
+    pub s: f64
+    /// Meters left of the path, toward the rock.
+    pub out: f64
+    pub top: f64
+    pub scale: f64
+    pub twist: f64
+    /// Its short side along the path, its long side back into the rock.
+    pub across: bool = true
+}
+
+priv const LEDGES: [Ledge; 12] = [
+    // The long first shelf looks straight at the water.
+    Ledge { s: 398.8, out: 0.35, top: 15.6, scale: 1.18, twist: 3.17, across: false }
+    Ledge { s: 402.2, out: 0.7, top: 14.2, scale: 1.08, twist: 3.05 }
+    Ledge { s: 404.8, out: 0.8, top: 12.8, scale: 1.08, twist: -0.06 }
+    // One level through the arch and behind the water. The path bends here, so the last edges are turned to face the camera, which would
+    // catch on them otherwise.
+    Ledge { s: 407.4, out: 1.2, top: 11.6, scale: 1.04, twist: 0.04 }
+    Ledge { s: 409.9, out: 1.2, top: 11.6, scale: 1.04, twist: 0.0 }
+    Ledge { s: 412.4, out: 1.3, top: 11.6, scale: 1.06, twist: -0.04 }
+    Ledge { s: 414.9, out: 1.1, top: 11.6, scale: 1.1, twist: 0.42 }
+    Ledge { s: 418.2, out: 0.8, top: 10.5, scale: 1.16, twist: 0.36 }
+    Ledge { s: 421.2, out: 0.7, top: 9.2, scale: 1.16, twist: 3.2 }
+    Ledge { s: 424.2, out: 0.8, top: 7.8, scale: 1.16, twist: -0.08 }
+    Ledge { s: 427.2, out: 0.7, top: 6.4, scale: 1.16, twist: 3.2 }
+    Ledge { s: 430.2, out: 0.7, top: 5.0, scale: 1.16, twist: 0.0 }
+]
+
+/// The middle of the arch, on the ledge that leads behind the water.
+priv const ARCH_S: f64 = 408.7
+/// Where the first ledge begins, and the flat rock Bun leaves from. The ground eases down to meet it.
+priv const EDGE_S: f64 = 396.4
+priv const BROW_Y: f64 = 16.72
+
+/// In the shallows the camera draws back and looks up, so the whole fall stands over Bun. It starts once the last ledge is far enough
+/// behind him: any sooner or farther and the lens backs into the rock.
+priv const POOL_VIEW: marrow.View = marrow.View { from: 439.0, to: 447.3, look: math.Vec3 { x: -26.1, y: 9.5, z: -374.3 }, distance: 6.0 }
+
+priv fn build_waterfall(mut b: Scaffold, falls: Falls) {
+    // The creek crosses the cliff top and leaves it at the lip.
+    let creek: Vec<(Point, f64)> = []
+    for i in 0..falls.creek.len() {
+        let from_lip = (falls.creek.len() - 1 - i).to_f64()
+        creek.push((falls.creek[i].at(falls.lip.y + from_lip * 0.003), FALL_HALF))
+    }
+    b.soil.carve(falls.creek, 1.6, 0.26, 0.5)
+    b.waters.push(Pour { flow: .Stream, deep: false, speed: 1.05, line: creek })
+    b.haven(393.0)
+
+    b.waters.push(Pour { flow: .Pool, deep: true, speed: 0.04, line: [(p.at(POOL_Y), half) for (p, half) in falls.pool] })
+    // The curtain takes its width from the lip and the foot. Between them it is thin air to walk behind: a wide body there would count as
+    // standing water, slow Bun down and lift the camera onto the falling sheet.
+    let fall: Vec<(Point, f64)> = []
+    for i in 0..11 { fall.push((falls.water(i.to_f64() / 10.0), if i == 0 || i == 10 { FALL_HALF } else { 0.03 })) }
+    b.waters.push(Pour { flow: .Fall, deep: false, speed: 6.4, line: fall })
+
+    build_ledges(mut b)
+    build_rock(mut b, falls)
+    build_nook(mut b)
+    dress_waterfall(mut b, falls)
+    b.views.push(POOL_VIEW)
+}
+
+/// The ledges, and the path held along the top of each until it is well clear of its edge.
+priv fn build_ledges(mut b: Scaffold) {
+    let cursor = EDGE_S
+    let height = BROW_Y
+    b.bridge(391.8, b.height(b.beside(391.8)), cursor, height)
+    for ledge in LEDGES {
+        let p = b.beside(ledge.s, ledge.out)
+        let yaw = b.heading(ledge.s) + ledge.twist + (if ledge.across { 0.0 } else { std.f64.HALF_PI })
+        b.place("ledge-a", p.at(ledge.top - 1.2 * ledge.scale), Pose { yaw, scale: ledge.scale })
+        let from = ledge_end(b.spine, p, yaw, ledge, -0.02)
+        let to = ledge_end(b.spine, p, yaw, ledge, 0.02)
+        // The old height holds to just past its edge, then drops.
+        from = std.f64.max(from, cursor + 0.02)
+        b.bridge(cursor, height, from, ledge.top)
+        b.bridge(from, ledge.top, to + 0.24, ledge.top)
+        cursor = to + 0.24
+        height = ledge.top
+    }
+    b.bridge(cursor, height, 433.0, b.height(b.beside(433.0)))
+}
+
+/// Walks along the path in small steps for as long as the ledge is under it.
+priv fn ledge_end(spine: Spine, middle: Spot, yaw: f64, ledge: Ledge, stride: f64) -> f64 {
+    let (sin, cos) = sin_cos(yaw)
+    let s = ledge.s
+    while true {
+        let p = spine.beside(s + stride)
+        let dx = p.x - middle.x
+        let dz = p.z - middle.z
+        if std.f64.abs(dx * cos - dz * sin) > 2.0 * ledge.scale || std.f64.abs(dx * sin + dz * cos) > 1.25 * ledge.scale { break }
+        s += stride
+    }
+    s
+}
+
+/// The nook with the golden berry, the dash across the bowl, and the berries that mark the way.
+priv fn build_nook(mut b: Scaffold) {
+    // Straight on past the curtain, where the path turns away: a short leap to a hidden shelf.
+    let nook = Point { x: -42.4, y: 9.0, z: -371.2 }
+    b.place("ledge-b", nook.up(-1.2), Pose { yaw: -0.35 })
+    b.golden(Point { x: nook.x - 0.5, y: nook.y + 0.26, z: nook.z + 0.1 })
+    b.berry(Point { x: nook.x + 0.5, y: nook.y + 0.26, z: nook.z + 0.1 })
+
+    let marked: [u64; 5] = [0, 2, 5, 7, 9]
+    for i in marked { b.berry(b.beside(LEDGES[i].s + 0.2).at(LEDGES[i].top + 0.3)) }
+    // Over the deep water to the shallows: a jump, a hop and a dash save a third of the way round. Without the dash Bun goes for a swim.
+    let leap_from = b.beside(418.4, -0.7)
+    let far = b.beside(437.2, -0.6)
+    let heading = std.f64.atan2(far.x - leap_from.x, far.z - leap_from.z)
+    b.berry(leap_from.step(heading, 2.2, 0.0).at(11.3))
+    b.berry(leap_from.step(heading, 4.6, 0.0).at(11.2))
+    b.berry(leap_from.step(heading, 7.0, 0.0).at(9.0))
+    b.berry_beside(391.0, 1.3)
+    // Along the pool's edge, toward the foot of the fall: come and look. A meter out from the line they are clear of Bun's ears in the
+    // drawn-back picture, and still over the flat of the shallows.
+    b.berry(b.beside(443.4, -1.0).at(POOL_Y + 0.2))
+    b.berry(b.beside(445.0, -1.0).at(POOL_Y + 0.2))
+    b.berry(b.beside(446.6, -1.0).at(POOL_Y + 0.2))
+}
+
+/// Low enough to stand near the path.
+priv fn is_small(piece: str) -> bool { is_one_of(piece, ["moss-tuft", "fern-a", "fern-b", "reeds", "pebbles-a", "pebbles-b"]) }
+
+priv fn dress_waterfall(mut b: Scaffold, falls: Falls) {
+    let from = b.laid.len()
+    grove(mut b, 388.0, -1.0, 501, 6)
+    grove(mut b, 449.0, -1.0, 502, 6)
+    grove(mut b, 456.0, 1.0, 503, 6)
+    pines(mut b, 386.0, 1.0, 511, 2)
+    pines(mut b, 430.0, 1.0, 512, 2)
+    pines(mut b, 455.0, -1.0, 513, 2)
+    stones(mut b, 389.0, 1.0, 521)
+    stones(mut b, 447.0, -1.0, 522)
+    stones(mut b, 455.0, 1.0, 523)
+    accents(mut b, 394.0, 1.0, 531, 3, ["moss-tuft", "fern-b"])
+    // Nothing tall on the north bank from 434 to 446 m, where the camera draws back to show the fall.
+    accents(mut b, 454.0, 1.0, 533, 3, ["reeds", "fern-a"])
+    accents(mut b, 456.0, -1.0, 534, 3, ["moss-tuft", "fern-b"])
+    slope_grove(mut b, 398.0, -1.0, 541, 4)
+    slope_grove(mut b, 432.0, 1.0, 542, 5)
+    mid_grove(mut b, 452.0, -1.0, 543, 4)
+    slope_grove(mut b, 450.0, -1.0, 544, 4)
+    mid_grove(mut b, 442.0, 1.0, 545, 5)
+    slope_grove(mut b, 410.0, 1.0, 546, 4)
+
+    // Nothing grows in the pool, on the edge of the cliff or in front of the view.
+    let keep = from
+    for i in from..b.laid.len() {
+        let p = b.laid[i].at.spot()
+        if falls.shore(p) <= 0.6 || std.f64.abs(falls.back(p)) <= 4.5 { continue }
+        if !is_small(b.laid[i].piece) && b.away(p) <= 5.0 { continue }
+        b.laid.swap(keep, i)
+        keep += 1
+    }
+    b.laid.truncate(keep)
+
+    // Ferns and moss in the cracks where the ledges meet the rock: which ledge, meters left, meters along.
+    let cracks: [(u64, f64, f64, str, f64); 7] = [
+        (0, 1.5, -1.5, "fern-b", 1.0), (1, 1.75, 0.5, "fern-a", 0.8), (3, 2.1, -0.7, "moss-tuft", 1.1), (6, 1.9, 0.6, "fern-a", 0.9)
+        (7, 2.4, -0.4, "fern-b", 1.1), (9, 2.4, -0.5, "fern-b", 1.2), (10, 2.2, 0.3, "fern-a", 0.9)
+    ]
+    for (i, left, along, piece, scale) in cracks {
+        let ledge = LEDGES[i]
+        b.place(piece, b.beside(ledge.s + along, left).at(ledge.top - 0.03), Pose { yaw: i.to_f64() * 1.3, scale })
+    }
+}

@@ -1,0 +1,146 @@
+/// One beat of the heart: what every organ may read while a frame is drawn, and none may write.
+namespace marrow
+
+@repr(u8) @derive(Copy, Eq)
+pub enum Hand { Keys, Pad, Touch }
+
+/// Who made the gamepad, so the prompts show the marks that are on it.
+@repr(u8) @derive(Copy, Eq)
+pub enum Maker { Other, Xbox, PlayStation, Nintendo }
+
+/// What the player wants, once per drawn frame.
+@repr(C) @derive(Copy)
+pub struct Wish {
+    /// Left stick in screen terms: x right, y forward. Length 0 to 1.
+    pub stick: math.Vec2 = math.Vec2 {}
+    /// Camera turn since the last frame, in radians. Positive yaw looks right, positive pitch looks up.
+    pub yaw: f32 = 0.0
+    pub pitch: f32 = 0.0
+    pub jump: bool = false
+    pub dash: bool = false
+    pub spin: bool = false
+    /// True on the frame the player asked.
+    pub pause: bool = false
+    pub recenter: bool = false
+    pub hand: Hand = .Keys
+    pub maker: Maker = .Other
+}
+
+@repr(u8) @derive(Copy, Eq)
+pub enum Phase { Title, Playing, Returning, Delivery, Done }
+
+/// The run so far, as the rules tell it.
+@repr(C) @derive(Copy)
+pub struct Run {
+    pub phase: Phase = .Title
+    /// Seconds since the phase began, and seconds of play without the pauses.
+    pub phase_time: f32 = 0.0
+    pub clock: f32 = 0.0
+    pub berries: u32 = 0
+    pub golden: u32 = 0
+    /// The furthest checkpoint he has reached, counted from 1. 0 before the first.
+    pub haven: u32 = 0
+    /// One flag for each berry: taken, and still under sand or in the air.
+    pub taken: [bool; 192] = [false; 192]
+    pub hidden: [bool; 192] = [false; 192]
+}
+
+@repr(u8) @derive(Copy, Eq)
+pub enum What {
+    Jump, Hop, Dash, Land, Bounce, Ledge
+    /// A turn once around, and the one more jump that it gives him in the air.
+    Whirl, Extra
+    Berry, Golden, Haven, Splash
+    Scoop, Dug, SpoutWarns, SpoutOpens, SpoutCalms, Ride
+    Fell, Returned
+    Arrive, Pour, Eye, Tail, Eat, Noses, Sigh, Curl, End
+}
+
+/// Something that happened. The last nine are the delivery, beat by beat.
+@repr(C) @derive(Copy)
+pub struct Deed {
+    pub what: What = .Jump
+    pub footing: Footing = .Grass
+    /// For a scoop, the left paw and not the right. For a ride, a well-timed jump. For a mound dug up, a golden berry in it.
+    pub flag: bool = false
+    pub id: u32 = 0
+    /// How many berries in a row.
+    pub chain: u32 = 0
+    pub at: math.Vec3 = math.Vec3 {}
+    /// Falling speed for a landing, running speed for the rest.
+    pub speed: f32 = 0.0
+    pub heading: f32 = 0.0
+}
+
+/// A berry out of the sand and on its way to Bun.
+@repr(C) @derive(Copy)
+pub struct Flying { pub at: math.Vec3 = math.Vec3 {}, pub id: u32 = 0, pub golden: bool = false }
+
+/// Digging, as the picture, the sound and the prompts follow it. A mound goes by its number in the world, -1 for none.
+@repr(C) @derive(Copy)
+pub struct Dig {
+    /// The mound a press of dash would dig now, and the one Bun is digging.
+    pub ready: i32 = -1
+    pub digging: i32 = -1
+    /// How far each mound is dug, 0 to 1. One left early keeps its share.
+    pub dug: [f32; 16] = [0.0; 16]
+    pub flying_count: u32 = 0
+    pub flying: [Flying; 32] = [Flying {}; 32]
+}
+
+@repr(u8) @derive(Copy, Eq)
+pub enum Stage { Calm, Warning, Open }
+
+/// One spout's beat: how far through its stage it is, 0 to 1, and how high its water stands over the ring.
+@repr(C) @derive(Copy)
+pub struct Gush { pub stage: Stage = .Calm, pub through: f32 = 0.0, pub water: f32 = 0.0 }
+
+@repr(C) @derive(Copy)
+pub struct Gushes {
+    /// The spout that carries Bun now, or -1.
+    pub riding: i32 = -1
+    pub each: [Gush; 16] = [Gush {}; 16]
+}
+
+@repr(C) @derive(Copy)
+pub struct Wind { pub toward: math.Vec3 = math.Vec3 { x: 1.0 }, pub speed: f32 = 0.0, pub gust: f32 = 0.0 }
+
+@repr(C) @derive(Copy)
+pub struct Lens {
+    pub eye: math.Vec3 = math.Vec3 {}
+    pub look: math.Quat = math.Quat {}
+    /// Upright, in radians.
+    pub fov: f32 = 0.87266463
+    pub near: f32 = 0.035
+    pub far: f32 = 240.0
+    pub aspect: f32 = 1.7777778
+    /// 0 when the lens is 0.7 m or more from Bun, rising to 1 against his coat.
+    pub closeness: f32 = 0.0
+    /// The part of the whole picture that is shown, in shares of it: its left and top edge, its width and its height. It may reach past an
+    /// edge. The title on a tall screen and the end of the delivery move the picture this way, to leave room for the words.
+    pub crop: math.Vec4 = math.Vec4 { z: 1.0, w: 1.0 }
+}
+
+@repr(C)
+pub struct Beat {
+    /// Seconds since the world began to be drawn, and since the last frame, at most 0.1.
+    pub time: f64 = 0.0
+    pub dt: f32 = 0.0
+    pub paused: bool = false
+    pub calm: bool = false
+    pub bun: Bun = Bun {}
+    pub run: Run = Run {}
+    pub dig: Dig = Dig {}
+    pub gushes: Gushes = Gushes {}
+    pub wish: Wish = Wish {}
+    pub wind: Wind = Wind {}
+    pub lens: Lens = Lens {}
+    /// The zone under Bun, how far through it he is, and meters along the main path.
+    pub zone: u32 = 0
+    pub through: f32 = 0.0
+    pub along: f32 = 0.0
+    /// Where each drifter is now. Drawn from here and nowhere else, so picture and paws agree.
+    pub drifters: [math.Vec3; 16] = [math.Vec3 {}; 16]
+    pub deed_count: u32 = 0
+    pub deeds: [Deed; 64] = [Deed {}; 64]
+}

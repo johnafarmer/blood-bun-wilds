@@ -1,0 +1,68 @@
+/// What the ride is doing, apart from how: it waits until somebody sets off, it goes on, it holds its breath, and Bun is home. The menus
+/// call these, and read the rest from the beat as they do in every world.
+namespace gills
+
+@repr(u8) @derive(Copy, Eq)
+pub enum Stage { Waiting, Riding, Home }
+
+@repr(C) @derive(Copy)
+pub struct Swim {
+    pub stage: Stage = .Waiting
+    /// Everything stands still. Only a ride can.
+    pub paused: bool = false
+    /// Seconds since the stage began, without the pauses.
+    pub since: f64 = 0.0
+}
+
+/// Off he goes. Nothing happens when he is on his way already.
+pub fn Swim.set_off(mut s: Swim) { if s.stage == .Waiting { s = Swim { stage: .Riding } } }
+
+pub fn Swim.pause(mut s: Swim) { if s.stage == .Riding { s.paused = true } }
+
+pub fn Swim.go_on(mut s: Swim) { s.paused = false }
+
+/// The hands may ask for a pause, and in a pause for its end. A page out of sight always pauses. The focus is often lost right before, and
+/// what the hands made of that is no second wish.
+fn Swim.heed(mut s: Swim, wish: marrow.Wish, hidden: bool) { if hidden || (wish.pause && !s.paused) { s.pause() } else if wish.pause { s.go_on() } }
+
+/// Time goes by in the ride: the hands belong to it, and steps are taken.
+pub fn Swim.is_riding(s: Swim) -> bool { s.stage == .Riding && !s.paused }
+
+/// Whatever is on the water moves. At home the sea goes on.
+fn Swim.flows(s: Swim) -> bool { s.stage != .Waiting && !s.paused }
+
+fn Swim.go_by(mut s: Swim, dt: f64, home: bool) {
+    s.since += dt
+    if home && s.stage == .Riding { s = Swim { stage: .Home } }
+}
+
+/// Puts into the beat what the menus look for: where the run is, the berries, the clock, and what has just happened. After Bun has moved,
+/// because on his board he does not hop for a berry.
+@budget(max_heap_allocs: 0)
+fn Swim.tell(s: Swim, trip: rush.Trip, wish: marrow.Wish, mut beat: marrow.Beat) {
+    beat.paused = s.paused
+    beat.wish = wish
+    beat.run.phase = match s.stage { .Waiting => .Title, .Riding => .Playing, .Home => .Done }
+    beat.run.phase_time = s.since.to_f32()
+    beat.run.clock = trip.clock.to_f32()
+    beat.run.berries = trip.course.had
+    beat.bun.dash_ready = trip.ride.can_dash()
+    if s.paused { return }
+    for i in 0..trip.course.count {
+        let k = i.to_u64()
+        if trip.course.taken[k] && !beat.run.taken[k] { say(mut beat, .Berry, i, trip) }
+        beat.run.taken[k] = trip.course.taken[k]
+    }
+    match trip.did {
+        .Hopped | .Launched => say(mut beat, .Jump, 0, trip)
+        .Dashed => say(mut beat, .Dash, 0, trip)
+        _ => {}
+    }
+}
+
+priv fn say(mut beat: marrow.Beat, what: marrow.What, id: u32, trip: rush.Trip) {
+    let n = beat.deed_count.to_u64()
+    if n >= beat.deeds.len() { return }
+    beat.deeds[n] = marrow.Deed { what, id, at: trip.seat.at, speed: trip.seat.speed }
+    beat.deed_count += 1
+}

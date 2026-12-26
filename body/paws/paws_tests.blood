@@ -1,0 +1,88 @@
+namespace paws
+
+/// A flat field 60 m across, with whatever stands on it.
+priv fn field(move solids: Vec<marrow.Solid>) -> Stage {
+    Stage {
+        origin_x: -30.0
+        origin_z: -30.0
+        cell: 4.0
+        count_x: 16
+        count_z: 16
+        heights: [0.0 for _ in 0..256]
+        solids
+        drifters: []
+    }
+}
+
+priv fn mushroom() -> marrow.Solid {
+    marrow.Solid { center: math.Vec3 { y: 0.5, z: 3.0 }, half: math.Vec3 { x: 1.0, y: 0.5, z: 1.0 }, id: 7, footing: .Mushroom }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_without_asking(mut p: Paws, yard: Yard, place: Place) {
+    for i in 0..240 { p.step(yard, place, .Grass, marrow.Intent { z: 1.0, jump: i % 60 < 30, dash: i % 90 == 0 }) }
+}
+
+test "he runs, jumps and dashes without asking for any memory" {
+    let stage = field([mushroom()])
+    let yard = Yard.new()
+    yard.learn(stage.solids)
+    let p = Paws.new()
+    p.wake(Tuning.of(Feel {}))
+    p.place(math.Vec3 { z: -10.0 }, 0.0)
+    run_without_asking(mut p, yard, stage.place())
+    assert p.stance.at.z > 0.0
+}
+
+test "he knows what he stands on, and on the ground leaves it to the world" {
+    let stage = field([mushroom()])
+    let yard = Yard.new()
+    yard.learn(stage.solids)
+    let p = Paws.new()
+    p.wake(Tuning.of(Feel {}))
+    p.place(math.Vec3 { y: 1.2, z: 3.0 }, 0.0)
+    for _ in 0..30 { p.step(yard, stage.place(), .Moss, marrow.Intent {}) }
+    assert p.stance.support == 7
+    assert p.underfoot() is .Some(.Mushroom)
+    p.place(math.Vec3 { x: 10.0 }, 0.0)
+    p.step(yard, stage.place(), .Moss, marrow.Intent {})
+    assert p.stance.grounded && p.underfoot() is .None
+}
+
+test "the deeds of a step say where and how fast" {
+    let stage = field([])
+    let yard = Yard.new()
+    let p = Paws.new()
+    p.wake(Tuning.of(Feel {}))
+    p.place(math.Vec3 { y: 1.0 }, 0.0)
+    let landed = false
+    for _ in 0..120 {
+        p.step(yard, stage.place(), .Grass, marrow.Intent {})
+        for i in 0..p.deed_count.to_u64() {
+            if p.deeds[i].what is .Land {
+                landed = true
+                assert p.deeds[i].speed == p.landing && p.landing > 3.0
+                assert p.deeds[i].at == p.stance.at
+            }
+        }
+    }
+    assert landed
+}
+
+test "a step or a look from nowhere ends, and finds nothing there" {
+    let stage = field([mushroom()])
+    let yard = Yard.new()
+    yard.learn(stage.solids)
+    let place = stage.place()
+    let p = Paws.new()
+    p.wake(Tuning.of(Feel {}))
+    for far in [std.f32.INFINITY, std.f32.NEG_INFINITY, std.f32.NAN, 1.0e30, -1.0e30] {
+        for at in [math.Vec3 { x: far, y: 2.0 }, math.Vec3 { y: 2.0, z: far }] {
+            p.place(at, 0.0)
+            p.step(yard, place, .Grass, marrow.Intent { z: 1.0 })
+            assert p.near.count == 0
+            assert yard.probe(place, at.x.to_f64(), at.y.to_f64(), at.z.to_f64()) == if far.is_nan() { 4.0 } else { 2.0 }
+        }
+    }
+    assert yard.probe(place, 0.0, 1.5, 3.0) == 0.5
+}

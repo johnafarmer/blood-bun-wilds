@@ -1,0 +1,12 @@
+use rush.wave
+use ripple
+
+// The clock carries how far the lip lies back, where, and how hard it throws.
+fn sea(v: vec4, clock: vec4) -> Tide { Tide { time: v.x, front: v.y, foam: v.z, seed: v.w, surge: clock.w, parts: clock.z, opens: clock.y } }
+
+// He goes round once in the white water. As soon as he comes up, what he carries slides down.
+@both fn carried(washed: f32, popped: f32) -> f32 {
+    let up = smoothstep(0, 0.18, washed)
+    if popped >= 0 && popped < washed { return up * (1 - smoothstep(0, 0.66, popped)) }
+    up * (1 - smoothstep(1.65, 2.31, washed))
+}

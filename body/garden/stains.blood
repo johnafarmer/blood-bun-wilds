@@ -1,0 +1,42 @@
+namespace garden.bench
+
+/// Only the bench goes in this bag. Serve it with Bandage from body/garden.
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let pail = ichor.look_through("body/garden")?
+        for wound in pail.wounds { std.sys.Stdio.eprintln(wound.text()) }
+        if !pail.wounds.is_empty() { return 1 }
+        pail.pour()?
+        let out = "body/garden/out"
+        std.sys.Fs.make_dir_all(out)?
+        let cmd = std.sys.command("env")
+        cmd.args = [
+            "-u", "BLOOD_TOOLCHAIN_ACTIVE", "BLOOD_WASM_LD=body/bandage/link.sh", "blood", "build", "garden",
+            "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "3", "-o", "$out/heart.wasm"
+        ]
+        try {
+            let _ = std.sys.Process.run(cmd)?
+        } catch {
+            std.sys.Nonzero { output } => {
+                std.sys.Stdio.eprintln("${output.stdout}${output.stderr}")
+                return 1
+            }
+            _ => ?
+        }
+        std.sys.Fs.write("$out/needle.js", std.sys.Fs.read("body/veins/needle.js")?)?
+        std.sys.write_text("$out/index.html", r#"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'">
+<title>Bun Wilds Garden</title>
+<link rel="icon" href="./drop.svg">
+<link rel="stylesheet" href="./field.css">
+<script type="module" src="./needle.js"></script>
+<body><canvas></canvas></body>
+</html>
+"#)?
+        std.sys.write_text("$out/drop.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="gold"/></svg>"#)?
+        std.sys.write_text("$out/field.css", "body{margin:0}canvas{display:block;width:100vw;height:100dvh}\n")?
+        0
+    }
+}

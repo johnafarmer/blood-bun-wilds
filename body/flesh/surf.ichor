@@ -1,0 +1,131 @@
+// How the sea moves, written once. The card draws the water with it, the sand turns wet by it, and whatever floats or runs along the edge
+// asks the same functions in Blood.
+//
+// They want to know where they are in the bay: how high the bed lies, how many seconds a wave still needs to the beach (meters inland
+// below zero) and how open the water is. `Soundings` has those for both sides.
+
+// Seconds from one wave on the beach to the next, and the share of it spent running up the sand.
+const PERIOD = 6.5
+const RUSH = 0.3
+// Meters a middling wave climbs above the still sea on an open beach.
+const CLIMB = 0.11
+// The tallest crest on its way in, as a height and as a share of the depth under it.
+const CREST = 0.27
+const STEEPEST = 0.55
+// The slow rise and fall of the whole tide line.
+const TIDE = 0.045
+const TIDE_SECONDS = 47.0
+// Seconds for the shine to leave sand the water has just let go, and how high above the sea sand stays dark.
+const DRYING = 5.0
+const DAMP = 0.26
+// Meters inland where the wetness ends, so a low hollow behind the dunes stays dry.
+const INLAND = 14.0
+
+// Long waves over the open sea: wave numbers along x and z, radians a second, meters.
+const SWELL: [vec4; 4] = [
+    vec4(0.08264627, 0.18506797, 1.04345881, 0.13), vec4(-0.11339424, 0.31064489, 1.33284411, 0.085),
+    vec4(0.4987013, 0.22318281, 1.71319673, 0.045), vec4(-0.73341816, 0.45046647, 2.15027857, 0.024)
+]
+
+struct Sounding { bed: f32, arrival: f32, open: f32, rock: f32 }
+
+// Counts the waves on this stretch: a whole number as the next one starts up the sand. A beach never lies straight to the sea, so some
+// stretches get theirs a little sooner.
+@both fn surf_beat(at: vec2, time: f32) -> f32 {
+    time / PERIOD + 0.15 * sin(at.x * 0.071 + at.y * 0.053 + 1.3) + 0.1 * sin(at.y * 0.097 - at.x * 0.061)
+}
+
+// Waves come in sets, larger and smaller.
+@both fn surf_size(count: f32) -> f32 { 0.74 + 0.26 * sin(count * 2.4) }
+
+// The edge runs up in tongues, others for every wave.
+fn tongues(at: vec2, count: f32) -> f32 {
+    1 + 0.2 * sin(at.x * 0.43 + at.y * 0.31 + count * 1.9) + 0.14 * sin(at.x * 0.91 - at.y * 1.07 + count * 3.1)
+}
+
+fn tide(open: f32, time: f32) -> f32 { TIDE * sin(time * 2 * PI / TIDE_SECONDS) * (0.3 + 0.7 * open) }
+
+// Meters over y = 0. There is water where this is above the ground.
+@both fn sea_height(at: vec2, time: f32, bed: f32, arrival: f32, open: f32) -> f32 {
+    let away = max(arrival, 0)
+    let depth = max(-bed, 0)
+    let beat = surf_beat(at, time)
+    let count = floor(beat)
+    let share = beat - count
+    // Up fast and slowing, then back faster and faster, as water thrown up a slope.
+    let left = if share < RUSH { 1 - share / RUSH } else { (share - RUSH) / (1 - RUSH) }
+    let wash = CLIMB * open * surf_size(count) * tongues(at, count) * (1 - left * left) * exp(-away / 1.2)
+    let phase = beat + away / PERIOD
+    let nearest = floor(phase + 0.5)
+    let u = phase - nearest
+    let tall = min(CREST, depth * STEEPEST) * open * (1 - smoothstep(4, 15, away))
+    // The face stands up as the water gets shallow. The back stays long.
+    let width = if u < 0 { mix(0.035, 0.15, smoothstep(0.2, 2, depth)) } else { 0.16 }
+    let lean = u / width
+    let crest = tall * (surf_size(nearest) * exp(-lean * lean) - 0.2)
+    let swell = 0.0
+    for i in 0..4 {
+        let wave = SWELL[i]
+        swell += wave.w * sin(dot(at, wave.xy) - time * wave.z + f32(i) * 1.9)
+    }
+    tide(open, time) + wash + crest + swell * depth / (depth + 1.5) * (0.06 + 0.94 * open)
+}
+
+// How wet the ground is at a height. 1 is under water or under the film a wave leaves, and mirrors the sky. It fades as the film drains.
+// From 0.4 down the sand is only darker. 0 is dry.
+@both fn sea_wetness(at: vec2, y: f32, time: f32, arrival: f32, open: f32) -> f32 {
+    // Nearly all the land lies above the reach of any wave, and is done here.
+    if y >= DAMP + TIDE { return 0 }
+    let above = y - tide(open, time)
+    let beat = surf_beat(at, time)
+    let count = floor(beat)
+    let share = beat - count
+    let shine = if above < 0 { 1.0 } else { 0.0 }
+    // The film is as old as the last moment the edge stood this high: in this wave or in the two before.
+    for back in 0..3 {
+        let wave = count - f32(back)
+        let high = above / max(CLIMB * open * surf_size(wave) * tongues(at, wave), 0.0001)
+        let root = sqrt(1 - clamp(high, 0, 1))
+        let came = back > 0 || share >= RUSH * (1 - root)
+        if high < 1 && came {
+            let age = max((share + f32(back) - RUSH - (1 - RUSH) * root) * PERIOD, 0)
+            // Thinnest where it only just came to.
+            shine = max(shine, exp(-age / DRYING) * (1 - smoothstep(0.86, 1, high)))
+        }
+    }
+    let damp = 0.4 * (1 - smoothstep(0.35, 1, above / (0.1 + (DAMP - 0.1) * open)))
+    max(shine, damp) * (1 - smoothstep(INLAND * 0.6, INLAND, -arrival))
+}
+
+// Reads the chart of the bay. `way` takes a place to its spot on the picture, `ends` are the corners of the charted land, both from
+// `Soundings.words`. Past those corners the bed goes on down. Works for corners too.
+fn sounding(chart: texture, way: vec4, ends: vec4, at: vec2) -> Sounding {
+    let here = chart.sample_level(at * way.xy + way.zw, 0)
+    let beyond = length(at - clamp(at, ends.xy, ends.zw))
+    Sounding { bed: here.r - beyond * 0.09, arrival: here.g, open: here.b, rock: here.a }
+}
+
+// The moving net of light that waves throw on what is near them: 0 in the dark meshes, about 1.4 where bright lines cross. For the bottom
+// under water take a `size` of 1, for a cave's walls and roof 2 to 3, since light thrown further makes a wider net. Multiply it with the
+// color of the light. `net` is the ripples from `flesh.shallows`. Read it before any branch.
+fn caustics(net: texture, world: vec3, size: f32, time: f32) -> f32 { caustics_near(net, world, size, time, dpdx(world), dpdy(world)) }
+
+// The same inside a branch, for whoever needs it in a part of the picture only. `dx` and `dy` say how far `world` moves from one pixel to
+// the next, and are taken before the branch.
+fn caustics_near(net: texture, world: vec3, size: f32, time: f32, dx: vec3, dy: vec3) -> f32 {
+    // A flat net thrown on a wall smears where the wall runs along the throw. Two are thrown across each other, so one always draws.
+    let at = along(world) / size
+    let ax = along(dx) / size
+    let ay = along(dy) / size
+    let over = across(world) / size
+    let ox = across(dx) / size
+    let oy = across(dy) / size
+    let sway = net.sample_grad(at * 0.071 + time * 0.011, ax * 0.071, ay * 0.071).rg - 0.5
+    let a = net.sample_grad(at * 0.19 + sway * 0.16 + vec2(time * 0.016, time * 0.009), ax * 0.19, ay * 0.19).a
+    let b = net.sample_grad(over * 0.146 - sway * 0.21 - vec2(time * 0.012, time * -0.015), ox * 0.146, oy * 0.146).a
+    // Where both are bright the light has come to a point. Alone each is only a soft line.
+    a * b * 0.95 + max(a, b) * 0.45
+}
+
+fn along(p: vec3) -> vec2 { p.xz + vec2(0.82, -0.36) * p.y }
+fn across(p: vec3) -> vec2 { p.zx + vec2(0.79, 0.41) * p.y }

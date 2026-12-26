@@ -1,0 +1,66 @@
+/// What a browser refuses is found here, before anybody opens the game. These want a Chromium on the machine, and no card.
+namespace ichor.taste
+
+priv const NOBODY: str = "a Chromium, which is nowhere here"
+
+/// An empty folder for the page and the browser's own things. Whoever asks for it clears it away.
+priv fn fresh_tray() -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let tray = "/tmp/ichor-sip-${std.enc.hex_str(std.sys.Random.bytes(6)?)}"
+    std.sys.Fs.make_dir_all(tray)?
+    tray
+}
+
+@tag("native") @timeout(secs: 300)
+test "a browser swallows every shader in the body, in both languages" {
+    provide { std.sys.Host } {
+        let browser = find_browser() ?? NOBODY
+        for organ in std.sys.Fs.list("body")? {
+            if !(organ.kind is .Dir) { continue }
+            let tray = fresh_tray()?
+            defer std.sys.Fs.remove_tree(tray) ?? ()
+            let got = sip("$tray/page.html", "body/${organ.name}", browser)?
+            assert std.text.join(got.bad, "\n") == ""
+        }
+    }
+}
+
+@tag("native") @timeout(secs: 300)
+test "a browser swallows a choice wherever it stands" {
+    provide { std.sys.Host } {
+        let there = fresh_tray()?
+        defer std.sys.Fs.remove_tree(there) ?? ()
+        std.sys.Fs.make_dir_all("$there/places")?
+        for i in 0..ichor.CHOICES.len() { std.sys.write_text("$there/places/place$i.ichor", ichor.all_places(ichor.CHOICES[i]))? }
+        let got = sip("$there/page.html", "$there/places", find_browser() ?? NOBODY)?
+        assert std.text.join(got.bad, "\n") == "" && got.good == 5
+    }
+}
+
+@tag("native") @timeout(secs: 300)
+test "a browser spits out what it cannot stomach, and says which half" {
+    provide { std.sys.Host } {
+        let tray = fresh_tray()?
+        defer std.sys.Fs.remove_tree(tray) ?? ()
+        let healthy = ichor.compile(ichor.Source { file: "leaf.ichor", text: "output { a: vec4 }\nfn vertex() -> vec4 { vec4(1) }\nfn fragment() { output.a = vec4(1) }" }, ichor.Shelf {})?.cuts[0].stain.clone()
+        let first = healthy.clone()
+        first.name = "first"
+        first.wgsl = first.wgsl.replace("r.a=vec4f(1.);", "vec4f(1.);r.a=vec4f(1.);")
+        let second = healthy.clone()
+        second.name = "second"
+        second.frag = second.frag.replace("=vec4(1.)", "=vec3(1.)")
+        assert first.wgsl != healthy.wgsl && second.frag != healthy.frag
+        let stains = ""
+        for s in [healthy, first, second] { push_stain(mut stains, s, []) }
+        let got = pass_round("$tray/page.html", stains, 3, find_browser() ?? NOBODY)?
+        assert got.good == 1 && got.bad.len() == 2
+        assert got.bad[0].starts_with("bad first WebGPU:") && !got.bad[0].contains("WebGL2:")
+        assert got.bad[1].starts_with("bad second WebGL2:") && !got.bad[1].contains("WebGPU:")
+    }
+}
+
+test "a browser that says too little has not swallowed everything" {
+    assert hear("<pre>BEGIN\ncard x\ngood a 0 0 depth\nEND</pre>", 1).bad.is_empty()
+    assert hear("<pre>BEGIN\ngood a 0 0 depth\nEND</pre>", 2).bad.len() == 1
+    assert hear("<pre>Still pouring.</pre>", 3).bad.len() == 1
+    assert hear("<pre>BEGIN\nnone No WebGPU in this browser.\nEND</pre>", 1).bad.len() == 1
+}

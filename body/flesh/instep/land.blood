@@ -1,0 +1,163 @@
+/// The long shore beside the ride: a pale beach, dunes, low cliffs and green hills behind them. It is one strip that follows the water's
+/// edge, finer where he comes ashore. The rest of it he only sees from the water.
+namespace flesh.instep
+
+/// Meters inland from the water's edge, one line of points for each.
+priv const LINES: [f32; 36] = [
+    0.0, 2.0, 4.0, 7.0, 10.0, 13.0, 16.0, 19.0, 22.0, 25.0, 28.0, 31.0, 34.0, 37.0, 40.0, 43.0
+    46.0, 49.0, 52.0, 56.0, 60.0, 65.0, 71.0, 78.0, 86.0, 95.0, 105.0, 116.0, 128.0, 142.0, 158.0, 176.0, 198.0, 224.0, 256.0, 300.0
+]
+/// The far side of the bay, over his left shoulder of the sun: its middle, seen from the quilt, and half its size.
+priv const ACROSS: (f32, f32, f32, f32) = (430.0, 700.0, 270.0, 150.0)
+
+/// How high the land is there, over the water at rest.
+fn Places.height(p: Places, x: f32, along: f32, sand: (f32, f32) -> f32) -> f32 { p.height_in(p.lie(along), p.edge(along, sand), x, along, sand) }
+
+fn Places.height_in(p: Places, here: Lie, edge: f32, x: f32, along: f32, sand: (f32, f32) -> f32) -> f32 {
+    let inland = edge - x
+    let dune = inland - here.beach
+    let bare = p.bare(x, along, sand)
+    // Pale sand has blown up into a bank under the cliffs, where nobody rides. One sees it over the waves.
+    let bank = 1.9 * marrow.smoothstep(3.0, here.beach + 5.0, inland) * (1.0 - near(along - p.quilt.z, BENDS + 10.0, BENDS + 60.0))
+    if dune <= 0.0 { return if bare < -0.5 { std.num.max(bare, p.across(x, along)) } else { bare + bank + p.dune(x, along) } }
+    // Two rows of dunes that run into each other.
+    let roll = grain(math.Vec3.new(x / 13.0, 0.5, along / 19.0))
+    let hump = here.dunes * marrow.smoothstep(0.0, 11.0, dune) * (0.75 + 0.45 * roll) * (1.0 - 0.45 * marrow.smoothstep(12.0, 20.0, dune))
+    let wall = here.cliff * marrow.smoothstep(17.5, 23.0, dune + 2.5 * roll)
+    let up = std.num.max(dune - 14.0, 0.0)
+    let wide = grain(math.Vec3.new(x / 75.0, 2.5, along / 95.0)) * 0.75 + grain(math.Vec3.new(x / 28.0, 5.5, along / 33.0)) * 0.25
+    let hill = here.hills * (1.0 - std.f32.exp(-up / 62.0)) * (1.0 + 0.42 * wide * marrow.smoothstep(10.0, 60.0, up))
+    bare + bank + hump + wall + hill
+}
+
+/// The green land on the other side of the bay.
+priv fn Places.across(p: Places, x: f32, along: f32) -> f32 {
+    let (mx, mz, wide, deep) = ACROSS
+    let u = (x - mx) / wide
+    let v = (along - p.quilt.z - mz) / deep
+    let out = std.f32.sqrt(u * u + v * v)
+    if out > 1.2 { return -5.0 }
+    let rough = 0.09 * grain(math.Vec3.new(x / 60.0, 1.5, along / 60.0)) + 0.03 * grain(math.Vec3.new(x / 17.0, 1.5, along / 17.0))
+    let in = 1.0 - out + rough
+    if in < 0.0 { return std.num.max(in * 60.0, -5.0) }
+    let stony = 7.0 * marrow.smoothstep(0.015, 0.04, in)
+    stony + 1.0 * marrow.smoothstep(0.0, 0.01, in) + 34.0 * marrow.smoothstep(0.03, 0.75, in) * (1.0 + 0.3 * grain(math.Vec3.new(x / 90.0, 6.5, along / 90.0)))
+}
+
+/// The land in the making. Its rows run inland, one after the other along the ride. How much turf stands on each point goes with it.
+pub struct Strip {
+    places: Places
+    /// Meters along the ride, one for each row.
+    rows: Vec<f32>
+    row: u64 = 0
+    pub at: Vec<math.Vec3> = []
+    pub turf: Vec<f32> = []
+    /// How dry it is there.
+    dry: Vec<f32> = []
+    pub corners: Vec<u32> = []
+    /// How each point looks so far, and how many triangles have been counted in.
+    looks: Vec<math.Vec3> = []
+    looked: u64 = 0
+    /// The first corner of each stretch of the shore. The far side of the bay is the last.
+    pub stretches: Vec<u32> = [0]
+}
+
+/// Rows in one stretch, which is drawn or left out whole.
+priv const STRETCH: u64 = 24
+/// Points across and along the far side of the bay.
+priv const FAR_WIDE: u64 = 44
+priv const FAR_DEEP: u64 = 30
+/// Points on the open sand of the bend, from the far water's edge to the line the dunes follow.
+priv const OPEN: u64 = 48
+/// The farthest he can see the point run out.
+priv const TIP_AT: f32 = 175.0
+
+pub fn Strip.new(places: Places) -> Strip {
+    let rows: Vec<f32> = []
+    let z = FIRST
+    while z < places.quilt.z + PAST {
+        rows.push(z)
+        let away = std.num.min(std.f32.abs(z - places.quilt.z), std.f32.abs(z - places.arch.z) + 60.0)
+        z += if std.f32.abs(z - places.quilt.z) < 45.0 { 1.5 } else { marrow.lerp(2.5, 6.0, marrow.smoothstep(100.0, 300.0, away)) }
+    }
+    Strip { places, rows }
+}
+
+/// One more row. True once all of it is there.
+pub fn Strip.step(mut s: Strip, sand: (f32, f32) -> f32) -> bool {
+    if s.row < s.rows.len() {
+        let along = s.rows[s.row]
+        let here = s.places.lie(along)
+        let edge = s.places.edge(along, sand)
+        for i in 0..OPEN {
+            // Through the bend these points spread over the sand between two waters. Elsewhere they lie close together under the sea.
+            let past = along - s.places.quilt.z
+            let far = if past > -BENDS - 30.0 && past < STRAIGHT + 30.0 { TIP_AT } else { edge + 60.0 }
+            let t = 1.0 - i.to_f32() / OPEN.to_f32()
+            s.lay(here, edge, marrow.lerp(edge, far, t * (0.55 + 0.45 * t)), along, sand)
+        }
+        for line in LINES { s.lay(here, edge, edge - line, along, sand) }
+        if s.row > 0 { s.join(OPEN + LINES.len(), false) }
+        s.row += 1
+        if s.row % STRETCH == 0 || s.row == s.rows.len() { s.stretches.push(s.corners.len().to_u32()) }
+        return false
+    }
+    let j = s.row - s.rows.len()
+    if j == FAR_DEEP { return true }
+    let (mx, mz, wide, deep) = ACROSS
+    let along = s.places.quilt.z + mz + deep * 1.15 * (j.to_f32() / (FAR_DEEP - 1).to_f32() * 2.0 - 1.0)
+    for i in 0..FAR_WIDE {
+        // Closer steps on the side he sees.
+        let t = i.to_f32() / (FAR_WIDE - 1).to_f32()
+        let x = mx + wide * 1.15 * (2.0 * (t * t * 0.4 + t * 0.6) - 1.0)
+        let y = s.places.across(x, along)
+        s.at.push(math.Vec3.new(x, y, along))
+        s.turf.push(marrow.smoothstep(5.0, 8.0, y))
+        s.dry.push(0.4)
+    }
+    if j > 0 { s.join(FAR_WIDE, true) }
+    s.row += 1
+    if j + 1 == FAR_DEEP { s.stretches.push(s.corners.len().to_u32()) }
+    j + 1 == FAR_DEEP
+}
+
+priv fn Strip.lay(mut s: Strip, here: Lie, edge: f32, x: f32, along: f32, sand: (f32, f32) -> f32) {
+    let y = s.places.height_in(here, edge, x, along, sand)
+    s.at.push(math.Vec3.new(x, y, along))
+    s.turf.push(std.num.max(turf_at(here, edge - x), 0.5 * marrow.smoothstep(0.35, 0.9, s.places.dune(x, along))))
+    s.dry.push(here.dry)
+}
+
+/// Sand up to the foot of the dunes, thin grass over them, and green behind.
+priv fn turf_at(here: Lie, inland: f32) -> f32 {
+    let dune = inland - here.beach
+    0.55 * marrow.smoothstep(2.0, 9.0, dune) + 0.45 * marrow.smoothstep(12.0, 22.0, dune)
+}
+
+/// The squares between the last two rows, which run to -x, or to +x on the far side.
+priv fn Strip.join(mut s: Strip, wide: u64, far: bool) {
+    let last = (s.at.len() - wide).to_u32()
+    let before = last - wide.to_u32()
+    for i in 0..wide - 1 {
+        let k = i.to_u32()
+        // All under water, and never seen.
+        let deepest = std.num.max(std.num.max(s.at[(before + k).to_u64()].y, s.at[(before + k + 1).to_u64()].y), std.num.max(s.at[(last + k).to_u64()].y, s.at[(last + k + 1).to_u64()].y))
+        if deepest < -1.2 { continue }
+        let square = [before + k, last + k, before + k + 1, before + k + 1, last + k, last + k + 1]
+        let turned = [before + k, before + k + 1, last + k, before + k + 1, last + k + 1, last + k]
+        for c in if far { square } else { turned } { s.corners.push(c) }
+    }
+}
+
+/// How each point looks: the sum of the faces round it, a few triangles at a time. True once all of them are in.
+fn Strip.look_on(mut s: Strip, most: u64) -> bool {
+    let all = s.corners.len() / 3
+    if s.looks.is_empty() { s.looks = [math.Vec3 {} for _ in 0..s.at.len()] }
+    for t in s.looked..std.num.min(s.looked + most, all) {
+        let k = [s.corners[t * 3 + n].to_u64() for n in 0u64..3]
+        let face = s.at[k[1]].sub(s.at[k[0]]).cross(s.at[k[2]].sub(s.at[k[0]]))
+        for n in k { s.looks[n] = s.looks[n].add(face) }
+    }
+    s.looked = std.num.min(s.looked + most, all)
+    s.looked == all
+}

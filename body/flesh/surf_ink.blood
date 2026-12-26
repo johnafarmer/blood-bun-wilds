@@ -1,0 +1,100 @@
+/// Poured by ichor from `surf.ichor`. Change the source, never this file: it heals over.
+namespace flesh.surf
+
+priv const SWELL: [math.Vec4; 4] = [math.Vec4 { x: 0.08264627, y: 0.18506797, z: 1.0434588, w: 0.13 }, math.Vec4 { x: (-0.11339424), y: 0.3106449, z: 1.3328441, w: 0.085 }, math.Vec4 { x: 0.4987013, y: 0.22318281, z: 1.7131968, w: 0.045 }, math.Vec4 { x: (-0.73341817), y: 0.45046648, z: 2.1502786, w: 0.024 }]
+
+/// `surf_beat`, as the card works it out.
+@overflow(wrap)
+pub fn surf_beat(at: math.Vec2, time: f32) -> f32 {
+    (((time / 6.5) + (0.15 * std.f32.sin((((at.x * 0.071) + (at.y * 0.053)) + 1.3)))) + (0.1 * std.f32.sin(((at.y * 0.097) - (at.x * 0.061)))))
+}
+
+/// `surf_size`, as the card works it out.
+@overflow(wrap)
+pub fn surf_size(count: f32) -> f32 {
+    (0.74 + (0.26 * std.f32.sin((count * 2.4))))
+}
+
+@overflow(wrap)
+priv fn tongues(at: math.Vec2, count: f32) -> f32 {
+    ((1.0 + (0.2 * std.f32.sin((((at.x * 0.43) + (at.y * 0.31)) + (count * 1.9))))) + (0.14 * std.f32.sin((((at.x * 0.91) - (at.y * 1.07)) + (count * 3.1)))))
+}
+
+@overflow(wrap)
+priv fn tide(open: f32, time: f32) -> f32 {
+    ((0.045 * std.f32.sin((((time * 2.0) * 3.1415927) / 47.0))) * (0.3 + (0.7 * open)))
+}
+
+/// `sea_height`, as the card works it out.
+@overflow(wrap)
+pub fn sea_height(at: math.Vec2, time: f32, bed: f32, arrival: f32, open: f32) -> f32 {
+    let away: f32 = std.f32.max(arrival, 0.0)
+    let depth: f32 = std.f32.max((-bed), 0.0)
+    let beat: f32 = surf_beat(at, time)
+    let count: f32 = std.f32.floor(beat)
+    let share: f32 = (beat - count)
+    let left: f32 = (if (share < 0.3) {
+        (1.0 - (share / 0.3))
+    } else {
+        ((share - 0.3) / 0.7)
+    })
+    let part: f32 = surf_size(count)
+    let part_2: f32 = tongues(at, count)
+    let wash: f32 = (((((0.11 * open) * part) * part_2) * (1.0 - (left * left))) * std.f32.exp(((-away) / 1.2)))
+    let phase: f32 = (beat + (away / 6.5))
+    let nearest: f32 = std.f32.floor((phase + 0.5))
+    let u: f32 = (phase - nearest)
+    let tall: f32 = ((std.f32.min(0.27, (depth * 0.55)) * open) * (1.0 - std.f32.smoothstep(4.0, 15.0, away)))
+    let width: f32 = (if (u < 0.0) {
+        let part_3: f32 = std.f32.smoothstep(0.2, 2.0, depth)
+        let part_4: f32 = part_3
+        (0.035 * (1.0 - part_4) + 0.15 * part_4)
+    } else {
+        0.16
+    })
+    let lean: f32 = (u / width)
+    let part_5: f32 = surf_size(nearest)
+    let crest: f32 = (tall * ((part_5 * std.f32.exp(((-lean) * lean))) - 0.2))
+    let swell: f32 = 0.0
+    let i_end: i32 = 4
+    for i in 0i32..i_end {
+        let wave: math.Vec4 = SWELL[i.to_u64()]
+        let part_6: math.Vec2 = math.Vec2 { x: wave.x, y: wave.y }
+        swell += (wave.w * std.f32.sin((((at.x * part_6.x + at.y * part_6.y) - (time * wave.z)) + (i.to_f32() * 1.9))))
+    }
+    let part_7: f32 = tide(open, time)
+    (((part_7 + wash) + crest) + (((swell * depth) / (depth + 1.5)) * (0.06 + (0.94 * open))))
+}
+
+/// `sea_wetness`, as the card works it out.
+@overflow(wrap)
+pub fn sea_wetness(at: math.Vec2, y: f32, time: f32, arrival: f32, open: f32) -> f32 {
+    if (y >= 0.305) {
+        return 0.0
+    }
+    let part: f32 = tide(open, time)
+    let above: f32 = (y - part)
+    let beat: f32 = surf_beat(at, time)
+    let count: f32 = std.f32.floor(beat)
+    let share: f32 = (beat - count)
+    let shine: f32 = (if (above < 0.0) {
+        1.0
+    } else {
+        0.0
+    })
+    let back_end: i32 = 3
+    for back in 0i32..back_end {
+        let wave: f32 = (count - back.to_f32())
+        let part_2: f32 = surf_size(wave)
+        let part_3: f32 = tongues(at, wave)
+        let high: f32 = (above / std.f32.max((((0.11 * open) * part_2) * part_3), 0.0001))
+        let root: f32 = std.f32.sqrt((1.0 - std.f32.clamp(high, 0.0, 1.0)))
+        let came: bool = ((back > 0) || (share >= (0.3 * (1.0 - root))))
+        if ((high < 1.0) && came) {
+            let age: f32 = std.f32.max(((((share + back.to_f32()) - 0.3) - (0.7 * root)) * 6.5), 0.0)
+            shine = std.f32.max(shine, (std.f32.exp(((-age) / 5.0)) * (1.0 - std.f32.smoothstep(0.86, 1.0, high))))
+        }
+    }
+    let damp: f32 = (0.4 * (1.0 - std.f32.smoothstep(0.35, 1.0, (above / (0.1 + (0.16 * open))))))
+    (std.f32.max(shine, damp) * (1.0 - std.f32.smoothstep(8.4, 14.0, (-arrival))))
+}

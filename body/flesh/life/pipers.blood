@@ -1,0 +1,261 @@
+/// Sanderlings on the wet sand. They chase each wave down the beach and run from the next one, always at the edge that is drawn. When Bun
+/// comes they run on ahead of him, and when he is too fast they fly off low and settle again.
+namespace flesh.life
+
+priv const FLOCK: u64 = 7
+/// Meters of beach a flock needs, how far from the path its edge may be, and how high the sand behind it.
+priv const ENOUGH: f64 = 14.0
+priv const FAR_EDGE: f64 = 15.0
+priv const GENTLE: f64 = 1.5
+/// They notice Bun at the first and take off at the second, in meters. A dog passing beside them is less of a worry.
+priv const WARY: f64 = 6.5
+priv const FLUSH: f64 = 2.5
+priv const ASIDE: f64 = 0.45
+priv const PIPER_FAST: f64 = 3.6
+priv const FLIGHT: f64 = 2.6
+priv const PIPER_SEEN: f64 = 46.0
+
+@repr(C) @derive(Copy)
+priv struct Piper {
+    /// Meters along the path, and meters of dry sand between it and the water.
+    s: f64 = 0.0
+    dry: f64 = 0.5
+    /// Its place in the flock.
+    ds: f64 = 0.0
+    own: f64 = 0.0
+    at: [f64; 3] = [0.0; 3]
+    yaw: f64 = 0.0
+    pace: f64 = 0.0
+    stride: f64 = 0.0
+    nod: f64 = 0.0
+    phase: f64 = 0.0
+    /// Seconds of flight still to come, or 0 on the sand. It waits to take off after its neighbor.
+    air: f64 = 0.0
+    wait: f64 = 0.0
+    open: f64 = 0.0
+    from: [f64; 3] = [0.0; 3]
+    to_s: f64 = 0.0
+}
+
+@repr(C) @derive(Copy)
+priv struct Troop { from: f64 = 0.0, to: f64 = 0.0, at: f64 = 0.0, way: f64 = 1.0, placed: bool = false, birds: [Piper; 7] = [Piper {}; 7] }
+
+@repr(C) @derive(Copy)
+priv struct Pipers { troops: [Troop; 6] = [Troop {}; 6], count: u32 = 0, dice: marrow.Seed = marrow.Seed.new(0) }
+
+/// Rocks and cliffs stand up out of the sea. Sand comes out of it slowly.
+priv fn is_beach(e: Edge, bones: marrow.Bones, s: f64) -> bool {
+    let i = look_near(e, s)
+    let away = e.away[i].to_f64()
+    let p = on_path(e, s)
+    let x = e.line_x[i].to_f64()
+    let z = e.line_z[i].to_f64()
+    if away <= 2.5 || away >= FAR_EDGE || p.y >= 3.0 || !is_peaceful(bones, x, z) { return false }
+    for k in 1..=6 {
+        let r = k.to_f64() * 0.5
+        let h = land_at(bones, mixed(x, p.x, r / away), mixed(z, p.z, r / away))
+        if h > GENTLE * r / 3.0 + 0.12 || h < -0.35 { return false }
+    }
+    true
+}
+
+priv fn settle_pipers(mut p: Pipers, e: Edge, bones: marrow.Bones) {
+    p.count = 0
+    p.dice = marrow.Seed.new(bones.seed ^ 0x71e2)
+    let dice = marrow.Seed.new(bones.seed ^ 0x5a4d)
+    let from: f64 = -1.0
+    let s: f64 = 0.0
+    while s <= e.long {
+        let good = is_beach(e, bones, s)
+        if good && from < 0.0 { from = s }
+        if (!good || s + 1.0 > e.long) && from >= 0.0 {
+            if s - from >= ENOUGH && p.count < 6 {
+                let troop = Troop { from, to: s - 1.0, at: mixed(from, s - 1.0, 0.45) }
+                for i in 0..FLOCK {
+                    let ds = (i.to_f64() - 3.0) * 0.62 + (dice.next() - 0.5) * 0.5
+                    let own = dice.next()
+                    let stride = dice.next() * 6.0
+                    troop.birds[i] = Piper { s: troop.at, ds, own: 0.12 + own * own * 2.6, stride, phase: dice.next() * 6.28 }
+                }
+                p.troops[p.count.to_u64()] = troop
+                p.count += 1
+            }
+            from = -1.0
+        }
+        s += 1.0
+    }
+}
+
+/// The tide line at `s`, smoothed between the points it was measured at, and the way from there to the path.
+@derive(Copy)
+priv struct Brink { x: f64, z: f64, to_x: f64, to_z: f64 }
+
+priv fn tide_line(e: Edge, s: f64) -> Brink {
+    let whole = std.f64.floor(s / 2.0)
+    let a = look_near(e, whole * 2.0)
+    let b = std.num.min(e.looks.to_u64() - 1, a + 1)
+    let t = held(s / 2.0 - whole, 0.0, 1.0)
+    let x = mixed(e.line_x[a].to_f64(), e.line_x[b].to_f64(), t)
+    let z = mixed(e.line_z[a].to_f64(), e.line_z[b].to_f64(), t)
+    let p = on_path(e, s)
+    let far = flat(p.x - x, p.z - z)
+    let d = if far > 0.0 { far } else { 1.0 }
+    Brink { x, z, to_x: (p.x - x) / d, to_z: (p.z - z) / d }
+}
+
+priv fn water_over(b: Brink, r: f64, tides: flesh.Tides, bones: marrow.Bones, time: f64) -> f64 {
+    let x = b.x + b.to_x * r
+    let z = b.z + b.to_z * r
+    tides.height(bones, x.to_f32(), z.to_f32(), time.to_f32()).to_f64() - land_at(bones, x, z)
+}
+
+/// Meters inland from the tide line at which the water ends now.
+priv fn reach_now(b: Brink, tides: flesh.Tides, bones: marrow.Bones, time: f64) -> f64 {
+    let r: f64 = 4.5
+    let was = water_over(b, r, tides, bones, time)
+    if was > 0.0 { return r }
+    while r > -2.5 {
+        let next = water_over(b, r - 0.3, tides, bones, time)
+        if next > 0.0 { return r - 0.3 * was / (was - next) }
+        was = next
+        r -= 0.3
+    }
+    r
+}
+
+priv fn on_sand(b: Brink, bones: marrow.Bones, r: f64) -> [f64; 3] {
+    let x = b.x + b.to_x * r
+    let z = b.z + b.to_z * r
+    [x, land_at(bones, x, z), z]
+}
+
+/// On ahead while there is beach, otherwise back past him.
+priv fn take_off(mut t: Troop, mut dice: marrow.Seed, bun_s: f64) {
+    let ahead = if t.way > 0.0 { t.to - bun_s } else { bun_s - t.from }
+    let to = bun_s + t.way * (13.0 + dice.next() * 4.0)
+    if ahead < 11.0 {
+        t.way = -t.way
+        to = bun_s + t.way * (12.0 + dice.next() * 4.0)
+    }
+    to = held(to, t.from + 3.0, t.to - 3.0)
+    t.at = to
+    for i in 0..FLOCK {
+        t.birds[i].from = t.birds[i].at
+        t.birds[i].to_s = held(to + t.birds[i].ds * 1.5, t.from, t.to)
+        t.birds[i].wait = 0.02 + (i * 5 % FLOCK).to_f64() * 0.055
+        t.birds[i].air = FLIGHT + (i % 3).to_f64() * 0.16
+    }
+}
+
+/// Out over the first waves in a low curve, and in again.
+priv fn fly_low(mut b: Piper, e: Edge, tides: flesh.Tides, bones: marrow.Bones, beat: marrow.Beat) {
+    let dt = beat.dt.to_f64()
+    if b.wait > 0.0 {
+        b.wait -= dt
+        return
+    }
+    b.air = std.f64.max(0.0, b.air - dt)
+    let v = soft(-0.12, 1.0, held(1.0 - b.air / (FLIGHT + 0.32), 0.0, 1.0))
+    b.s = b.to_s
+    let line = tide_line(e, b.s)
+    b.dry = std.f64.max(0.2, reach_now(line, tides, bones, beat.time) + 0.3 + b.own * 0.6)
+    let p = on_sand(line, bones, b.dry)
+    let out = 5.4 * std.f64.sin(std.f64.PI * v)
+    let lift = 0.75 * std.f64.pow(std.f64.max(std.f64.sin(std.f64.PI * std.f64.min(1.0, v * 1.05)), 0.0), 0.7)
+    let x = mixed(b.from[0], p[0], v) - line.to_x * out
+    let z = mixed(b.from[2], p[2], v) - line.to_z * out
+    let water = std.f64.max(0.0, tides.height(bones, x.to_f32(), z.to_f32(), beat.time.to_f32()).to_f64())
+    let y = std.f64.max(mixed(b.from[1], p[1], v), if out > 1.0 { water } else { -9.0 }) + lift
+    let dx = x - b.at[0]
+    let dz = z - b.at[2]
+    if flat(dx, dz) > 0.0001 { b.yaw += round_to(b.yaw, std.f64.atan2(dx, dz)) * (1.0 - std.f64.exp(-dt * 12.0)) }
+    b.at = [x, y, z]
+    b.open = easing(b.open, if b.air > 0.16 { 1.0 } else { 0.0 }, 16.0, dt)
+    b.nod = easing(b.nod, 0.0, 12.0, dt)
+    b.pace = 1.6
+}
+
+/// Close behind the water as it goes, and out of its way before it comes.
+priv fn scurry(mut b: Piper, t: Troop, chased: bool, e: Edge, tides: flesh.Tides, bones: marrow.Bones, beat: marrow.Beat) {
+    let dt = beat.dt.to_f64()
+    let time = beat.time + b.phase * 3.0
+    let wanted = reach_now(tide_line(e, b.s), tides, bones, beat.time) + 0.16 + b.own * (if chased { 0.5 } else { 1.0 })
+    let goal = held(t.at + b.ds + 0.4 * std.f64.sin(time * 0.37), t.from, t.to)
+    let along = held((goal - b.s) * 2.6, -PIPER_FAST, PIPER_FAST)
+    let across = held((wanted - b.dry) * 3.4, -1.9, 2.6)
+    // It stops to eat when there is nothing to run from.
+    let eats = !chased && std.f64.abs(across) < 0.5 + b.own * 0.4 && std.f64.sin(time * 1.1) > -0.15
+    b.s = held(b.s + (if eats { 0.0 } else { along }) * dt, t.from, t.to)
+    b.dry += (if !eats || across > 0.9 { across } else { 0.0 }) * dt
+    if !t.placed {
+        b.s = goal
+        b.dry = wanted
+    }
+    let p = on_sand(tide_line(e, b.s), bones, b.dry)
+    let dx = p[0] - b.at[0]
+    let dz = p[2] - b.at[2]
+    let pace = if dt > 0.0 { flat(dx, dz) / dt } else { 0.0 }
+    if t.placed {
+        b.pace = easing(b.pace, std.f64.min(4.5, pace), 14.0, dt)
+        if pace > 0.25 { b.yaw += round_to(b.yaw, std.f64.atan2(dx, dz)) * (1.0 - std.f64.exp(-dt * 11.0)) }
+    }
+    b.at = p
+    // Quick little legs: a step every four centimeters or so.
+    b.stride += dt * std.f64.min(46.0, b.pace * 26.0)
+    let peck = if eats { soft(0.1, 0.75, std.f64.sin(time * 9.0)) * soft(-0.2, 0.3, std.f64.sin(time * 1.7)) } else { 0.0 }
+    b.nod = easing(b.nod, peck * 0.74 + held(b.pace * 0.03, 0.0, 0.1), 24.0, dt)
+    b.open = easing(b.open, 0.0, 9.0, dt)
+}
+
+priv fn move_troop(mut t: Troop, mut dice: marrow.Seed, e: Edge, tides: flesh.Tides, bones: marrow.Bones, beat: marrow.Beat) {
+    let bun_s = beat.along.to_f64()
+    let speed = beat.bun.speed.to_f64()
+    let nearest = std.f64.INFINITY
+    let flying = false
+    for b in t.birds {
+        if b.air > 0.0 {
+            flying = true
+            continue
+        }
+        let along = b.s - bun_s
+        let away = flat(b.at[0] - beat.bun.at.x.to_f64(), b.at[2] - beat.bun.at.z.to_f64())
+        let beside = std.f64.sqrt(std.f64.max(0.0, away * away - along * along))
+        nearest = std.f64.min(nearest, if away < 1.5 { away } else { flat(along, beside * ASIDE) })
+    }
+    let chased = nearest < WARY
+    if !flying && (nearest < FLUSH || (nearest < 4.9 && speed > 4.4)) { take_off(mut t, mut dice, bun_s) } else if !flying {
+        if chased { t.way = if t.at >= bun_s { 1.0 } else { -1.0 } }
+        // Just ahead of him at his own pace, or idling along the edge.
+        let wander = 0.35 * std.f64.sin(beat.time * 0.21 + t.from)
+        let pace = if chased { t.way * held(speed * 0.95 + (WARY - nearest) * 0.5, 0.9, PIPER_FAST) } else { wander }
+        t.at = held(t.at + pace * beat.dt.to_f64(), t.from + 1.0, t.to - 1.0)
+    }
+    for i in 0..FLOCK {
+        let b = t.birds[i]
+        if b.air > 0.0 { fly_low(mut b, e, tides, bones, beat) } else { scurry(mut b, t, chased, e, tides, bones, beat) }
+        t.birds[i] = b
+    }
+    t.placed = true
+}
+
+priv fn piper_stance(b: Piper, who: u32, beat: marrow.Beat, away: f64) -> Stance {
+    let t = beat.time * 34.0 + b.phase * 5.0
+    let glide = soft(0.55, 0.9, std.f64.sin(beat.time * 4.1 + b.phase))
+    let flap = b.open * (std.f64.sin(t) * 0.85 * (1.0 - glide) - 0.12 * glide + 0.05)
+    let bob = if b.open < 0.5 { 0.003 * std.f64.abs(std.f64.sin(b.stride)) } else { 0.0 }
+    let at = math.Vec3.new(b.at[0].to_f32(), b.at[1].to_f32(), b.at[2].to_f32())
+    let size = 1.22 * std.f64.min(1.0, (PIPER_SEEN - away) / 6.0) * lens_share(beat, at).to_f64()
+    Stance { who, at: [b.at[0], b.at[1] + bob, b.at[2]], size, yaw: b.yaw, own: [flap, b.open, b.nod, b.stride], away }
+}
+
+priv fn update_pipers(mut p: Pipers, mut h: Herd, kind: u64, limit: u64, e: Edge, tides: flesh.Tides, bones: marrow.Bones, beat: marrow.Beat) {
+    let s = beat.along.to_f64()
+    for i in 0..p.count.to_u64() {
+        if s < p.troops[i].from - PIPER_SEEN || s > p.troops[i].to + PIPER_SEEN { continue }
+        if !beat.paused { move_troop(mut p.troops[i], mut p.dice, e, tides, bones, beat) }
+        for k in 0..std.num.min(limit, FLOCK) {
+            let b = p.troops[i].birds[k]
+            stand(mut h, kind, piper_stance(b, (i * FLOCK + k).to_u32(), beat, flat(b.at[0] - beat.lens.eye.x.to_f64(), b.at[2] - beat.lens.eye.z.to_f64())))
+        }
+    }
+}

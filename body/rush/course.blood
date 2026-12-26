@@ -1,0 +1,149 @@
+/// The way home, in three parts and a glide: carve, fly, ride inside, and up onto the sand. Berries lie on lines that show what is fun to
+/// do next. Every one can be had and none is needed.
+///
+/// Everything that stands somewhere is named here and nowhere else, for the ride and for whoever draws it: the arch, the beach, the place
+/// where the board comes to rest, the quilt, and each berry. x goes into the wave, y up from the still sea, z along the way.
+namespace rush
+
+/// Where each part begins, in meters along the wave. The arch stands before the barrel.
+pub const FLY: f32 = 560.0
+pub const INSIDE: f32 = 1215.0
+pub const HOMEWARD: f32 = 1840.0
+pub const ARCH: f32 = 1196.0
+/// The arch's opening, which has to stay free: the middle of its foot, half its width, and its height. He flies through it, too.
+pub const ARCH_FOOT: math.Vec3 = math.Vec3 { x: 3.0, z: 1196.0 }
+pub const ARCH_HALF: f32 = 15.0
+pub const ARCH_HIGH: f32 = 11.5
+/// Where the board lies when he is home, and how far from there it may be, on any ride.
+pub const REST: math.Vec3 = math.Vec3 { x: 6.8, y: 0.44, z: 2098.5 }
+pub const REST_ROOM: f32 = 4.5
+/// The middle of the quilt, where Rahn naps in the sun, dry and well away from where the board stops.
+pub const QUILT: math.Vec3 = math.Vec3 { x: 6.5, y: 1.04, z: 2115.0 }
+
+/// The height of the sand at a place, over the still sea. Below zero it is under water. The beach is this and nothing else.
+pub fn beach(x: f32, along: f32) -> f32 { wave.sand(x, along) }
+
+/// Every berry of the way, in the order he meets them. `Berry.at` says where one is.
+pub fn Course.new() -> Course {
+    let c = Course {}
+    c.lay()
+    c
+}
+
+/// How a berry hangs: over the wall at a height up the sheet, or in the air over the lip.
+@repr(u8) @derive(Copy, Eq)
+pub enum Hangs { Wall, Sky }
+
+@repr(C) @derive(Copy)
+pub struct Berry {
+    pub along: f32 = 0.0
+    /// Meters up the sheet, or over the lip.
+    pub up: f32 = 0.0
+    /// Meters out from the water, or from the lip toward the calm side.
+    pub out: f32 = 0.0
+    pub hangs: Hangs = .Wall
+}
+
+@repr(C) @derive(Copy)
+pub struct Course {
+    pub count: u32 = 0
+    /// How many are his, and which.
+    pub had: u32 = 0
+    pub berries: [Berry; 160] = [Berry {}; 160]
+    pub taken: [bool; 160] = [false; 160]
+    /// The first that may still be ahead of him, so nobody looks at all of them.
+    next: u32 = 0
+}
+
+fn Course.lay(mut c: Course) {
+    c.count = 0
+    c.had = 0
+    c.next = 0
+    c.taken = [false; 160]
+    // Carve: a long bend up the wall, a long bend down, five at a time, with a breath between them.
+    for bend in 0..7 {
+        for k in 0..5 {
+            let along = 78.0 + bend.to_f32() * 78.0 + k.to_f32() * 8.5
+            c.hang(Berry { along, up: 2.9 - 1.8 * std.f32.cos(k.to_f32() * 0.785 + if bend % 2 == 0 { 0.0 } else { std.f32.PI }), out: 0.4 })
+        }
+    }
+    // Fly: two show the way up, a string hangs where a good jump goes, and a second trail hugs the water for whoever stays down.
+    for air in 0..9 {
+        let lip = FLY + 68.0 + air.to_f32() * 62.0
+        c.hang(Berry { along: lip - 14.0, up: 1.5, out: 0.4 })
+        c.hang(Berry { along: lip - 5.5, up: 3.6, out: 0.4 })
+        c.string(lip, 5.3 + 0.45 * (air % 4).to_f64())
+        for k in 0..3 { c.hang(Berry { along: lip + 5.0 + k.to_f32() * 6.0, up: 0.8, out: 0.4 }) }
+    }
+    // Inside: along the middle, then a swing up the wall and down again.
+    for turn in 0..8 {
+        for k in 0..4 {
+            let along = INSIDE + 75.0 + turn.to_f32() * 68.0 + k.to_f32() * 7.0
+            let up = if turn % 2 == 0 { 1.7 } else { 1.9 + 2.3 * std.f32.sin(k.to_f32() * 0.95 + 0.15) }
+            c.hang(Berry { along, up, out: 0.35 })
+        }
+    }
+    // Home: a last few that lead to the sand.
+    for k in 0..6 { c.hang(Berry { along: 1990.0 + k.to_f32() * 15.0, up: 3.6 - 0.1 * k.to_f32(), out: 0.4 }) }
+    c.sort()
+}
+
+priv fn Course.hang(mut c: Course, b: Berry) {
+    if c.count.to_u64() >= c.berries.len() { return }
+    c.berries[c.count.to_u64()] = b
+    c.count += 1
+}
+
+/// Four on the very curve a jump makes that leaves the lip there this fast.
+priv fn Course.string(mut c: Course, lip: f32, leaves: f64) {
+    let (y, rise, t) = (0.0f64, leaves, 0.0f64)
+    for k in 0..4 {
+        while t < 0.28 + k.to_f64() * 0.29 {
+            rise -= falls(rise) * STEP
+            y += rise * STEP
+            t += STEP
+        }
+        c.hang(Berry { along: lip + (t * 6.3).to_f32(), up: y.to_f32() + 0.7, out: 0.05, hangs: .Sky })
+    }
+}
+
+priv fn Course.sort(mut c: Course) {
+    for i in 1..c.count.to_u64() {
+        let b = c.berries[i]
+        let k = i
+        while k > 0 && c.berries[k - 1].along > b.along {
+            c.berries[k] = c.berries[k - 1]
+            k -= 1
+        }
+        c.berries[k] = b
+    }
+}
+
+/// Where a berry is now. It goes along with the wave.
+pub fn Berry.at(b: Berry, tide: wave.Tide) -> math.Vec3 {
+    let cut = wave.slice(b.along, tide)
+    if b.hangs == .Sky { return wave.water(b.along, cut.wall, tide).add(math.Vec3 { x: -b.out, y: b.up }) }
+    let p = perch(b.along, b.up, tide)
+    p.at.add(p.out.scale(b.out))
+}
+
+/// His reach from the middle of his body. In the air he stretches.
+priv const STRETCH: f32 = 0.85
+priv const AIR_STRETCH: f32 = 1.6
+
+/// Takes what he passes in a step. Gives how many he got.
+fn Course.gather(mut c: Course, seat: Seat, tide: wave.Tide) -> u32 {
+    let him = seat.at.add(seat.crown.scale(0.25))
+    while c.next < c.count && c.berries[c.next.to_u64()].along < him.z - 2.0 { c.next += 1 }
+    let got: u32 = 0
+    for i in c.next.to_u64()..c.count.to_u64() {
+        let b = c.berries[i]
+        if b.along > him.z + 2.0 { break }
+        if c.taken[i] { continue }
+        if b.at(tide).sub(him).length() > (if seat.flying { AIR_STRETCH } else { STRETCH }) { continue }
+        c.taken[i] = true
+        c.had += 1
+        got += 1
+    }
+    got
+}

@@ -1,0 +1,252 @@
+/// Fluff, gnats and falling leaves round Bun. They live in a box that goes with him, drift with the wind and swirl when he runs through or whirls.
+namespace flesh.life
+
+priv const FLUFF: u64 = 780
+priv const LEAVES: u64 = 130
+/// Leaves a whirl lifts, and how far away one has to be to be called for.
+priv const LIFTED: u64 = 7
+priv const FAR_LEAF: f32 = 4.0
+priv const BRIEF: f32 = 0.6
+priv const MOTE_ROW: u64 = 12
+
+@repr(C) @derive(Copy)
+priv struct Mote {
+    at: math.Vec3 = math.Vec3 {}
+    /// The push it still has from Bun's last pass.
+    push: math.Vec3 = math.Vec3 {}
+    last: math.Vec3 = math.Vec3 {}
+    salt: f32 = 0.0
+    size: f32 = 0.0
+    /// A gnat dances over one spot of ground: which, and how high that lies.
+    gnat: bool = false
+    over_x: f32 = 0.5
+    over_z: f32 = 0.5
+    ground: f32 = 0.0
+    shown: bool = false
+    /// Seconds a leaf that was kicked up has left, or 0 for all the others.
+    brief: f32 = 0.0
+}
+
+@repr(C)
+pub struct Motes {
+    priv rows: [f32; 10920] = [0.0; 10920]
+    priv each: [Mote; 910] = [Mote {}; 910]
+    priv flows: [u32; 2] = [0; 2]
+    /// How many a tier has, of fluff and of leaves.
+    priv most: [u32; 2] = [0; 2]
+}
+
+/// The box they live in: half its width, and its height.
+@derive(Copy)
+priv struct Swarm { from: u64, radius: f32, height: f32, leaves: bool }
+
+priv fn swarm(leaves: bool) -> Swarm {
+    if leaves { Swarm { from: FLUFF, radius: 9.0, height: 10.0, leaves } } else { Swarm { from: 0, radius: 6.0, height: 4.0, leaves } }
+}
+
+priv fn scatter(mut m: Motes, seed: u32) {
+    for leaves in [false, true] {
+        let s = swarm(leaves)
+        let dice = marrow.Seed.new(seed ^ if leaves { 884 } else { 8653 })
+        for i in 0..if leaves { LEAVES } else { FLUFF } {
+            let gnat = !leaves && i % 4 == 1
+            let salt = (dice.next() * 2.0 * std.f64.PI).to_f32()
+            let x = (dice.next() * 2.0).to_f32() * s.radius
+            let y = dice.next().to_f32() * s.height
+            let z = (dice.next() * 2.0).to_f32() * s.radius
+            let r = if gnat { 0.0 } else { dice.next().to_f32() }
+            let size = if leaves { 0.032 + r * 0.043 } else if gnat { 0.0048 } else { 0.0039 + r * r * r * 0.015 }
+            m.each[s.from + i] = Mote { at: math.Vec3.new(x, y, z), salt, size, gnat }
+        }
+    }
+}
+
+priv fn rounded(x: f32) -> f32 { std.f32.floor(x + 0.5) }
+
+/// Where it is now, near Bun, or nothing when its patch of ground has no gnats.
+priv fn dance(mut m: Mote, s: Swarm, beat: marrow.Beat, bones: marrow.Bones, dt: f32) -> Option<math.Vec3> {
+    let bun = beat.bun.at
+    let t = beat.time.to_f32()
+    let wave = m.salt + t * (0.9 + m.salt * 0.1)
+    let eddy = std.f32.sin(wave)
+    if !m.gnat {
+        let drift = dt * beat.wind.speed * (0.32 + beat.wind.gust * 0.37)
+        m.at.x += drift * beat.wind.toward.x + dt * (eddy * 0.19 + m.push.x)
+        m.at.z += drift * beat.wind.toward.z + dt * (std.f32.cos(wave) * 0.17 + m.push.z)
+        m.at.y += dt * ((if s.leaves { -0.71f32 } else { -0.049 }) + eddy * 0.135 + m.push.y)
+    }
+    let span = s.radius * 2.0
+    let floor = bun.y - 0.2
+    let dx = m.at.x - bun.x - span * rounded((m.at.x - bun.x) / span)
+    let dz = m.at.z - bun.z - span * rounded((m.at.z - bun.z) / span)
+    let y = m.at.y - s.height * std.f32.floor((m.at.y - floor) / s.height)
+    if !m.gnat {
+        let off = math.Vec3.new(dx, y - bun.y - 0.4, dz)
+        let close = dt * (1.0 - marrow.smoothstep(0.08, 1.6, off.dot(off))) * 14.0
+        let swirl = close * marrow.clamp(beat.bun.speed / 4.0, 0.0, 1.0)
+        // Round with him, to his left, and up.
+        let whirl = if beat.calm { 0.0f32 } else { close * std.f32.sin(std.f32.PI * beat.bun.spin) }
+        let drag = std.f32.exp(-dt * 2.4)
+        let pull = 0.15 / std.f32.max(1.0, beat.bun.speed)
+        m.push.x = m.push.x * drag + swirl * (dx - dz + beat.bun.velocity.x * pull) + whirl * 1.6 * (dz + 0.4 * dx)
+        m.push.z = m.push.z * drag + swirl * (dz + dx + beat.bun.velocity.z * pull) + whirl * 1.6 * (0.4 * dz - dx)
+        m.push.y = m.push.y * drag + swirl * 0.65 + whirl * 1.1
+        return .Some(math.Vec3.new(bun.x + dx, y, bun.z + dz))
+    }
+    let over_x = rounded((bun.x + dx) / 3.2)
+    let over_z = rounded((bun.z + dz) / 3.2)
+    let pocket = std.f64.sin(over_x.to_f64() * 5.94 + over_z.to_f64() * 4.12 + bones.seed.to_f64()).to_f32()
+    if pocket < -0.15 { return .None }
+    let x = over_x * 3.2 + 0.97 * pocket
+    let z = over_z * 3.2 - 0.57 * pocket
+    if m.over_x != over_x || m.over_z != over_z {
+        m.over_x = over_x
+        m.over_z = over_z
+        m.ground = flesh.ground_height(bones.ground, x.to_f64(), z.to_f64()).to_f32()
+    }
+    let high = m.ground + m.at.y * 0.047 + 0.68 + pocket + std.f32.sin(t * 6.0 + m.salt) * 0.17 + std.f32.cos(wave) * 0.16
+    .Some(math.Vec3.new(x + std.f32.sin(t * 11.0 + m.salt) * 0.24, high, z + std.f32.cos(t * 8.0 + m.salt * 2.0) * 0.29))
+}
+
+/// A few leaves off the ground round his paws, when he whirls on it. They come from the far side of the box, where nobody looks, go up and
+/// round with him, and are gone in half a second.
+priv fn kick_up(mut m: Motes, beat: marrow.Beat, there: u64) {
+    let bun = beat.bun.at
+    let picked: u64 = 0
+    for i in FLUFF..FLUFF + there {
+        if picked == LIFTED { return }
+        let e = m.each[i]
+        let near = std.f32.abs(e.last.x - bun.x) + std.f32.abs(e.last.z - bun.z)
+        if e.shown && near < FAR_LEAF { continue }
+        let way = e.salt + picked.to_f32() * 2.4
+        let (x, z) = std.f32.sin_cos(way)
+        let far = 0.26 + 0.05 * picked.to_f32()
+        m.each[i].at = math.Vec3.new(bun.x + x * far, bun.y + 0.03, bun.z + z * far)
+        m.each[i].push = math.Vec3.new(x * 0.5 + z * 1.3, 1.5 + 0.25 * std.f32.sin(e.salt * 5.0), z * 0.5 - x * 1.3)
+        m.each[i].shown = false
+        m.each[i].brief = BRIEF
+        picked += 1
+    }
+}
+
+/// Before `Film.update`. `leafy` is 1 where leaves come down, under a high canopy, and less elsewhere.
+@budget(max_heap_allocs: 0)
+pub fn Motes.update(mut m: Motes, mut film: flesh.Film, beat: marrow.Beat, bones: marrow.Bones, leafy: f32) {
+    let dt = if beat.paused { 0.0 } else { beat.dt }
+    let calm: f32 = if beat.calm { 0.32 } else { 1.0 }
+    for leaves in [false, true] {
+        let s = swarm(leaves)
+        let kind: u64 = if leaves { 1 } else { 0 }
+        let count = std.f32.floor(m.most[kind].to_f32() * calm * (if leaves { leafy } else { 1.0 })).to_u64()
+        if leaves && beat.bun.grounded && beat.bun.wade <= 0.0 && !beat.calm {
+            for deed in beat.deeds[0..beat.deed_count.to_u64()] { if deed.what == .Whirl { kick_up(mut m, beat, count) } }
+        }
+        let there: u64 = 0
+        for i in s.from..s.from + count {
+            let place = dance(mut m.each[i], s, beat, bones, dt)
+            let was = m.each[i].shown
+            m.each[i].shown = false
+            let .Some(at) = place else { continue }
+            let edge = s.radius - std.f32.sqrt((at.x - beat.bun.at.x) * (at.x - beat.bun.at.x) + (at.z - beat.bun.at.z) * (at.z - beat.bun.at.z))
+            let floor = beat.bun.at.y - 0.2
+            let room = std.f32.min(std.f32.min(1.0, edge), std.f32.min((at.y - floor) * 2.2, (floor + s.height - at.y) * 2.0))
+            let share = room * lens_share(beat, at)
+            if m.each[i].brief > 0.0 {
+                share *= std.f32.min(1.0, m.each[i].brief * 6.0)
+                m.each[i].brief -= dt
+                // Back up under the leaves, to come down like the others.
+                if m.each[i].brief <= 0.0 {
+                    m.each[i].brief = 0.0
+                    m.each[i].at.y = beat.bun.at.y + s.height * 0.9
+                    share = 0.0
+                }
+            }
+            if share <= 0.0 { continue }
+            let e = m.each[i]
+            // One that comes in again on the other side did not fly there.
+            let last = if was && e.last.distance(at) < 1.0 { e.last } else { at }
+            m.each[i].last = at
+            m.each[i].shown = true
+            let wave = e.salt + beat.time.to_f32() * (0.9 + e.salt * 0.1)
+            let eddy = std.f32.sin(wave)
+            let row = [
+                at.x, at.y, at.z, e.size * share, eddy * 1.31, wave, if e.gnat { 0.4 + eddy * 0.35 } else { 0.86 }, 0.0
+                last.x, last.y, last.z, 1.0
+            ]
+            for k in 0..MOTE_ROW { m.rows[(s.from + there) * MOTE_ROW + k] = row[k] }
+            there += 1
+        }
+        if m.flows[kind] > 0 { film.instances(m.flows[kind], there.to_u32()) }
+    }
+}
+
+/// Seven numbers a point: its place, its color and whether it is a leaf.
+priv struct Tuft { corners: Vec<f32> = [], order: Vec<u32> = [] }
+
+priv fn tuft_point(mut t: Tuft, at: [f32; 3], paint: [f32; 4]) {
+    for f in at { t.corners.push(f) }
+    for f in paint { t.corners.push(f) }
+}
+
+/// A curled leaf, brown along one edge and green along the other.
+priv fn leaf_shape(mut t: Tuft) {
+    let base = (t.corners.len() / 7).to_u32()
+    for i in 0u32..=6 {
+        let z = i.to_f32() / 3.0 - 1.0
+        let w = std.f32.sin(i.to_f32() / 6.0 * std.f32.PI) * 0.53
+        tuft_point(mut t, [-w, z * z * 0.36, z], [0.74, 0.52, 0.12, 1.0])
+        tuft_point(mut t, [0.0, z * z * 0.36 - w * 0.32, z], [0.64, 0.65, 0.21, 1.0])
+        tuft_point(mut t, [w, z * z * 0.31, z], [0.53, 0.56, 0.09, 1.0])
+        if i == 0 { continue }
+        let j = base + i * 3
+        for p in [j - 3, j - 2, j, j, j - 2, j + 1, j - 2, j - 1, j + 2, j - 2, j + 2, j + 1] { t.order.push(p) }
+    }
+}
+
+/// A seed with a crown of down. From where Bun is, the same shape makes a gnat.
+priv fn down_shape(mut t: Tuft) {
+    let base = (t.corners.len() / 7).to_u32()
+    let none: [f32; 4] = [0.0; 4]
+    for p in [[0.0f32, -0.75, 0.0], [-0.29, -0.22, 0.0], [0.29, -0.2, 0.0], [0.0, 0.39, 0.29]] { tuft_point(mut t, p, none) }
+    for p in [0u32, 1, 2, 0, 2, 3, 0, 1, 3, 1, 2, 3] { t.order.push(base + p) }
+    for i in 0u32..6 {
+        let a = i.to_f32() * std.f32.PI / 3.0
+        let x = std.f32.sin(a)
+        let z = std.f32.cos(a)
+        tuft_point(mut t, [x, 0.67, z], none)
+        tuft_point(mut t, [x - z * 0.32, 0.61, z + x * 0.32], none)
+        for p in [3u32, 4 + i * 2, 5 + i * 2] { t.order.push(base + p) }
+    }
+}
+
+pub fn Motes.add(mut m: Motes, mut t: flesh.Tray, mut tape: veins.Tape, bones: marrow.Bones) needs { veins.Page } {
+    scatter(mut m, bones.seed)
+    let reach = t.budget.reach
+    m.most = if reach < 50.0 { [138, 22] } else if reach < 75.0 { [252, 47] } else if reach < 115.0 { [490, 86] } else { [780, 130] }
+    let shapes = Tuft {}
+    down_shape(mut shapes)
+    let split = shapes.order.len().to_u32()
+    leaf_shape(mut shapes)
+    let s = t.surface
+    let rows = s.buffer(.Vertex, m.rows.len().to_u32() * 4)
+    s.stream(mut tape, rows, m.rows)
+    let style = arteries.Style { depth: .Write, colors: t.colors() }
+    let p = s.pipeline(mote.pour(if t.budget.motion { .Moving } else { .Still }), move style, move [
+        arteries.Layout { stride: 28, lanes: [arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 12 }] }
+        arteries.Layout { stride: 48, instance: true, lanes: [
+            arteries.Attribute { location: 2 }, arteries.Attribute { location: 3, offset: 16 }, arteries.Attribute { location: 4, offset: 32 }
+        ] }
+    ])
+    let corners = s.floats(.Vertex, shapes.corners)
+    let order = s.indices(shapes.order)
+    let world = t.group(p, .Solid)
+    let drops: Vec<flesh.Drop> = []
+    for kind in 0u64..2 {
+        m.flows[kind] = t.flow()
+        let from = if kind == 0 { 0 } else { FLUFF }
+        let mesh = p.mesh(move [arteries.Stream { buffer: corners }, arteries.Stream { buffer: rows, offset: (from * MOTE_ROW * 4).to_u32() }], .Some(order))
+        let draw = if kind == 0 { arteries.Draw { count: split } } else { arteries.Draw { first: split, count: shapes.order.len().to_u32() - split } }
+        drops.push(flesh.Drop { batch: arteries.Batch { mesh, groups: [world.clone()] }, draw, chunk: flesh.Chunk { flow: m.flows[kind] } })
+    }
+    t.add(.Solid, move p, move drops)
+}

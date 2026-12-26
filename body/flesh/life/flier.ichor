@@ -1,0 +1,72 @@
+// Birds, butterflies and dragonflies.
+use light
+use motion
+use limbs
+
+choice MOTION = false
+variants {
+    bird: BIRD = true
+    bird_moving: BIRD = true, MOTION = true
+    butterfly: BIRD = false
+    butterfly_moving: MOTION = true
+    dragonfly: DRAGON = true
+    dragonfly_moving: DRAGON = true, MOTION = true
+}
+
+material { skin: texture }
+// The last five are the animal's own: where it is and its size, its heading as cosine and sine with roll and pitch, its pose, its posture
+// and where it was in the last picture.
+input {
+    at: vec3, normal: vec3, color: vec4, fold: vec4, detail: vec3, uv: vec2
+    place: vec4, heading: vec4, pose: vec4, posture: vec4, last: vec4
+}
+varying {
+    world: vec3, normal: vec3, color: vec4, rest: vec3, spot: vec4
+    now: vec4 if MOTION, before: vec4 if MOTION
+}
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn vertex() -> vec4 {
+    let open = opened(input.at, input.fold, input.detail, input.pose)
+    let bent = oriented(open, input.fold, input.detail, input.heading, input.pose, input.posture, 1) * input.place.w
+    let world = bent + input.place.xyz
+    varying.world = world
+    varying.normal = oriented(input.normal, input.fold, input.detail, input.heading, input.pose, input.posture, 0)
+    varying.color = input.color
+    varying.rest = input.at
+    varying.spot = vec4(input.uv.x, input.uv.y + input.pose.w / 3, saturate(input.fold.w), input.detail.z)
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(bent + input.last.xyz, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let world = varying.world
+    let wing = varying.spot.z
+    let p = varying.rest
+    let facet = normalize(cross(dpdx(world), -dpdy(world)))
+    let grain = material.skin.sample(vec2(p.x + p.y * 0.83 + p.z * 0.5, p.z) * vec2(19, 5)).r
+    let scale = material.skin.sample(varying.spot.xy).rgb
+    let tint = varying.color.rgb
+    let normal = facet
+    let own = vec3(0)
+    if BIRD {
+        tint *= 1 + (grain - 0.45) * varying.spot.w * 1.11
+        normal = normalize(mix(normalize(varying.normal), facet, wing))
+    } else {
+        if !DRAGON {
+            // The sun behind a wing comes through its scales.
+            tint *= mix(vec3(1), scale, wing)
+            own = scale * wing * frame.sun_color * (saturate(-dot(facet, frame.sun)) * 0.22 + 0.047)
+        }
+    }
+    let color = shade(Surface {
+        world: world, normal: normal, tint: tint, rough: if DRAGON { 0.26 } else { 0.76 }
+        metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    let opacity = if DRAGON { varying.color.a } else { 1.0 }
+    output.color = vec4(fog(color + own, world), opacity)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, opacity) }
+}

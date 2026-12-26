@@ -1,0 +1,87 @@
+/// Fallen leaves and pebbles, thickest where things meet the ground. Every square of 2 m has its own place in one long row of dice, so
+/// it is strewn the same way whenever somebody comes near.
+namespace skeleton
+
+const LITTER_SQUARE: f64 = 2.0
+const DICE: u64 = 65536
+/// Tries in each square: a leaf and a pebble in turn.
+const TRIES: u64 = 32
+
+pub struct Litter {
+    priv dice: Vec<f32>
+    pub shade: Soil
+    /// What the ground is made of from each mark along the path on.
+    priv treads: Vec<marrow.Tread>
+}
+
+/// One hand reading along the row of dice.
+@derive(Copy)
+struct Hand { at: u64 }
+
+/// Gets ready to strew the ground of a field. It is done once, while the world loads.
+pub fn Litter.new(field: Field, bones: marrow.Bones) -> Litter {
+    let dice = marrow.Seed.new(bones.seed)
+    Litter {
+        dice: [dice.next().to_f32() for _ in 0..DICE], shade: field.soil.shade(bones.solids[0..bones.solid_count.to_u64()])
+        treads: bones.treads[0..bones.tread_count.to_u64()].to_vec()
+    }
+}
+
+/// What the ground is made of `s` meters along the path.
+priv fn Litter.tread(litter: Litter, s: f64) -> marrow.Footing {
+    let footing = litter.treads[0].footing
+    for tread in litter.treads { if tread.from.to_f64() <= s { footing = tread.footing } }
+    footing
+}
+
+priv fn Litter.roll(litter: Litter, mut hand: Hand) -> f64 {
+    let value = litter.dice[hand.at % DICE].to_f64()
+    hand.at += 1
+    value
+}
+
+@overflow(wrap)
+priv fn first_die(x: i32, z: i32) -> u64 { ((x * 73856093) ^ (z * 19349663)).to_u32().to_u64() }
+
+/// Strews one square onto `out`, 32 crumbs at most. `x` and `z` count squares from the world's middle.
+pub fn Litter.strew(litter: Litter, field: Field, x: i32, z: i32, mut out: Vec<marrow.Crumb>) {
+    let soil = field.soil
+    let hand = Hand { at: first_die(x, z) }
+    for i in 0..TRIES {
+        let wx = LITTER_SQUARE * (x.to_f64() + litter.roll(mut hand))
+        let wz = LITTER_SQUARE * (z.to_f64() + litter.roll(mut hand))
+        if wx < soil.origin.x || wz < soil.origin.z || wx > field.high.x || wz > field.high.z { continue }
+        let footing = litter.tread(field.spine.along(wx, wz).s)
+        let leaf = i % 2 == 0
+        let touch = 1.0 - litter.shade.height(wx, wz)
+        if leaf {
+            if footing is .Water | .Gravel { continue }
+            if footing is .Soil && litter.roll(mut hand) < 0.67 - touch { continue }
+        } else if footing is .Grass | .Leaf && litter.roll(mut hand) < 0.54 - touch { continue }
+        let y = soil.height(wx, wz)
+        let normal = Point { x: soil.height(wx - 0.05, wz) - soil.height(wx + 0.05, wz), y: 0.1, z: soil.height(wx, wz - 0.05) - soil.height(wx, wz + 0.05) }
+        let turn = lie_flat(normal, litter.roll(mut hand) * 6.283)
+        let spread = litter.roll(mut hand)
+        let size = 0.53 + spread * spread * 1.07 + touch * (if leaf { 0.82 } else { 1.54 })
+        let wide = size * (0.71 + litter.roll(mut hand) * 0.52)
+        let second = litter.roll(mut hand) <= (if leaf { 0.47 } else { 0.54 })
+        let light = (0.45 + litter.roll(mut hand) * 0.79) * (1.0 - 0.51 * touch)
+        let lift = if leaf { touch * 0.016 } else { touch * -0.011 }
+        out.push(marrow.Crumb {
+            at: Point { x: wx, y: y + lift, z: wz }.to_vec3(), size: size.to_f32(), wide: wide.to_f32(), light: light.to_f32(), turn, leaf, second
+        })
+    }
+}
+
+/// Turned by `yaw` about its own upright, and then tipped until that upright is square to the ground.
+priv fn lie_flat(normal: Point, yaw: f64) -> math.Quat {
+    let size = normal.to(Point {})
+    let n = normal.times(1.0 / size)
+    // The shortest way from straight up to `n`, half of it, as a quaternion.
+    let half = length([n.z, n.x, 1.0 + n.y])
+    let x = n.z / half
+    let z = -n.x / half
+    let w = (1.0 + n.y) / half
+    let (sin, cos) = sin_cos(yaw / 2.0)
+    math.Quat { x: (x * cos - z * sin).to_f32(), y: (w * sin).to_f32(), z: (z * cos + x * sin).to_f32(), w: (w * cos).to_f32() }
+}

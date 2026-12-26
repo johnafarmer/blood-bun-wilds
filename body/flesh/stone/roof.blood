@@ -1,0 +1,70 @@
+/// The cave's own shade. A piece outside the picture is not drawn and casts nothing, so the sun would come straight through the roof over
+/// Bun's head. These plain boxes stand in the walls and the roof, and only cast.
+namespace flesh.stone
+
+/// Corners of triangles, three numbers each, and the ball that holds them.
+pub struct Roof { places: Vec<f32> = [], low: math.Vec3 = math.Vec3 {}, high: math.Vec3 = math.Vec3 {} }
+
+/// A box in a piece of the shell: its middle, half its size, and an eighth turn to either side.
+@derive(Copy)
+priv struct Block { at: math.Vec3, half: math.Vec3, eighth: f32 = 0.0 }
+
+/// How far away the cave's shade is still wanted. No shadow map looks farther.
+priv const SHADED: f32 = 60.0
+
+priv fn blocks(name: [u8]) -> Vec<Block> {
+    if std.slice.eq(name, "cave-wall-a") { return [Block { at: math.Vec3 { y: 3.0 }, half: math.Vec3.new(3.0, 3.0, 1.0) }] }
+    if std.slice.eq(name, "cave-wall-b") { return [Block { at: math.Vec3 { y: 2.5 }, half: math.Vec3.new(2.0, 2.5, 1.0) }] }
+    if std.slice.eq(name, "cave-roof") { return [Block { at: math.Vec3 { y: 1.0 }, half: math.Vec3.new(4.0, 1.0, 4.0) }] }
+    if !std.slice.eq(name, "cave-skylight") { return [] }
+    // Eight stones round the hole.
+    let out: Vec<Block> = []
+    for side in [-1.0f32, 1.0] {
+        out.push(Block { at: math.Vec3.new(0.0, 1.0, side * 2.65), half: math.Vec3.new(4.0, 1.0, 1.35) })
+        out.push(Block { at: math.Vec3.new(side * 2.65, 1.0, 0.0), half: math.Vec3.new(1.35, 1.0, 1.6) })
+        for other in [-1.0f32, 1.0] {
+            out.push(Block { at: math.Vec3.new(side * 1.3435, 1.0, other * 1.3435), half: math.Vec3.new(0.8, 1.0, 0.6), eighth: side * other })
+        }
+    }
+    out
+}
+
+fn roof_of(bones: marrow.Bones, bag: bank.Bag) -> Roof {
+    let r = Roof { low: math.Vec3.splat(std.f32.INFINITY), high: math.Vec3.splat(std.f32.NEG_INFINITY) }
+    for p in bones.placed[0..bones.placed_count.to_u64()] {
+        for b in blocks(bag.piece_name(p.piece.to_u64())) {
+            let q = turned(p)
+            let own = q.mul(math.Quat.from_rotation_y(b.eighth * 0.25 * std.f32.PI))
+            r.stack(p.at.add(q.mul_vec3(b.at).scale(p.scale)), own, b.half.scale(p.scale))
+        }
+    }
+    r
+}
+
+/// Six faces that look inward: a closed shape casts from its far side.
+fn Roof.stack(mut r: Roof, middle: math.Vec3, turn: math.Quat, half: math.Vec3) {
+    let axes = [math.Vec3.X, math.Vec3.Y, math.Vec3.Z]
+    for face in 0u64..3 {
+        for side in [-1.0f32, 1.0] {
+            let out = axes[face].scale(side)
+            let u = axes[(face + 1) % 3]
+            let v = axes[(face + 2) % 3].scale(-side)
+            for (a, b) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let at = middle.add(turn.mul_vec3(out.add(u.scale(a)).add(v.scale(b)).mul(half)))
+                r.low = r.low.min(at)
+                r.high = r.high.max(at)
+                for f in [at.x, at.y, at.z] { r.places.push(f) }
+            }
+        }
+    }
+}
+
+fn offer_roof(mut t: flesh.Tray, r: Roof) needs { veins.Page } {
+    if r.places.is_empty() { return }
+    let layout = arteries.Layout { stride: 12, lanes: [arteries.Attribute { location: 0 }] }
+    let p = t.surface.pipeline(slate.pour(), move arteries.Style { depth: .Write, cull: true }, move [layout])
+    let mesh = p.mesh(move [arteries.Stream { buffer: t.surface.floats(.Vertex, r.places) }], .None)
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Shadow)] }
+    let chunk = flesh.Chunk { center: r.low.add(r.high).scale(0.5), radius: r.low.distance(r.high) * 0.5, reach: SHADED }
+    t.add(.Shadow, move p, move [flesh.Drop { batch, chunk, draw: arteries.Draw { count: (r.places.len() / 3).to_u32() } }])
+}

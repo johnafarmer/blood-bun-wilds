@@ -1,0 +1,23 @@
+/// What a dog hands to whoever draws him.
+namespace dogs
+
+@repr(C)
+pub struct Pose {
+    /// From the model to the world.
+    pub place: math.Mat4 = math.Mat4 {}
+    /// One for each joint the model counts, in its order: from the model at rest to the model as he is now.
+    pub count: u32 = 0
+    pub bones: [math.Mat4; 56] = [math.Mat4 {}; 56]
+    pub coat: Coat = Coat {}
+}
+
+/// Fills in the bones. A joint nobody moved keeps its rest and goes along with its parent.
+fn Pose.take(mut p: Pose, r: Rig) {
+    p.count = r.count
+    let at: [Spot; 56] = [Spot {}; 56]
+    let turn: [Turn; 56] = [Turn {}; 56]
+    r.shape(mut at, mut turn)
+    for i in 0..PARENTS.len() {
+        if r.joints[i].there { p.bones[r.joints[i].number.to_u64()] = matrix(at[i], turn[i]).mul(r.joints[i].inward) }
+    }
+}

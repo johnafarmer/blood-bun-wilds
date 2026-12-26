@@ -1,0 +1,161 @@
+/// The sea spouts of the cave and the shaft of sun beside them. How high a spout stands is never decided here: the rules carry Bun on its
+/// water, and the column is drawn exactly that high.
+namespace flesh.water
+
+@repr(C)
+pub struct Spouts {
+    /// For each: meters of water, how far the warning is, meters the water has run, and the foam left.
+    priv state: [f32; 64] = [0.0; 64]
+    priv count: u32 = 0
+    priv last: f64 = 0.0
+}
+
+/// Drops of each spout, for low, medium, high and ultra.
+priv const BURST: [u64; 4] = [48, 90, 170, 240]
+/// Meters from the eye where nothing of the cave is seen any more.
+priv const CAVE_REACH: f32 = 60.0
+
+priv fn calm_spouts(mut s: Spouts) { for i in 0u64..64 { s.state[i] = if i % 4 == 3 { 1.0 } else { 0.0 } } }
+
+@budget(max_heap_allocs: 0)
+priv fn update_spouts(mut s: Spouts, beat: marrow.Beat) {
+    // Time only goes back when the run starts over.
+    if beat.time < s.last { calm_spouts(mut s) }
+    s.last = beat.time
+    if beat.paused { return }
+    for i in 0..s.count.to_u64() {
+        let gush = beat.gushes.each[i]
+        let open = gush.stage == .Open
+        let warns = gush.stage == .Warning
+        let rising = gush.water > s.state[i * 4]
+        s.state[i * 4 + 1] = if warns { gush.through } else { marrow.ease(s.state[i * 4 + 1], 0.0, 5.0, beat.dt) }
+        // It shoots up faster than its top climbs, hangs, and runs down again as it falls.
+        s.state[i * 4 + 2] += beat.dt * if open { 3.4 } else if rising { 1.0 } else { -2.6 }
+        s.state[i * 4 + 3] = if open { marrow.ease(s.state[i * 4 + 3], 1.0, 6.0, beat.dt) } else {
+            marrow.ease(s.state[i * 4 + 3], if warns { 0.35 * gush.through } else { 0.0 }, 0.9, beat.dt)
+        }
+        s.state[i * 4] = gush.water
+    }
+}
+
+/// Seven numbers a point: the share of the way round and up, the part, the ring it stands on and which spout that is.
+priv struct Column { points: Vec<f32> = [], order: Vec<u32> = [] }
+
+priv fn column(spouts: [marrow.Spout], tier: u64) -> Column {
+    let sides: u64 = if tier == 0 { 18 } else { 30 }
+    let rows: u64 = if tier == 0 { 14 } else { 26 }
+    let c = Column {}
+    // The disc on the rock, the core and the veil round it, in the order drawn.
+    for part in [1u32, 0, 2] {
+        for which in 0..spouts.len() {
+            let ring = spouts[which].at
+            let first = (c.points.len() / 7).to_u32()
+            let last = if part == 1 { 3u64 } else { rows }
+            for j in 0..=last {
+                let up = j.to_f64() / last.to_f64()
+                // More rings toward the top, where the crown is round.
+                let v = if part == 1 { up } else { 1.0 - std.f64.pow(1.0 - up, 1.8) }
+                for k in 0..=sides {
+                    for f in [(k.to_f64() / sides.to_f64()).to_f32(), v.to_f32(), part.to_f32(), ring.x, ring.y, ring.z, which.to_f32()] { c.points.push(f) }
+                    if j == last || k == sides { continue }
+                    let row = sides.to_u32() + 1
+                    let a = first + j.to_u32() * row + k.to_u32()
+                    let b = a + row
+                    // Seen from outside only, or the far wall of the column would be painted over the near one.
+                    for p in if part == 1 { [a, b, a + 1, a + 1, b, b + 1] } else { [a, a + 1, b, b, a + 1, b + 1] } { c.order.push(p) }
+                }
+            }
+        }
+    }
+    c
+}
+
+priv fn add_spouts(mut c: Spouts, mut t: flesh.Tray, mut tape: veins.Tape, bones: marrow.Bones, lent: flesh.Shallows, bubbly: arteries.Picture) needs { veins.Page } {
+    calm_spouts(mut c)
+    c.count = bones.spout_count
+    if c.count == 0 { return }
+    let tier = step_of(t.budget)
+    let moving = t.budget.motion
+    let s = t.surface
+    let spouts = bones.spouts[0..c.count.to_u64()]
+    let middle = math.Vec3 {}
+    for one in spouts { middle = middle.add(one.at.scale(1.0 / c.count.to_f32())) }
+    let round = flesh.Chunk { center: middle }
+    for one in spouts { round.radius = std.f32.max(round.radius, middle.distance(one.at) + one.height + 2.5) }
+    round.reach = CAVE_REACH - round.radius
+    let block = s.buffer(.Uniform, 256)
+    s.stream(mut tape, block, c.state)
+
+    let images: Vec<arteries.Picture> = [lent.net, bubbly]
+    if moving {
+        let behind = t.behind_water()
+        images.push(t.picture(behind.color))
+    }
+    let style = arteries.Style { depth: .Read, blend: .Over, cull: true, colors: t.colors() }
+    let p = s.pipeline(spout.pour(if moving { .Full } else { .Low }), move style, move [
+        arteries.Layout { stride: 28, lanes: [arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 12 }] }
+    ])
+    let body = column(spouts, tier)
+    let mesh = p.mesh(move [arteries.Stream { buffer: s.floats(.Vertex, body.points) }], .Some(s.indices(body.order)))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Clear), p.group(1, move arteries.Paint { blocks: [block], images: images })] }
+    t.add(.Clear, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: body.order.len().to_u32() }, chunk: round }])
+
+    let dice = marrow.Seed.new(bones.seed ^ 77)
+    let rows: Vec<f32> = []
+    for which in 0..spouts.len() {
+        let ring = spouts[which].at
+        for _ in 0..BURST[tier] {
+            for f in [ring.x, ring.y, ring.z, which.to_f32()] { rows.push(f) }
+            for _ in 0..4 { rows.push(dice.next().to_f32()) }
+        }
+    }
+    let q = s.pipeline(burst.pour(if moving { .Moving } else { .Still }), move arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }, move [
+        arteries.Layout { stride: 32, instance: true, lanes: [arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 16 }] }
+    ])
+    let quad = q.mesh(move [arteries.Stream { buffer: s.floats(.Vertex, rows) }], .Some(s.indices([0, 1, 2, 2, 1, 3])))
+    let flung = arteries.Batch { mesh: quad, groups: [t.group(q, .Clear), q.group(1, move arteries.Paint { blocks: [block] })] }
+    t.add(.Clear, move q, move [flesh.Drop { batch: flung, draw: arteries.Draw { count: 6, instances: (rows.len() / 8).to_u32() }, chunk: round }])
+}
+
+/// A post with a lid at both ends, seen from outside or from within.
+priv fn post(within: bool) -> (Vec<f32>, Vec<u32>) {
+    let points: Vec<f32> = []
+    let order: Vec<u32> = []
+    for k in 0u32..24 {
+        let a = k.to_f64() / 12.0 * std.f64.PI
+        for y in [0.0f64, 1.0] { for v in [std.f64.sin(a), y, std.f64.cos(a)] { points.push(v.to_f32()) } }
+        let foot = k * 2
+        let next = (k + 1) % 24 * 2
+        for i in [foot, next, foot + 1, foot + 1, next, next + 1, 48, next, foot, 49, foot + 1, next + 1] { order.push(i) }
+    }
+    for v in [0.0f32, 0.0, 0.0, 0.0, 1.0, 0.0] { points.push(v) }
+    if within {
+        let i: u64 = 0
+        while i < order.len() {
+            let swap = order[i]
+            order[i] = order[i + 1]
+            order[i + 1] = swap
+            i += 3
+        }
+    }
+    (points, order)
+}
+
+/// The sunlight that falls through a hole in the roof.
+priv fn add_shaft(mut t: flesh.Tray, lent: flesh.Shallows, top: math.Vec3) needs { veins.Page } {
+    let s = t.surface
+    let sees = t.budget.motion
+    let images: Vec<arteries.Picture> = [lent.net]
+    if sees {
+        let behind = t.behind_water()
+        images.push(arteries.Picture { texture: behind.depth, sampler: s.sampler(arteries.Filter { smooth: false }) })
+    }
+    let style = arteries.Style { depth: .Read, blend: .Add, cull: true, colors: t.colors() }
+    let p = s.pipeline(shaft.pour(if sees { .Full } else { .Low }), move style, move [arteries.Layout { stride: 12, lanes: [arteries.Attribute { location: 0 }] }])
+    let (points, order) = post(sees)
+    let paint = arteries.Paint { blocks: [s.floats(.Uniform, [top.x, top.y, top.z, 0.0])], images: images }
+    let mesh = p.mesh(move [arteries.Stream { buffer: s.floats(.Vertex, points) }], .Some(s.indices(order)))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Clear), p.group(1, move paint)] }
+    let chunk = flesh.Chunk { center: math.Vec3.new(top.x, top.y * 0.5, top.z), radius: top.y, reach: CAVE_REACH - top.y }
+    t.add(.Clear, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: order.len().to_u32() }, chunk }])
+}

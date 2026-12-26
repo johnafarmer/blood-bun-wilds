@@ -1,0 +1,80 @@
+/// The sheet the sea is drawn on: rings round the eye, close together where waves are seen from near and wide apart toward the horizon. Its
+/// spokes keep their direction in the world, so turning the head never makes a wave shimmer, and only the slices in view are drawn.
+namespace flesh.water
+
+/// Spokes all the way round, how much farther out each ring lies than the last, and the first gap in meters.
+@derive(Copy)
+priv struct Grain { spokes: u64, growth: f64, gap: f64 }
+
+priv const GRAINS: [Grain; 4] = [
+    Grain { spokes: 192, growth: 0.046, gap: 0.12 }, Grain { spokes: 288, growth: 0.032, gap: 0.08 }
+    Grain { spokes: 384, growth: 0.022, gap: 0.055 }, Grain { spokes: 512, growth: 0.016, gap: 0.04 }
+]
+priv const SLICES: u64 = 32
+/// Meters to the last ring: from a cliff 20 m up it lies less than a pixel under the true horizon.
+priv const HORIZON: f64 = 20000.0
+
+priv fn rings_of(tier: u64) -> Vec<f64> {
+    let g = GRAINS[tier]
+    let out: Vec<f64> = [0.05]
+    let r = 0.05
+    while r < HORIZON {
+        // Past 60 m no single wave is modelled any more, so the rings may run away.
+        let growth = if r < 60.0 { g.growth } else { g.growth + 0.1 * std.f64.min(1.0, (r - 60.0) / 240.0) }
+        r += std.f64.max(g.gap, r * growth)
+        out.push(r)
+    }
+    out
+}
+
+/// Three numbers a point: how far from the eye along x and along z, and between them the gap to the next ring. Slice after slice, with the
+/// whole round written twice, so any run of slices is one stretch of the order.
+priv struct Fan { points: Vec<f32> = [], order: Vec<u32> = [], slice: u32 = 0 }
+
+priv fn fan(tier: u64) -> Fan {
+    let spokes = GRAINS[tier].spokes
+    let radii = rings_of(tier)
+    let f = Fan {}
+    for i in 0..radii.len() {
+        let r = radii[i]
+        let next = if i + 1 < radii.len() { radii[i + 1] } else { r * 1.1 }
+        for k in 0..=spokes {
+            let a = (k % spokes).to_f64() / spokes.to_f64() * std.f64.PI * 2.0
+            for v in [std.f64.sin(a) * r, next - r, std.f64.cos(a) * r] { f.points.push(v.to_f32()) }
+        }
+    }
+    let across = spokes / SLICES
+    let row = (spokes + 1).to_u32()
+    for _ in 0..2 {
+        for slice in 0..SLICES {
+            for i in 0..radii.len() - 1 {
+                for k in slice * across..(slice + 1) * across {
+                    let a = i.to_u32() * row + k.to_u32()
+                    for p in [a, a + row, a + 1, a + 1, a + row, a + row + 1] { f.order.push(p) }
+                }
+            }
+        }
+    }
+    f.slice = (f.order.len() / 2 / SLICES).to_u32()
+    f
+}
+
+/// Which slices the lens sees: the first, and how many. Looking nearly straight down it sees them all.
+@budget(max_heap_allocs: 0)
+priv fn slices_in(lens: marrow.Lens) -> (u32, u32) {
+    let ahead = lens.look.mul_vec3(math.Vec3.NEG_Z)
+    let middle = std.f32.atan2(ahead.x, ahead.z)
+    // With the point under the eye in the picture there is sea in every direction.
+    let half = if -ahead.y > std.f32.cos(lens.fov * 0.5) - 0.02 { std.f32.PI } else { 0.0 }
+    let y = std.f32.tan(lens.fov * 0.5)
+    for i in 0u64..4 {
+        let sx = if i & 1 == 0 { -1.0f32 } else { 1.0 }
+        let sy = if i & 2 == 0 { -1.0f32 } else { 1.0 }
+        let corner = lens.look.mul_vec3(math.Vec3.new(sx * y * lens.aspect, sy * y, -1.0))
+        half = std.f32.max(half, marrow.turn(middle, std.f32.atan2(corner.x, corner.z)).abs())
+    }
+    let size = std.f32.PI * 2.0 / SLICES.to_f32()
+    let count = std.f32.min(SLICES.to_f32(), std.f32.ceil(half * 2.0 / size) + 2.0).to_u32()
+    let first = (std.f32.floor((middle - half) / size).to_i32() % 32 + 32) % 32
+    (first.to_u32(), count)
+}

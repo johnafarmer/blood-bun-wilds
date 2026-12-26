@@ -1,0 +1,59 @@
+use frame
+
+choice GROUND_SHADE = false
+
+// Lift the center test towards the sun to find what stands just above
+// the ground. Keep that contact sharp inside the full, softer outline.
+fn penumbra(uv: vec2, z: f32) -> f32 {
+    let contact = frame.shadow.nearer(uv, 0, z - 0.28 / 259.5) - frame.shadow.nearer(uv, 0, z)
+    // The four corners stay put in the sun's view. Step off the ground
+    // just enough to clear the slope between them.
+    let height = z - 0.018 / 259.5
+    let x = vec2(1.5, 0.625) * frame.texel
+    let y = vec2(-x.y, x.x)
+    let outer = frame.shadow.nearer(uv + x, 0, height) + frame.shadow.nearer(uv - x, 0, height)
+        + frame.shadow.nearer(uv + y, 0, height) + frame.shadow.nearer(uv - y, 0, height)
+    max(0, outer * 0.25 - contact)
+}
+
+// Each map hands its shadow to the next across a band that grows with distance.
+fn visibility(world: vec3, normal: vec3) -> f32 {
+    let d = (frame.steady * vec4(world, 1)).w - frame.near
+    let count = i32(frame.cascades)
+    let far = frame.ends[count - 1] - frame.near
+    if d >= far { return 1.0 }
+    let a = frame.phase * PI * 3 / 8
+    let off = vec2(cos(a), sin(a)) * frame.texel * 0.9
+    let point = vec4(world + normal * 0.003, 1)
+    if GROUND_SHADE {
+        // Hand the edge back to the two moving samples before the next map enters.
+        let end = frame.ends.x * 0.94
+        if d < end {
+            let p = (frame.shadows[0] * point).xyz
+            let uv = p.xy * vec2(0.5, -0.5) + 0.5
+            let z = p.z - 0.000006
+            let soft = penumbra(uv, z)
+            if d <= end - 1 { return soft }
+            let pair = (frame.shadow.nearer(uv + off, 0, z) + frame.shadow.nearer(uv - off, 0, z)) * 0.5
+            return mix(soft, pair, smoothstep(end - 1, end, d))
+        }
+    }
+    let light = 1.0
+    let enter = 1.0
+    for i in 0..count {
+        let end = frame.ends[i] * far / (far + frame.near)
+        let margin = end * end * 0.25 / far
+        let stop = if i + 1 == count { far } else { end + margin * 0.5 }
+        let leave = saturate((stop - d) / margin)
+        let weight = min(enter, leave)
+        if weight > 0 {
+            let p = (frame.shadows[i] * point).xyz
+            let uv = p.xy * vec2(0.5, -0.5) + 0.5
+            let z = p.z - 0.000006
+            let lit = (frame.shadow.nearer(uv + off, i, z) + frame.shadow.nearer(uv - off, i, z)) * 0.5
+            light -= (1 - lit) * weight
+        }
+        enter = 1 - leave
+    }
+    light
+}

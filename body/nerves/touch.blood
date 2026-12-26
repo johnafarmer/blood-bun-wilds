@@ -1,0 +1,182 @@
+/// Thumbs: a stick that floats to where one lands, a camera to drag on the other half, and three buttons wherever they are drawn.
+namespace nerves
+
+/// Pixels from the middle of the stick to its rim.
+pub const STICK_RADIUS: f64 = 48.0
+/// A tap on the camera's half that goes no further than this does nothing.
+priv const TAP: f64 = 4.0
+priv const FINGERS: u64 = 16
+
+/// A place on the page, in its pixels. Empty when it has no width.
+@repr(C) @derive(Copy)
+pub struct Region { pub left: f64 = 0.0, pub top: f64 = 0.0, pub right: f64 = 0.0, pub bottom: f64 = 0.0 }
+
+priv fn holds(r: Region, x: f64, y: f64) -> bool {
+    r.right > r.left && r.bottom > r.top && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+}
+
+/// The stick as it is drawn: its middle, and the thumb on it.
+@repr(C) @derive(Copy)
+pub struct Thumb {
+    pub active: bool = false
+    pub origin_x: f64 = 0.0
+    pub origin_y: f64 = 0.0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+}
+
+/// `Idle` is a second thumb on the stick's half. It stays out of the way.
+@repr(u8) @derive(Copy, Eq)
+priv enum Role { Nobody, Stick, Camera, Jump, Dash, Spin, Idle }
+
+@repr(C) @derive(Copy)
+priv struct Finger {
+    role: Role = .Nobody
+    id: i32 = 0
+    dragging: bool = false
+    start_x: f64 = 0.0
+    start_y: f64 = 0.0
+    x: f64 = 0.0
+    y: f64 = 0.0
+}
+
+@repr(C) @derive(Copy)
+priv struct Touch {
+    feel: Feel = Feel {}
+    thumb: Thumb = Thumb {}
+    fingers: [Finger; 16] = [Finger {}; 16]
+    jump_button: Region = Region {}
+    dash_button: Region = Region {}
+    spin_button: Region = Region {}
+    stick_on_right: bool = false
+    right: f64 = 0.0
+    down: f64 = 0.0
+    jump: bool = false
+    dash: bool = false
+    spin: bool = false
+    used: bool = false
+}
+
+priv fn finger_of(t: Touch, id: i32) -> Option<u64> {
+    for i in 0..FINGERS { if t.fingers[i].role != .Nobody && t.fingers[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn any(t: Touch, role: Role) -> bool {
+    for i in 0..FINGERS { if t.fingers[i].role == role { return true } }
+    false
+}
+
+priv fn lay_out(mut t: Touch, jump: Region, dash: Region, spin: Region, stick_on_right: bool) {
+    if stick_on_right != t.stick_on_right {
+        t.stick_on_right = stick_on_right
+        swap_sides(mut t)
+    }
+    t.jump_button = jump
+    t.dash_button = dash
+    t.spin_button = spin
+}
+
+/// The stick and the camera are let go, so nothing leaks from one half into the other. A finger on a button stays.
+priv fn swap_sides(mut t: Touch) {
+    let left = false
+    for i in 0..FINGERS {
+        if t.fingers[i].role == .Stick || t.fingers[i].role == .Camera { t.fingers[i] = Finger {} }
+        if t.fingers[i].role != .Nobody { left = true }
+    }
+    if t.thumb.active { t.thumb = Thumb {} }
+    if !left { t.used = false }
+    t.right = 0.0
+    t.down = 0.0
+}
+
+/// More fingers than fit are more than anybody has.
+priv fn put_finger(mut t: Touch, id: i32, x: f64, y: f64, middle: f64) {
+    if finger_of(t, id).is_some() { return }
+    let free: u64 = 0
+    while free < FINGERS && t.fingers[free].role != .Nobody { free += 1 }
+    if free == FINGERS { return }
+    let role = role_at(t, x, y, middle)
+    t.fingers[free] = Finger { role, id, start_x: x, start_y: y, x, y }
+    match role {
+        .Jump => { t.jump = true }
+        .Dash => { t.dash = true }
+        .Spin => { t.spin = true }
+        .Stick => { t.thumb = Thumb { active: true, origin_x: x, origin_y: y, x, y } }
+        .Camera | .Idle | .Nobody => { return }
+    }
+    t.used = true
+}
+
+priv fn role_at(t: Touch, x: f64, y: f64, middle: f64) -> Role {
+    if holds(t.jump_button, x, y) { return .Jump }
+    if holds(t.dash_button, x, y) { return .Dash }
+    if holds(t.spin_button, x, y) { return .Spin }
+    if (x < middle) == t.stick_on_right { return .Camera }
+    if any(t, .Stick) { .Idle } else { .Stick }
+}
+
+priv fn move_finger(mut t: Touch, id: i32, x: f64, y: f64) {
+    let .Some(i) = finger_of(t, id) else { return }
+    if t.fingers[i].role == .Stick { return move_thumb(mut t.thumb, x, y) }
+    if t.fingers[i].role != .Camera { return }
+    let finger = t.fingers[i]
+    t.fingers[i].x = x
+    t.fingers[i].y = y
+    if finger.dragging {
+        t.right += x - finger.x
+        t.down += y - finger.y
+    } else {
+        if std.f64.hypot(x - finger.start_x, y - finger.start_y) <= TAP { return }
+        t.fingers[i].dragging = true
+        t.right += x - finger.start_x
+        t.down += y - finger.start_y
+    }
+    t.used = true
+}
+
+/// Past the rim the stick slides along, so the thumb stays one radius out and turning back answers at once.
+priv fn move_thumb(mut s: Thumb, x: f64, y: f64) {
+    let dx = x - s.origin_x
+    let dy = y - s.origin_y
+    let long = std.f64.hypot(dx, dy)
+    if long > STICK_RADIUS {
+        s.origin_x += dx / long * (long - STICK_RADIUS)
+        s.origin_y += dy / long * (long - STICK_RADIUS)
+    }
+    s.x = x
+    s.y = y
+}
+
+priv fn lift_finger(mut t: Touch, id: i32) {
+    let .Some(i) = finger_of(t, id) else { return }
+    if t.fingers[i].role == .Stick { t.thumb.active = false }
+    t.fingers[i] = Finger {}
+}
+
+priv fn release_touch(mut t: Touch) {
+    t = Touch { feel: t.feel, jump_button: t.jump_button, dash_button: t.dash_button, spin_button: t.spin_button, stick_on_right: t.stick_on_right }
+}
+
+priv fn read_touch(mut t: Touch) -> Signal {
+    let out = Signal {
+        yaw: t.right * t.feel.speed
+        pitch: tilt(t.down, t.feel)
+        jump: t.jump || any(t, .Jump)
+        dash: t.dash || any(t, .Dash)
+        spin: t.spin || any(t, .Spin)
+        used: t.used
+    }
+    if t.thumb.active {
+        let push = within_one((t.thumb.x - t.thumb.origin_x) / STICK_RADIUS, (t.thumb.origin_y - t.thumb.y) / STICK_RADIUS)
+        out.x = push.x
+        out.y = push.y
+    }
+    t.right = 0.0
+    t.down = 0.0
+    t.jump = false
+    t.dash = false
+    t.spin = false
+    t.used = false
+    out
+}

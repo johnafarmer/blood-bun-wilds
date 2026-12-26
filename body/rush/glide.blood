@@ -1,0 +1,139 @@
+/// On the water: carving, holding a line, pumping, and getting ready to leave it.
+namespace rush
+
+fn Ride.glide(mut r: Ride) {
+    let tide = r.tide()
+    let cut = wave.slice(r.along.to_f32(), tide)
+    let p = r.perch()
+    let steep = p.steep.to_f64()
+    let long = cut.wall.to_f64()
+
+    r.think_of_jumping(cut)
+    let going_up = r.speed * std.f64.sin(r.turn.now)
+    let aim = r.aim(cut, steep, long)
+    // In the air of a small hop, or with the board still full of water, it answers less.
+    let grip = TURNS * (if r.hop > 0.0 { mix(0.55, 1.0, r.tucked()) } else { 1.0 }) * (1.0 - 0.5 * soft(0.0, 0.8, r.dunked))
+    r.turn.to(aim, grip, STEP)
+
+    r.gain(steep, going_up, p.climb.to_f64())
+    let rise = r.speed * std.f64.sin(r.turn.now)
+    r.along += r.speed * std.f64.cos(r.turn.now) * STEP
+    r.up += rise * STEP
+    if !r.whirl_on() {
+        r.spin.now = off_by(r.spin.now, std.f64.TAU)
+        r.spin.to(if std.f64.abs(r.steer) < 0.5 { SIDEWAYS * r.greets() } else { 0.0 }, 5.2, STEP)
+    }
+
+    if r.poised && long - LIP - r.up <= rise * STEP { return r.launch(rise) }
+    r.up = std.f64.min(r.up, long - 0.05)
+    r.hop_on()
+    // Whoever hops at the edge of the water comes down on the sand, not on the water under it.
+    if r.ground().to_f64() > r.perch().at.y.to_f64() + r.hop { r.come_ashore() }
+}
+
+/// The sand under him, or under the water he is on.
+fn Ride.ground(r: Ride) -> f32 { wave.sand(r.perch().at.x, r.along.to_f32()) + 0.02 }
+
+priv fn Ride.come_ashore(mut r: Ride) {
+    r.on = .Sand
+    r.hop = 0.0
+    r.hopping = 0.0
+    r.poised = false
+    r.dashing = 0.0
+    r.brakes = std.f64.max(SAND, r.speed * r.speed / (2.0 * RUNS_UP))
+    r.did = .Ashore
+}
+
+/// Meters a second squared the dry sand takes from the board, or more, so that it never runs further up than this many meters.
+priv const SAND: f64 = 4.6
+priv const RUNS_UP: f64 = 7.0
+
+/// The board runs up the beach by itself, slower and slower, and lies still.
+fn Ride.slide_home(mut r: Ride) {
+    let _ = r.turn.to(0.0, 4.0, STEP)
+    r.speed = std.f64.max(0.0, r.speed - r.brakes * STEP)
+    r.along += r.speed * std.f64.cos(r.turn.now) * STEP
+    r.up += r.speed * std.f64.sin(r.turn.now) * STEP
+    r.home = r.speed <= 0.0
+}
+
+/// From here on it is less than two hops to the sand.
+priv const SHALLOWS: f64 = 2074.0
+
+/// How far below the lip the board leaves the water.
+priv const LIP: f64 = 0.3
+
+/// Which way the board should point. A lean asks for a climb or a drop. The lip, the roof and the calm water each turn it back in good
+/// time, and with no hand on it the board finds the line where the wall holds it.
+priv fn Ride.aim(mut r: Ride, cut: wave.Slice, steep: f64, long: f64) -> f64 {
+    let lean = r.lean.now
+    let asked = if lean > 0.0 { lean * CLIMBS } else { lean * DROPS }
+    let left = soft(0.25, 1.6, r.still)
+    // Under the roof the middle is the place to be, with the light straight ahead.
+    let home = mix(HOME * std.f64.min(1.0, cut.roll.to_f64()), 0.32, soft(1.9, 3.6, cut.roll.to_f64()))
+    let line = std.f64.clamp(STEADY * (home - steep) * 2.0, -STEADY, STEADY)
+    let want = asked + left * std.f64.asin(line / r.speed)
+    if r.poised { return std.f64.max(want, r.turn.now) }
+    // Fast enough, he may ride higher than straight up. Slower, the wall lets him go sooner.
+    // Nobody parks up there: held for long, the wall lets go of him, and he can run at it again.
+    let high = steep > 1.0 && lean > 0.4 && std.f64.abs(r.turn.now) < 0.35
+    r.tired = std.f64.clamp(r.tired + (if high { 0.9 } else { -0.8 }) * STEP, 0.0, 1.0)
+    let most = std.f64.clamp(1.3 + 0.2 * (r.speed - 8.0), 1.2, 2.4) - 1.0 * soft(0.35, 1.0, r.tired)
+    let bends = std.f64.max(cut.roll.to_f64() / long, 0.05)
+    let room = std.f64.min(long - 0.7 - r.up, (most - steep) / bends)
+    let highest = std.f64.clamp(TURNS_BACK * room / r.speed, -0.7, 1.0)
+    // In the barrel the lip comes down on the calm side like a curtain. He stays in front of it, where he can be seen,
+    // and is on his way in before it falls.
+    let calmest = mix(CALMEST, TUCKED, std.f64.max(soft(1.9, 3.6, cut.roll.to_f64()), r.tucked()))
+    let lowest = std.f64.clamp(-TURNS_BACK * (r.up - calmest) / r.speed, -1.0, 0.5)
+    std.f64.clamp(want, std.f64.asin(lowest), std.f64.asin(highest))
+}
+
+/// Speed from height, and what the wave adds and the water takes.
+priv fn Ride.gain(mut r: Ride, steep: f64, rise: f64, climb: f64) {
+    let wall = soft(0.04, 0.4, steep)
+    let stalls = soft(0.75, 1.1, steep) * soft(0.3, 1.0, r.lean.now) * (1.0 - soft(0.1, 0.4, std.f64.abs(r.turn.now)))
+    let carry = mix(ADRIFT, CARRIED - DAWDLES * soft(2.0, 6.0, r.still), wall) - 3.0 * stalls
+    let spent = if r.speed > carry { SPENDS } else { GAINS }
+    let push = (carry * carry - r.speed * r.speed) / (2.0 * spent)
+    push += (if rise > 0.0 { PUMPS } else { DIVES }) * std.f64.max(0.0, std.f64.abs(rise) - 1.5) / r.speed * wall
+    push -= GRAVITY * (rise * std.f64.sin(steep) + r.speed * std.f64.cos(r.turn.now) * climb) / r.speed
+    if r.dashing > 0.0 { push += if r.shot > 0.0 { SHOOTS } else { DASH } }
+    let held = r.dunked - (DUNKED - HELD)
+    if held > 0.0 { push = -13.0 * soft(0.0, 0.15, held) * soft(SLOWEST, SLOWEST + 2.0, r.speed) }
+    r.speed = std.f64.clamp(r.speed + push * STEP, SLOWEST, FASTEST)
+}
+
+/// A press at the lip or on the way to it sends him off the top. Anywhere else it is a hop.
+priv fn Ride.think_of_jumping(mut r: Ride, cut: wave.Slice) {
+    if r.poised || r.wants <= 0.0 { return }
+    r.wants -= STEP
+    // Where the water runs out the board just glides in.
+    if r.hop > 0.0 || r.dunked > 0.0 || r.along > SHALLOWS { return }
+    let rise = r.speed * std.f64.sin(r.turn.now)
+    let left = cut.wall.to_f64() - LIP - r.up
+    let open = cut.roll > 0.95 && cut.roll < 1.75 && r.stays_open()
+    if open && rise > 1.0 && left < rise * EARLY {
+        r.poised = true
+        r.wants = 0.0
+        return
+    }
+    if open && r.up > 0.7 * cut.wall.to_f64() { return r.launch(rise) }
+    r.wants = 0.0
+    r.hop = 0.001
+    r.hopping = HOP + 0.05 * r.speed
+    r.did = .Hopped
+}
+
+priv fn Ride.hop_on(mut r: Ride) {
+    if r.hop <= 0.0 { return }
+    r.hopping -= HOP_FALLS * STEP
+    r.hop += r.hopping * STEP
+    if r.hop > 0.0 { return }
+    r.hop = 0.0
+    r.thump = -r.hopping
+    r.bending += 0.32 * r.thump
+    r.sink.going += r.thump
+    r.hopping = 0.0
+    r.did = .Landed
+}

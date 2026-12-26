@@ -1,0 +1,60 @@
+/// Bun, from nose to nub. He is told what is happening and works out how a happy dog would move.
+namespace dogs
+
+/// Everything he remembers from one frame to the next. Lent by whoever draws him: call `start` before the first frame.
+@repr(C)
+pub struct Bun {
+    rig: Rig = Rig {}
+    stride: Stride = Stride {}
+    legs: [Leg; 4] = [Leg {}; 4]
+    face: Face = Face {}
+    spawn: Spot = Spot {}
+    score: [f32; 9] = [0.0; 9]
+    /// How high his hips stand. Every stride and every leap is measured by it.
+    height: f64 = 0.0
+    pub pose: Pose = Pose {}
+}
+
+/// Stands him at rest. `spawn` is where the world begins, where he makes his play bow. `score` is when each of the nine moments of the
+/// delivery comes, in seconds from reaching Rahn.
+pub fn Bun.start(mut d: Bun, skeleton: Skeleton, spawn: math.Vec3, score: [f32; 9]) {
+    d.rig.start(skeleton)
+    d.stride = Stride {}
+    d.legs[0] = Leg.new(d.rig, true, 1.0)
+    d.legs[1] = Leg.new(d.rig, true, -1.0)
+    d.legs[2] = Leg.new(d.rig, false, 1.0)
+    d.legs[3] = Leg.new(d.rig, false, -1.0)
+    d.face = Face.new(d.rig)
+    d.spawn = Spot.of(spawn)
+    d.score = score
+    d.height = d.rig.joints[PELVIS].rest.y
+    d.pose.coat = Coat {
+        ear: d.rig.joints[EAR].rest.to_vec3()
+        ear_fold: d.rig.joints[EAR_FOLD].rest.to_vec3()
+        ..Coat {}
+    }
+    d.pose.place = math.Mat4 {}
+    d.pose.take(d.rig)
+}
+
+/// One frame. `floor` is the height of the ground at a place in the world, x and z. `low` leaves out the smallest movements, for the
+/// lightest pictures.
+pub fn Bun.update(mut d: Bun, beat: marrow.Beat, low: bool, floor: (f64, f64) -> f64) {
+    d.pose.coat.near = marrow.clamp(beat.lens.closeness, 0.0, 1.0)
+    if beat.paused { return }
+    let real = Moment.of(beat)
+    let b = real
+    d.stride.whirl.lead(mut b, d.stride.first || is_back(beat), real.at.y - floor(real.at.x, real.at.z))
+    d.stride.update(beat, b, real, d.height, d.spawn, d.score)
+    pose_back(mut d.rig, d.stride, b.time)
+    for i in 0..4 { d.legs[i].update(mut d.rig, d.stride, b, floor) }
+    d.face.update(mut d.rig, d.stride, b, low, mut d.pose.coat)
+    d.pose.place = matrix(d.stride.at, d.stride.facing)
+    d.pose.take(d.rig)
+}
+
+/// Somebody carried him back, so nothing goes on from where he was.
+fn is_back(beat: marrow.Beat) -> bool {
+    for i in 0..beat.deed_count.to_u64() { if beat.deeds[i].what == .Returned { return true } }
+    false
+}

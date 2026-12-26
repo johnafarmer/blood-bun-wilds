@@ -1,0 +1,74 @@
+/// What the wanderer makes of a camera that does as the hand says, and of some that do not.
+namespace leeches
+
+/// Two seconds of frames, in which the hand turns to the left all the time and `yaw_at` says where that brings the camera.
+priv fn turning(yaw_at: (f64) -> f64) -> Leg {
+    let s = Stretch { name: "turns", y: 1.0, look: 2.0, rounds: 0.5 }
+    let steps: Vec<Step> = []
+    for i in 0..120 {
+        let hand = i.to_f64() / 60.0 * 2.0
+        let yaw = yaw_at(hand)
+        steps.push(Step { now: i.to_f64() / 60.0, yaw, hand, way: yaw, speed: 6.0, turning: true })
+    }
+    judge(s, steps, false)
+}
+
+test "a camera that comes a frame late is fine" {
+    let leg = turning { hand => std.f64.max(0.0, hand - 0.034) }
+    assert leg.wrong.is_empty()
+    assert leg.off < 5.0
+}
+
+test "a camera that stops half way, lags behind or leaps is told on" {
+    let stuck = turning { hand => std.f64.min(hand, 1.5) }
+    assert stuck.wrong.len() == 2 && stuck.wrong[0].contains("stood still") && stuck.still > 1.0
+    let slow = turning { hand => hand * 0.8 }
+    assert slow.wrong.len() == 1 && slow.wrong[0].contains("the camera 182")
+    let leaps = turning { hand => if hand > 2.0 { hand + 0.5 } else { hand } }
+    assert leaps.wrong.any { wrong => wrong.contains("jumped") }
+}
+
+test "whoever falls gets the camera behind him again, and nobody minds" {
+    let steps: Vec<Step> = []
+    for i in 0..120 {
+        let hand = i.to_f64() / 60.0 * 2.0
+        steps.push(Step { now: i.to_f64() / 60.0, yaw: if i < 60 { hand } else { hand - 2.5 }, hand, turning: true, carried: i >= 55 && i < 62, playing: i < 55 || i >= 62 })
+    }
+    let leg = judge(Stretch { name: "turns", look: 2.0, rounds: 0.5 }, steps, false)
+    assert leg.carried && leg.wrong.is_empty()
+}
+
+test "every key sends him the way it says" {
+    for (key, right, ahead) in COMPASS {
+        let s = Stretch { name: key.clone(), x: right, y: ahead, seconds: 1.0 }
+        // The camera looks along x, so ahead is x and right is z.
+        let straight = Step { now: 0.0, yaw: PI / 2.0, hand: 0.0, way: std.f64.atan2(ahead, right), speed: 6.0 }
+        let steps: Vec<Step> = []
+        for i in 0..60 { steps.push(Step { now: i.to_f64() / 60.0, ..straight }) }
+        assert judge(s, steps, false).wrong.is_empty()
+        for i in 0..60 { steps[i].way += PI / 4.0 }
+        assert judge(s, steps, false).wrong.len() == 1
+    }
+}
+
+@tag("native")
+test "on every clear spot he can run each way without a stone or ice to turn him" {
+    provide { std.sys.Host } {
+        for world in WORLDS {
+            let land = friends.open_land(world)?
+            let page = paper(land, false)
+            let at = land.on_path(clear_spot(world))
+            for (_, x, y) in COMPASS {
+                page.game.start(land.world(), land.floor)
+                page.game.set_him_down(land.floor, math.Vec3 { x: at.x.to_f32(), y: at.y.to_f32() + 0.1, z: at.z.to_f32() }, 0.0)
+                for i in 0..48 {
+                    turn_page(mut page, land, Held { x, y })
+                    let s = page.game.bun.stance
+                    if i < 27 { continue }
+                    let way = std.f64.atan2(s.velocity.x.to_f64(), s.velocity.z.to_f64())
+                    assert !s.sliding && std.f64.abs(turn_between(std.f64.atan2(-x, y), way)) * DEGREES < 5.0
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,151 @@
+/// Soft looks along the main path: ease the camera back and tilt it toward something worth seeing, while the steering stays put.
+/// The only time this eye lets itself wander.
+namespace gaze
+
+/// Seconds to ease into and out of a soft look, for one with a height of its own, and with less motion.
+priv const VIEW_EASE: f64 = 0.7
+priv const VIEW_EASE_HIGH: f64 = 1.5
+priv const VIEW_EASE_CALM: f64 = 1.5
+/// Meters under the ground Bun left where a look with a height of its own lets go of him.
+priv const VIEW_FALL: f64 = 1.2
+/// Seconds to ease the aim out when the player takes over.
+priv const VIEW_DISMISS: f64 = 0.28
+/// Camera height above Bun's feet, low by the pool.
+priv const VIEW_EYE_UP: f64 = 0.45
+priv const VIEW_GLANCE_MAX: f64 = 15.0 * DEG
+/// The point looked at sits this far above the middle of the picture, and Bun's corners stay this far inside the frame.
+priv const VIEW_LOOK_NDC: f64 = 0.18
+priv const VIEW_FRAME_MARGIN: f64 = 0.86
+priv const VIEW_BUN_FRONT: f64 = 0.41
+priv const VIEW_BUN_BACK: f64 = 0.32
+
+@repr(C)
+priv struct Vista {
+    pose_blend: f64 = 0.0
+    aim_blend: f64 = 0.0
+    dismissed: bool = false
+    /// The look in force, as its number in the world, or -1.
+    active: i32 = -1
+    /// The ground Bun last stood on.
+    stood: f64 = 0.0
+    /// Blends of the camera's place and of its aim toward the look, 0 to 1.
+    pose: f64 = 0.0
+    aim: f64 = 0.0
+    /// A look with a height of its own holds the camera, or lets go of it.
+    high: bool = false
+    /// A look owns the camera, also while the player dismisses it in the same stretch.
+    limit: bool = false
+    /// The arm it wants from the middle of Bun's body.
+    arm: Spot = Spot {}
+}
+
+priv fn vista_reset(mut v: Vista) {
+    v.pose_blend = 0.0
+    v.aim_blend = 0.0
+    v.dismissed = false
+    v.active = -1
+    v.pose = 0.0
+    v.aim = 0.0
+    v.high = false
+    v.limit = false
+    v.arm = Spot {}
+}
+
+priv fn find_view(bones: marrow.Bones, far: f32) -> i32 {
+    for i in 0..bones.view_count {
+        let view_at = bones.views[i.to_u64()]
+        if far >= view_at.from && far <= view_at.to { return i.to_i32() }
+    }
+    -1
+}
+
+/// `line` is the height of the ground line the camera follows, steady over Bun's jumps. `hand` says the player turned the camera.
+priv fn vista_step<F: Feeler>(
+    mut v: Vista, s: Sense<F>, dt: f64, beat: marrow.Beat, him: Him, line: f64, yaw: f64, hand: bool, tunnel: f64,
+) {
+    let here = find_view(s.bones, beat.along)
+    // One look lets go before the next takes hold, so the aim never leaps from point to point.
+    if v.pose_blend <= 0.0 && v.aim_blend <= 0.0 { v.active = here }
+    let matched = here == v.active && here >= 0
+    if !matched { v.dismissed = false }
+
+    let high = v.active >= 0 && s.bones.views[v.active.to_u64()].holds_up
+    if him.grounded { v.stood = him.at.y }
+    let allowed = beat.run.phase == .Playing && (him.grounded || (high && him.at.y > v.stood - VIEW_FALL)) && tunnel <= 0.001
+    let ease = if high { VIEW_EASE_HIGH } else { VIEW_EASE }
+    if matched && hand { v.dismissed = true }
+    let wanted = matched && allowed && !v.dismissed
+    if wanted && dt > 0.0 {
+        v.aim_blend = approach(v.aim_blend, 1.0, dt / (if beat.calm { VIEW_EASE_CALM } else { ease }))
+        if !beat.calm { v.pose_blend = approach(v.pose_blend, 1.0, dt / ease) }
+    } else if !wanted && dt > 0.0 {
+        let seconds = if v.dismissed { VIEW_DISMISS } else if beat.calm { VIEW_EASE_CALM } else { ease }
+        v.aim_blend = approach(v.aim_blend, 0.0, dt / seconds)
+        v.pose_blend = approach(v.pose_blend, 0.0, dt / seconds)
+    }
+    if beat.calm && v.pose_blend > 0.0 && dt > 0.0 {
+        v.pose_blend = approach(v.pose_blend, 0.0, dt / (if v.dismissed { VIEW_DISMISS } else { VIEW_EASE }))
+    }
+
+    v.pose = smooth(0.0, 1.0, v.pose_blend)
+    v.aim = smooth(0.0, 1.0, v.aim_blend)
+    v.high = high && v.pose_blend > 0.0
+    v.limit = matched || v.pose_blend > 0.0 || v.aim_blend > 0.0
+    v.arm = Spot {}
+    if v.pose_blend <= 0.0 || v.active < 0 { return }
+
+    let look = s.bones.views[v.active.to_u64()]
+    let back_x = -std.f64.sin(yaw)
+    let back_z = -std.f64.cos(yaw)
+    let far = look.distance.to_f64()
+    let left = look.left.to_f64()
+    let x = him.at.x + back_x * far - back_z * left
+    let z = him.at.z + back_z * far + back_x * left
+    let y = over_water(s, x, if look.holds_up { line + look.up.to_f64() } else { him.at.y + VIEW_EYE_UP }, z)
+    v.arm = minus(Spot { x, y, z }, above(him.at, PIVOT_Y))
+}
+
+/// Blends the point looked at toward the look, and keeps Bun in the picture: where both do not fit, he stays.
+priv fn vista_aim(v: Vista, bones: marrow.Bones, eye: Spot, fov: f64, him: Him, yaw: f64, plain: Spot) -> Spot {
+    if v.aim <= 0.0 || v.active < 0 { return plain }
+    let look = spot_of(bones.views[v.active.to_u64()].look)
+    let dx = look.x - eye.x
+    let dz = look.z - eye.z
+    let side = turn_to(yaw, std.f64.atan2(dx, dz))
+    let aim_yaw = yaw + clamp(side, -VIEW_GLANCE_MAX, VIEW_GLANCE_MAX)
+    let fwd_x = std.f64.sin(aim_yaw)
+    let fwd_z = std.f64.cos(aim_yaw)
+    let depth = std.f64.max(0.001, dx * fwd_x + dz * fwd_z)
+    let up = std.f64.atan2(look.y - eye.y, depth)
+    let half = std.f64.tan((fov * DEG) / 2.0)
+    let pitch = up - std.f64.atan(VIEW_LOOK_NDC * half)
+    let low = up - std.f64.atan(0.9 * half)
+    let high = up - std.f64.atan(0.05 * half)
+    if low <= high { pitch = clamp(pitch, low, high) }
+
+    let c = std.f64.cos(him.heading)
+    let n = std.f64.sin(him.heading)
+    let least = std.f64.INFINITY
+    let most = std.f64.NEG_INFINITY
+    for i in 0..8u32 {
+        let lx = if i & 1 != 0 { BUN_HALF } else { -BUN_HALF }
+        let ly = if i & 2 != 0 { BUN_TOP } else { 0.0 }
+        let lz = if i & 4 != 0 { VIEW_BUN_FRONT } else { -VIEW_BUN_BACK }
+        let qx = him.at.x + lx * c + lz * n - eye.x
+        let qz = him.at.z - lx * n + lz * c - eye.z
+        let ahead = qx * fwd_x + qz * fwd_z
+        if ahead <= 0.05 { continue }
+        let a = std.f64.atan2(him.at.y + ly - eye.y, ahead)
+        least = std.f64.min(least, a)
+        most = std.f64.max(most, a)
+    }
+    if std.f64.is_finite(least) && std.f64.is_finite(most) {
+        let margin = std.f64.atan(VIEW_FRAME_MARGIN * half)
+        if most - margin <= least + margin { pitch = clamp(pitch, most - margin, least + margin) }
+    }
+
+    let cp = std.f64.cos(pitch)
+    let far = std.f64.max(0.5, size(minus(plain, eye)))
+    let to = along(eye, Spot { x: fwd_x * cp, y: std.f64.sin(pitch), z: fwd_z * cp }, far)
+    along(plain, minus(to, plain), v.aim)
+}

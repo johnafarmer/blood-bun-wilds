@@ -1,0 +1,170 @@
+/// A friend at a real keyboard on the page of the long wave. The page says where Bun is, and he presses what he would press at home.
+namespace leeches
+
+/// One visit: who, with what, how large the page is, which picture, and how often he rides before he goes back to the title.
+pub struct Swim { pub who: friends.Surfer, pub device: Device, pub grip: Grip, pub turn: str = "", pub tier: str = "high", pub rounds: u64 = 1 }
+
+/// How one ride went, by the page's own word.
+pub struct Swum {
+    pub who: str
+    pub kind: str = ""
+    pub home: bool = false
+    pub clock: f64 = 0.0
+    pub berries: u32 = 0
+    pub airs: u32 = 0
+    pub splashes: u32 = 0
+    pub washes: u32 = 0
+    pub spins: u32 = 0
+    pub gaps: Pressure = Pressure {}
+    /// Pictures that came late, and those that came late by a whole one more.
+    pub late: u64 = 0
+    pub later: u64 = 0
+    /// Milliseconds from Play on the title to the first wave, for the first ride.
+    pub into: f64 = 0.0
+    /// What the page weighed at the nap, and after the last ride back at the title.
+    pub load: Load = Load {}
+    pub back: Load = Load {}
+    pub clots: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Seen { now: f64, steps: u32, along: f64, up: f64, wall: f64, heading: f64, flying: f64, lands: f64, berries: u32, airs: u32, splashes: u32, home: f64, clock: f64, ashore: f64, foam: f64, washes: u32, spins: u32 }
+
+priv const LOOK: str = "new Promise(done => requestAnimationFrame(now => { const { steps, along, up, wall, heading, flying, lands, berries, airs, splashes, home, clock, ashore, foam, washes, spins } = game.state(); done({ now, steps, along, up, wall, heading, flying, lands, berries, airs, splashes, home, clock, ashore, foam, washes, spins }); }))"
+
+/// The page counts its own pictures, because a friend who thinks for a while misses some that were there.
+priv const COUNT: str = "(() => { const mine = window.beats = []; let last = 0; const look = now => { if (window.beats !== mine) return; if (last) mine.push(now - last); last = now; requestAnimationFrame(look); }; requestAnimationFrame(look); })()"
+
+/// The arrows that bring the wave out on the title.
+priv const CODE: [str; 8] = ["ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown", "ArrowLeft", "ArrowRight", "ArrowLeft", "ArrowRight"]
+
+/// From the title to the wave, as a player finds it, and back again after so many rides. The card is lent out between two of them.
+pub fn ride_along(url: str, swim: Swim) -> Vec<Swum> needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Clot } {
+    let first = "localStorage.getItem('bun-wilds.save.v1') ?? ${settled(swim.tier)}"
+    if swim.device == .Gamepad { first.push(PAD) }
+    let leech = latch(swim.grip)?
+    defer leech.let_go()
+    let hands = Hands.new(swim.device, swim.grip)
+    let all: Vec<Swum> = []
+    for round in 1..=swim.rounds {
+        let out = Swum { who: swim.who.name() }
+        let ran = in_turn(swim.turn) {
+            let ran = try {
+                if round == 1 { find_the_wave(mut leech, mut hands, mut out, url, swim, first)? } else { ride_again(mut leech, mut hands)? }
+                ride_home(mut leech, mut hands, mut out, swim)?
+                if round == swim.rounds { go_back(mut leech, mut hands, mut out)? } else { leech.tell_cuff("hold")? }
+            }
+            ran
+        }?
+        if ran is .Err(e) { out.clots.push(e.why.clone()) }
+        for clot in leech.news.clots { out.clots.push(clot.clone()) }
+        let broke = !out.clots.is_empty()
+        all.push(move out)
+        if broke { break }
+    }
+    all
+}
+
+/// Presses something that leads to another page, and waits until all of that is there.
+priv fn choose_the_way(mut l: Leech, mut hands: Hands, name: str) needs { Wet } fails { Clot } {
+    let before = l.news.opened.len()
+    if !hands.choose(mut l, name)? { fail Clot { why: "Nothing says $name" } }
+    let until = std.sys.Clock.now() + 60 * SECOND
+    while l.news.opened.len() == before {
+        let text = l.sip(until)?
+        l.hear(text) ?? ()
+    }
+}
+
+priv fn find_the_wave(mut l: Leech, mut hands: Hands, mut out: Swum, url: str, swim: Swim, first: str) needs { Wet } fails { Clot } {
+    l.open("$url?tools=1", swim.grip, first)?
+    l.wait_for(READY)?
+    l.frames(90)?
+    for arrow in CODE {
+        l.press(arrow)?
+        l.frames(6)?
+    }
+    l.frames(90)?
+    let pressed = number_of(l.ask("Date.now()")?)?
+    choose_the_way(mut l, mut hands, "Play")?
+    l.wait_for("location.pathname.endsWith('/gills/') && globalThis.game?.ready")?
+    out.into = number_of(l.ask("Date.now() - 1000 * game.state().clock")?)? - pressed
+}
+
+priv fn ride_again(mut l: Leech, mut hands: Hands) needs { Wet } fails { Clot } {
+    l.tell_cuff("release")?
+    if !hands.choose(mut l, "Play again")? { fail Clot { why: "Nothing says Play again" } }
+    l.wait_for("game.state().home === 0 && game.state().ashore === 0", 10)?
+}
+
+priv fn go_back(mut l: Leech, mut hands: Hands, mut out: Swum) needs { Wet, std.sys.Fs } fails { Clot } {
+    choose_the_way(mut l, mut hands, "Back to title")?
+    l.wait_for("!location.pathname.includes('gills') && globalThis.game?.ready")?
+    l.frames(120)?
+    out.back = l.weigh()?
+}
+
+priv fn number_of(said: str) -> f64 fails { Clot } { std.num.parse_f64(said) ?? fail Clot { why: "That is no number: $said" } }
+
+priv fn ride_home(mut l: Leech, mut hands: Hands, mut out: Swum, swim: Swim) needs { Wet, std.sys.Fs } fails { Clot } {
+    out.kind = l.sight()?.kind
+    if out.kind != swim.grip.artery.name() { fail Clot { why: "The page was asked for ${swim.grip.artery.name()} and draws with ${out.kind}" } }
+    let _ = l.ask(COUNT)?
+    let paddler = friends.Paddler.new(swim.who, 0, false)
+    let course = rush.Course.new()
+    let last: u32 = 0
+    // The page goes on counting from one ride to the next.
+    let before: Option<(u32, u32)> = .None
+    let until = std.sys.Clock.now() + LONGEST * SECOND
+    loop {
+        let said = l.ask(LOOK)?
+        let s = std.json.decode<Seen>(said) catch { e => fail Clot { why: "The page mumbles: $e" } }
+        out.home = s.home != 0.0
+        out.clock = s.clock
+        out.berries = s.berries
+        let (airs, splashes) = before ?? (s.airs, s.splashes)
+        before = .Some((airs, splashes))
+        out.airs = s.airs - airs
+        out.splashes = s.splashes - splashes
+        out.washes = s.washes
+        out.spins = s.spins
+        if out.home { break }
+        if std.sys.Clock.now() > until { fail Clot { why: "He never came home" } }
+        // He thinks once for every step the page has taken, and a tap in any of them is a tap. On the sand he lets go of everything, and Bun
+        // runs to Rahn by himself.
+        let glimpse = friends.Glimpse { along: s.along, up: s.up, wall: s.wall, heading: s.heading, flying: s.flying != 0.0, lands: s.lands, foam: s.foam != 0.0 }
+        let held = Held {}
+        for _ in 0..if s.ashore != 0.0 { 0 } else { std.num.min(s.steps - std.num.min(last, s.steps), 12) } {
+            let wish = paddler.press_at(glimpse, course)
+            held = Held { x: wish.stick.x.to_f64(), jump: held.jump || wish.jump, dash: held.dash || wish.dash, spin: held.spin || wish.spin }
+        }
+        if s.steps != last { hands.hold(mut l, held, 0.016)? }
+        last = s.steps
+    }
+    hands.let_go(mut l)?
+    let counted = l.ask("window.beats.splice(0)")?
+    let beats = std.json.decode<Vec<f64>>(counted) catch { e => fail Clot { why: "The page lost count: $e" } }
+    let _ = l.ask("window.beats = null")?
+    for gap in beats {
+        if gap > ONE_FRAME { out.late += 1 }
+        if gap > TWO_FRAMES { out.later += 1 }
+    }
+    let pulses: Vec<Pulse> = [Pulse { script: 0.0, all: gap } for gap in beats]
+    out.gaps = pressure(pulses)
+    // The card comes up once both of them sleep.
+    l.frames(210)?
+    out.load = l.weigh()?
+}
+
+/// All rides as a table for a report.
+pub fn read_rides(rides: [Swum], swim: Swim) -> str {
+    let out = ""
+    for r in rides {
+        let share = if r.gaps.frames > 0 { 100.0 * r.late.to_f64() / r.gaps.frames.to_f64() } else { 0.0 }
+        out.push("| ${r.who} | ${swim.device.name()} | ${r.kind} | ${swim.tier} | ${if r.home { "yes" } else { "no" }} | ${ms(r.clock)} s | ${r.berries} | ${r.airs} | ${r.washes} | ${r.spins} | ${if r.into > 0.0 { "${ms(r.into / 1000.0)} s" } else { "" }} | ${ms(r.gaps.median)} | ${ms(r.gaps.p95)} | ${ms(r.gaps.slowest)} | ${ms(share)} % | ${r.later} | ${ms(r.load.buffers)} | ${ms(r.load.browser)} | ${if r.back.browser > 0.0 { ms(r.back.browser) } else { "" }} | ${r.clots.len()} |\n")
+        for clot in r.clots { out.push("  $clot\n") }
+    }
+    out
+}
+
+pub const RIDES: str = "| who | hands | backend | picture | home | clock | berries | airs | baths | spins | Play to wave | median ms | p95 ms | slowest ms | late | later | buffers MB | browser MB | back at title MB | errors |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n"

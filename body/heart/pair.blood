@@ -1,0 +1,231 @@
+/// Two recordings at most. The one in the picture goes on, moving and playable, while another is made for a new setting: its shapes, its
+/// pictures and its shaders. When it is whole, one frame changes over. Everybody goes on from where they are, and the old one is given
+/// back to the card at once.
+///
+/// Each has a stretch of the page's tray to itself. If the card has no room for both, the old one goes first and its last picture stands
+/// until the new one is there.
+namespace heart
+
+/// Slots on the page's tray for each. No recording takes a third of them.
+priv const SLOTS: u32 = 65536
+
+/// The one in the picture, and the one beside it.
+fn live(h: Body) -> view Scene { if h.flipped { h.other } else { h.one } }
+fn beside(h: Body) -> view Scene { if h.flipped { h.one } else { h.other } }
+
+/// One is being made beside the one in the picture, or waits to take over.
+fn is_making(h: Body) -> bool { beside(h).step > 0 }
+
+/// The picture is not as it was asked for, and nobody is busy with it.
+fn wants_change(h: Body) -> bool { live(h).shown && live(h).tier != h.tier && !h.whole && !h.asks && (h.naps || live(h).guest == 0) }
+
+/// Where a recording begins on the tray.
+priv fn base_of(h: Body, other: bool) -> u32 { h.dry + if other { SLOTS } else { 0 } }
+
+/// The first piece of a recording: a clean stretch of the tray, and somebody who counts what it makes. It is made beside the picture
+/// as long as there is one.
+fn begin_recording(mut h: Body, other: bool) needs { veins.Page } {
+    let aside = live(h).shown
+    if aside {
+        let here = veins.Page.mark()
+        if other { h.one.top = here } else { h.other.top = here }
+        veins.Page.seek(base_of(h, other))
+        h.surface.brace()
+        h.braced = h.surface.device != 0
+    } else {
+        if other { h.other.give_back(h.surface) } else { h.one.give_back(h.surface) }
+        h.surface.drain(base_of(h, other))
+    }
+    h.fresh = h.surface
+    h.fresh.begin_kin()
+    // The canvas keeps its size, and with it the last picture, until this one is there.
+    let ratio = ratio_of(h.stamina.pace)
+    h.fresh.ratio = ratio
+    h.fresh.measure()
+    if !aside { h.surface.kin = h.fresh.kin }
+    let (tier, kin) = (h.tier, h.fresh.kin)
+    if other { h.other.set_up(tier, ratio, kin) } else { h.one.set_up(tier, ratio, kin) }
+}
+
+fn ratio_of(pace: flesh.Pace) -> f64 needs { veins.Page } {
+    let mark = veins.Page.mark()
+    let ratio = pace.ratio(veins.Page.number(veins.get(1, "devicePixelRatio")))
+    veins.Page.drain(mark)
+    ratio
+}
+
+/// The card gets back all that this recording made on it.
+priv fn Scene.give_back(mut s: Scene, card: arteries.Surface) needs { veins.Page } {
+    if s.tray != 0 {
+        std.hot.with_box_mut<Vec<flesh.Tray>, ()>(s.tray) { kept =>
+            for tray in kept { tray.let_go() }
+            kept.clear()
+        }
+    }
+    let holder = card
+    holder.kin = s.kin
+    holder.let_go()
+    s.kin = [0; 2]
+}
+
+/// The only recording there is, and it is whole. The canvas gets the size it was made for.
+fn show_alone(mut h: Body) needs { veins.Page } {
+    if h.flipped { h.other.shown = true } else { h.one.shown = true }
+    fill_canvas(mut h)
+}
+
+/// The canvas as large as the live recording wants it. The page may have got another size since that was begun, and then it is fitted.
+priv fn fill_canvas(mut h: Body) needs { veins.Page } {
+    h.surface.ratio = live(h).ratio
+    h.surface.resize()
+    h.sized = h.surface.width == h.fresh.width && h.surface.height == h.fresh.height
+    shape_lens(mut h)
+}
+
+/// The one beside is recorded, with its shaders. It takes over once the card has said that it has room for it.
+fn finish_beside(mut h: Body) needs { veins.Page } {
+    h.braced = false
+    if h.surface.ask_room() is .Some(room) { return hear_room(mut h, room) }
+    h.scopes += 1
+    h.asks = true
+}
+
+/// The card's answer. One that was asked for a recording since given up says nothing.
+fn hear_scope(mut h: Body, room: bool) needs { veins.Page } {
+    h.scopes -= 1
+    if h.scopes > 0 || !h.asks { return }
+    h.asks = false
+    hear_room(mut h, room)
+}
+
+/// WebGL2 found something missing in the one beside before anybody could ask about room.
+fn refuse_beside(mut h: Body) needs { veins.Page } {
+    // It still remembers why, and that is over with this one.
+    let _ = h.surface.ask_room()
+    hear_room(mut h, false)
+}
+
+priv fn hear_room(mut h: Body, room: bool) needs { veins.Page } {
+    if room {
+        h.whole = true
+        return
+    }
+    veins.send(veins.get(1, "console"), "warn", [veins.text("Not enough room for two hearts on this card. One at a time, then.")])
+    h.alone = true
+    drop_beside(mut h)
+}
+
+/// Another setting was chosen, or the world is left. What was made beside goes, and the picture never notices.
+fn drop_beside(mut h: Body) needs { veins.Page } {
+    if !is_making(h) { return }
+    // The card is still watched for it, unless it was asked already.
+    if h.braced {
+        let _ = h.surface.ask_room()
+        h.scopes += 1
+        h.braced = false
+    }
+    h.asks = false
+    h.whole = false
+    h.surface.spill()
+    h.steeping = false
+    std.hot.with_box_mut<Loom, ()>(h.loom) { l =>
+        for tray in l.tray { tray.let_go() }
+        l.tray.clear()
+    }
+    let here = veins.Page.mark()
+    if h.flipped { h.one.top = here } else { h.other.top = here }
+    retire(mut h, !h.flipped)
+    veins.Page.seek(live(h).top)
+}
+
+/// Gives back everything of one recording, and leaves its stretch of the tray empty.
+priv fn retire(mut h: Body, other: bool) needs { veins.Page } {
+    let card = h.surface
+    let base = base_of(h, other)
+    if other { h.other.retire(card, base) } else { h.one.retire(card, base) }
+}
+
+/// Leaves the tray at the beginning of its stretch.
+priv fn Scene.retire(mut s: Scene, card: arteries.Surface, base: u32) needs { veins.Page } {
+    s.give_back(card)
+    veins.Page.seek(s.top)
+    veins.Page.drain(base)
+    s.begin_again()
+}
+
+/// The frame that changes over. The new recording takes everybody along, and the canvas its size.
+fn change_over(mut h: Body) needs { veins.Page } {
+    h.whole = false
+    let world = h.larder.world
+    let here = veins.Page.mark()
+    if h.flipped {
+        h.one.take_after(h.other, world, h.surface)
+        h.one.top = here
+        h.one.shown = true
+    } else {
+        h.other.take_after(h.one, world, h.surface)
+        h.other.top = here
+        h.other.shown = true
+    }
+    h.flipped = !h.flipped
+    retire(mut h, !h.flipped)
+    veins.Page.seek(here)
+    h.surface.kin = live(h).kin
+    fill_canvas(mut h)
+    h.stamina.forget()
+}
+
+/// Everybody where they are in the other one: bent grass, birds in the air, prints, rings on the water.
+priv fn Scene.take_after(mut s: Scene, old: Scene, world: u32, card: arteries.Surface) needs { veins.Page } {
+    s.film.carry(old.film)
+    s.land.stone.carry(old.land.stone)
+    s.land.growth.carry(old.land.growth)
+    s.berries.carry(old.berries)
+    match world {
+        1 => s.coast.carry(old.coast)
+        2 => s.peaks.carry(old.peaks, card)
+        _ => s.forest.carry(old.forest)
+    }
+}
+
+priv fn Forest.carry(mut f: Forest, old: Forest) {
+    f.creek.carry(old.creek)
+    f.flock.carry(old.flock)
+    f.sky.carry(old.sky)
+    f.motes.carry(old.motes)
+}
+
+priv fn Coast.carry(mut c: Coast, old: Coast) {
+    c.water.carry(old.water)
+    c.prints.carry(old.prints)
+    c.spray.carry(old.spray)
+    c.shore.carry(old.shore)
+    c.sky.carry(old.sky)
+}
+
+priv fn Peaks.carry(mut p: Peaks, old: Peaks, card: arteries.Surface) needs { veins.Page } {
+    p.drifts.carry(old.drifts)
+    p.trail.carry(old.trail, card)
+    p.wild.carry(old.wild)
+    p.sky.carry(old.sky)
+    p.flurry.carry(old.flurry)
+    p.evening = old.evening
+    p.air = old.air
+}
+
+/// The page has another size. The one beside keeps the size it was begun with until it takes over.
+fn fit_live(mut h: Body) needs { veins.Page } {
+    let here = veins.Page.mark()
+    let busy = is_making(h)
+    if busy {
+        if h.flipped { h.one.top = here } else { h.other.top = here }
+        veins.Page.seek(live(h).top)
+    }
+    if h.flipped { h.other.fit(h.surface) } else { h.one.fit(h.surface) }
+    if !busy { return }
+    let top = veins.Page.mark()
+    if h.flipped { h.other.top = top } else { h.one.top = top }
+    veins.Page.seek(here)
+}
+
+fn is_room(code: i32) -> bool { code == arteries.ROOM || code == -arteries.ROOM }

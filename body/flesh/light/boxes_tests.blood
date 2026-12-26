@@ -1,0 +1,45 @@
+namespace flesh.light
+
+test "a turned rounded stone keeps every face inside its own shadow bounds" {
+    let s = marrow.Solid {
+        center: math.Vec3.new(3.0, 1.0, 7.0), half: math.Vec3.new(2.0, 0.0, 1.0), radius: 0.25
+        axis_x: math.Vec3.Z, axis_z: math.Vec3.NEG_X
+    }
+    let g = Shapes {}
+    patch(mut g, s.center)
+    box(mut g, s, 0.0)
+    close_patch(mut g, false)
+    assert g.low == math.Vec3.new(1.75, 0.75, 4.75)
+    assert g.high == math.Vec3.new(4.25, 1.25, 9.25)
+    let chunk = g.pieces[0].chunk
+    for j in g.indices {
+        let i = j.to_u64() * 7
+        let p = math.Vec3.new(g.vertices[i], g.vertices[i + 1], g.vertices[i + 2])
+        assert p.distance(chunk.center) <= chunk.radius
+    }
+}
+
+test "a log on the water keeps its past and present places for motion" {
+    let world: Vec<marrow.Bones> = [marrow.Bones {}]
+    world[0].drifter_count = 1
+    world[0].drifters[0].placed.at.x = 10.0
+    let b = marrow.Beat {}
+    b.drifters[0].x = 11.0
+    let grey = Grey {}
+    grey.update(b, world[0])
+    assert grey.shifts[0] == 1.0 && grey.shifts[64] == 1.0
+    b.drifters[0].x = 12.0
+    grey.update(b, world[0])
+    assert grey.shifts[0] == 2.0 && grey.shifts[64] == 1.0
+}
+
+@tag("native")
+test "the ground draws its own corners after all the casters" {
+    let g = Shapes {}
+    point(mut g, math.Vec3.Y, math.Vec3.X, 0.0)
+    let land: Vec<marrow.Ground> = [marrow.Ground { count_x: 34, count_z: 2 }]
+    ground(mut g, land[0])
+    assert g.pieces.len() == 2 && g.indices.len() == 33 * 6
+    for i in g.indices { assert i > 0 && i <= 68 }
+    assert g.indices[g.indices.len() - 1] == 68
+}

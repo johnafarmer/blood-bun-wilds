@@ -1,0 +1,256 @@
+/// The pile everything hard is taken from: the shape of each piece once, however often it is set down.
+namespace flesh.stone
+
+/// What a piece is made of, or nothing when another part draws it.
+@repr(u8) @derive(Copy, Eq)
+pub enum Stuff { None, Rock, Wall, Cave, Wood }
+
+/// How a piece behaves when it is not simply lying there.
+@repr(u8) @derive(Copy, Eq)
+pub enum Habit { Lies, Floats, Springs }
+
+/// What a world says about a piece it has set down.
+@derive(Copy)
+pub struct Trait {
+    pub stuff: Stuff
+    pub habit: Habit = .Lies
+    /// Seen from the whole level, so its last look stays however far away and whatever the budget.
+    pub landmark: bool = false
+    /// Meters to the last one drawn, at least, for a piece that closes a view. A wall left out would show what is behind it.
+    pub closes: f32 = 0.0
+    /// The side that stands against the land, seen from the piece. Its last look goes without that side. Zero is none.
+    pub against: math.Vec3 = math.Vec3 {}
+    /// Casts the shape it is drawn with into every shadow map, and not only into the one round Bun.
+    pub sharp: bool = false
+    /// A slim stack that wears a round crown of turf.
+    pub crowned: bool = false
+    /// Snow spills over its edges, so every point of it knows how far below one it lies.
+    pub lipped: bool = false
+    /// It wears a fringe of single blades of grass that bend in the wind.
+    pub fringed: bool = false
+}
+
+/// One look of a piece: its stretch of the corners, and how many meters away it is good for.
+@repr(C) @derive(Copy)
+pub struct Look {
+    pub first: u32 = 0
+    pub count: u32 = 0
+    pub until: f32 = 0.0
+}
+
+/// A piece in one carving. All its looks share one box and one place on the picture, so the same row stands any of them up.
+@repr(C) @derive(Copy)
+pub struct Breed {
+    pub stuff: Stuff = .None
+    pub habit: Habit = .Lies
+    pub landmark: bool = false
+    pub sharp: bool = false
+    pub looks: u32 = 0
+    pub each: [Look; 3] = [Look {}; 3]
+    /// The ball it fits in, seen from its foot.
+    pub ball: math.Vec4 = math.Vec4 {}
+    /// The middle of its box, and half the box's side.
+    pub box: math.Vec4 = math.Vec4 {}
+    pub sheet: math.Vec4 = math.Vec4 {}
+}
+
+/// A piece set down in the world.
+@repr(C) @derive(Copy)
+pub struct Item {
+    pub foot: math.Vec3 = math.Vec3 {}
+    pub scale: f32 = 1.0
+    pub turn: math.Quat = math.Quat { w: 1.0 }
+    pub breed: u32 = 0
+    /// Its number among the drifters, or -1.
+    pub drifter: i32 = -1
+    pub closes: f32 = 0.0
+}
+
+pub struct Pile {
+    pub scabs: Vec<bank.Scab> = []
+    pub corners: Vec<u32> = []
+    pub breeds: Vec<Breed> = []
+    pub items: Vec<Item> = []
+    /// The first tunnel of roots. Its one opening lets a shaft of sun in.
+    pub tunnel: Option<marrow.Placed> = .None
+}
+
+/// What the card takes for one copy of a piece, 20 numbers. `pose.ichor` says what each is for.
+pub const ROW: u64 = 20
+
+/// Turned by roll about z, then pitch about x, then yaw about y, with the fourth number never below zero.
+pub fn turned(p: marrow.Placed) -> math.Quat {
+    let q = math.Quat.from_rotation_y(p.yaw).mul(math.Quat.from_rotation_x(p.pitch)).mul(math.Quat.from_rotation_z(p.roll))
+    q = q.normalize_or_identity()
+    if q.w < 0.0 { q.neg() } else { q }
+}
+
+/// A pile on its way: one piece after the other, and each carving let out of the bag a little at a time.
+pub struct Piling {
+    pub pile: Pile = Pile {}
+    /// The breed of each piece and carving seen so far, and how many copies of a piece there were.
+    known: Map<(u32, bool), u32>
+    copies: Map<u32, u64>
+    tray: bank.Tray
+    at: u64 = 0
+    taking: Option<Taking> = .None
+}
+
+/// A carving halfway out of the bag.
+priv struct Taking { breed: Breed, is: Trait, piece: u32, second: bool, shapes: Vec<u64>, look: u64 = 0 }
+
+pub fn Piling.new() -> Piling { Piling { known: Map.new<(u32, bool), u32>(), copies: Map.new<u32, u64>(), tray: bank.Tray.new() } }
+
+/// Takes from the bank what this world has set down. Of a piece with a second carving, every other copy gets it.
+pub fn pile(bones: marrow.Bones, bag: bank.Bag, traits: str -> Trait) -> Pile fails { bank.Spoiled } {
+    pile_placed(bones, bag, [], { name, _ => traits(name) })?
+}
+
+/// The same, for a world where it also matters where a piece was put, or that has more to show than Bun can touch.
+fn pile_placed(bones: marrow.Bones, bag: bank.Bag, more: [marrow.Placed], traits: (str, marrow.Placed) -> Trait) -> Pile fails { bank.Spoiled } {
+    let p = Piling.new()
+    while !p.step(bones, bag, more, traits)? {}
+    std.mem.replace(mut p.pile, Pile {})
+}
+
+/// Triangles or points that are let out of the bag in one step.
+priv const HANDFUL: u64 = 4096
+
+/// One more piece, or a handful of a new carving. True once everything lies on the pile.
+pub fn Piling.step(mut p: Piling, bones: marrow.Bones, bag: bank.Bag, more: [marrow.Placed], traits: (str, marrow.Placed) -> Trait) -> bool fails { bank.Spoiled } {
+    if std.mem.replace(mut p.taking, .None) is .Some(taking) {
+        p.take_on(bag, move taking)?
+        return false
+    }
+    let placed = bones.placed_count.to_u64()
+    let still = placed + more.len()
+    if p.at == still + bones.drifter_count.to_u64() { return true }
+    let drifter: i32 = if p.at < still { -1 } else { (p.at - still).to_i32() }
+    let one = if p.at < placed { bones.placed[p.at] } else if p.at < still { more[p.at - placed] } else { bones.drifters[p.at - still].placed }
+    let name = std.bytes.to_str(bag.piece_name(one.piece.to_u64())) ?? ""
+    let is = traits(name, one)
+    if is.stuff == .None {
+        p.at += 1
+        return false
+    }
+    let nth = p.copies.lookup(one.piece) ?? 0
+    let second = nth % 2 == 1 && bag.shape_named("${name}_0-alt").is_some()
+    let .Some(breed) = p.known.lookup((one.piece, second)) else {
+        p.taking = .Some(choose(bag, one.piece, second, is))
+        return false
+    }
+    if name == "root-tunnel" && p.pile.tunnel is .None { p.pile.tunnel = .Some(one) }
+    p.copies.insert(one.piece, nth + 1)
+    p.pile.items.push(Item { foot: one.at, scale: one.scale, turn: turned(one), breed, drifter, closes: is.closes })
+    p.at += 1
+    false
+}
+
+/// Finds the looks of one carving, and the one box all of them fit in.
+priv fn choose(bag: bank.Bag, number: u32, second: bool, is: Trait) -> Taking {
+    let piece = bag.piece(number.to_u64())
+    let carving = if second { "-alt" } else { "" }
+    let count = std.num.min(piece.looks.to_u64(), 3)
+    let breed = Breed {
+        stuff: is.stuff, habit: is.habit, landmark: is.landmark, sharp: is.sharp, looks: count.to_u32()
+        ball: math.Vec4.new(piece.ball[0], piece.ball[1], piece.ball[2], piece.ball[3])
+    }
+    let shapes: Vec<u64> = []
+    let low = math.Vec3.splat(std.f32.INFINITY)
+    let high = low.neg()
+    let left = math.Vec2.new(std.f32.INFINITY, std.f32.INFINITY)
+    let right = left.neg()
+    for k in 0..count {
+        let look = bag.look(piece.first_look.to_u64() + k)
+        let node = std.bytes.to_str(bag.shape_name(look.shape.to_u64())) ?? ""
+        let at = bag.shape_named("$node$carving") ?? look.shape.to_u64()
+        shapes.push(at)
+        breed.each[k].until = look.until
+        let s = bag.shape(at)
+        let from = math.Vec3.new(s.from[0], s.from[1], s.from[2])
+        low = low.min(from.sub(math.Vec3.splat(s.span)))
+        high = high.max(from.add(math.Vec3.splat(s.span)))
+        let uv = math.Vec2.new(s.uv_from[0], s.uv_from[1])
+        left = left.min(uv)
+        right = right.max(uv.add(math.Vec2.new(s.uv_span[0], s.uv_span[1])))
+    }
+    if is.crowned || is.lipped {
+        left = left.min(math.Vec2 {})
+        right = right.max(math.Vec2.new(if is.lipped { NO_LIP } else { 1.0 }, 1.0))
+    }
+    let middle = low.add(high).scale(0.5)
+    let half = high.sub(middle)
+    let side = std.num.max(std.num.max(half.x, half.y), std.num.max(half.z, 0.001))
+    breed.box = middle.extend(side)
+    let wide = right.sub(left)
+    breed.sheet = math.Vec4.new(left.x, left.y, std.num.max(wide.x, 0.000001), std.num.max(wide.y, 0.000001))
+    Taking { breed, is, piece: number, second, shapes }
+}
+
+/// Lets a little more of a carving out of the bag. A look that is whole is laid into the box.
+priv fn Piling.take_on(mut p: Piling, bag: bank.Bag, move t: Taking) fails { bank.Spoiled } {
+    if t.look < t.shapes.len() && bag.thaw_some(t.shapes[t.look], mut p.tray, HANDFUL)? {
+        let s = bag.shape(t.shapes[t.look])
+        let base = p.pile.scabs.len().to_u32()
+        let points: Vec<Loose> = [loosen(scab, s) for scab in p.tray.scabs]
+        let corners: Vec<u32> = if s.points > 65535 { p.tray.wide_corners.clone() } else { [c.to_u32() for c in p.tray.corners] }
+        if t.is.lipped { mark_lips(mut points, corners) }
+        if t.is.fringed { find_blades(mut points, corners) }
+        if t.is.crowned { crown(mut points, mut corners, if t.look < 2 { 40 } else { 30 }) }
+        if t.look + 1 == t.shapes.len() && t.is.against.dot(t.is.against) > 0.0 { open_side(points, mut corners, t.is.against) }
+        t.breed.each[t.look].first = p.pile.corners.len().to_u32()
+        t.breed.each[t.look].count = corners.len().to_u32()
+        for point in points { p.pile.scabs.push(point.lay(t.breed)) }
+        for c in corners { p.pile.corners.push(base + c) }
+        t.look += 1
+    }
+    if t.look < t.shapes.len() {
+        p.taking = .Some(move t)
+        return
+    }
+    p.pile.breeds.push(t.breed)
+    p.known.insert((t.piece, t.second), (p.pile.breeds.len() - 1).to_u32())
+}
+
+/// A point in meters, seen from the foot of its piece.
+@derive(Copy)
+struct Loose { at: math.Vec3, normal: math.Vec3, uv: math.Vec2, tone: math.Vec2, slack: i16 = 0 }
+
+priv fn loosen(scab: bank.Scab, s: bank.Shape) -> Loose {
+    let at = [std.num.max(scab.at[i].to_f32() / 32767.0, -1.0) * s.span + s.from[i] for i in 0u64..3]
+    Loose {
+        at: math.Vec3.new(at[0], at[1], at[2])
+        normal: math.Vec3.new(scab.normal[0].to_f32(), scab.normal[1].to_f32(), scab.normal[2].to_f32()).normalize_or_zero()
+        uv: math.Vec2.new(s.uv_from[0] + scab.uv[0].to_f32() / 65535.0 * s.uv_span[0], s.uv_from[1] + scab.uv[1].to_f32() / 65535.0 * s.uv_span[1])
+        tone: math.Vec2.new(scab.tone[0].to_f32() / 65535.0, scab.tone[1].to_f32() / 65535.0), slack: scab.at[3]
+    }
+}
+
+fn snorm16(x: f32) -> i16 { std.f32.round(marrow.clamp(x, -1.0, 1.0) * 32767.0).to_i16() }
+
+priv fn snorm8(x: f32) -> i8 { std.f32.round(marrow.clamp(x, -1.0, 1.0) * 127.0).to_i8() }
+
+priv fn unorm16(x: f32) -> u16 { (marrow.clamp(x, 0.0, 1.0) * 65535.0 + 0.5).to_u16() }
+
+/// The point as the card takes it, measured in the box all looks share.
+priv fn Loose.lay(p: Loose, breed: Breed) -> bank.Scab {
+    let at = p.at.sub(breed.box.truncate()).scale(1.0 / breed.box.w)
+    bank.Scab {
+        at: [snorm16(at.x), snorm16(at.y), snorm16(at.z), p.slack]
+        normal: [snorm8(p.normal.x), snorm8(p.normal.y), snorm8(p.normal.z), 0]
+        uv: [unorm16((p.uv.x - breed.sheet.x) / breed.sheet.z), unorm16((p.uv.y - breed.sheet.y) / breed.sheet.w)]
+        tone: [unorm16(p.tone.x), unorm16(p.tone.y)]
+    }
+}
+
+/// Leaves out the triangles that look toward the land the piece stands against. Nobody ever sees them.
+priv fn open_side(points: [Loose], mut corners: Vec<u32>, against: math.Vec3) {
+    let kept: Vec<u32> = []
+    for t in 0..corners.len() / 3 {
+        let a = points[corners[t * 3].to_u64()].at
+        let b = points[corners[t * 3 + 1].to_u64()].at
+        let c = points[corners[t * 3 + 2].to_u64()].at
+        if b.sub(a).cross(c.sub(a)).normalize_or_zero().dot(against) < 0.6 { for i in 0..3 { kept.push(corners[t * 3 + i]) } }
+    }
+    corners = kept
+}

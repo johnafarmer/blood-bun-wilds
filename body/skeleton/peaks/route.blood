@@ -1,0 +1,192 @@
+/// The line through the Snowy peaks: where it turns, how high it runs and how wide the ice is. The land, the pieces and the berries are all
+/// measured from here, in meters along the path. Bun runs toward -z.
+namespace skeleton
+
+/// Meters and degrees: above zero he turns left. Every jump is on a straight.
+const PEAKS_TURNS: [(f64, f64); 28] = [
+    // Powder.
+    (14.0, 0.0), (22.0, -22.0), (26.0, 34.0), (28.0, -12.0)
+    // Ice run: a wide straight, a bend, then the best curve and a straight down to the lip.
+    (18.0, 0.0), (24.0, -52.0), (3.0, 0.0), (29.0, 96.0), (26.0, 0.0)
+    // Pinewood.
+    (20.0, -26.0), (22.0, 24.0), (8.0, 0.0), (18.0, 0.0), (22.0, -30.0)
+    // Ledges: into the hollow behind the icefall and out again.
+    (38.0, 0.0), (8.0, -20.0), (8.0, 0.0), (8.0, 22.0), (38.0, 0.0)
+    // High lake: down in one long sweep, straight over the open middle, then left, away from the island, to the leap.
+    (14.0, 0.0), (30.0, -46.0), (20.0, 0.0), (15.0, 50.0), (12.0, 0.0), (19.0, -34.0)
+    // Up to the door.
+    (20.0, 28.0), (22.0, -40.0), (18.0, 18.0)
+]
+/// The straight in through the door.
+const LAST_STRAIGHT: f64 = 9.0
+
+/// The cabin's own numbers, in its frame: the door faces +z and the floor is at 0. A little clear floor inside the front wall, and the
+/// middle of the floor with half its size.
+const DOOR: Spot = Spot { x: 0.5, z: 2.75 }
+const INSIDE: Spot = Spot { x: 0.5, z: 1.7 }
+const CABIN_FLOOR_X: f64 = -0.75
+const CABIN_HALF_X: f64 = 4.25
+const CABIN_HALF_Z: f64 = 2.75
+/// Where Rahn's quilt lies in the room, 2.1 m from the hearth's apron, snug and warm. This is the one place that says so.
+const CABIN_QUILT: Point = Point { x: -0.77, y: 0.037, z: 0.0 }
+const CABIN_QUILT_TURN: f64 = 1.65
+
+/// Where the cabin stands and how it is turned.
+@derive(Copy)
+pub struct Cabin { at: Spot, yaw: f64 }
+
+/// A place in the cabin's frame, in the world.
+pub fn Cabin.spot(cabin: Cabin, x: f64, z: f64) -> Spot {
+    let (sin, cos) = sin_cos(cabin.yaw)
+    Spot { x: cabin.at.x + x * cos + z * sin, z: cabin.at.z - x * sin + z * cos }
+}
+
+/// The line, the cabin at its end, and where along it the door is.
+pub struct Route { spine: Spine, cabin: Cabin, door: f64 }
+
+/// Somebody who walks and leaves a point behind at every meter or so.
+struct Walker { at: Spot = Spot {}, heading: f64 = std.f64.PI, control: Vec<Point> = [] }
+
+pub fn Walker.go(mut w: Walker, length: f64, degrees: f64) {
+    let steps = std.f64.max(1.0, std.f64.round(length))
+    let half = degrees * std.f64.PI / 360.0 / steps
+    for _ in 0..steps.to_u64() {
+        w.control.push(w.at.at(0.0))
+        w.heading += half
+        w.at = Spot { x: w.at.x + sin(w.heading) * (length / steps), z: w.at.z + cos(w.heading) * (length / steps) }
+        w.heading += half
+    }
+}
+
+pub fn Route.new() -> Route {
+    let walker = Walker {}
+    for (length, degrees) in PEAKS_TURNS { walker.go(length, degrees) }
+    walker.go(LAST_STRAIGHT, 0.0)
+    // The door is here. The room lies beyond it, its back wall square to the way in.
+    let door = walker.at
+    let yaw = walker.heading + std.f64.PI
+    let (sin, cos) = sin_cos(yaw)
+    let cabin = Cabin { at: Spot { x: door.x - DOOR.x * cos - DOOR.z * sin, z: door.z + DOOR.x * sin - DOOR.z * cos }, yaw }
+    walker.control.push(door.at(0.0))
+    walker.control.push(cabin.spot(INSIDE.x, INSIDE.z).at(0.0))
+    walker.control.push(cabin.spot(CABIN_QUILT.x, CABIN_QUILT.z).at(0.0))
+    let spine = Spine.through(walker.control, 0.25)
+    let s = spine.along(door.x, door.z).s
+    Route { spine, cabin, door: s }
+}
+
+/// Where a place lies seen from the path: meters along it, meters to its left, below zero to its right, and meters away from it.
+@derive(Copy)
+pub struct Seen { s: f64, side: f64, away: f64 }
+
+pub fn Route.frame(route: Route, x: f64, z: f64) -> Seen { route.seen_by(route.spine.along(x, z), x, z) }
+
+/// The same for whoever knows already which place on the path is nearest.
+fn Route.seen_by(route: Route, near: Beside, x: f64, z: f64) -> Seen {
+    let p = route.spine.at(near.s)
+    let way = route.spine.way(near.s)
+    let left = (x - p.x) * way.z - (z - p.z) * way.x
+    Seen { s: near.s, side: if left < 0.0 { -near.away } else { near.away }, away: near.away }
+}
+
+/// 1 between two marks, easing to 0 over `soft` meters outside them.
+priv fn within(s: f64, from: f64, to: f64, soft: f64) -> f64 { smoothstep(from - soft, from, s) * (1.0 - smoothstep(to, to + soft, s)) }
+
+// ---- height
+
+/// Where the lake lies, and the open water in it.
+const LAKE_Y: f64 = -6.0
+const LAKE_WATER: f64 = LAKE_Y - 0.12
+/// The gap at the end of the ice run, over the open stream.
+const LIP: f64 = 176.0
+const LAND: f64 = 179.2
+const LIP_HEIGHT: f64 = -11.2
+const LAND_HEIGHT: f64 = -11.5
+const RUN_WATER: f64 = -12.1
+const LEAP_HALF: f64 = 4.0
+/// The stream in the wood: from where to where, the height of its bank, its water and its bed, and how far to the side it reaches.
+const STREAM_FROM: f64 = 242.0
+const STREAM_TO: f64 = 254.0
+const STREAM_MIDDLE: f64 = (STREAM_FROM + STREAM_TO) / 2.0
+const STREAM_BANK: f64 = -12.0
+const STREAM_WATER: f64 = -12.55
+const STREAM_BED: f64 = -13.4
+const STREAM_REACH: f64 = 20.0
+/// The top of the crag, where the long slide begins.
+const TOP_S: f64 = 389.0
+const TOP_Y: f64 = 4.4
+const ABYSS: f64 = -27.0
+/// The bare ground of the crag stops at these. Ledges and the arch cross them.
+const NOTCHES: [(f64, f64); 3] = [(309.0, 318.7), (355.0, 365.0), (370.0, 378.9)]
+
+const PEAKS_HEIGHTS: [(f64, f64); 65] = [
+    (0.0, 0.0), (10.0, 0.0), (24.0, -0.7), (43.0, -1.5), (48.6, -1.1), (49.4, -1.15), (52.6, -2.7), (58.0, -3.0), (68.0, -3.3)
+    (84.0, -3.9), (93.0, -4.1), (112.0, -5.5), (138.0, -7.4), (160.0, -9.0), (166.0, -9.5), (175.0, LIP_HEIGHT), (LIP, LIP_HEIGHT)
+    (LIP, LAND_HEIGHT), (181.0, LAND_HEIGHT), (190.0, -12.0), (212.0, -12.3), (226.0, -11.8), (240.0, -12.0), (286.0, -12.0)
+    (293.9, -12.0), (293.9, -10.93), (297.6, -10.93), (297.6, -9.78), (300.1, -9.78), (300.1, -8.55), (301.5, -8.5), (306.5, -7.2)
+    (309.2, -7.2), (318.4, -7.2), (318.4, -5.97), (321.0, -5.95), (325.0, -5.2), (334.0, -5.2), (338.0, -4.6), (339.7, -4.6)
+    (339.7, -3.53), (343.5, -3.53), (343.5, -2.38), (346.2, -2.38), (346.2, -1.23), (347.5, -1.2), (352.0, -0.2), (367.4, -0.2)
+    (368.4, 0.3), (374.0, 0.3), (374.0, 2.4), (381.6, 2.42), (387.0, TOP_Y), (TOP_S, TOP_Y), (393.0, 3.8), (404.0, 0.6)
+    (415.0, -2.7), (421.0, -4.8), (426.0, -5.8), (430.0, LAKE_Y), (489.0, LAKE_Y), (500.0, -5.4), (522.0, -4.2), (546.0, -3.4)
+    (550.0, -3.4)
+]
+/// Between these the height is taken as written, so an edge stays an edge.
+const SHARP: [(f64, f64); 3] = [(47.0, 53.0), (172.0, 183.0), (286.0, 386.0)]
+
+/// Height of the packed track or the ice.
+priv fn track_height(s: f64) -> f64 {
+    for (from, to) in SHARP { if s >= from && s <= to { return through(PEAKS_HEIGHTS, s) } }
+    let sum = 0.0
+    for k in [-2.0f64, -1.0, 0.0, 1.0, 2.0] { sum += through(PEAKS_HEIGHTS, s + k * 0.8) }
+    sum / 5.0
+}
+
+// ---- the ice
+
+/// The frozen stream, and the frozen fall that runs down to the lake.
+const RUN_FROM: f64 = 92.0
+const RUN_TO: f64 = LIP
+const CHUTE_FROM: f64 = TOP_S + 1.0
+const CHUTE_TO: f64 = 430.0
+/// The best curve. Its outside sweeps up into a wall: how far out that begins, how wide it is and how strongly it bends.
+const CURVE_FROM: f64 = 135.0
+const CURVE_TO: f64 = 164.0
+const WALL_OUT: f64 = 1.4
+const WALL_WIDE: f64 = 5.0
+const WALL_BEND: f64 = 0.085
+
+const RUN_HALF: [(f64, f64); 8] = [
+    (92.0, 4.6), (110.0, 4.2), (118.0, 3.0), (134.0, 3.0), (142.0, 3.2), (160.0, 3.2), (168.0, 2.8), (176.0, 2.8)
+]
+const CHUTE_HALF: [(f64, f64); 5] = [(389.0, 2.6), (394.0, 3.2), (410.0, 3.6), (420.0, 4.6), (430.0, 8.0)]
+
+/// Half the width of the ice, or 0 off it.
+priv fn ice_half(s: f64) -> f64 {
+    if s >= RUN_FROM && s <= RUN_TO { return through(RUN_HALF, s) }
+    if s >= CHUTE_FROM && s <= CHUTE_TO { return through(CHUTE_HALF, s) }
+    0.0
+}
+
+/// How far the outside of the best curve has swept up, 0 to 1. The outside is to Bun's right.
+priv fn sweep(s: f64) -> f64 { smoothstep(CURVE_FROM - 1.0, CURVE_FROM + 6.0, s) * (1.0 - smoothstep(CURVE_TO - 5.0, CURVE_TO + 2.0, s)) }
+
+/// Straights where snow banks are laid end to end beside the ice. Everywhere else the land makes the banks.
+const LAID_BANKS: [(f64, f64); 2] = [(92.0, 112.5), (165.0, 175.5)]
+
+/// 1 where banks are laid, easing to 0 beyond them.
+priv fn laid_banks(s: f64) -> f64 {
+    std.f64.max(within(s, LAID_BANKS[0].0, LAID_BANKS[0].1, 1.5), within(s, LAID_BANKS[1].0, LAID_BANKS[1].1, 1.5))
+}
+
+/// Height of the land's own bank beside the ice: low on the inside of a bend, high on the outside. `way` is 1 for the left.
+priv fn bank_height(s: f64, way: f64) -> f64 {
+    let right = within(s, 114.0, 134.0, 6.0) + within(s, CHUTE_FROM + 4.0, 420.0, 6.0)
+    let left = within(s, 141.0, 162.0, 6.0)
+    1.15 + 0.5 * (if way > 0.0 { right - left } else { left - right })
+}
+
+/// Height of the swept-up ice, `out` meters to the right of the path.
+priv fn wall_height(out: f64) -> f64 {
+    let u = clamp(out - WALL_OUT, 0.0, WALL_WIDE)
+    WALL_BEND * u * u
+}

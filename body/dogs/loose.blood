@@ -1,0 +1,87 @@
+/// What hangs loose on him: two long ears and a small round nub, like a bear's.
+namespace dogs
+
+/// The springs of one ear: at the skull, in the fold, at the feathered end, and around its own length.
+@repr(C) @derive(Copy)
+struct Ear { root: Spring = Spring {}, fold: Spring = Spring {}, tip: Spring = Spring {}, twist: Spring = Spring {} }
+
+/// What his face and ears are up to, worked out once for both sides.
+@repr(C) @derive(Copy)
+struct Mood {
+    dt: f64 = 0.0
+    /// The lightest pictures leave out the smallest movements.
+    low: bool = false
+    /// Wind of his own pace, 0 to 1.
+    stream: f64 = 0.0
+    /// The air that lifts them from below while something carries him, 0 to 1.
+    aloft: f64 = 0.0
+    interest: f64 = 0.0
+    glance: f64 = 0.0
+    tilt: f64 = 0.0
+    blink: f64 = 0.0
+    eye_yaw: f64 = 0.0
+    eye_pitch: f64 = 0.0
+}
+
+/// Gives how far the feathering at the tip fans out, in meters.
+fn Ear.update(mut e: Ear, mut r: Rig, s: Stride, m: Mood, side: f64) -> f64 {
+    let dt = m.dt
+    let stream = m.stream
+    let weight = 1.0 + 0.088 * side
+    let stride = ROUND * (s.phase - 0.12) + 0.21 * side
+    let nod = (0.14 + 0.46 * s.trot) * std.f64.sin(2.0 * stride)
+    // Digging, both ears swing with every stroke.
+    let beat = s.moving * mix(nod, std.f64.sin(stride), s.bound) * (1.0 + 0.4 * s.snow)
+        + 1.5 * s.dig.amount * std.f64.sin(2.0 * s.dig.turn(1.0) - 0.7 + 0.25 * side)
+    // On ice there is no beat, only the wind of his own pace, and it flutters.
+    let i = s.slide
+    let ice = i.amount
+    let wind = ice * (stream * (-0.22 - 0.2 * i.rush) + 0.15 * stream * std.f64.sin(15.7 * i.time + 1.4 * side)
+        + 0.1 * std.f64.sin(6.1 * i.time - side) + 0.4 * i.scramble * std.f64.sin(ROUND * (2.0 * i.paws) + 0.5 * side))
+    let lift = wind + s.air * (0.11 - 0.21 * s.rise + 0.5 * s.reach) + 0.29 * s.skip + 0.31 * s.kick + 0.23 * s.drop
+    // Round a circle the outer ear flies and the inner one trails. In the air each does as it likes.
+    let w = s.whirl
+    let whirled = w.run * (if side < 0.0 { 1.0 } else { 0.22 }) + w.loose * (0.5 + 0.6 * std.f64.sin(27.0 * w.time + 2.2 * side))
+    let prick = m.interest * limit(0.29 + side * m.glance * 0.24, 0.12, 0.5)
+    // The ear lifts at the skull first. Its weight then pulls the middle out, with the feathered end still pointing down on the upstroke.
+    let target = 0.55 * stream + 0.4 * beat + lift + prick + 0.17 * s.spray + 0.33 * s.dash - 0.46 * s.thump - 0.25 * s.sneeze
+        - 0.18 * s.skid - side * (0.56 * s.shake + 0.5 * s.shed.head) + whirled
+        + m.aloft * (0.62 + 0.08 * std.f64.sin(11.0 * i.time + 1.7 * side))
+    let open = e.root.move_to(target, 49.0 * weight, dt)
+    let fold = e.fold.move_to(open + 0.32 * beat + 0.26 * s.thump - side * 0.54 * s.ripple, 33.0 * weight, dt)
+    let flick = if m.low { fold } else { e.tip.move_to(fold, 25.0 * weight, dt) }
+    let slap = limit(fold - open, -0.78, 0.78)
+    let lag = limit(-0.048 * s.yaw - 0.29 * s.shake - 0.39 * m.tilt - 0.2 * w.run, -0.49, 0.49)
+    let sweep = 0.44 * stream + 0.43 * s.dash - 0.36 * s.skid - 0.42 * s.thump - 0.31 * s.sneeze - 0.57 * s.arc
+        + (0.72 - 0.34 * i.rush) * ice * stream * (1.0 - 0.75 * m.aloft)
+    // Roll the underside into view as a dash catches the leading edge.
+    let since = if side > 0.0 { s.dash_time } else { s.dash_time - 0.036 }
+    let flip = (if side > 0.0 { 1.0 } else { 0.52 }) * s.dash * std.f64.sin(std.f64.PI * soft(0.0, 0.16, since))
+    let turn = 0.29 * stream + 0.46 * beat + 0.89 * flip + 0.61 * slap
+    let curl = if m.low { turn } else { e.twist.move_to(turn, 37.0 * weight, dt) }
+    r.bend(paired(EAR, side), 0.55 * sweep + 0.21 * beat, side * (0.12 * stream - 0.18 * prick) + lag,
+        side * limit(open, -0.18, 0.98) + lag * 0.45)
+    r.bend(paired(EAR_FOLD, side), 0.77 * sweep + 0.64 * slap, side * curl - 0.56 * lag,
+        side * limit(0.77 * fold - 0.36 * open - 0.14 + 0.61 * flip, -0.51, 0.95) - 0.56 * m.tilt)
+    r.bend(paired(EAR_TIP, side), 0.75 * (flick - fold) + 0.44 * beat - 0.61 * s.thump + 0.38 * s.dash,
+        side * (0.14 * stream + 0.68 * flip - 0.54 * slap), side * (0.98 * (flick - fold) - 0.27 * open + 0.44 * flip) - 0.41 * s.ripple)
+    r.joints[paired(EAR_TIP, side)].length * limit(0.12 * stream + 0.32 * size(slap) + 0.21 * flip + 0.13 * size(s.shake), 0.0, 0.47)
+}
+
+@repr(C) @derive(Copy)
+struct Nub { sway: Spring = Spring {}, bob: Spring = Spring {} }
+
+fn Nub.update(mut n: Nub, mut r: Rig, s: Stride, m: Mood) {
+    let awake = 1.0 - s.delivery.lie
+    let w = s.whirl
+    let quiet = soft(2.8, 6.0, s.idle)
+    // The hips already sway once per wag on a reward or play bow. Let the tuft flick twice over that slower swing, within a centimeter of
+    // center.
+    let energy = 0.07 + 0.13 * m.stream + 0.11 * m.interest + 0.1 * (s.pride + s.bow) + 0.16 * s.dig.amount + 0.09 * s.slide.amount
+    let swing = smaller(0.34, energy) * (1.0 - 0.8 * quiet) * (1.0 - 0.62 * s.dash)
+    let yaw = n.sway.move_to(swing * std.f64.sin(2.0 * s.wag) + 0.09 * s.ripple + 0.72 * s.shed.nub + w.loose * std.f64.sin(41.0 * w.time) - 0.25 * w.run, 57.0, m.dt)
+    let phase = ROUND * (s.phase - 0.12)
+    let beat = s.moving * mix(0.044 * std.f64.sin(2.0 * phase), 0.1 * std.f64.sin(phase), s.bound)
+    let pitch = n.bob.move_to(beat + 0.07 * s.pride + 0.08 * s.kick - 0.24 * s.thump, 42.0, m.dt)
+    r.bend(NUB, pitch * awake, yaw * awake, 0.0)
+}

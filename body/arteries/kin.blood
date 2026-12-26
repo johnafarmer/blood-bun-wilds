@@ -1,0 +1,52 @@
+/// Everything a recording makes on the card, so that all of it can go at once when another takes over. The browser would give it back too,
+/// but only when it finds the time, and until then the card holds both.
+namespace arteries
+
+/// From here on this surface counts what it makes. Its lists lie on the tray like everything else.
+pub fn Surface.begin_kin(mut s: Surface) needs { veins.Page } { s.kin = [veins.list(), veins.list()] }
+
+fn Surface.count_in(s: Surface, kind: u64, id: u32) needs { veins.Page } { if s.kin[kind] != 0 { veins.send(s.kin[kind], "push", [veins.at(id)]) } }
+
+/// Gives back everything it has counted. Nothing that is still to be drawn may look at any of it.
+pub fn Surface.let_go(mut s: Surface) needs { veins.Page } {
+    let mark = veins.Page.mark()
+    for i in 0u64..2 {
+        if s.kin[i] == 0 { continue }
+        let way = if s.device != 0 { method(["GPUBuffer", "GPUTexture"][i], "destroy") } else {
+            veins.call(veins.get(s.context, ["deleteBuffer", "deleteTexture"][i]), "bind", [veins.at(s.context)])
+        }
+        veins.send(s.kin[i], "forEach", [veins.at(way)])
+    }
+    veins.Page.drain(mark)
+    s.kin = [0; 2]
+}
+
+/// What a kind of thing can do, as something to be called with one of them.
+priv fn method(kind: str, name: str) -> u32 needs { veins.Page } {
+    let call = veins.get(veins.get(veins.get(veins.WINDOW, "Function"), "prototype"), "call")
+    veins.call(call, "bind", [veins.at(veins.get(veins.get(veins.get(veins.WINDOW, kind), "prototype"), name))])
+}
+
+/// Draws one picture over another at once, larger or smaller as that one is. Both hold plain colors in one level.
+pub fn Surface.trace(mut s: Surface, from: Texture, to: Texture) needs { veins.Page } {
+    let mark = veins.Page.mark()
+    if s.device != 0 {
+        let pipeline = smaller(mut s, .Color)
+        // The pipeline may have been made just now, and stays.
+        mark = std.num.max(mark, veins.Page.mark())
+        let encoder = veins.call(s.device, "createCommandEncoder", [])
+        s.shrink(encoder, pipeline, level_view(from, 0, 0), level_view(to, 0, 0))
+        veins.send(veins.get(s.device, "queue"), "submit", [veins.at(veins.single(veins.call(encoder, "finish", [])))])
+        return veins.Page.drain(mark)
+    }
+    let gl = s.context
+    let ends = [veins.call(gl, "createFramebuffer", []), veins.call(gl, "createFramebuffer", [])]
+    for (i, target, tex) in [(0u64, 36008.0f64, from), (1u64, 36009.0f64, to)] {
+        veins.send(gl, "bindFramebuffer", [target, veins.at(ends[i])])
+        veins.send(gl, "framebufferTexture2D", [target, 36064.0, 3553.0, veins.at(tex.id), 0.0])
+    }
+    let size = [from.image.width.to_f64(), from.image.height.to_f64(), to.image.width.to_f64(), to.image.height.to_f64()]
+    veins.send(gl, "blitFramebuffer", [0.0, 0.0, size[0], size[1], 0.0, 0.0, size[2], size[3], 16384.0, 9729.0])
+    for end in ends { veins.send(gl, "deleteFramebuffer", [veins.at(end)]) }
+    veins.Page.drain(mark)
+}

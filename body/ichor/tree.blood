@@ -1,0 +1,313 @@
+/// The cut-open source: a tree in flat rows, where a branch is a number into its row.
+namespace ichor
+
+/// No branch here.
+priv const NONE: u32 = 4294967295
+
+@derive(Copy, Eq)
+pub enum Join { Add, Sub, Mul, Div, Rem, Shl, Shr, BitAnd, BitXor, BitOr, Lt, Le, Gt, Ge, Eq, Ne, And, Or }
+
+/// What a node does. The first group comes from the parser. The checker turns every name into one of the second
+/// group, so nobody after it looks a name up again.
+@derive(Copy, Eq)
+pub enum Op {
+    Number, Truth, Name
+    /// `a.word`, the word at token `b`.
+    Dot
+    Index
+    Neg, Not
+    /// `a` and `b` by `join`.
+    Pair
+    /// `a` called with the `c` nodes from `b` on in `list`.
+    Call
+    /// A row of the `c` nodes from `b` on in `list`.
+    Row
+    /// A row of `b` times `a`.
+    Fill
+    /// A record: `c` pairs from `b` on in `list`, each the token of a field and its value.
+    Pack
+    /// `a` asks, `b` and `c` are blocks.
+    If
+
+    /// A local, or a parameter: number `a`.
+    Local
+    /// A constant that is no plain number: number `a`.
+    Constant
+    /// Field `b` of the uniform block of group `a`.
+    Uniform
+    /// Texture number `a`.
+    Texture
+    /// Field `a` of what goes into the vertex stage, between the two, and out of the fragment stage.
+    Input, Varying, Output
+    /// Something the card itself knows, see `Given`.
+    Given
+    /// Lanes of `a`, two bits each in `b`, `c` of them.
+    Swizzle
+    /// Field `b` of the record `a`.
+    Member
+    /// A value of the node's own type from the arguments in `b` and `c`.
+    Make
+    /// Function number `a`, spell number `a`, and a texture read, whose texture is the first argument.
+    Do, Spell, Read
+    /// The number `a` in every lane.
+    Splat
+    /// Block `a`, all that is left of an `if` whose answer is known.
+    Block
+}
+
+@derive(Copy, Eq)
+pub enum Given { VertexIndex, InstanceIndex, PixelAt, PixelDepth, PixelFront }
+
+@derive(Copy, Eq)
+pub enum Reading { Sample, Level, Grad, Load, Nearer }
+
+@derive(Copy)
+pub struct Node {
+    pub op: Op
+    /// Its token.
+    pub at: u32
+    pub a: u32 = 4294967295
+    pub b: u32 = 4294967295
+    pub c: u32 = 4294967295
+    pub join: Join = .Add
+    pub given: Given = .VertexIndex
+    pub reading: Reading = .Sample
+    pub kind: Kind = Kind {}
+    /// The value, when it is known now. For a `bool`, 1 is true.
+    pub known: bool = false
+    pub worth: f64 = 0.0
+    /// It may differ between neighbouring pixels.
+    pub varies: bool = false
+    /// Working it out costs enough that an `if` around it should be a real branch.
+    pub heavy: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Act {
+    /// Local `a` starts as `b`. `c` is its written type.
+    Let
+    /// Place `a` becomes `b`, by `join` when `joins`.
+    Set
+    /// Local `a` runs from `b` to `c` over block `d`.
+    For
+    /// With the value `a`, or without.
+    Return
+    Discard
+    /// `a` for what it does.
+    Just
+}
+
+@derive(Copy)
+pub struct Line {
+    pub act: Act
+    pub at: u32
+    pub a: u32 = 4294967295
+    pub b: u32 = 4294967295
+    pub c: u32 = 4294967295
+    pub d: u32 = 4294967295
+    pub join: Join = .Add
+    pub joins: bool = false
+    /// A `for` that includes its end.
+    pub closed: bool = false
+}
+
+/// Lines from `from` on in `list`, then the value of the whole.
+@derive(Copy)
+pub struct Block {
+    pub at: u32
+    /// The token that closes it.
+    pub end: u32 = 0
+    pub from: u32 = 0
+    pub count: u32 = 0
+    pub tail: u32 = 4294967295
+}
+
+/// A type as written, before anybody knows what its words mean.
+@derive(Copy)
+pub struct Spelled {
+    pub at: u32
+    /// A row: what of, and how many.
+    pub of: u32 = 4294967295
+    pub count: u32 = 4294967295
+    /// Up to two words in `texture<..>`.
+    pub words: [u32; 2] = [4294967295; 2]
+}
+
+@derive(Copy)
+pub struct Field {
+    pub at: u32
+    pub spelled: u32
+    pub kind: Kind = Kind {}
+    /// It is only there when this value is true.
+    pub when: u32 = 4294967295
+}
+
+/// One file, as a stretch of the long source.
+pub struct Page { pub name: str, pub from: u64 }
+
+/// `name: CHOICE = value, ..`: the names and the values, pair by pair.
+pub struct Variant { pub at: u32, pub sets: Vec<(u32, u32)> = [] }
+
+pub struct Record { pub at: u32, pub fields: Vec<Field> = [], pub seen: Seen = .No }
+
+@derive(Copy, Eq)
+pub enum Seen { No, Now, Yes }
+
+/// `frame`, `material` or `object`: one block of numbers and any textures, brought by whoever draws.
+pub struct Group { pub at: u32 = 4294967295, pub fields: Vec<Field> = [] }
+
+@derive(Copy)
+pub struct Constant {
+    pub at: u32
+    pub spelled: u32
+    pub value: u32
+    pub seen: Seen = .No
+    /// A `choice`: what a variant sets it to, if it does.
+    pub choice: bool = false
+    pub set: u32 = 4294967295
+}
+
+@derive(Copy)
+pub struct TextureOf { pub group: u32, pub field: u32, pub kind: Kind }
+
+@derive(Copy)
+pub struct Local {
+    pub at: u32
+    pub kind: Kind = Kind {}
+    /// It is written to after it was made.
+    pub changes: bool = false
+    pub varies: bool = false
+    /// Nobody may write to it: a parameter or a counter.
+    pub fixed: bool = false
+}
+
+pub struct Fn {
+    pub at: u32
+    pub params: Vec<Field> = []
+    pub gives: u32 = 4294967295
+    pub body: u32 = 4294967295
+    pub kind: Kind = Kind {}
+    pub locals: Vec<u32> = []
+    pub calls: Vec<u32> = []
+    pub seen: Seen = .No
+    /// It also comes out as Blood.
+    pub both: bool = false
+    /// For each `Touch`, the token where this function first reaches it, by itself or through another.
+    pub touches: [u32; 8] = [4294967295; 8]
+}
+
+/// What ties a function to a stage or to the way it may be called.
+@derive(Copy, Eq)
+pub enum Touch {
+    Input, VertexGiven
+    Varying, PixelGiven, Discard
+    /// It compares neighbouring pixels, so all of them have to come this way together.
+    Even
+    /// Its result can differ between pixels whatever goes in.
+    Varied
+    /// It reads a block that somebody else fills.
+    Outside
+}
+
+/// Everything known about one source while it is being worked on.
+pub struct Vat {
+    /// All files, one after the other, the shader itself first.
+    pub source: str = ""
+    pub pages: Vec<Page> = []
+    pub toks: Vec<Tok> = []
+    /// Where the tokens of the next unread file begin.
+    pub unread: Vec<u64> = []
+    pub variants: Vec<Variant> = []
+    pub pos: u64 = 0
+    /// Inside round or square brackets a new line means nothing.
+    pub nest: u64 = 0
+    /// Between `if` or `for` and its `{`, where a brace opens a block and never a record.
+    pub bare: bool = false
+    pub depth: u64 = 0
+    pub nodes: Vec<Node> = []
+    pub lines: Vec<Line> = []
+    pub blocks: Vec<Block> = []
+    pub list: Vec<u32> = []
+    pub spelled: Vec<Spelled> = []
+    pub records: Vec<Record> = []
+    pub constants: Vec<Constant> = []
+    pub fns: Vec<Fn> = []
+    /// Frame, material, object.
+    pub groups: Vec<Group> = []
+    pub textures: Vec<TextureOf> = []
+    pub inputs: Vec<Field> = []
+    pub varyings: Vec<Field> = []
+    pub outputs: Vec<Field> = []
+    pub locals: Vec<Local> = []
+    /// The function being checked, what it can see, and whether pixels may have parted ways where it is now.
+    pub doing: u32 = 4294967295
+    pub scope: Vec<u32> = []
+    pub split: bool = false
+    /// Some pixels may already have left this function.
+    pub parted: bool = false
+    /// The last token that needed neighbouring pixels together.
+    pub even: u32 = 4294967295
+    /// How many blocks deep, not counting those whose `if` is already answered.
+    pub level: u64 = 0
+    /// The first local written to since the last time somebody asked.
+    pub wrote: u32 = 4294967295
+    /// Fields of `varying` and `output` that are sure to be written.
+    pub filled: [Vec<bool>; 2]
+    /// Numbers of the two stages in `fns`.
+    pub vertex: u32 = 4294967295
+    /// It draws straight to the canvas.
+    pub canvas: bool = false
+    /// Round the position alike in passes that test for equal depth.
+    pub invariant: bool = false
+    pub invariant_when: u32 = 4294967295
+    pub fragment: u32 = 4294967295
+}
+
+pub fn Vat.new() -> Vat { Vat { groups: [Group {}, Group {}, Group {}], filled: [[], []] } }
+
+/// Puts one more file into the vat.
+priv fn add_page(mut v: Vat, name: str, text: str) fails { Wound } {
+    let from = v.source.len()
+    v.pages.push(Page { name: name.clone(), from })
+    v.source.push(text)
+    v.source.push("\n")
+    let toks = lex(v, from)?
+    v.unread.push(v.toks.len())
+    v.toks.append_move(move toks)
+}
+
+priv const GROUPS: [str; 3] = ["frame", "material", "object"]
+
+priv fn word_at(v: Vat, at: u32) -> str {
+    let t = v.toks[at.to_u64()]
+    if t.cut == .End { "the end of the file" } else { v.source[t.from..t.to].clone() }
+}
+
+priv fn wound(v: Vat, at: u32, move say: str, move cure: str) -> Wound {
+    wound_in(v, v.toks[at.to_u64()].from, move say, move cure)
+}
+
+/// The file that holds this place in the long source.
+priv fn page_of(v: Vat, at: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..v.pages.len() { if v.pages[i].from <= at { out = i } }
+    out
+}
+
+priv fn wound_in(v: Vat, at: u64, move say: str, move cure: str) -> Wound {
+    let source: view str = v.source
+    let page = page_of(v, at)
+    let line: u64 = 1
+    let start = v.pages[page].from
+    for i in start..at {
+        if source.byte(i) == '\n' {
+            line += 1
+            start = i + 1
+        }
+    }
+    let end = start
+    while end < source.len() && source.byte(end) != '\n' { end += 1 }
+    // A tab would push the mark off its place.
+    let flesh = source[start..end].clone().replace("\t", " ")
+    Wound { file: v.pages[page].name.clone(), line, column: at - start + 1, say, cure, flesh }
+}

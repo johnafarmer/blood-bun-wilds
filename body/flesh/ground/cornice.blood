@@ -1,0 +1,206 @@
+/// The thick lip of snow that hangs over the edge of the ice. Heights cannot overhang, so it is a strip of its own along the shore: rounded
+/// on top, a hand out over the ice, with shade beneath. Bun's paws go through it like loose snow.
+namespace flesh.ground
+
+/// Meters from the shore, onto the snow above 0 and over the ice below, and height over the ice. Outside first.
+priv const PROFILE: [(f64, f64); 8] = [(0.95, 0.02), (0.62, 0.16), (0.3, 0.27), (0.02, 0.29), (-0.16, 0.2), (-0.19, 0.09), (-0.08, 0.025), (0.12, 0.0)]
+/// Meters from one point along the shore to the next, and how many of them are drawn or left out together.
+priv const STEP: f64 = 0.4
+priv const RUN: u64 = 40
+
+/// A stretch of the strip and the box it fits in.
+@repr(C) @derive(Copy)
+pub struct Stretch {
+    pub low: math.Vec3 = math.Vec3 {}
+    pub high: math.Vec3 = math.Vec3 {}
+    pub first: u32 = 0
+    pub end: u32 = 0
+}
+
+pub struct Cornice {
+    /// Six numbers to a point: where it is, and which way it looks.
+    pub points: Vec<f32> = []
+    pub corners: Vec<u32> = []
+    pub stretches: Vec<Stretch> = []
+}
+
+/// Where the shore crosses a line of the grid, and the next such crossing.
+priv struct Crossing { key: u64, to: u64, at: skeleton.Spot, gone: bool = false }
+
+/// The crossing on one side of a square, counted from its north-west corner round by the east.
+priv fn Blanket.cross(b: Blanket, i: u64, j: u64, side: u64) -> (u64, skeleton.Spot) {
+    let (u, v, east) = match side { 0 => (i, j, true), 1 => (i + 1, j, false), 2 => (i, j + 1, true), _ => (i, j, false) }
+    let wide = b.soil.count_x
+    let k = v * wide + u
+    let a = b.frozen[k].to_f64()
+    let z = b.frozen[k + if east { 1u64 } else { wide }].to_f64()
+    let t = if z == a { 0.0 } else { std.num.clamp((0.5 - a) / (z - a), 0.0, 1.0) }
+    let x = b.soil.origin.x + (u.to_f64() + if east { t } else { 0.0 }) * b.soil.cell
+    (k * 2 + if east { 1u64 } else { 0 }, skeleton.Spot { x, z: b.soil.origin.z + (v.to_f64() + if east { 0.0 } else { t }) * b.soil.cell })
+}
+
+/// The shore as chains of points, with the ice on their right.
+fn Blanket.shorelines(b: Blanket) -> Vec<Vec<skeleton.Spot>> {
+    let wide = b.soil.count_x
+    let all: Vec<Crossing> = []
+    let known = Map.new<u64, u64>()
+    for j in 0..b.soil.count_z - 1 {
+        for i in 0..wide - 1 {
+            let k = j * wide + i
+            let inside = [b.frozen[k] >= 0.5, b.frozen[k + 1] >= 0.5, b.frozen[k + wide + 1] >= 0.5, b.frozen[k + wide] >= 0.5]
+            // Walk round the square: each step out of the ice is joined to the next step into it.
+            for side in 0u64..4 {
+                if !inside[side] || inside[(side + 1) % 4] { continue }
+                let next = (side + 1) % 4
+                while !inside[(next + 1) % 4] { next = (next + 1) % 4 }
+                let (key, at) = b.cross(i, j, side)
+                let (to, _) = b.cross(i, j, next)
+                if known.lookup(key) is .Some(n) { all[n] = Crossing { key, to, at } } else {
+                    known.insert(key, all.len())
+                    all.push(Crossing { key, to, at })
+                }
+            }
+        }
+    }
+    let led = Map.new<u64, bool>()
+    for c in all { led.insert(c.to, true) }
+    let lines: Vec<Vec<skeleton.Spot>> = []
+    // First the chains that begin somewhere, then those that close on themselves.
+    for turn in 0..2 {
+        for first in 0..all.len() {
+            if turn == 0 && led.lookup(all[first].key).is_some() { continue }
+            let line: Vec<skeleton.Spot> = []
+            let n: Option<u64> = .Some(first)
+            while n is .Some(k) {
+                if all[k].gone { break }
+                all[k].gone = true
+                line.push(all[k].at)
+                n = known.lookup(all[k].to)
+            }
+            if line.len() > 6 { lines.push(move line) }
+        }
+    }
+    lines
+}
+
+/// Points an even step apart, with the grid's small corners rounded off.
+fn even(line: [skeleton.Spot]) -> Vec<skeleton.Spot> {
+    let last = line.len() - 1
+    let soft: Vec<skeleton.Spot> = []
+    for i in 0..line.len() {
+        let x = 0.0
+        let z = 0.0
+        for k in 0u64..7 {
+            let n = if i + k < 3 { 0 } else { std.num.min(i + k - 3, last) }
+            let w = 4.0 - std.f64.abs(k.to_f64() - 3.0)
+            x += line[n].x * w
+            z += line[n].z * w
+        }
+        soft.push(if i < 3 || i + 3 > last { line[i] } else { skeleton.Spot { x: x / 16.0, z: z / 16.0 } })
+    }
+    let out: Vec<skeleton.Spot> = [soft[0]]
+    let left = STEP
+    for i in 1..soft.len() {
+        let a = soft[i - 1]
+        let b = soft[i]
+        let gap = a.to(b)
+        while gap >= left {
+            a = skeleton.Spot { x: a.x + (b.x - a.x) * left / gap, z: a.z + (b.z - a.z) * left / gap }
+            out.push(a)
+            left = STEP
+            gap = a.to(b)
+        }
+        left -= gap
+    }
+    out
+}
+
+priv fn ramp(low: f64, high: f64, x: f64) -> f64 {
+    let t = std.num.clamp((x - low) / (high - low), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The lip on its way along the shore that everyone else draws, one stretch after the other.
+struct Lipping {
+    cornice: Cornice = Cornice {}
+    lines: Vec<Vec<skeleton.Spot>> = []
+    line: u64 = 0
+    from: u64 = 0
+}
+
+/// Lays the lip along the shore. `floor` says where the way crosses it.
+pub fn Blanket.cornice(b: Blanket, seed: u32, floor: skeleton.Floor) -> Cornice {
+    let l = Lipping { lines: [even(chain) for chain in b.shorelines()] }
+    while !l.step(b, seed, floor) {}
+    std.mem.replace(mut l.cornice, Cornice {})
+}
+
+/// One more stretch. True once the lip is whole.
+fn Lipping.step(mut l: Lipping, b: Blanket, seed: u32, floor: skeleton.Floor) -> bool {
+    if l.line == l.lines.len() {
+        l.cornice.round()
+        return true
+    }
+    if l.from + 1 < l.lines[l.line].len() {
+        l.cornice.lay(b, seed, floor, l.lines[l.line], l.from)
+        l.from += RUN
+    } else {
+        l.line += 1
+        l.from = 0
+    }
+    false
+}
+
+/// The stretch of a line that begins at point `from`.
+priv fn Cornice.lay(mut out: Cornice, b: Blanket, seed: u32, floor: skeleton.Floor, line: [skeleton.Spot], from: u64) {
+    // Great loaves of snow with thin places between them, and smaller lumps on top.
+    let swell = skeleton.Grain { seed: seed + 91, scale: 6.5, layers: 1 }
+    let lumps = skeleton.Grain { seed: seed + 92, scale: 1.9, layers: 2 }
+    let start = out.corners.len().to_u32()
+    let low = math.Vec3.splat(std.f32.INFINITY)
+    let high = low.neg()
+    let before = false
+    for i in from..=std.num.min(from + RUN, line.len() - 1) {
+        let p = line[i]
+        let a = line[if i == 0 { 0 } else { i - 1 }]
+        let z = line[std.num.min(line.len() - 1, i + 1)]
+        let long = std.f64.max(a.to(z), 0.000001)
+        let side = skeleton.Spot { x: (z.z - a.z) / long, z: (a.x - z.x) / long }
+        let k = std.f64.round((p.z - b.soil.origin.z) / b.soil.cell).to_u64() * b.soil.count_x + std.f64.round((p.x - b.soil.origin.x) / b.soil.cell).to_u64()
+        // No lip where the way crosses the shore, or where the ice breaks off into open water.
+        let open = ramp(1.7, 3.0, floor.beside(p.x, p.z).away) * (1.0 - ramp(-1.45, -1.4, b.inside[k].to_f64()))
+        let size = open * std.num.clamp(0.95 + swell.at(p.x, p.z) * 0.85 + lumps.at(p.x, p.z) * 0.38, 0.12, 1.6)
+        let foot = b.soil.height(p.x - side.x * 0.6, p.z - side.z * 0.6)
+        let base = (out.points.len() / 6).to_u32()
+        for (far, up) in PROFILE {
+            let x = p.x + side.x * far * (0.6 + size * 0.4)
+            let y = p.z + side.z * far * (0.6 + size * 0.4)
+            // On the snow it grows out of the slope behind, and never sinks below it.
+            let land = if far > 0.2 { std.f64.max(foot, b.soil.height(x, y)) } else { foot }
+            let at = math.Vec3.new(x.to_f32(), (land + up * size - if far > 0.9 { 0.05 } else { 0.0 }).to_f32(), y.to_f32())
+            for n in [at.x, at.y, at.z, 0.0, 0.0, 0.0] { out.points.push(n) }
+            low = low.min(at)
+            high = high.max(at)
+        }
+        if size > 0.08 && before {
+            for v in 0u32..7 {
+                let c = base + v
+                for n in [c - 8, c - 7, c, c, c - 7, c + 1] { out.corners.push(n) }
+            }
+        }
+        before = size > 0.08
+    }
+    let end = out.corners.len().to_u32()
+    if end > start { out.stretches.push(Stretch { low, high, first: start, end }) }
+}
+
+/// Each point looks the way its faces do together, the larger ones counting more.
+priv fn Cornice.round(mut c: Cornice) {
+    let at: Vec<math.Vec3> = [math.Vec3.new(c.points[i * 6], c.points[i * 6 + 1], c.points[i * 6 + 2]) for i in 0..c.points.len() / 6]
+    let looks = rounded(at, c.corners)
+    for i in 0..looks.len() {
+        c.points[i * 6 + 3] = looks[i].x
+        c.points[i * 6 + 4] = looks[i].y
+        c.points[i * 6 + 5] = looks[i].z
+    }
+}

@@ -1,0 +1,92 @@
+/// What a value is made of. Every drop has a type, and both targets agree on all of them.
+namespace ichor
+
+@derive(Copy, Eq)
+pub enum Base {
+    Nothing
+    Bool, Int, Uint, Float
+    /// A number still without a type: `2` and `2.0` as written. It takes the type of whatever it meets.
+    Whole, Real
+    Matrix, Record, Texture
+}
+
+@derive(Copy, Eq)
+pub struct Kind {
+    pub base: Base = .Nothing
+    /// Lanes of a vector, or columns of a square matrix.
+    pub width: u32 = 1
+    /// How many in a row. 0 for a single one.
+    pub count: u32 = 0
+    /// Which record.
+    pub record: u32 = 0
+    pub shape: stain.Shape = .Flat
+    pub sample: stain.Sample = .Smooth
+}
+
+priv const NOTHING: Kind = Kind {}
+priv const BOOL: Kind = Kind { base: .Bool }
+priv const INT: Kind = Kind { base: .Int }
+priv const UINT: Kind = Kind { base: .Uint }
+priv const FLOAT: Kind = Kind { base: .Float }
+
+pub fn vector(base: Base, width: u32) -> Kind { Kind { base, width } }
+
+pub fn Kind.is_loose(k: Kind) -> bool { k.base is .Whole | .Real }
+/// A single number.
+pub fn Kind.is_number(k: Kind) -> bool { k.count == 0 && k.width == 1 && (k.base is .Int | .Uint | .Float | .Whole | .Real) }
+pub fn Kind.is_whole(k: Kind) -> bool { k.count == 0 && k.width == 1 && (k.base is .Int | .Uint | .Whole) }
+/// Something arithmetic works on lane by lane.
+pub fn Kind.is_lanes(k: Kind) -> bool { k.count == 0 && (k.base is .Int | .Uint | .Float | .Whole | .Real) }
+pub fn Kind.is_vector(k: Kind) -> bool { k.is_lanes() && k.width > 1 }
+pub fn Kind.is_floats(k: Kind) -> bool { k.count == 0 && k.base == .Float }
+/// One lane of a vector, or one of a row.
+pub fn Kind.one(k: Kind) -> Kind { if k.count > 0 { Kind { count: 0, ..k } } else { Kind { width: 1, ..k } } }
+
+/// The type a word names, if it names one that is always there.
+priv fn kind_named(word: str) -> Option<Kind> {
+    let found = match word {
+        "bool" => BOOL,
+        "i32" => INT,
+        "u32" => UINT,
+        "f32" => FLOAT,
+        "vec2" => vector(.Float, 2),
+        "vec3" => vector(.Float, 3),
+        "vec4" => vector(.Float, 4),
+        "ivec2" => vector(.Int, 2),
+        "ivec3" => vector(.Int, 3),
+        "ivec4" => vector(.Int, 4),
+        "uvec2" => vector(.Uint, 2),
+        "uvec3" => vector(.Uint, 3),
+        "uvec4" => vector(.Uint, 4),
+        "mat3" => Kind { base: .Matrix, width: 3 },
+        "mat4" => Kind { base: .Matrix, width: 4 },
+        _ => return .None,
+    }
+    .Some(found)
+}
+
+priv fn a_kind(v: Vat, k: Kind) -> str {
+    let words = kind_words(v, k)
+    if words.starts_with("i") { "an $words" } else if k == NOTHING { words } else { "a $words" }
+}
+
+/// The type as its writer would write it.
+priv fn kind_words(v: Vat, k: Kind) -> str {
+    if k.count > 0 { return "[${kind_words(v, k.one())}; ${k.count}]" }
+    match k.base {
+        .Nothing => "nothing",
+        .Bool => "bool",
+        .Int => if k.width == 1 { "i32" } else { "ivec${k.width}" },
+        .Uint => if k.width == 1 { "u32" } else { "uvec${k.width}" },
+        .Float => if k.width == 1 { "f32" } else { "vec${k.width}" },
+        .Whole => "whole number",
+        .Real => "number",
+        .Matrix => "mat${k.width}",
+        .Record => word_at(v, v.records[k.record.to_u64()].at),
+        .Texture => {
+            let shape = match k.shape { .Flat => "flat", .Layers => "layers", .Cube => "cube", .Volume => "volume" }
+            let sample = match k.sample { .Smooth => "smooth", .Raw => "raw", .Depth => "depth", .Compare => "compare", .Whole => "whole" }
+            "texture<$shape, $sample>"
+        },
+    }
+}

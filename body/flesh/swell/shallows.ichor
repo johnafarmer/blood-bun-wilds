@@ -1,0 +1,37 @@
+// Across the flat water each fold reflects a little sky, and the ones that lean just right catch the sun.
+use frame
+use rush.wave
+
+fn open_sea(world: vec3, eye: vec3, time: f32, eddies: texture, roll: vec2, streak: vec2) -> vec3 {
+    let p = world.xz
+    let away = distance(frame.eye, world)
+    let quiet = smoothstep(RESTS, ASLEEP, world.z)
+    let far = smoothstep(10, 85, away)
+    let breeze = eddies.sample(p * vec2(0.037, 0.127) + time * vec2(-0.008, 0.022)).rg - 0.5
+    let fine = eddies.sample(p * vec2(0.18, 0.56) + breeze * 0.064 - time * vec2(0.014, 0.047)).rg - 0.5
+    let sway = (roll.y - 0.5) * 0.29 + breeze.y * 0.28
+    let chop = (fine.y * 0.29 + (streak.y - 0.5) * 0.18) * (1 - frame.reduced)
+    let wave = vec2(breeze.x * 0.13 + fine.x * 0.07, sway + chop) * (1 - 0.6 * quiet)
+    let normal = normalize(vec3(wave.x, 1, wave.y))
+    let facing = saturate(dot(eye, normal))
+    let mirror = pow(1 - facing, 4)
+    let seen = reflect(-eye, normal)
+    let tint = mix(vec3(0.035, 0.001, 0.014), vec3(0.32, 0.008, 0.028), saturate(roll.x * 0.65 + streak.x * 0.16 + breeze.y * 0.35 + wave.y))
+    let sky = mix(vec3(0.47, 0.117, 0.116), frame.zenith, smoothstep(0, 0.57, seen.y))
+    let body = mix(tint, sky, mirror * 0.23)
+    // Far away a pixel holds many tiny flashes. Let them gather into one warm path to the horizon.
+    let east = dot(eye.xz, vec2(frame.sun.z, -frame.sun.x))
+    let width = 0.024 + 0.073 * abs(eye.y)
+    let line = (east + wave.x * (0.6 - far * 0.39)) / width
+    let road = exp(-line * line) * smoothstep(0.76, 0.98, dot(-eye, frame.sun))
+    let light = saturate(dot(seen, frame.sun))
+    let tiny = smoothstep(0.47, 0.87, 0.5 + breeze.y * 0.62 + fine.x * (1 - frame.reduced) + (streak.x - 0.5) * 0.4)
+    let sparks = pow(light, 820) * (1 - far) * (1 - frame.reduced)
+    let glint = road * ((0.22 + 0.78 * far) * tiny + 0.042 + 0.05 * frame.reduced) + sparks
+    let ridge = breeze.y * 0.49 + (roll.y - 0.5) * 0.66 + (fine.y - 0.5 * fine.x) * 0.32
+    let broken = smoothstep(0.08, 0.44, fine.x * 0.59 + streak.x * 0.4 + breeze.x * 0.59)
+    let curl = smoothstep(0.15, 0.31, ridge) * broken * (1 - frame.reduced)
+    let tops = curl * curl * (1 - smoothstep(36, 138, away)) * (1 - quiet * 0.86)
+    body += vec3(1.46, 0.54, 0.17) * tops * (0.69 + 0.31 * light)
+    body + vec3(4.7, 1.68, 0.38) * glint
+}

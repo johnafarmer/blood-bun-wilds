@@ -1,0 +1,145 @@
+/// Trunks are picked by distance across the ground, including when the lens
+/// is in the crown. Save room for every silhouette before choosing detail.
+namespace flesh.growth
+
+@repr(C) @derive(Copy)
+struct Rings {
+    full: f32 = 3.0
+    shade: f32 = 9.0
+    middle: f32 = 20.0
+}
+
+fn rings(b: flesh.Budget) -> Rings {
+    match b.cascades {
+        1 => Rings {}
+        2 => Rings { full: 6.0, shade: 15.0, middle: 35.0 }
+        3 => Rings { full: 10.0, shade: 23.0, middle: 42.0 }
+        _ => Rings { full: 14.0, shade: 32.0, middle: 52.0 }
+    }
+}
+
+fn bands(g: Growth) -> Rings {
+    let band = rings(g.budget)
+    if g.mountain && g.budget.cascades >= 3 { band.full += 4.0 }
+    band
+}
+
+// A crown leaving the view can still cover the whole path. Give its
+// shadow the same release as a bent stem. A turn can reverse the fade.
+fn shade_loss(mut strength: f32, casting: bool, step: f32) -> u16 {
+    strength = std.num.clamp(strength + (if casting { step } else { -step }), 0.0, 1.0)
+    ((1.0 - ease(0.0, 1.0, strength)) * 65535.0).to_u16()
+}
+
+fn tree_in_wood(name: str) -> bool {
+    name == "oak-old" || name == "beech-a" || name == "beech-b" || name == "birch-a"
+        || name == "sapling-a" || name == "sapling-b" || name == "pine-far"
+}
+
+@derive(Copy)
+struct Nearest {
+    close: u32 = 0
+    distance: f32 = 240.0
+    beside: u32 = 0
+    gap: f32 = 6.25
+}
+
+priv fn reserve(mut g: Growth, id: u64) {
+    let b = g.batches[id]
+    if b.reserved == 0 { g.calls -= 1 }
+    g.triangles -= b.triangles.to_i64()
+    g.batches[id].reserved += 1
+}
+
+priv fn release(mut g: Growth, id: u64) {
+    g.batches[id].reserved -= 1
+    let b = g.batches[id]
+    if b.reserved == 0 && !b.paid { g.calls += 1 }
+    g.triangles += b.triangles.to_i64()
+}
+
+fn reserve_trees(mut g: Growth, beat: marrow.Beat, sprigs: [marrow.Sprig], band: Rings) -> Nearest {
+    let near = Nearest {}
+    for c in g.line[0..g.waiting.to_u64()] {
+        let s = sprigs[c.root.to_u64()]
+        let p = g.plants[s.piece.to_u64()]
+        if !p.tree { continue }
+        let card = (p.first + p.looks - 1).to_u64()
+        if c.distance < band.middle + 3.0 { reserve(mut g, card - 1) }
+        if c.distance > band.middle { reserve(mut g, card) }
+        if p.looks < 4 || p.young { continue }
+        if c.distance < near.distance {
+            near.close = c.root + 1
+            near.distance = c.distance
+        }
+        let d = s.at.sub(beat.bun.at)
+        let gap = d.x * d.x + d.z * d.z
+        if gap < near.gap {
+            near.beside = c.root + 1
+            near.gap = gap
+        }
+    }
+    near
+}
+
+priv fn place_tree(mut g: Growth, beat: marrow.Beat, s: marrow.Sprig, c: Candidate, plant: Plant, lod: u32, share: f32, first: bool) {
+    let .Some((i, id)) = claim(mut g, plant, lod) else { return }
+    // A close crown taking its full shape can spend the allowance for
+    // several other shadows at once. Let each finish fading in the
+    // casting draw of the same mesh. Keep the charge on the chosen draw
+    // so the fade itself cannot push another tree out of the picture.
+    let hidden = c.hidden
+    if first && lod + 2 < plant.looks {
+        let loss = shade_loss(mut g.springs[c.root.to_u64()].bend.x, g.batches[id].casts, g.shade_step)
+        hidden = std.num.max(hidden, loss)
+        if hidden < 65535 && id == (plant.first + plant.looks - 2).to_u64() {
+            let casting = g.batches[id - 1]
+            if casting.count < casting.room {
+                g.batches[id].count -= 1
+                i = (casting.from + casting.count).to_u64() * 12
+                g.batches[id - 1].count += 1
+                id -= 1
+            }
+        }
+    }
+    // A single profile follows the eye. Crossed profiles already have
+    // two faces, and keep the sun on the side where the tree was sown.
+    let sweep = if g.mountain { age(g, c) } else { 0.0f32 }
+    if plant.portrait { sweep = if first { 1.0 } else { 2.0-share } }
+    let q = if g.batches[id].triangles == 2 {
+        let direction = beat.lens.eye.sub(s.at)
+        let angle = std.f32.atan2(direction.x, direction.z)
+        if plant.portrait {
+            let turns = (angle-s.yaw) * 0.15915494
+            sweep = (turns - std.f32.floor(turns)) * 8.0
+        }
+        math.Quat.from_euler(.Yxz, angle, s.pitch, s.roll)
+    } else { turn(mut g.turns, c.root, s) }
+    let press = math.Vec4.new(share, hidden.to_f32() / 65535.0, s.tint, sweep)
+    plant_row(mut g.batches[id], mut g.poses[i..i + 12], s.at, s.size, q, press)
+    if first && s.size >= 0.45 { spot(mut g, s, c, plant.radius, q) }
+}
+
+fn grow_tree(mut g: Growth, beat: marrow.Beat, s: marrow.Sprig, c: Candidate, p: Plant, band: Rings, near: Nearest) {
+    let d = c.distance
+    let last = p.looks - 1
+    let card = (p.first + last).to_u64()
+    let fine = last == 3 && (g.budget.cascades >= 3 || c.root + 1 == near.close || c.root + 1 == near.beside)
+    let full = if p.landmark && g.budget.cascades > 1 { 1.0 - ease(25.0, 27.0, d) }
+        else if fine { 1.0 - ease(band.full - 1.0, band.full, d) } else { 0.0f32 }
+    let coverage = 1.0 - ease(band.middle, band.middle + 3.0, d)
+    let visible = 1.0 - ease(c.reach * 0.95, c.reach, d)
+    let middle = std.num.min(coverage, visible)
+    if d < band.middle + 3.0 && middle <= full { release(mut g, card - 1) }
+    if full > 0.0 { place_tree(mut g, beat, s, c, p, 0, full, true) }
+    if middle > full {
+        release(mut g, card - 1)
+        let fading = c.hidden < 65535 && !p.landmark
+        let lod = if d < band.shade || fading { last - 2 } else { last - 1 }
+        place_tree(mut g, beat, s, c, p, lod, middle - full, full == 0.0)
+    }
+    if d > band.middle {
+        release(mut g, card)
+        if visible > middle { place_tree(mut g, beat, s, c, p, last, visible - middle, middle == 0.0) }
+    }
+}

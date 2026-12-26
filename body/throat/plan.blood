@@ -1,0 +1,296 @@
+/// What a world sounds like, place by place. Written with names while the world loads, then boiled down to numbers a frame can swallow.
+namespace throat
+
+@repr(u8) @derive(Copy, Eq)
+pub enum World { Forest, Coast, Peaks, Swell }
+
+/// One sound out of a bag. Its number everywhere else is its place in the world's list.
+pub struct Sound {
+    pub name: str
+    /// Seconds in the file between which it goes round and round. Both 0 for a sound that plays once.
+    pub from: f64 = 0.0
+    pub to: f64 = 0.0
+    /// One channel heard as two: each side plays the loop half a turn apart, so a wide place downloads once.
+    pub wide: bool = false
+    /// It is in no bag. The throat makes it itself, `to` seconds of it, whether it goes round or sounds once.
+    pub brew: Brew = .Recorded
+}
+
+/// What a world has to choose from while its plan is made: its sounds, and its layers of music, which are sounds too or are written.
+priv struct Menu { sounds: Vec<Sound>, layers: Vec<str> }
+
+/// No sound at all.
+pub const HUSH: u32 = 4294967295
+
+/// How much of each a world may have. An array wants a plain number, so each is written twice.
+pub const SOUNDS: u64 = 160
+pub const BEDS: u64 = 16
+pub const LAYERS: u64 = 12
+priv const PLACES: u64 = 8
+
+/// Somebody who sings here: his two songs, how often it is him, and how far off he sits.
+@repr(C) @derive(Copy)
+priv struct Singer {
+    songs: [u32; 2] = [HUSH; 2]
+    weight: f64 = 1.0
+    near: f64 = 0.0
+    far: f64 = 0.0
+    gain: f64 = 1.0
+    /// Never answered.
+    alone: bool = false
+}
+
+/// Seconds between two songs, how often one is answered, and how soon.
+@repr(C) @derive(Copy)
+priv struct Chorus {
+    min_gap: f64 = 0.0
+    max_gap: f64 = 0.0
+    answered: f64 = 0.0
+    answer_min: f64 = 0.0
+    answer_max: f64 = 0.0
+    singers: [Singer; 4] = [Singer {}; 4]
+    count: u32 = 0
+}
+
+@repr(C) @derive(Copy)
+priv struct Place {
+    beds: [f64; 16] = [0.0; 16]
+    layers: [f64; 12] = [0.0; 12]
+    chorus: Chorus = Chorus {}
+    /// How loud waves break here, and how much of the room answers Bun.
+    surf: f64 = 0.0
+    room: f64 = 0.0
+}
+
+/// A bed that swells as Bun nears that water, whatever the place. `bed` is its place among the beds.
+@repr(C) @derive(Copy)
+priv struct Gush { bed: u32 = HUSH, gain: f64 = 0.0 }
+
+/// The sounds every world shares.
+@repr(C) @derive(Copy)
+priv struct Known {
+    /// Four for each `marrow.Footing`, and for the ground only this world's ear tells apart.
+    steps: [u32; 56] = [HUSH; 56]
+    quilt: [u32; 4] = [HUSH; 4]
+    jump: u32 = HUSH
+    hop: u32 = HUSH
+    dash: u32 = HUSH
+    land: [u32; 3] = [HUSH; 3]
+    bounce: u32 = HUSH
+    brush: u32 = HUSH
+    berry: u32 = HUSH
+    golden: u32 = HUSH
+    haven: u32 = HUSH
+    splash: u32 = HUSH
+    fell: u32 = HUSH
+    returned: u32 = HUSH
+    huff: u32 = HUSH
+    breath: u32 = HUSH
+    snore: u32 = HUSH
+    sigh: u32 = HUSH
+    tail: u32 = HUSH
+    eat: u32 = HUSH
+    /// What only some worlds have: a right and a left paw in the sand, spouts that warn, open and calm, and a ride and a high one.
+    scoops: [u32; 2] = [HUSH; 2]
+    dug: u32 = HUSH
+    spouts: [u32; 3] = [HUSH; 3]
+    rides: [u32; 2] = [HUSH; 2]
+    waves: [u32; 3] = [HUSH; 3]
+    /// One flap of an ear and one swing of his coat for each side, what falls off him, and a slide with its spray.
+    ears: [u32; 2] = [HUSH; 2]
+    coats: [u32; 2] = [HUSH; 2]
+    shed: u32 = HUSH
+    slide: u32 = HUSH
+    spray: u32 = HUSH
+}
+
+@repr(C)
+priv struct Plan {
+    known: Known = Known {}
+    bed_count: u32 = 0
+    beds: [u32; 16] = [HUSH; 16]
+    layer_count: u32 = 0
+    layers: [u32; 12] = [HUSH; 12]
+    /// The piece that plays once, when Bun reaches Rahn.
+    finale: u32 = HUSH
+    stream: Gush = Gush {}
+    fall: Gush = Gush {}
+    places: [Place; 8] = [Place {}; 8]
+    /// By what share each bed swells with a gust.
+    gusty: [f64; 16] = [0.0; 16]
+    /// Wet sand sounds unlike dry sand, and deep snow unlike a dusting.
+    sandy: bool = false
+    snowy: bool = false
+    /// He is out on the long wave, and `Throat.surge` says how.
+    rides: bool = false
+    waters: Waters = Waters {}
+}
+
+/// Every sound a world may ask for.
+pub fn World.sounds(world: World) -> Vec<Sound> {
+    match world {
+        .Forest => forest_menu().sounds
+        .Coast => coast_menu().sounds
+        .Peaks => peaks_menu().sounds
+        .Swell => swell_menu().sounds
+    }
+}
+
+priv fn plan_world(world: World, mut p: Plan, mut book: Songbook) {
+    match world {
+        .Forest => plan_forest(mut p)
+        .Coast => {
+            plan_coast(mut p)
+            write_song(coast_quill(), COAST_SONG, SWASH * 4.0, mut book)
+        }
+        .Peaks => {
+            plan_peaks(mut p)
+            write_song(peaks_quill(), PEAKS_SONG, 25.6, mut book)
+        }
+        .Swell => {
+            plan_swell(mut p)
+            write_song(swell_quill(), SWELL_SONG, ROUND, mut book)
+        }
+    }
+}
+
+/// Stone or timber that answers: seconds it rings, and the pitch in Hz its ring has darkened to by its end.
+@derive(Copy)
+priv struct Room { seconds: f64, tone: f64 }
+
+priv fn room_of(world: World) -> Option<Room> {
+    match world {
+        .Forest => .None
+        .Coast => .Some(Room { seconds: 2.8, tone: 1100.0 })
+        // A small room of logs, with a rug and a quilt in it: close, soft and soon over.
+        .Peaks => .Some(Room { seconds: 0.5, tone: 1500.0 })
+        // Walls of water, all around and close.
+        .Swell => .Some(Room { seconds: 1.5, tone: 1700.0 })
+    }
+}
+
+/// The highest level the loudest moments may reach. Quick paws, a berry and three notes can fall on the same moment by the sea, and out on it.
+priv fn ceiling_of(world: World) -> Option<f64> { if world == .Coast || world == .Swell { .Some(0.84) } else { .None } }
+
+/// The number of a sound, or `HUSH` when the world has none by that name.
+priv fn number_of(sounds: Vec<Sound>, name: str) -> u32 {
+    for i in 0..sounds.len() {
+        if sounds[i].name == name { return i.to_u32() }
+    }
+    HUSH
+}
+
+// ---------------------------------------------------------------- filling the bag
+
+/// In the order of `marrow.Footing`, with room for one more.
+priv const FOOTINGS: [str; 13] = ["grass", "soil", "moss", "rock", "wood", "leaf", "mushroom", "gravel", "water", "quilt", "ice", "snow", "sand"]
+
+/// Bun's paws on each of these grounds, four ways, and then everything he and Rahn bring to every world.
+priv fn shared_sounds(grounds: [str]) -> Vec<Sound> {
+    let sounds: Vec<Sound> = []
+    for ground in grounds {
+        for i in 1..=4 { sounds.push(Sound { name: "step-$ground-$i" }) }
+    }
+    let shared: [str; 19] = [
+        "jump", "air-hop", "dash", "land-soft", "land-medium", "land-heavy", "brush-leaves", "berry-pluck", "golden", "checkpoint"
+        "splash", "fall", "returned", "bun-huff", "rahn-breath", "rahn-snore", "rahn-sigh", "rahn-tail", "rahn-eat"
+    ]
+    for name in shared {
+        let breath = name == "rahn-breath"
+        sounds.push(Sound { name: name.clone(), from: if breath { 0.25 } else { 0.0 }, to: if breath { 16.25 } else { 0.0 } })
+    }
+    sounds
+}
+
+priv fn add_once(mut sounds: Vec<Sound>, name: str) { sounds.push(Sound { name: name.clone() }) }
+
+/// A bed goes round in 36 seconds and a layer of music in 16, both past a short lead-in that hides the seam.
+priv fn add_bed(mut sounds: Vec<Sound>, name: str) { sounds.push(Sound { name: name.clone(), from: 0.3, to: 36.3 }) }
+
+priv fn add_layer(mut sounds: Vec<Sound>, name: str) { sounds.push(Sound { name: name.clone(), from: 0.3, to: 16.3 }) }
+
+/// A bed on one channel that is heard on both. Lengths that differ never line up again, so no two of them repeat together.
+priv fn add_wide_bed(mut sounds: Vec<Sound>, name: str, seconds: f64) {
+    sounds.push(Sound { name: name.clone(), from: 0.3, to: 0.3 + seconds, wide: true })
+}
+
+/// A loop on one channel that something else than a place turns up: a slide, or a spot in the world.
+priv fn add_loop(mut sounds: Vec<Sound>, name: str, seconds: f64) {
+    sounds.push(Sound { name: name.clone(), from: 0.3, to: 0.3 + seconds })
+}
+
+priv fn add_bird(mut sounds: Vec<Sound>, name: str) {
+    for i in 1..=2 { sounds.push(Sound { name: "bird-$name-$i" }) }
+}
+
+// ---------------------------------------------------------------- boiling it down
+
+/// Finds what every world shares. Ground nobody recorded sounds like the first the world lists.
+priv fn know(mut p: Plan, menu: Menu, own_ground: str = "") {
+    let sounds: view Vec<Sound> = menu.sounds
+    for f in 0..FOOTINGS.len() {
+        for i in 0..4 {
+            let own = number_of(sounds, "step-${FOOTINGS[f]}-${i + 1}")
+            p.known.steps[f * 4 + i] = if own == HUSH { i.to_u32() } else { own }
+        }
+    }
+    for i in 0..4 { p.known.steps[52 + i] = number_of(sounds, "step-$own_ground-${i + 1}") }
+    for i in 0..4 { p.known.quilt[i] = number_of(sounds, "step-quilt-${i + 1}") }
+    p.known.jump = number_of(sounds, "jump")
+    p.known.hop = number_of(sounds, "air-hop")
+    p.known.dash = number_of(sounds, "dash")
+    p.known.land = [number_of(sounds, "land-soft"), number_of(sounds, "land-medium"), number_of(sounds, "land-heavy")]
+    p.known.brush = number_of(sounds, "brush-leaves")
+    p.known.berry = number_of(sounds, "berry-pluck")
+    p.known.golden = number_of(sounds, "golden")
+    p.known.haven = number_of(sounds, "checkpoint")
+    p.known.splash = number_of(sounds, "splash")
+    p.known.fell = number_of(sounds, "fall")
+    p.known.returned = number_of(sounds, "returned")
+    p.known.huff = number_of(sounds, "bun-huff")
+    p.known.breath = number_of(sounds, "rahn-breath")
+    p.known.snore = number_of(sounds, "rahn-snore")
+    p.known.sigh = number_of(sounds, "rahn-sigh")
+    p.known.tail = number_of(sounds, "rahn-tail")
+    p.known.eat = number_of(sounds, "rahn-eat")
+}
+
+/// Gives every bed and every layer its number.
+priv fn lay(mut p: Plan, menu: Menu, finale: str) {
+    p.finale = number_of(menu.sounds, finale)
+    for i in 0..menu.sounds.len() {
+        if !menu.sounds[i].name.starts_with("bed-") { continue }
+        p.beds[p.bed_count.to_u64()] = i.to_u32()
+        p.bed_count += 1
+    }
+    for name in menu.layers {
+        p.layers[p.layer_count.to_u64()] = number_of(menu.sounds, name)
+        p.layer_count += 1
+    }
+}
+
+/// How loud one bed or layer is in a place. A name nobody has is a slip of the pen, so it stops the world from loading.
+priv fn pour(mut p: Plan, menu: Menu, place: u64, name: str, gain: f64) {
+    if menu.layers.find_index({ layer => layer == name }) is .Some(i) {
+        p.places[place].layers[i] = gain
+        return
+    }
+    let bed = bed_of(p, menu, name)
+    assert bed != HUSH
+    p.places[place].beds[bed.to_u64()] = gain
+}
+
+/// The place of a bed among the beds.
+priv fn bed_of(p: Plan, menu: Menu, name: str) -> u32 {
+    let sound = number_of(menu.sounds, name)
+    for i in 0..p.bed_count { if p.beds[i.to_u64()] == sound { return i } }
+    HUSH
+}
+
+priv fn seat(mut p: Plan, menu: Menu, place: u64, name: str, singer: Singer) {
+    let n = p.places[place].chorus.count.to_u64()
+    let songs = [number_of(menu.sounds, "bird-$name-1"), number_of(menu.sounds, "bird-$name-2")]
+    assert songs[0] != HUSH && songs[1] != HUSH
+    p.places[place].chorus.singers[n] = Singer { songs, ..singer }
+    p.places[place].chorus.count += 1
+}

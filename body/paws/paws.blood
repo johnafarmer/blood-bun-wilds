@@ -1,0 +1,102 @@
+/// Bun on his paws. Give him a wish and a yard, and he takes one step of 1/120 s.
+///
+///     yard.learn(bones.solids[0..bones.solid_count.to_u64()])
+///     bun.wake(paws.Tuning.of(paws.Feel {}))
+///     bun.place(bones.spawn.at, bones.spawn.heading)
+///     bun.step(yard, paws.Place.of(bones, drifters), footing, intent)
+///
+/// Every number is binary32 and rounds once for each operation, so the same wishes give the same run
+/// everywhere, to the last bit.
+namespace paws
+
+/// Everything about Bun that lasts from one step to the next. Flat, so the page can lend its memory.
+@repr(C)
+pub struct Paws {
+    pub stance: marrow.Stance = marrow.Stance {}
+    /// What the last step did, in order.
+    pub deed_count: u32 = 0
+    pub deeds: [marrow.Deed; 6] = [marrow.Deed {}; 6]
+    /// Falling speed at the last landing, in m/s.
+    pub landing: f32 = 0.0
+    priv tune: Tuning = Tuning {}
+    /// What the last solid he stood on is made of.
+    priv on_solid: marrow.Footing = .Grass
+    priv dashes_left: i32 = 0
+    /// Which buttons were down at the last step.
+    priv jump_held: bool = false
+    priv dash_held: bool = false
+    priv coyote: f32 = 0.0
+    priv jump_buffer: f32 = 0.0
+    priv dash_time: f32 = 0.0
+    priv dash_wait: f32 = 0.0
+    /// Going up from a jump or a hop with the button still down.
+    priv rising: bool = false
+    /// Running against the way he was going, until he goes the way he runs.
+    priv turning: bool = false
+    priv dash_way: math.Vec2 = math.Vec2 {}
+    /// The speed of the solid underfoot, and the part of it he takes along through the air.
+    priv ride: math.Vec3 = math.Vec3 {}
+    priv carry: math.Vec2 = math.Vec2 {}
+    /// How much of a slide is in his feet, 0 to 1, and the pace a dash eases down to.
+    priv slide: f32 = 0.0
+    priv dash_keep: f32 = 0.0
+    priv whirl: Whirl = Whirl {}
+    priv hang: Hang = Hang {}
+    priv near: Nearby = Nearby {}
+}
+
+/// Bun before he is woken. Zeroed memory does as well: `wake` and `place` set all that matters.
+pub fn Paws.new() -> Paws { Paws {} }
+
+/// Tells him how he moves. Once, before anything else.
+pub fn Paws.wake(mut p: Paws, tune: Tuning) { p.tune = tune }
+
+/// Stands him somewhere at rest. Heading 0 looks along +z and grows toward +x.
+pub fn Paws.place(mut p: Paws, at: math.Vec3, heading: f32) {
+    let turn = heading.to_f64()
+    p.stand(at, math.Vec2 { x: std.f64.sin(turn).to_f32(), y: std.f64.cos(turn).to_f32() })
+}
+
+/// The same, facing along a unit vector on the ground plane.
+pub fn Paws.stand(mut p: Paws, at: math.Vec3, facing: math.Vec2) {
+    p.stance = marrow.Stance { at, facing, grounded: true, dash_ready: true, hops_left: p.tune.max_hops.to_u32() }
+    p.deed_count = 0
+    p.landing = 0.0
+    p.dashes_left = 1
+    p.jump_held = false
+    p.dash_held = false
+    p.coyote = 0.0
+    p.jump_buffer = 0.0
+    p.dash_time = 0.0
+    p.dash_wait = 0.0
+    p.rising = false
+    p.turning = false
+    p.dash_way = math.Vec2 {}
+    p.ride = math.Vec3 {}
+    p.carry = math.Vec2 {}
+    p.slide = 0.0
+    p.dash_keep = 0.0
+    p.whirl = Whirl {}
+    p.hang = new_hang(at)
+}
+
+/// Water lifts him: called before a step, it makes his upward speed `speed` once that step is taken. He is off
+/// his feet, steers as in a jump, and has his hop and his dash back.
+pub fn Paws.raise(mut p: Paws, speed: f64) {
+    // The step takes a share of gravity off before it moves, so that much goes on top.
+    let pull = if speed > 0.0 { p.tune.gravity_rise } else { p.tune.gravity_fall }
+    p.stance.velocity.y = (speed + pull.to_f64() * p.tune.dt.to_f64()).to_f32()
+    p.stance.grounded = false
+    p.stance.support = -1
+    p.stance.hops_left = p.tune.max_hops.to_u32()
+    p.dashes_left = 1
+    p.dash_wait = 0.0
+    p.rising = false
+    p.whirl.given = false
+    breathe(mut p.hang)
+}
+
+/// What the solid under his paws is made of. None in the air and on the ground, where the world answers.
+pub fn Paws.underfoot(p: Paws) -> Option<marrow.Footing> {
+    if p.stance.grounded && p.stance.support >= 0 { .Some(p.on_solid) } else { .None }
+}

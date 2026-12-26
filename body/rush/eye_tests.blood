@@ -1,0 +1,151 @@
+/// The eye goes along on wild rides and has to come back dry, steady and with Bun in the picture.
+namespace rush
+
+/// What one ride looked like through the lens, at its worst.
+@derive(Copy)
+priv struct Look {
+    /// Radians a second the look turned, and how far the horizon tipped.
+    turned: f64 = 0.0
+    tipped: f32 = 0.0
+    /// Least meters over the water.
+    dry: f32 = 100.0
+    /// Farthest he was from the middle of the picture, sideways and up or down. The edge is at 1.
+    aside: f32 = 0.0
+    above: f32 = 0.0
+    /// The share of the pictures in the air that showed neither the lip nor where he comes down.
+    lost: f64 = 0.0
+    /// The least it looked onto the deck in the air, as the sine of the angle. Below zero it would see the board from beneath, and no Bun.
+    onto: f32 = 1.0
+}
+
+priv fn place_in(l: marrow.Lens, at: math.Vec3) -> math.Vec2 {
+    let d = l.look.conjugate().mul_vec3(at.sub(l.eye))
+    if d.z > -0.01 { return math.Vec2 { x: 9.0, y: 9.0 } }
+    let tall = std.f32.tan(l.fov * 0.5)
+    math.Vec2 { x: d.x / -d.z / tall / l.aspect, y: d.y / -d.z / tall }
+}
+
+priv fn shows(l: marrow.Lens, at: math.Vec3) -> bool {
+    let p = place_in(l, at)
+    std.f32.abs(p.x) < 1.0 && std.f32.abs(p.y) < 1.0
+}
+
+/// Meters to the nearest water, straight across the wave: the wall, the lip, the roof and the back of it. An eye that went through would have to
+/// come to nothing first.
+priv fn to_water(at: math.Vec3, tide: wave.Tide) -> f32 {
+    let cut = wave.slice(at.z, tide)
+    let point = math.Vec2 { x: at.x - cut.aside, y: at.y - cut.lift }
+    let nearest: f32 = 100.0
+    for k in 0..200 {
+        let up = -6.0 + k.to_f32() * 0.12
+        let edge = cut.long
+        let spot = if up <= edge { wave.face(up, cut) } else { wave.back(up - edge, cut) }
+        nearest = std.f32.min(nearest, spot.sub(point).length())
+    }
+    nearest
+}
+
+/// Up to the lip and off it, down to the foot and up again.
+priv fn eager(r: Ride, mut last: marrow.Wish) {
+    let long = wave.slice(r.along.to_f32(), r.tide()).wall.to_f64()
+    let climbs = if r.on == .Air || r.up > 0.72 * long { false } else if r.up < 0.2 * long { true } else { last.stick.x < 0.0 }
+    let turning = r.on == .Air && r.lands_in() > 1.0
+    last = keys(climbs || turning, r.on == .Water && !climbs, r.up > 0.55 * long && climbs, r.steps % 700 < 5)
+}
+
+/// Rides for a while with a cat on the keys, or with somebody who takes every turn and every air as fast as he can, looked at so many times a second.
+priv fn watch(number: u64, every: u64, calm: bool) -> Look {
+    let r = Ride.new()
+    r.start_at(number.to_f32(), 200.0 + (number % 6).to_f64() * 290.0)
+    let seed = marrow.Seed.new(number.to_u32())
+    let (last, eye, lens, out) = (marrow.Wish {}, Eye.new(), marrow.Lens {}, Look {})
+    let dt = every.to_f64() / 240.0
+    let (budget, flying, lost) = (0.0f64, 0.0f64, 0.0f64)
+    for i in 0..(30.0 / dt).to_u64() {
+        budget += dt
+        while budget >= STEP - 0.000000001 {
+            budget = std.f64.max(0.0, budget - STEP)
+            if number % 2 == 0 { last = cat(r, mut seed, mut last) } else { eager(r, mut last) }
+            r.wish(last)
+            r.step()
+        }
+        let seat = r.seat((budget / STEP).to_f32())
+        let was = lens.look
+        eye.follow(seat, r.tide(), dt, calm, mut lens)
+        if i > 0 {
+            let (a, b) = (was.mul_vec3(math.Vec3.Z), lens.look.mul_vec3(math.Vec3.Z))
+            out.turned = std.f64.max(out.turned, 2.0 * std.f64.asin(std.f64.min(1.0, a.sub(b).length().to_f64() * 0.5)) / dt)
+        }
+        out.tipped = std.f32.max(out.tipped, std.f32.abs(lens.look.mul_vec3(math.Vec3.X).y))
+        out.dry = std.f32.min(out.dry, to_water(lens.eye, r.tide()))
+        let him = place_in(lens, seat.at.add(seat.crown.scale(0.2)))
+        out.aside = std.f32.max(out.aside, std.f32.abs(him.x))
+        out.above = std.f32.max(out.above, std.f32.abs(him.y))
+        if seat.flying {
+            flying += 1.0
+            out.onto = std.f32.min(out.onto, lens.eye.sub(seat.at).normalize_or_zero().dot(seat.crown))
+            let lip = wave.water(seat.along + 4.0, wave.slice(seat.along + 4.0, r.tide()).wall, r.tide())
+            if !shows(lens, seat.goal) && !shows(lens, lip) { lost += 1.0 }
+        }
+    }
+    out.lost = lost / std.f64.max(flying, 1.0)
+    out
+}
+
+/// The edge of the picture is at 1, sideways and up or down. He never gets nearer to it than this.
+priv const IN_SIGHT: f32 = 0.96
+/// How far two rates of pictures may disagree about where the eye is, in meters, and where it looks, in radians.
+priv const APART: f32 = 0.2
+priv const LOOKS_APART: f32 = 0.045
+
+@tag("native")
+test "at 24 to 240 pictures a second the look turns softly, the eye stays dry and he stays in sight" (seed: u64) {
+    for every in [10u64, 8, 4, 2, 1] {
+        let l = watch(seed, every, false)
+        assert l.turned < TURN * 1.01 && l.dry > DRY - 0.01
+        assert l.aside < IN_SIGHT && l.above < IN_SIGHT && l.lost == 0.0
+        // About five degrees of roll in the wildest bend.
+        assert l.tipped < 0.09 && l.onto > 0.0
+    }
+}
+
+@tag("native")
+test "with less motion the horizon lies level and the look turns less than half as fast" (seed: u64) {
+    for every in [10u64, 4, 1] {
+        let l = watch(seed, every, true)
+        assert l.turned < CALM_TURN * 1.01 && l.tipped < 0.0001
+        assert l.dry > DRY - 0.01 && l.aside < IN_SIGHT && l.above < IN_SIGHT && l.onto > 0.0
+    }
+}
+
+/// Where the eye is after so many seconds, and where it looks.
+priv fn after(seconds: u64, every: u64, aspect: f32) -> marrow.Lens {
+    let (r, eye, lens, last) = (Ride.new(), Eye.new(), marrow.Lens { aspect }, marrow.Wish {})
+    r.start_at(0.0, 640.0)
+    for _ in 0..seconds * 240 / every {
+        for _ in 0..every / 2 {
+            eager(r, mut last)
+            r.wish(last)
+            r.step()
+        }
+        eye.follow(r.seat(1.0), r.tide(), every.to_f64() / 240.0, false, mut lens)
+    }
+    lens
+}
+
+@tag("native")
+test "a slow screen and a fast one see the same ride from the same place" {
+    for seconds in [3u64, 7, 11, 16] {
+        let fast = after(seconds, 2, 1.7777778)
+        for every in [10u64, 8, 4] {
+            let slow = after(seconds, every, 1.7777778)
+            assert slow.eye.sub(fast.eye).length() < APART
+            assert slow.look.mul_vec3(math.Vec3.Z).sub(fast.look.mul_vec3(math.Vec3.Z)).length() < LOOKS_APART
+        }
+    }
+}
+
+test "a tall screen opens up and down, and sees at least as much to both sides as it can" {
+    let (wide, tall) = (after(1, 4, 1.7777778), after(1, 4, 0.5))
+    assert tall.fov > wide.fov + 0.3 && tall.fov <= 1.6
+}

@@ -1,0 +1,46 @@
+/// Who is being fed on: the machine, its card, and who else is drinking from it. A frame time means nothing without these.
+namespace leeches
+
+priv fn told(program: str, args: [str]) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { cmd.args.push(a.clone()) }
+    cmd.timeout_ns = 10 * SECOND
+    let out = std.sys.Process.run(cmd) ?? return ""
+    out.stdout.trim().clone()
+}
+
+/// The machine by name, its processor, and its card and driver where the maker's tool is there to ask.
+pub fn host() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let name = std.sys.Env.hostname() ?? "a nameless machine"
+    let chip = ""
+    for line in (std.sys.Fs.read_text("/proc/cpuinfo") ?? "").lines() {
+        if line.starts_with("model name") {
+            chip = ", ${line[(line.find(":") ?? 0) + 1..line.len()].trim()}"
+            break
+        }
+    }
+    let card = told("nvidia-smi", ["--query-gpu=name,driver_version", "--format=csv,noheader"])
+    if card.is_empty() { "$name$chip" } else { "$name$chip, $card" }
+}
+
+/// What the machine is busy with right now: its load, and how much of the card is taken.
+pub fn crowd() -> str needs { std.sys.Fs, std.sys.Process } {
+    let load = (std.sys.Fs.read_text("/proc/loadavg") ?? "").split(" ")
+    let card = told("nvidia-smi", ["--query-gpu=utilization.gpu,memory.used,clocks.sm", "--format=csv,noheader"])
+    "load ${load[0]}${if card.is_empty() { "" } else { ", card at $card" }}"
+}
+
+/// Megabytes held by a program and everything it started, which share its group. Memory that two of them share counts twice.
+priv fn weight_of(leader: u32) -> f64 needs { std.sys.Fs } {
+    let pages: u64 = 0
+    for entry in std.sys.Fs.list("/proc") ?? [] {
+        let _ = std.num.parse_u64(entry.name) ?? continue
+        // The name of a program may hold anything, so the numbers are counted from behind it: state, parent, group.
+        let stat = std.sys.Fs.read_text("/proc/${entry.name}/stat") ?? continue
+        let words = (stat.split(") ")[stat.split(") ").len() - 1]).split(" ")
+        if words.len() < 3 || words[2] != "$leader" { continue }
+        let held = (std.sys.Fs.read_text("/proc/${entry.name}/statm") ?? continue).split(" ")
+        if held.len() > 1 { pages += std.num.parse_u64(held[1]) ?? 0 }
+    }
+    pages.to_f64() * 4096.0 / MEGA
+}

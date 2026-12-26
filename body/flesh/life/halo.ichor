@@ -1,0 +1,29 @@
+// The soft light round a berry: a card that always faces the lens and only ever adds.
+use frame
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// `look` is how strong it is, and 1 for a golden one.
+input { place: vec4, look: vec2 }
+varying { at: vec2, look: vec2 }
+// The second one stays empty, so whatever is behind keeps its own motion.
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) - 0.5
+    let right = normalize(vec3(frame.steady[0].x, frame.steady[1].x, frame.steady[2].x))
+    let up = normalize(vec3(frame.steady[0].y, frame.steady[1].y, frame.steady[2].y))
+    varying.at = corner
+    varying.look = input.look
+    frame.clip * vec4(input.place.xyz + (right * corner.x + up * corner.y) * input.place.w, 1)
+}
+
+fn fragment() {
+    let weight = max(1 - length(varying.at) * 2, 0)
+    output.color = vec4(mix(vec3(0.17, 0.42, 1), vec3(1, 0.56, 0.09), varying.look.y), weight * weight * varying.look.x)
+    if MOTION { output.velocity = vec4(0) }
+}

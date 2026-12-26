@@ -1,0 +1,101 @@
+// A rock pool: a still sheet at a height of its own, clear to the bottom, a net of sunlight on the stones and thin rings round whatever
+// stands in it. The cave's pool is one of them too, and gets its light from below, through the rock.
+use bottom
+use motion
+
+choice ROOFED = false
+choice MOTION = false
+variants {
+    low: STEPS = 0
+    medium: SEES = true, MOTION = true, STEPS = 4, COARSE = true
+    high: SEES = true, MOTION = true, STEPS = 6
+    ultra: SEES = true, MOTION = true, STEPS = 9
+    cave_low: ROOFED = true
+    cave_medium: ROOFED = true, SEES = true, MOTION = true, STEPS = 4, COARSE = true
+    cave_high: ROOFED = true, SEES = true, MOTION = true, STEPS = 6
+    cave_ultra: ROOFED = true, SEES = true, MOTION = true, STEPS = 9
+}
+
+material { ripples: texture, behind: texture if SEES, depth: texture<depth> if SEES }
+
+// `bed` is how high the ground lies under this point, `rock` the meters to the nearest thing that stands in the water.
+input { at: vec3, bed: f32, rock: f32 }
+varying { world: vec3, bed: f32, rock: f32, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn vertex() -> vec4 {
+    varying.world = input.at
+    varying.bed = input.bed
+    varying.rock = input.rock
+    if MOTION {
+        varying.now = frame.steady * vec4(input.at, 1)
+        varying.before = frame.clip_before * vec4(input.at, 1)
+    }
+    frame.clip * vec4(input.at, 1)
+}
+
+// 1 on a thin line where `at` passes `middle`.
+fn thread(at: f32, middle: f32, wide: f32) -> f32 { 1 - smoothstep(wide * 0.3, wide, abs(at - middle)) }
+
+fn fragment() {
+    let world = varying.world
+    let p = world.xz
+    let here = pixel.at / frame.size
+    let line = frame.eye - world
+    let away = length(line)
+    let view = line / away
+    let depth = world.y - varying.bed
+    let long = material.ripples.sample(p * 0.061 + frame.time * vec2(0.011, 0.007)).rgb
+    let short = material.ripples.sample(p.yx * 0.27 + long.rg * 0.11 - frame.time * vec2(0.017, 0.023)).rgb
+    let slope = ((long.rg - 0.5) * 0.14 + (short.rg - 0.5) * 0.13) * smoothstep(0, 0.12, depth)
+    let normal = normalize(vec3(slope.x, 1, slope.y))
+    // A little less of a mirror than real water, so the pool's floor is there to see from a small dog's height.
+    let mirror = pow(1 - clamp(dot(normal, view) + 0.13, 0.02, 1), 5) * 0.9 + 0.022
+    let ray = reflect(-view, normal)
+    let up = normalize(vec3(ray.x, abs(ray.y) + 0.06, ray.z))
+    let day = daylight(clear_sky(vec3(0, 1, 0)))
+
+    // Under the cave's roof the light comes from below and paints its net on everything.
+    let net = caustics(material.ripples, world - view * (depth / max(view.y, 0.25)), 1.6, frame.time)
+    let overhead = if ROOFED { vec3(0.004, 0.022, 0.034) + vec3(0.02, 0.2, 0.24) * (net * 0.3) } else { clear_sky(up) }
+    let reflected = if SEES { mirrored(material.behind, material.depth, world, up, overhead) } else { overhead }
+    // Clear water takes its green from the lit floor behind it. Without that picture the paint has to bring its own.
+    let deep = if SEES { vec3(0.001, 0.028, 0.12) } else { vec3(0.001, 0.085, 0.125) }
+    let body = if ROOFED { deep + vec3(0.004, 0.36, 0.42) * (net * net * 0.62) } else {
+        mix(vec3(0.02, 0.27, 0.24), vec3(0.006, 0.13, 0.17), smoothstep(0.2, 1.2, depth)) * day
+    }
+    // A hand's depth would leave clear water without any color. These pass for the deep ones they are painted after. In the cave a patch of
+    // sunlit floor would show as smears through paint that is too thin.
+    let deeper = if ROOFED { if SEES { 3.0 } else { 8.0 } } else { 3.4 }
+    let shine = if ROOFED { vec3(0.5) } else { day }
+    let light = if ROOFED { 0.3 } else { 1.7 }
+    let look = Look { line, away, view, depth, body, deeper, day: shine, mirror, slope: slope * 1.5, light }
+    let seen = if SEES { bottom_seen(look, material.behind, material.depth, material.ripples, world, here) } else { bottom_painted(look) }
+    let half = normalize(view + frame.sun)
+    let spark = if ROOFED { vec3(0) } else { frame.sun_color * (pow(max(dot(normal, half), 0), 1600) * 8) }
+
+    // Thin rings lie round every stone and along the edge, broken where the surface tilts away from the light.
+    let breath = sin(frame.time * 0.9 + long.b * 9) * 0.5 + 0.5
+    let broken = smoothstep(0.66, 0.86, short.b + long.r * 0.4)
+    let rock = 1 - smoothstep(0.15, 0.7, varying.rock)
+    let edge = seen.drop + (short.b - 0.5) * 0.022
+    let touch = thread(edge, 0.021, 0.018) * (rock * (breath * 0.52 + 0.28) + 0.18)
+    let round = varying.rock + (long.g - 0.5) * 0.34 + (short.r - 0.5) * 0.1
+    let rings = thread(round, breath * 0.1 + 0.2, 0.016) * 0.6
+    let white = max(rings, touch) * (broken * 0.95 + 0.03) * (1 - smoothstep(10, 45, away))
+    let lit = if ROOFED { vec3(0.3, 0.62, 0.7) } else { day * 0.75 }
+    let clear = mix(seen.under, reflected, mirror) + spark
+    if SEES {
+        // The last centimeters show wet rock through the surface. The
+        // ripples break the edge and leave short runs of bubbles behind.
+        let rim = (1 - smoothstep(0.012, 0.095, edge)) * rock
+        clear = mix(clear, seen.under * vec3(0.51, 0.65, 0.67), rim)
+    }
+    let water = mix(clear, lit, white)
+    // Light on the floor cannot shine through paint, so without the picture behind it lies on the water.
+    let web = if SEES { 0.0 } else { net * smoothstep(0.02, 0.3, depth) * (1 - smoothstep(8, 20, away)) * 0.24 }
+    let color = if ROOFED { water } else { water + lit * web }
+    let opacity = saturate(max(seen.cover + web, white)) * smoothstep(0, 0.012, depth)
+    output.color = vec4(color, opacity)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, opacity) }
+}

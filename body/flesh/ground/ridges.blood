@@ -1,0 +1,256 @@
+/// Roots that cross the path, and crumbled soil where a stone presses into the ground. Each is a low strip with a rounded back, laid over
+/// the real hillside point by point and buried at its edges.
+namespace flesh.ground
+
+/// Meters across a square whose strips are drawn together, and from the lens to the last of them.
+priv const TANGLE: f64 = 8.0
+const SEEN: f32 = 16.0
+
+/// A point of a strip, 16 bytes: its place, and its tone as unorm8x4 with the shade of the ground already in it.
+@repr(C) @derive(Copy)
+pub struct Fiber {
+    pub at: [f32; 3] = [0.0; 3]
+    pub tone: [u8; 4] = [0; 4]
+}
+
+/// Strips that lie close together, one after another in the list of corners, and the ball that holds them.
+@repr(C) @derive(Copy)
+pub struct Tangle {
+    pub center: math.Vec3 = math.Vec3 {}
+    pub radius: f32 = 0.0
+    pub first: u32 = 0
+    pub count: u32 = 0
+}
+
+pub struct Weave {
+    pub fibers: Vec<Fiber> = []
+    pub corners: Vec<u32> = []
+    pub tangles: Vec<Tangle> = []
+    priv strips: Vec<Strip> = []
+}
+
+/// One strip: the square it begins in, counted row by row, and its corners.
+@derive(Copy)
+priv struct Strip { square: i64, first: u64, count: u64 }
+
+/// What a strip is cut from.
+priv struct Bed {
+    soil: view skeleton.Soil
+    shade: view skeleton.Soil
+    basins: Vec<Basin>
+}
+
+/// Bare cliff has no loose soil to mound, and a strip across its edge would stretch into a long brown plate.
+priv fn Bed.is_cliff(b: Bed, x: f64, z: f64) -> bool {
+    let step = std.f64.max(0.5, b.soil.cell)
+    let dx = b.soil.height(x + step, z) - b.soil.height(x - step, z)
+    let dz = b.soil.height(x, z + step) - b.soil.height(x, z - step)
+    dx * dx + dz * dz > 1.6 * step * (1.6 * step)
+}
+
+priv fn Bed.wet(b: Bed, x: f64, z: f64) -> f32 {
+    damp(b.basins, math.Vec3.new(x.to_f32(), b.soil.height(x, z).to_f32(), z.to_f32()))
+}
+
+/// Where a strip begins and which way it goes, how wide and how high it is, and whether it is soil or a root.
+@derive(Copy)
+priv struct Course { x: f64, z: f64, dx: f64, dz: f64, width: f64, rise: f64, bank: bool }
+
+priv fn Weave.lay(mut w: Weave, bed: Bed, c: Course, mut dice: marrow.Seed) {
+    for t in [0.0f64, 0.5, 1.0] { if bed.is_cliff(c.x + c.dx * t, c.z + c.dz * t) { return } }
+    let count: u64 = if c.bank { 4 } else { 12 }
+    let phase = dice.next() * 6.283
+    let long = std.f64.sqrt(c.dx * c.dx + c.dz * c.dz)
+    let nx = -c.dz / long
+    let nz = c.dx / long
+    let tone = 0.7 + dice.next() * 0.36
+    let arc = if c.bank { 0.032 } else { 0.076 }
+    let square = std.f64.floor(c.z / TANGLE).to_i64() * 65536 + std.f64.floor(c.x / TANGLE).to_i64()
+    let first = w.corners.len()
+    for i in 0..=count {
+        let t = i.to_f64() / count.to_f64()
+        let bow = std.f64.sin(std.f64.PI * t)
+        let bend = (std.f64.sin(8.0 * t + phase) + 0.34 * std.f64.sin(17.0 * t + phase)) * arc * bow
+        let wide = c.width * (0.65 + 0.41 * dice.next()) * (if c.bank { 0.24 + 0.76 * bow } else { 1.0 - 0.65 * t })
+        // The bow of a whole turn can come out a hair below nothing.
+        let high = c.rise * (0.72 + 0.32 * dice.next()) * std.f64.sqrt(std.f64.max(bow, 0.0)) * (if c.bank { 1.0 } else { 1.0 - 0.48 * t })
+        for j in 0u64..5 {
+            let side = j.to_f64() - 2.0
+            let u = bend + wide * side * 0.5
+            let x = c.x + t * c.dx + nx * u
+            let z = c.z + t * c.dz + nz * u
+            let top = 1.0 - side * side * 0.25
+            let y = bed.soil.height(x, z) + high * top - (if c.bank { 0.019 } else { 0.011 }) * (1.0 - top * bow)
+            let light = tone * (if c.bank { 1.0 } else { 0.31 + 0.69 * top }) * bed.shade.height(x, z)
+            let dye: [f64; 3] = if c.bank { [0.9, 0.95, 0.95] } else { [0.77, 0.56, 0.48] }
+            let v = w.fibers.len().to_u32()
+            w.fibers.push(Fiber {
+                at: [x.to_f32(), y.to_f32(), z.to_f32()]
+                tone: [unorm8((dye[0] * light).to_f32()), unorm8((dye[1] * light).to_f32()), unorm8((dye[2] * light).to_f32()), 255]
+            })
+            if i > 0 && j > 0 { for k in [v - 6, v - 5, v, v - 6, v, v - 1] { w.corners.push(k) } }
+        }
+    }
+    w.strips.push(Strip { square, first, count: w.corners.len() - first })
+}
+
+/// Lays all of a world's roots and soil. `floor` says what lies under a paw, and `shade` is the soil's share of the sky.
+pub fn weave(bones: marrow.Bones, floor: skeleton.Floor, spine: skeleton.Spine, soil: skeleton.Soil, shade: skeleton.Soil) -> Weave {
+    let bed = Bed { soil, shade, basins: basins(bones) }
+    let w = Weave {}
+    w.roots(bed, floor, spine, bones.seed)
+    w.banks(bed, bones.seed)
+    w.tie()
+    w
+}
+
+/// Sorts the strips into squares, so that the few round the lens can be drawn without the rest.
+priv fn Weave.tie(mut w: Weave) {
+    let strips = std.mem.take(mut w.strips)
+    strips.sort_by { a, b => if a.square == b.square { a.first.cmp(b.first) } else { a.square.cmp(b.square) } }
+    let old = std.mem.take(mut w.corners)
+    for i in 0..strips.len() {
+        let s = strips[i]
+        if i == 0 || strips[i - 1].square != s.square { w.tangles.push(Tangle { first: w.corners.len().to_u32() }) }
+        for c in old[s.first..s.first + s.count] { w.corners.push(c) }
+    }
+    for i in 0..w.tangles.len() {
+        let first = w.tangles[i].first.to_u64()
+        let end = if i + 1 < w.tangles.len() { w.tangles[i + 1].first.to_u64() } else { w.corners.len() }
+        let low = math.Vec3.splat(std.f32.INFINITY)
+        let high = low.neg()
+        for c in w.corners[first..end] {
+            let at = w.fibers[c.to_u64()].at
+            low = low.min(math.Vec3.new(at[0], at[1], at[2]))
+            high = high.max(math.Vec3.new(at[0], at[1], at[2]))
+        }
+        w.tangles[i].count = (end - first).to_u32()
+        w.tangles[i].center = low.add(high).scale(0.5)
+        w.tangles[i].radius = low.distance(high) * 0.5
+    }
+}
+
+/// A root every few meters, from one side of the path or the other, and a smaller one that forks off it.
+priv fn Weave.roots(mut w: Weave, bed: Bed, floor: skeleton.Floor, spine: skeleton.Spine, seed: u32) {
+    let dice = marrow.Seed.new(seed ^ 7126)
+    // The spacing runs on over the joints of the path, however short its pieces are on a turn.
+    let offset = dice.next() * 4.0
+    for i in 1..spine.points.len() {
+        let a = spine.points[i - 1]
+        let b = spine.points[i]
+        let span = std.f64.sqrt((b.x - a.x) * (b.x - a.x) + (b.z - a.z) * (b.z - a.z))
+        if span < 0.001 { continue }
+        let dx = (b.x - a.x) / span
+        let dz = (b.z - a.z) / span
+        while offset < span {
+            let side = if dice.next() < 0.5 { 1.0 } else { -1.0 }
+            let x = a.x + dx * offset
+            let z = a.z + dz * offset
+            if !(floor.footing(x, z) is .Water) && bed.wet(x, z) <= 0.67 {
+                let across = 0.79 + dice.next() * 0.92
+                let bias = dice.next() - 0.5
+                let from_x = x + dz * side * 1.02
+                let from_z = z - dx * side * 1.02
+                let vx = dx * bias - dz * side * across
+                let vz = dz * bias + dx * side * across
+                let width = 0.038 + dice.next() * 0.038
+                w.lay(bed, Course { x: from_x, z: from_z, dx: vx, dz: vz, width, rise: 0.036, bank: false }, mut dice)
+                w.lay(bed, Course {
+                    x: from_x + vx * 0.37, z: from_z + vz * 0.37, dx: vx * 0.33 + dx * 0.31, dz: vz * 0.33 + dz * 0.31, width: 0.027, rise: 0.022
+                    bank: false
+                }, mut dice)
+            }
+            offset += 2.7 + dice.next() * 4.8
+        }
+        offset -= span
+    }
+}
+
+/// Soil along the edge of the shade that a stone lays on the ground. A log that hangs over it lays none, and so has no bank. More soil
+/// catches uphill.
+priv fn Weave.banks(mut w: Weave, bed: Bed, seed: u32) {
+    let dice = marrow.Seed.new(seed ^ 417)
+    let shade = bed.shade.heights.view_of()
+    let wide = bed.shade.count_x
+    let cell = bed.shade.cell
+    for j in 1..bed.shade.count_z - 1 {
+        for i in 1..wide - 1 {
+            let k = i + j * wide
+            let here = shade[k].to_f64()
+            if here < 0.23 || here > 0.68 { continue }
+            let dx = shade[k + 1].to_f64() - shade[k - 1].to_f64()
+            let dz = shade[k + wide].to_f64() - shade[k - wide].to_f64()
+            let steep = std.f64.sqrt(dx * dx + dz * dz)
+            if steep < 0.31 { continue }
+            let nx = dx / steep
+            let nz = dz / steep
+            let x = bed.shade.origin.x + i.to_f64() * cell
+            let z = bed.shade.origin.z + j.to_f64() * cell
+            // A soaked bank carries silt and gravel instead of dry clods.
+            if bed.wet(x, z) > 0.58 { continue }
+            let uphill = bed.soil.height(x + nx * 0.28, z + nz * 0.28) > bed.soil.heights[k].to_f64()
+            let long = cell * (0.91 + dice.next() * 0.9)
+            let back = (here - 0.37) * cell
+            let width = 0.14 + dice.next() * 0.13
+            w.lay(bed, Course {
+                x: x - nx * back - nz * long * 0.5, z: z - nz * back + nx * long * 0.5, dx: nz * long, dz: -nx * long
+                width, rise: if uphill { 0.046 } else { 0.034 }, bank: true
+            }, mut dice)
+        }
+    }
+}
+
+const RIDGE_TAPS: u64 = 24
+
+/// Keep it in the lent memory.
+@repr(C)
+pub struct Ridges {
+    priv tangles: [Tangle; 640] = [Tangle {}; 640]
+    priv count: u32 = 0
+    priv first_tap: u32 = 0
+    /// Triangles drawn this beat, and tangles that found no draw. The second should stay zero.
+    pub triangles: u32 = 0
+    pub spilled: u32 = 0
+}
+
+/// Offers the ridges. `soil` is the picture of the floor's earth.
+pub fn Ridges.add(mut r: Ridges, mut t: flesh.Tray, mut film: flesh.Film, w: Weave, soil: arteries.Picture) needs { veins.Page } {
+    assert w.tangles.len() <= r.tangles.len()
+    r.count = w.tangles.len().to_u32()
+    if r.count == 0 { return }
+    for i in 0..w.tangles.len() { r.tangles[i] = w.tangles[i] }
+    let style = arteries.Style { depth: .Write, cull: true, colors: t.colors() }
+    let layout = arteries.Layout { stride: 16, lanes: [arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 12, packing: .Unorm8 }] }
+    let p = t.surface.pipeline(ridge.pour(if t.budget.motion { .Moving } else { .Still }), move style, move [layout])
+    let fibers = t.surface.records(w.fibers[..], veins.Page.floats(w.fibers[0].at))
+    let mesh = p.mesh(move [arteries.Stream { buffer: fibers }], .Some(t.surface.indices(w.corners)))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Solid), p.group(1, move arteries.Paint { images: [soil] })] }
+    let drops: Vec<flesh.Drop> = []
+    for i in 0..RIDGE_TAPS {
+        let tap = film.tap()
+        if i == 0 { r.first_tap = tap }
+        drops.push(flesh.Drop { batch: batch.clone(), draw: arteries.Draw { count: 0 }, tap })
+    }
+    t.add(.Solid, move p, move drops)
+}
+
+/// Call after `Film.update`, before the tape runs.
+@budget(max_heap_allocs: 0)
+pub fn Ridges.update(mut r: Ridges, mut film: flesh.Film, lens: marrow.Lens) {
+    if r.count == 0 { return }
+    let open: u64 = 0
+    r.triangles = 0
+    r.spilled = 0
+    for tangle in r.tangles[0..r.count.to_u64()] {
+        if lens.eye.distance(tangle.center) - tangle.radius > SEEN { continue }
+        if !film.sees(0, flesh.Chunk { center: tangle.center, radius: tangle.radius }) { continue }
+        if open == RIDGE_TAPS {
+            r.spilled += 1
+            continue
+        }
+        film.turn(r.first_tap + open.to_u32(), 0, flesh.Spurt { first: tangle.first, count: tangle.count })
+        r.triangles += tangle.count / 3
+        open += 1
+    }
+    for i in open..RIDGE_TAPS { film.turn(r.first_tap + i.to_u32(), 0, flesh.Spurt {}) }
+}

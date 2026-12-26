@@ -1,0 +1,78 @@
+// Silver driftwood, the boat's faded blue, and the bridge that gives in the wind.
+use strand
+use pose
+use slack
+use sheet
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true, SIDE_LIGHT = true
+}
+
+input {
+    at: vec4, normal: vec4, uv: vec2, tone: vec2
+    foot: vec4, turn: vec4, sheet: vec4, before: vec4, corner: vec4
+}
+material {
+    shore_from: vec2, shore_size: vec2
+    shore: texture, noise: texture
+    silver: texture, silver_relief: texture
+    marine: texture, marine_relief: texture
+}
+varying {
+    world: vec3, normal: vec3, uv: vec2, tone: vec2, shown: f32, tide: vec2
+    now: vec4 if MOTION, before: vec4 if MOTION
+}
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn sway(p: vec3, time: f32, gust: f32, slack: f32) -> vec3 { give(p, time, gust) * (max(slack, 0) * (1 - frame.reduced)) }
+
+fn vertex() -> vec4 {
+    let p = turned(input.turn.xyz, input.corner.xyz + input.at.xyz * input.turn.w)
+    let world = input.foot.xyz + squash(p, input.before.w)
+    world += sway(world, frame.time, frame.gust, input.at.w)
+    varying.world = world
+    varying.normal = turned(input.turn.xyz, input.normal.xyz)
+    varying.uv = input.sheet.xy + input.uv * input.sheet.zw
+    varying.tone = input.tone
+    varying.shown = input.foot.w
+    // The waterline changes over meters, so the corners of the shape are enough.
+    varying.tide = material.shore.sample_level((world.xz - material.shore_from) * material.shore_size, 0).ga
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        let was = input.before.xyz + squash(p, input.corner.w)
+        was += sway(was, frame.time_before, frame.gust_before, input.at.w)
+        varying.before = frame.clip_before * vec4(was, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let p = varying.world
+    let n = normalize(varying.normal)
+    let uv = varying.uv
+    let open = varying.tone.y
+    let painted = varying.tone.x > 0.5
+    let silver = material.silver.sample(uv).rgb
+    let marine = material.marine.sample(uv).rgb
+    let silver_relief = material.silver_relief.sample(uv).rgb
+    let marine_relief = material.marine_relief.sample(uv).rgb
+    let relief = if painted { marine_relief } else { silver_relief }
+    let threads = material.silver.sample(uv * vec2(4.8, 3.1)).r * 0.54 + 0.77
+    let wood = (if painted { marine } else { silver }) * threads
+    let fine = material.noise.sample((p.xz + p.y) / 2.3).r
+    let wet = tide_mark(p.y, varying.tide, fine)
+    let slime = mix(vec3(1), vec3(0.42, 0.55, 0.22), wet * smoothstep(0.35, 0.6, fine))
+    // Under the upturned boat the planks hold the light that comes in from the sand at both ends.
+    let hollow = if painted { 1 - smoothstep(0.35, 0.8, open) } else { 0 }
+    let color = shade(Surface {
+        world: p, normal: laid_on(n, p, uv, (relief.rg * 2 - 1) * 1.1), tint: wood * open * slime * (1 - wet * 0.4)
+        rough: clamp(mix(relief.b, 0.3, wet * 0.7), 0.2, 0.97) + curl(n), metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    if MOTION { color += wood * open * water_light(p.y, n.y, varying.tide) }
+    output.color = vec4(fog(color + wood * vec3(0.62, 0.54, 0.42) * (hollow * 0.55), p), 1)
+    let shown = varying.shown
+    if !dissolve(pixel.at, if shown < 0 { -shown } else { 0 }, if shown < 0 { 1 } else { shown }) { discard }
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

@@ -1,0 +1,32 @@
+/// Clouds catch the last light along the road home.
+namespace flesh.swell
+
+@repr(C) @derive(Copy)
+pub struct Sunset {
+    /// How far the clouds have drifted, and how much of the gold over the quilt is there.
+    priv drift: [f32; 4] = [0.0; 4]
+}
+
+/// The same clouds go on.
+pub fn Sunset.carry(mut sky: Sunset, old: Sunset) { sky.drift = old.drift }
+
+/// A sea breeze shifts the outline. Keep the opening over the sun all the way to the beach. `home` is the one `evening` takes.
+@budget(max_heap_allocs: 0)
+pub fn Sunset.update(mut sky: Sunset, beat: marrow.Beat, home: f32 = 0.0) {
+    sky.drift[1] = marrow.clamp(home, 0.0, 1.0)
+    if beat.paused || beat.calm { return }
+    sky.drift[0] += beat.wind.speed * beat.dt * 0.00022
+}
+
+/// Hang the sky last so it only fills the gaps. The small clouds are the same `noise` that weathers the stone, so the shore goes first.
+pub fn Sunset.add(mut sky: Sunset, mut t: flesh.Tray, mut tape: veins.Tape, sketch: Sketch, noise: arteries.Picture) needs { veins.Page } {
+    let s = t.surface
+    let heaps = flesh.painted(s, flesh.sky.HEAPS_WIDE, flesh.sky.HEAPS_HIGH, sketch.heaping.pixels, arteries.Filter { repeat: true })
+    let block = s.buffer(.Uniform, 16)
+    s.stream(mut tape, block, sky.drift)
+    let style = arteries.Style { depth: .Read, colors: t.colors() }
+    let p = s.pipeline(afterglow.pour(if t.budget.motion { .Moving } else { .Still }), move style, move [])
+    let paint = arteries.Paint { blocks: [block], images: [noise, heaps] }
+    let batch = arteries.Batch { mesh: p.mesh(move [], .None), groups: [t.group(p, .Solid), p.group(1, move paint)] }
+    t.add(.Solid, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: 3 } }])
+}

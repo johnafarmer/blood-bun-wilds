@@ -1,0 +1,80 @@
+/// A page made of nothing but the game's own step, two steps a frame, that feels every press at once or one frame late. The friend has to
+/// get home on what it tells him, as he would on a real one.
+namespace leeches
+
+struct Paper { game: pulse.Outing, yard: Vec<paws.Yard>, steps: u32 = 0, yaw: f64 = 0.0, late: bool, way: Held = Held {} }
+
+priv fn paper(land: friends.Land, late: bool) -> Paper {
+    let yard: Vec<paws.Yard> = [paws.Yard.new()]
+    let game = pulse.Outing.new()
+    game.open(land.world(), land.floor, mut yard[0])
+    game.start(land.world(), land.floor)
+    Paper { game, yard, late }
+}
+
+priv fn turn_page(mut p: Paper, land: friends.Land, held: Held) {
+    let felt = if p.late { p.way } else { held }
+    p.way = held
+    p.game.wish(marrow.Wish { stick: math.Vec2 { x: felt.x.to_f32(), y: felt.y.to_f32() }, jump: felt.jump, dash: felt.dash, spin: felt.spin }, p.yaw)
+    p.yaw += felt.look
+    for _ in 0..2 { p.game.step(land.world(), land.floor, p.yard[0]) }
+    p.steps += 2
+    p.game.rules.deed_count = 0
+}
+
+priv fn told_by(p: Paper) -> Told {
+    let run = p.game.rules.run
+    let s = p.game.bun.stance
+    Told {
+        now: 0.0
+        phase: match run.phase { .Playing => "playing", .Returning => "returning", .Delivery => "delivery", .Done => "done", .Title => "title" }
+        paused: false, steps: p.steps, yaw: p.yaw, clock: run.clock.to_f64(), berries: run.berries, golden: run.golden
+        at: [s.at.x.to_f64(), s.at.y.to_f64(), s.at.z.to_f64()], speed: [s.velocity.x.to_f64(), s.velocity.y.to_f64(), s.velocity.z.to_f64()]
+        grounded: s.grounded, taken: [], dug: [], flying: 0, hand: []
+    }
+}
+
+priv fn gets_home(world: skeleton.World, keys: bool, late: bool, guest: friends.Guest = friends.Guest {}) needs { std.sys.Fs, std.test.Asserts } fails { friends.NoWay } {
+    let land = friends.open_land(world)?
+    let page = paper(land, late)
+    let friend = sit_down(land, keys, guest)
+    // Five minutes of frames.
+    for _ in 0..18000 {
+        let told = told_by(page)
+        // Somebody who knows how late his hands are never has to try twice.
+        if told.phase == "delivery" { return if !guest.merry { std.test.assert_eq("tries on ${world.id()}", friend.fresh, 0) } }
+        turn_page(mut page, land, friend.see(land, told))
+    }
+    std.test.fail_msg("still at ${land.along(told_by(page).at[0], told_by(page).at[2]).s} m after ${friend.fresh} tries")
+}
+
+@tag("native")
+test "a friend gets through the forest on keys, and with a stick" {
+    provide { std.sys.Host } {
+        gets_home(.Forest, true, true)?
+        gets_home(.Forest, false, false)?
+    }
+}
+
+@tag("native")
+test "a friend digs and rides his way along the coast, however late his presses are felt" {
+    provide { std.sys.Host } {
+        for keys in [true, false] { for late in [true, false] { gets_home(.Coast, keys, late)? } }
+    }
+}
+
+@tag("native")
+test "a friend gets over the peaks on keys" { provide { std.sys.Host } { gets_home(.Peaks, true, false)? } }
+
+@tag("native")
+test "one who whirls all the way and romps about gets home on keys too" {
+    provide { std.sys.Host } { for world in WORLDS { gets_home(world, true, true, friends.Guest { merry: true })? } }
+}
+
+test "a tap between two frames is still felt, and lets go before the next" {
+    let k = Knob {}
+    assert feel(mut k, [false, true, false])
+    assert !feel(mut k, [true, true])
+    assert feel(mut k, [true, true])
+    assert !feel(mut k, [false, false])
+}

@@ -1,0 +1,164 @@
+/// Draw a branching shoot into the square seen by one flexible spray.
+/// The relief bends across the blade, and each side of the midrib catches
+/// the sun at its own angle.
+namespace flesh.growth
+
+@derive(Copy, Eq)
+enum Leaf { Bare, Beech, Birch, Blueberry, Oak, Sapling, Heath, Floor }
+
+struct Shoot {
+    side: u64
+    kind: Leaf
+    green: math.Vec3
+    color: Vec<u8>
+    relief: Vec<u8>
+    seed: marrow.Seed
+}
+
+priv fn byte(x: f32) -> u8 { std.num.clamp(x, 0.0, 255.0).to_u8() }
+fn toss(mut s: Shoot) -> f32 { s.seed.next().to_f32() }
+
+fn blot(mut s: Shoot, a: math.Vec2, b: math.Vec2, width: f32, tone: f32, tilt: f32, wood: bool) {
+    let v = b.sub(a)
+    let span = std.num.max(0.01, v.length())
+    let d = v.scale(1.0 / span)
+    let top = std.num.max(2.0, std.num.min(a.y, b.y) - width - 1.0).to_u64()
+    let left = std.num.max(2.0, std.num.min(a.x, b.x) - width - 1.0).to_u64()
+    let end = (s.side - 2).to_f32()
+    let bottom = std.num.clamp(std.num.max(a.y, b.y) + width + 2.0, 0.0, end).to_u64()
+    let right = std.num.clamp(std.num.max(a.x, b.x) + width + 2.0, 0.0, end).to_u64()
+    if left >= right || top >= bottom { return }
+    for y in top..bottom {
+        for x in left..right {
+            let at = math.Vec2.new(x.to_f32(), y.to_f32()).sub(a)
+            let t = d.dot(at) / span
+            if t < 0.0 || t > 1.0 { continue }
+            let side = d.x * at.y - d.y * at.x + (if wood { 0.0 } else { tilt * width * t * (1.0-t) * 1.5 })
+            let reach = width * (1.0 - 0.31 * t)
+            if !wood {
+                let tooth = (t * 13.0 + tilt).fract()
+                let blade = 4.0 * t * (1.0 - t)
+                reach = width * blade * (1.13 - 0.40 * t + 0.1 * tooth)
+                if s.kind == .Birch { reach *= 1.28 - 0.62 * t }
+                if s.kind == .Oak {
+                    // Rounded lobes, wider towards the tip.
+                    let lobe = ((t * 5.0 + tilt * 0.13).fract() - 0.5) * 2.0
+                    reach *= (0.66 + t * 1.05) * (1.0 - 0.42 * lobe * lobe)
+                }
+                if s.kind == .Heath { reach *= 0.64 + 0.34 * t }
+            }
+            let cover = std.num.clamp(reach - side.abs() + 0.64, 0.0, 1.0)
+            if cover <= 0.0 { continue }
+            let i = (y*s.side+x)*4
+            if cover < 0.5 && s.color[i+3] >= 128 { continue }
+            let fold = if side < 0.0 { -1.0f32 } else { 1.0f32 }
+            let rib = std.num.max(0.0, 1.0 - side.abs() * 1.6)
+            let edge = std.num.clamp(side / width, -1.0, 1.0)
+            let value = tone * (0.83 + 0.23 * t + 0.16 * rib + 0.13 * edge.abs() + 0.10 * fold)
+            let bend = 44.0 * fold - 69.0 * edge + tilt * 56.0
+            let color = s.green
+            s.color[i] = byte(if wood { 100.0 * value } else { color.x * value - 11.0 + 14.0 * tone })
+            s.color[i+1] = byte(if wood { 79.0 * value } else { color.y * value })
+            s.color[i+2] = byte(if wood { 51.0 * value } else { color.z * (1.26 - value*0.26) + 10.0 * tilt })
+            s.color[i+3] = byte(255.0 * cover)
+            s.relief[i] = byte(128.0 - d.y * bend + d.x * 32.0 * t)
+            s.relief[i+1] = byte(128.0 + d.x * bend + d.y * 32.0 * t)
+            s.relief[i+2] = if wood { 0 } else { byte(174.0 + 55.0 * t - rib * 48.0) }
+            s.relief[i+3] = if wood { 221 } else { byte(169.0 + tilt * 45.0) }
+        }
+    }
+}
+
+fn tip(a: math.Vec2, angle: f32, span: f32) -> math.Vec2 {
+    a.add(math.Vec2.new(std.f32.sin(angle), -std.f32.cos(angle)).scale(span))
+}
+
+priv fn frond(mut s: Shoot, origin: math.Vec2, direction: f32, length: f32, size: f32, shade: f32) {
+    let steps = std.num.max(4u64, (length / size * (if s.kind == .Birch { 5.2 } else { 4.0 })).to_u64())
+    let point = origin
+    let angle = direction
+    for i in 0..steps {
+        let t = (i+1).to_f32() / steps.to_f32()
+        angle += (toss(mut s) - 0.48) * 0.31
+        if s.kind == .Birch { angle += if angle > 0.0 { 0.068 } else { -0.068 } }
+        let next = tip(point, angle, length / steps.to_f32())
+        blot(mut s, point, next, 1.28 - t*0.74, shade*0.84, 0.0, true)
+        point = next
+        let sign = if i%2 == 0 { 1.0f32 } else { -1.0f32 }
+        let skew = angle + sign * (0.59 + toss(mut s) * 1.13) * (1.33 - t*0.65)
+        let blade = (0.64 + toss(mut s) * 0.54) * size
+        let far = tip(point, skew, blade)
+        if far.x < 3.0 || far.x > s.side.to_f32()-3.0 || far.y < 3.0 { continue }
+        let width = blade * (0.13 + toss(mut s) * 0.22)
+        let value = shade * (0.63 + 0.33*t + 0.34*toss(mut s))
+        let tilt = toss(mut s) * 2.0 - 1.0
+        blot(mut s, point, far, width, value, tilt, false)
+    }
+}
+
+fn spray_tile(kind: Leaf, version: u32, side: u64) -> Shoot {
+    let (green, scale, fans, seed) = match kind {
+        .Birch => (math.Vec3.new(116.0, 152.0, 59.0), 0.046f32, 8u32, 473u32)
+        .Blueberry => (math.Vec3.new(62.0, 98.0, 49.0), 0.091f32, 5u32, 617u32)
+        .Oak => (math.Vec3.new(99.0, 128.0, 54.0), 0.055f32, 7u32, 761u32)
+        .Sapling => (math.Vec3.new(109.0, 145.0, 52.0), 0.104f32, 5u32, 905u32)
+        .Heath => (math.Vec3.new(86.0, 118.0, 65.0), 0.065f32, 8u32, 1049u32)
+        _ => (math.Vec3.new(97.0, 136.0, 62.0), 0.053f32, 6u32, 329u32)
+    }
+    let s = Shoot {
+        side, kind, green, color: [0u8 for _ in 0..side*side*4], relief: [0u8 for _ in 0..side*side*4]
+        seed: marrow.Seed.new(seed + version * 83)
+    }
+    for i in 0..side*side {
+        s.color[i*4] = green.x.to_u8()
+        s.color[i*4+1] = green.y.to_u8()
+        s.color[i*4+2] = green.z.to_u8()
+        s.relief[i*4] = 128
+        s.relief[i*4+1] = 128
+        s.relief[i*4+2] = 154
+        s.relief[i*4+3] = 206
+    }
+    let pixels = side.to_f32()
+    let size = pixels * scale * (if version == 3 && kind != .Blueberry && kind != .Heath { 0.71 } else { 1.0 })
+    let start = math.Vec2.new(pixels * 0.5, pixels - 1.0)
+    if kind == .Floor {
+        floor_tile(mut s, start, pixels, version)
+        return s
+    }
+    let lean = (toss(mut s)-0.5)*0.31
+    for f in 0u32..fans {
+        let spread = f.to_f32() / (fans-1).to_f32() - 0.5
+        let angle = spread * 1.28 + lean + (toss(mut s)-0.5)*0.21
+        let span = pixels * ((1.0 - 0.50 * spread.abs()) * 0.85 + toss(mut s) * 0.127 - 0.082)
+        let base = start
+        let turns = if kind == .Blueberry { 6u32 } else if version == 3 { 11u32 } else { 8u32 }
+        let shade = 0.82 + f.to_f32() * 0.09 + 0.14 * toss(mut s)
+        for i in 0u32..turns {
+            let t = (i+1).to_f32() / turns.to_f32()
+            let next = tip(base, angle + (toss(mut s)-0.5)*0.55 + (0.5 - t) * 0.37, span/turns.to_f32())
+            blot(mut s, base, next, pixels * (0.008 - 0.005*t), shade, -0.5, true)
+            base = next
+            if i == 0 { continue }
+            let sign = if i%2 == f%2 { 1.0f32 } else { -1.0f32 }
+            let outward = sign * (0.62 + 0.59*toss(mut s))
+            let twig = angle + (if i+1 == turns { 0.0 } else { outward })
+            let radius = std.num.min(base.x, pixels-base.x)
+            let reach = std.num.min(std.num.max(0.0, radius - size*0.68), (1.0 - 0.71*t) * pixels * (0.18 + 0.15*toss(mut s)))
+            frond(mut s, base, twig, reach, size, shade)
+        }
+    }
+    s
+}
+
+test "a blade folds across its rib and leaves air beyond the edge" {
+    let s = Shoot {
+        side: 16, kind: .Beech, green: math.Vec3.new(97.0, 136.0, 62.0)
+        color: [0u8 for _ in 0..1024], relief: [0u8 for _ in 0..1024]
+        seed: marrow.Seed.new(44)
+    }
+    blot(mut s, math.Vec2.new(8.0, 14.0), math.Vec2.new(8.0, 2.0), 4.0, 1.0, 0.0, false)
+    let rib = (8u64*16+8)*4
+    assert s.color[rib+3] == 255 && s.color[rib+6*4+3] == 0
+    assert s.color[rib-4+3] == 255 && s.color[rib+4+3] == 255
+    assert s.relief[rib-4] < 128 && s.relief[rib+4] > 128
+}

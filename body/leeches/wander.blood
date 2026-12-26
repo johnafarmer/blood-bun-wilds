@@ -1,0 +1,274 @@
+/// The wanderer at a real page. He follows no path: he goes for the stroll in `stroll.blood` on a clear spot, writes down every frame, and
+/// says where the camera did not turn as far as his hand did, or Bun did not run where the camera and the keys said.
+namespace leeches
+
+/// One frame: what the page said, and what the hand had done by then.
+@derive(Copy)
+priv struct Step {
+    /// Seconds.
+    now: f64
+    /// How far round the camera is, all turns counted, and how far the hand should have brought it.
+    yaw: f64
+    hand: f64
+    /// The mouse is where the page does not hear it, or can go no further. One with its button down is lifted over to the other side.
+    edge: bool = false
+    /// The way he runs, as an angle in the world, and how fast.
+    way: f64 = 0.0
+    speed: f64 = 0.0
+    grounded: bool = true
+    playing: bool = true
+    /// He fell, and is on his way back. The camera is set down behind him then, whatever the hand did.
+    carried: bool = false
+    /// The hand is turning the camera, or trying to.
+    turning: bool = false
+}
+
+/// How one stretch went.
+pub struct Leg {
+    pub name: str
+    /// Degrees: what the hand asked for, what the camera did, and the most it did in one frame that nobody had asked for.
+    pub asked: f64 = 0.0
+    pub turned: f64 = 0.0
+    pub jump: f64 = 0.0
+    pub seconds: f64 = 0.0
+    /// Pictures a second. With few of them little can be said.
+    pub pictures: f64 = 0.0
+    /// The longest the camera stood still while the hand was turning it.
+    pub still: f64 = 0.0
+    /// Degrees between the way he was sent and the way he ran, in the middle and at worst.
+    pub off: f64 = 0.0
+    pub worst: f64 = 0.0
+    pub fastest: f64 = 0.0
+    /// He hopped this many times.
+    pub hops: u64 = 0
+    /// The hand came to the edge of the screen.
+    pub edge: bool = false
+    pub gave_up: bool = false
+    /// He fell on the way and was carried back.
+    pub carried: bool = false
+    pub wrong: Vec<str> = []
+}
+
+pub struct Wander { pub page: str, pub world: str, pub device: Device, pub mouse: Mouse, pub size: str, pub kind: str = "", pub grasp: str = "", pub legs: Vec<Leg> = [], pub notes: Vec<str> = [], pub clots: Vec<str> = [] }
+
+/// Where there is room all round and no ice, in meters along the path.
+priv fn clear_spot(world: skeleton.World) -> f64 {
+    match world {
+        .Forest => 480.0
+        .Coast => 75.0
+        .Peaks => 185.0
+    }
+}
+
+priv const DEGREES: f64 = 57.29577951308232
+/// Keys and sticks work at once, but he takes a moment to come round.
+priv const COMES_ROUND: f64 = 0.45
+/// Pictures until a press is sure to be felt, and how many it takes after that before anything is said about the way he runs.
+priv const FELT: u64 = 6
+priv const ENOUGH: u64 = 8
+/// Seconds of pushing at a camera that does not move before he lets it be.
+priv const TIRES: f64 = 3.0
+/// Slower than this nobody can say which way he goes.
+priv const RUNS: f64 = 2.0
+/// Radians a second a page may go on turning by itself while the mouse is at the edge.
+priv const AT_THE_EDGE: f64 = 2.8
+/// What may be off before it is said: degrees of the camera over a stretch, and in one frame, seconds of standing still, degrees of the way.
+priv const TURN_OFF: f64 = 8.0
+priv const JUMP_OFF: f64 = 6.0
+priv const STILL_OFF: f64 = 0.4
+priv const WAY_OFF: f64 = 12.0
+
+pub fn wander(page: Page, url: str, turn: Turn, tier: str) -> Wander needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Clot } {
+    let w = Wander { page: page.name.clone(), world: turn.world.id(), device: turn.device, mouse: turn.grip.mouse, size: "${turn.grip.width}x${turn.grip.height}" }
+    let leech = latch(turn.grip)?
+    defer leech.let_go()
+    let went = try go_out(mut leech, mut w, url, turn, tier)
+    if went is .Err(e) { w.clots.push(e.why.clone()) }
+    for clot in leech.news.clots { w.clots.push(clot.clone()) }
+    w
+}
+
+priv fn go_out(mut l: Leech, mut w: Wander, url: str, turn: Turn, tier: str) needs { Wet } fails { Clot } {
+    let first = settled(tier)
+    if turn.device == .Gamepad { first.push(PAD) }
+    l.open(address(url, turn.world.id()), turn.grip, first)?
+    l.wait_for(READY)?
+    let hands = Hands.new(turn.device, turn.grip)
+    hands.clicks = true
+    let menus = set_off(mut l, mut hands)?
+    hands.settle(mut l)?
+    w.kind = l.sight()?.kind
+    w.grasp = hands.grasp.clone()
+    let spot = clear_spot(turn.world)
+    let steps: Vec<Step> = []
+    for s in stroll(if turn.device == .Gamepad { STICK } else { 100.0 }) {
+        if s.afresh {
+            hands.let_go(mut l)?
+            l.ask("void game.warp($spot)")?
+            l.frames(30)?
+        }
+        let from = steps.len()
+        if s.stops && !stop_and_go_on(mut l, mut hands, mut steps, menus)? { w.notes.push("Pause did not answer before he had let go of everything else") }
+        let gave_up = walk(mut l, mut hands, mut steps, s)?
+        w.legs.push(judge(s, steps[from..steps.len()], gave_up))
+    }
+    hands.let_go(mut l)?
+}
+
+/// One stretch, and a breath after it, so that all of it has been felt.
+priv fn walk(mut l: Leech, mut hands: Hands, mut steps: Vec<Step>, s: Stretch) -> bool needs { Wet } fails { Clot } {
+    // Before he runs he takes the mouse back to the middle, as anybody would. At the edge some pages go on turning.
+    if s.look == 0.0 { hands.center_mouse(mut l)? }
+    let start = std.sys.Clock.now()
+    let last = start
+    let gave_up = false
+    let from = look_up(mut l, hands, mut steps, s.look)?
+    let moved = from
+    loop {
+        let now = std.sys.Clock.now()
+        let t = (now - start).to_f64() / 1.0e9
+        let dt = std.f64.min((now - last).to_f64() / 1.0e9, 0.1)
+        last = now
+        let seen = look_up(mut l, hands, mut steps, s.look)?
+        if !l.news.clots.is_empty() { fail Clot { why: "The page had enough" } }
+        if s.rounds > 0.0 && std.f64.abs(seen.yaw - from.yaw) >= s.rounds * PI * 2.0 { break }
+        if std.f64.abs(seen.yaw - moved.yaw) > 0.001 { moved = seen }
+        if t > s.patience() || (s.rounds > 0.0 && seen.now - moved.now > TIRES) {
+            gave_up = s.rounds > 0.0
+            break
+        }
+        let beat = t % 1.4
+        hands.hold(mut l, Held { x: s.x, y: s.y, jump: s.lively && beat > 0.2 && beat < 0.45, dash: s.lively && beat > 0.6 && beat < 0.7, spin: s.lively && beat > 0.9, look: s.look * dt }, dt)?
+    }
+    if s.look != 0.0 {
+        // He goes on running, with a still hand.
+        for _ in 0..8 {
+            hands.hold(mut l, Held { x: s.x, y: s.y }, 0.016)?
+            look_up(mut l, hands, mut steps, 0.0)?
+        }
+    }
+    gave_up
+}
+
+/// Sees where Bun and the camera are now. Turns are counted on, so the third time round is not the first.
+priv fn look_up(mut l: Leech, hands: Hands, mut steps: Vec<Step>, look: f64) -> Step needs { Wet } fails { Clot } {
+    let told = l.told()?
+    let before = if steps.is_empty() { told.yaw } else { steps[steps.len() - 1].yaw }
+    let step = Step {
+        now: told.now / 1000.0, yaw: before + turn_between(before, told.yaw), hand: hands.turned
+        edge: hands.device == .Keyboard && (!hands.pointer.is_heard() || (!hands.pointer.down && hands.pointer.at_edge(-look)))
+        way: std.f64.atan2(told.speed[0], told.speed[2]), speed: std.f64.hypot(told.speed[0], told.speed[2])
+        grounded: told.grounded, playing: told.phase == "playing" && !told.paused, turning: look != 0.0, carried: told.phase == "returning"
+    }
+    steps.push(step)
+    step
+}
+
+/// In the middle of a turn. The hand moves on the menu, and none of that is meant for the camera.
+/// Says whether the game stopped at the first press.
+priv fn stop_and_go_on(mut l: Leech, mut hands: Hands, mut steps: Vec<Step>, menus: bool) -> bool needs { Wet } fails { Clot } {
+    press_pause(mut l, mut hands)?
+    l.frames(60)?
+    let stopped = l.told()?.paused
+    hands.let_go(mut l)?
+    if !stopped {
+        // A browser makes a click only of a finger that is alone on the glass.
+        l.frames(10)?
+        press_pause(mut l, mut hands)?
+        l.wait_for("game.state().paused", 10)?
+        l.frames(40)?
+    }
+    look_up(mut l, hands, mut steps, 0.0)?
+    if menus {
+        if !hands.choose(mut l, "Resume")? { fail Clot { why: "He stopped, and nothing said Resume" } }
+    } else { press_pause(mut l, mut hands)? }
+    l.wait_for("!game.state().paused", 10)?
+    for _ in 0..10 { look_up(mut l, hands, mut steps, 0.0)? }
+    hands.settle(mut l)?
+    stopped
+}
+
+/// What came of a stretch, and what was wrong with it.
+priv fn judge(s: Stretch, steps: [Step], gave_up: bool) -> Leg {
+    let first = steps[0]
+    let last = steps[steps.len() - 1]
+    let leg = Leg { name: s.name.clone(), asked: (last.hand - first.hand) * DEGREES, turned: (last.yaw - first.yaw) * DEGREES, seconds: last.now - first.now, gave_up }
+    let stood = first.now
+    let offs: Vec<f64> = []
+    let sent = std.f64.atan2(-s.x, s.y)
+    for i in 1..steps.len() {
+        let (was, is) = (steps[i - 1], steps[i])
+        leg.edge = leg.edge || is.edge
+        leg.carried = leg.carried || is.carried
+        leg.fastest = std.f64.max(leg.fastest, is.speed)
+        if was.grounded && !is.grounded { leg.hops += 1 }
+        // A frame may bring what the hand did in the last few, and nothing else.
+        let back = steps[std.num.max(i, 5u64) - 5]
+        let owed = std.f64.abs(is.hand - back.hand)
+        let pushed = if is.edge || was.edge { AT_THE_EDGE * (is.now - was.now) } else { 0.0 }
+        if !leg.carried { leg.jump = std.f64.max(leg.jump, (std.f64.abs(is.yaw - was.yaw) - owed - pushed) * DEGREES) }
+        if (is.yaw - was.yaw) * s.look > 0.0 || !is.turning { stood = is.now }
+        leg.still = std.f64.max(leg.still, is.now - stood)
+        if (s.x != 0.0 || s.y != 0.0) && i > FELT && is.now - first.now > COMES_ROUND && is.speed > RUNS && is.grounded && is.playing {
+            offs.push(std.f64.abs(turn_between(was.yaw + sent, is.way)) * DEGREES)
+        }
+    }
+    leg.pictures = (steps.len() - 1).to_f64() / std.f64.max(leg.seconds, 0.001)
+    if offs.len() >= ENOUGH {
+        offs.sort()
+        leg.off = offs[offs.len() / 2]
+        leg.worst = offs[offs.len() - 1]
+    }
+    complain(s, mut leg)
+    leg
+}
+
+priv fn whole(x: f64) -> str { std.text.fmt_f64_fixed(x, 0) }
+
+priv fn complain(s: Stretch, mut leg: Leg) {
+    if leg.gave_up { leg.wrong.push("the camera came ${whole(leg.turned)} degrees round and no further") }
+    if leg.still > STILL_OFF { leg.wrong.push("it stood still for ${std.text.fmt_f64_fixed(leg.still, 2)} s while the hand was turning") }
+    if s.look == 0.0 {
+        if s.seconds < 2.0 && leg.off > WAY_OFF { leg.wrong.push("he ran ${whole(leg.off)} degrees off the way he was sent") }
+        if leg.fastest < RUNS { leg.wrong.push("he hardly ran") }
+        return
+    }
+    if !leg.edge && !leg.carried && std.f64.abs(leg.turned - leg.asked) > std.f64.max(TURN_OFF, std.f64.abs(leg.asked) * 0.03) {
+        leg.wrong.push("the hand turned ${whole(leg.asked)} degrees and the camera ${whole(leg.turned)}")
+    }
+    if leg.jump > JUMP_OFF { leg.wrong.push("the camera jumped by ${whole(leg.jump)} degrees") }
+}
+
+priv const STROLL: [str; 15] = ["world", "with", "page", "stretch", "asked", "turned", "seconds", "a second", "still s", "jump", "way off", "at worst", "fastest", "hops", "and"]
+
+/// Every stretch of every page, the pages under each other so they can be held together, and below it whatever went wrong.
+pub fn read_strolls(wanders: [Wander]) -> str {
+    let rows: Vec<Vec<str>> = []
+    let below = ""
+    for i in 0..wanders.len() {
+        let first = i
+        // A stroll is told once, with all the pages it was taken on.
+        for k in 0..i { if same_stroll(wanders[k], wanders[i]) && first == i { first = k } }
+        if first == i {
+            let most: u64 = 0
+            for w in wanders { if same_stroll(w, wanders[i]) { most = std.num.max(most, w.legs.len()) } }
+            for at in 0..most { for w in wanders { if same_stroll(w, wanders[i]) && at < w.legs.len() { rows.push(leg_row(w, w.legs[at])) } } }
+        }
+        let who = "${wanders[i].page}, ${wanders[i].world}, ${held_by(wanders[i].device, wanders[i].mouse)}"
+        below.push("$who: ${wanders[i].kind}${if wanders[i].grasp.is_empty() { "" } else { ", the mouse is ${wanders[i].grasp}" }}\n")
+        for note in wanders[i].notes { below.push("$who: $note\n") }
+        for leg in wanders[i].legs { for wrong in leg.wrong { below.push("$who, ${leg.name}: $wrong\n") } }
+        for clot in wanders[i].clots { below.push("$who: $clot\n") }
+    }
+    "${table(STROLL, rows)}\n$below"
+}
+
+priv fn same_stroll(a: Wander, b: Wander) -> bool { a.world == b.world && a.device == b.device && a.mouse == b.mouse && a.size == b.size }
+
+priv fn leg_row(w: Wander, leg: Leg) -> Vec<str> {
+    [
+        w.world.clone(), "${held_by(w.device, w.mouse)} ${w.size}", w.page.clone(), leg.name.clone(), whole(leg.asked), whole(leg.turned), std.text.fmt_f64_fixed(leg.seconds, 1), whole(leg.pictures)
+        std.text.fmt_f64_fixed(leg.still, 2), std.text.fmt_f64_fixed(leg.jump, 1), whole(leg.off), whole(leg.worst), std.text.fmt_f64_fixed(leg.fastest, 1)
+        "${leg.hops}", if leg.carried { "fell" } else if leg.edge { "edge" } else { "" }
+    ]
+}

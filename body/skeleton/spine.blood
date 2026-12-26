@@ -1,0 +1,227 @@
+/// The spine of a world: one smooth line from the first step to the last, measured in meters along it.
+namespace skeleton
+
+/// How many joints apart two looks along the spine are when the nearest piece of it is wanted.
+priv const COARSE: u64 = 32
+
+pub struct Spine {
+    pub points: Vec<Point>
+    pub length: f64 = 0.0
+    /// Its length from point to point, a hair shorter than the curve they were cut from.
+    pub stepped: f64 = 0.0
+    /// Meters from one point to the next.
+    pub stride: f64 = 1.0
+    /// Meters along it where each piece begins, how long each is, and the longest of them seen from above.
+    priv starts: Vec<f64>
+    priv lengths: Vec<f64>
+    priv longest: f64 = 0.000000001
+    priv pieces: Vec<Vertebra> = []
+}
+
+/// One piece of it seen from above: where it begins, and how far it goes each way.
+@derive(Copy)
+struct Vertebra { x: f64, z: f64, dx: f64, dz: f64, long: f64 }
+
+/// How far along the piece the nearest place on it is, 0 to 1, and the way from there to `x`, `z`.
+@inline
+pub fn Vertebra.touch(v: Vertebra, x: f64, z: f64) -> (f64, f64, f64) {
+    let u = if v.long > 0.0 { clamp(((x - v.x) * v.dx + (z - v.z) * v.dz) / v.long, 0.0, 1.0) } else { 0.0 }
+    (u, x - (v.x + v.dx * u), z - (v.z + v.dz * u))
+}
+
+/// Where a place lies beside the spine: meters along it, meters away from it, and which piece of it is nearest.
+@derive(Copy)
+pub struct Beside { pub s: f64 = 0.0, pub away: f64 = 0.0, pub piece: u64 = 0 }
+
+/// A centripetal Catmull-Rom curve from `b` to `c`. It bends softly and never loops back on itself.
+priv fn bend(a: Point, b: Point, c: Point, d: Point, u: f64) -> Point {
+    let t1 = std.f64.max(0.0001, std.f64.sqrt(a.to(b)))
+    let t2 = t1 + std.f64.max(0.0001, std.f64.sqrt(b.to(c)))
+    let t3 = t2 + std.f64.max(0.0001, std.f64.sqrt(c.to(d)))
+    let t = t1 + (t2 - t1) * u
+    let ab = blend(a, b, 0.0, t1, t)
+    let bc = blend(b, c, t1, t2, t)
+    let cd = blend(c, d, t2, t3, t)
+    blend(blend(ab, bc, 0.0, t2, t), blend(bc, cd, t1, t3, t), t1, t2, t)
+}
+
+priv fn blend(a: Point, b: Point, from: f64, to: f64, t: f64) -> Point {
+    let p = (to - t) / (to - from)
+    let q = (t - from) / (to - from)
+    Point { x: a.x * p + b.x * q, y: a.y * p + b.y * q, z: a.z * p + b.z * q }
+}
+
+/// Runs a smooth line through these points and cuts it into even pieces, each at most `spacing` meters long.
+pub fn Spine.through(control: [Point], spacing: f64) -> Spine requires control.len() >= 2 {
+    let last = control.len() - 1
+    let dense: Vec<Point> = Vec.with_capacity(last * 12 + 1)
+    for i in 0..last {
+        let before = control[if i > 0 { i - 1 } else { 0 }]
+        let after = control[std.num.min(last, i + 2)]
+        for k in 0..12 { dense.push(bend(before, control[i], control[i + 1], after, k.to_f64() / 12.0)) }
+    }
+    dense.push(control[last])
+    let (points, length) = even(dense, spacing)
+
+    Spine.over(move points, length)
+}
+
+/// The spine over points that are evenly apart already. `length` is that of the curve they were cut from.
+pub fn Spine.over(move points: Vec<Point>, length: f64) -> Spine {
+    let pieces = points.len() - 1
+    let spine = Spine { points, length, stride: length / pieces.to_f64(), starts: [], lengths: [] }
+    let sum = 0.0
+    for i in 0..pieces {
+        let a = spine.points[i]
+        let b = spine.points[i + 1]
+        spine.starts.push(sum)
+        spine.lengths.push(a.to(b))
+        sum += a.to(b)
+        spine.longest = std.f64.max(spine.longest, a.spot().to(b.spot()))
+        let dx = b.x - a.x
+        let dz = b.z - a.z
+        spine.pieces.push(Vertebra { x: a.x, z: a.z, dx, dz, long: dx * dx + dz * dz })
+    }
+    spine.stepped = sum
+    spine
+}
+
+/// The same line with its points as far apart as each other.
+priv fn even(line: [Point], spacing: f64) -> (Vec<Point>, f64) {
+    let marks: Vec<f64> = [0.0]
+    for i in 1..line.len() { marks.push(marks[i - 1] + line[i - 1].to(line[i])) }
+    let pieces = line.len() - 1
+    let length = marks[pieces]
+    let count = std.num.max(2, std.f64.ceil(length / spacing).to_u64() + 1)
+    let points: Vec<Point> = Vec.with_capacity(count)
+    let at: u64 = 0
+    for i in 0..count {
+        let s = i.to_f64() / (count - 1).to_f64() * length
+        while at + 1 < pieces && marks[at + 1] < s { at += 1 }
+        let span = marks[at + 1] - marks[at]
+        let t = if span > 0.0 { clamp((s - marks[at]) / span, 0.0, 1.0) } else { 0.0 }
+        points.push(line[at].mix(line[at + 1], t))
+    }
+    (points, length)
+}
+
+/// The piece under `s`, and how many pieces along it `s` lies.
+priv fn joint(spine: Spine, s: f64) -> (u64, f64) {
+    let f = clamp(s, 0.0, spine.length) / spine.stride
+    (std.num.min(f.to_u64(), spine.points.len() - 2), f)
+}
+
+pub fn Spine.at(spine: Spine, s: f64) -> Point {
+    let (i, f) = joint(spine, s)
+    spine.points[i].mix(spine.points[i + 1], f - i.to_f64())
+}
+
+/// The way it runs at `s`, one meter long.
+pub fn Spine.way(spine: Spine, s: f64) -> Point {
+    let (i, _) = joint(spine, s)
+    let a = spine.points[i]
+    let b = spine.points[i + 1]
+    let long = a.to(b)
+    if long == 0.0 { return Point {} }
+    Point { x: (b.x - a.x) / long, y: (b.y - a.y) / long, z: (b.z - a.z) / long }
+}
+
+pub fn Spine.heading(spine: Spine, s: f64) -> f64 {
+    let way = spine.way(s)
+    std.f64.atan2(way.x, way.z)
+}
+
+/// A place beside the spine, `left` meters to the left of somebody who runs along it.
+pub fn Spine.beside(spine: Spine, s: f64, left: f64 = 0.0) -> Spot {
+    let p = spine.at(s)
+    let way = spine.way(s)
+    Spot { x: p.x + way.z * left, z: p.z - way.x * left }
+}
+
+/// The nearest place on the spine, seen from above. Of places exactly as near, the first along it wins.
+pub fn Spine.along(spine: Spine, x: f64, z: f64) -> Beside {
+    // A look at every so many points says how near the nearest piece is at least.
+    let near = std.f64.INFINITY
+    let i: u64 = 0
+    while i < spine.points.len() {
+        let dx = x - spine.points[i].x
+        let dz = z - spine.points[i].z
+        near = std.f64.min(near, dx * dx + dz * dz)
+        i += COARSE
+    }
+    spine.along_within(x, z, std.f64.sqrt(near), 0, spine.points.len() - 1)
+}
+
+/// The same for somebody who knows already that it is one of the pieces `from` to `to`, and no farther away than `near`.
+pub fn Spine.along_within(spine: Spine, x: f64, z: f64, near: f64, from: u64, to: u64) -> Beside {
+    // A hair wider, so rounding never leaves out a piece as near or nearer.
+    let limit = widen(near)
+    let best = Beside { away: std.f64.INFINITY }
+    let pieces = spine.pieces.view_of()
+    let leap = 1.0 / spine.longest
+    let i = from
+    while i < to {
+        let (u, ox, oz) = pieces[i].touch(x, z)
+        let rough = std.f64.sqrt(ox * ox + oz * oz)
+        if rough > limit {
+            // Each piece after this one comes nearer by its own length at most, so leap over those that stay too far.
+            i += std.num.max(1u64, ((rough - limit) * leap).to_u64())
+        } else {
+            // Two pieces can be as near as each other to the last bit, on either side of a bend.
+            let away = length_2(ox, oz)
+            if away < best.away {
+                best = Beside { s: spine.starts[i] + u * spine.lengths[i], away, piece: i }
+                limit = widen(away)
+            }
+            i += 1
+        }
+    }
+    best
+}
+
+/// A distance no less than the nearest there is, found by walking downhill along the spine from piece `i`. It is nearly always the
+/// nearest itself.
+pub fn Spine.guess(spine: Spine, x: f64, z: f64, i: u64) -> f64 {
+    let pieces = spine.pieces.view_of()
+    let at = i
+    let (_, ox, oz) = pieces[at].touch(x, z)
+    let best = ox * ox + oz * oz
+    while at + 1 < pieces.len() {
+        let (_, ox, oz) = pieces[at + 1].touch(x, z)
+        if ox * ox + oz * oz >= best { break }
+        best = ox * ox + oz * oz
+        at += 1
+    }
+    while at > 0 {
+        let (_, ox, oz) = pieces[at - 1].touch(x, z)
+        if ox * ox + oz * oz >= best { break }
+        best = ox * ox + oz * oz
+        at -= 1
+    }
+    std.f64.sqrt(best)
+}
+
+/// The first and the last of the pieces that can be nearest to anything within `round` meters of a place, as a range.
+pub fn Spine.pieces_near(spine: Spine, p: Spot, round: f64) -> (u64, u64) {
+    let far = spine.along(p.x, p.z).away + round * 2.0 + spine.longest
+    // One piece more than needed does no harm, so a rough distance is enough, if it errs on that side.
+    let rough = far * far * 1.000001
+    let from = spine.points.len()
+    let to: u64 = 0
+    for i in 0..spine.points.len() - 1 {
+        let dx = spine.points[i].x - p.x
+        let dz = spine.points[i].z - p.z
+        if dx * dx + dz * dz > rough { continue }
+        from = std.num.min(from, i)
+        to = i + 1
+    }
+    (from, to)
+}
+
+/// Meters along it where such a range begins and ends.
+pub fn Spine.meters_of(spine: Spine, pieces: (u64, u64)) -> (f64, f64) {
+    let (from, to) = pieces
+    (spine.starts[from], if to < spine.starts.len() { spine.starts[to] } else { spine.stepped })
+}
+
+priv fn widen(away: f64) -> f64 { away * 1.000000001 + 0.000000001 }

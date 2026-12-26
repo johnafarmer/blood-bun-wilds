@@ -1,0 +1,204 @@
+namespace arteries
+
+/// Bright holds light above white in four bytes, half of what Half takes. It has no alpha and nothing below zero.
+@repr(u8) @derive(Copy, Eq)
+pub enum Pigment { Color, Srgb, Half, Bright, Pair, Red, Whole, Depth, Bc7, Etc2, Astc4 }
+
+priv struct Dye {
+    name: str
+    internal: f64
+    format: f64 = 6408.0
+    kind: f64 = 5121.0
+    bytes: u32 = 4
+    block: u32 = 1
+}
+
+priv fn dye(p: Pigment) -> Dye {
+    match p {
+        .Color => Dye { name: "rgba8unorm", internal: 32856.0 }
+        .Srgb => Dye { name: "rgba8unorm-srgb", internal: 35907.0 }
+        .Half => Dye { name: "rgba16float", internal: 34842.0, kind: 5131.0, bytes: 8 }
+        .Bright => Dye { name: "rg11b10ufloat", internal: 35898.0, format: 6407.0, kind: 5131.0 }
+        .Pair => Dye { name: "rg16float", internal: 33327.0, format: 33319.0, kind: 5131.0 }
+        .Red => Dye { name: "r8unorm", internal: 33321.0, format: 6403.0, bytes: 1 }
+        .Whole => Dye { name: "r32uint", internal: 33334.0, format: 36244.0, kind: 5125.0 }
+        .Depth => Dye { name: "depth24plus", internal: 33190.0 }
+        .Bc7 => Dye { name: "bc7-rgba-unorm", internal: 36492.0, bytes: 16, block: 4 }
+        .Etc2 => Dye { name: "etc2-rgba8unorm", internal: 37496.0, bytes: 16, block: 4 }
+        .Astc4 => Dye { name: "astc-4x4-unorm", internal: 37808.0, bytes: 16, block: 4 }
+    }
+}
+
+pub fn Surface.supports(s: Surface, p: Pigment) -> bool {
+    match p { .Half | .Pair => s.half, .Bright => s.bright, .Bc7 => s.bc, .Etc2 => s.etc, .Astc4 => s.astc, _ => true }
+}
+
+@repr(C) @derive(Copy)
+pub struct Image {
+    pub width: u32
+    pub height: u32
+    pub layers: u32 = 1
+    pub levels: u32 = 1
+    pub shape: stain.Shape = .Flat
+    pub pigment: Pigment = .Color
+}
+
+@repr(C) @derive(Copy)
+pub struct Texture {
+    pub id: u32
+    pub image: Image
+    pub sample: u32
+}
+
+priv fn dimension(shape: stain.Shape) -> str {
+    match shape { .Flat => "2d", .Layers => "2d-array", .Cube => "cube", .Volume => "3d" }
+}
+
+priv fn binding(shape: stain.Shape) -> f64 {
+    match shape { .Flat => 3553.0, .Layers => 35866.0, .Cube => 34067.0, .Volume => 32879.0 }
+}
+
+priv fn extent(width: u32, height: u32, layers: u32) -> u32 needs { veins.Page } {
+    let size = veins.list()
+    veins.send(size, "push", [width.to_f64(), height.to_f64(), layers.to_f64()])
+    size
+}
+
+pub fn Surface.texture(s: Surface, image: Image) -> Texture needs { veins.Page } {
+    let d = dye(image.pigment)
+    assert s.supports(image.pigment)
+    if image.shape == .Cube { assert image.layers == 6 && image.width == image.height }
+    if image.shape == .Flat { assert image.layers == 1 }
+    if s.device != 0 {
+        let desc = veins.object()
+        veins.name(desc, "format", d.name)
+        veins.put(desc, "size", extent(image.width, image.height, image.layers))
+        veins.set(desc, "mipLevelCount", image.levels.to_f64())
+        if image.shape == .Volume { veins.name(desc, "dimension", "3d") }
+        veins.set(desc, "usage", if d.block == 1 && image.shape != .Volume { 23.0 } else { 7.0 })
+        let id = veins.call(s.device, "createTexture", [veins.at(desc)])
+        s.count_in(1, id)
+        let opts = veins.object()
+        veins.name(opts, "dimension", dimension(image.shape))
+        let sample = veins.call(id, "createView", [veins.at(opts)])
+        return Texture { id, image, sample }
+    }
+    let gl = s.context
+    let id = veins.call(gl, "createTexture", [])
+    s.count_in(1, id)
+    let t = binding(image.shape)
+    let w = image.width.to_f64()
+    let h = image.height.to_f64()
+    let n = image.levels.to_f64()
+    veins.send(gl, "bindTexture", [t, veins.at(id)])
+    if image.shape is .Layers | .Volume {
+        veins.send(gl, "texStorage3D", [t, n, d.internal, w, h, image.layers.to_f64()])
+    } else {
+        veins.send(gl, "texStorage2D", [t, n, d.internal, w, h])
+    }
+    veins.send(gl, "texParameteri", [t, 10240.0, 9728.0])
+    veins.send(gl, "texParameteri", [t, 10241.0, 9728.0])
+    veins.send(gl, "bindTexture", [t, veins.at(0)])
+    Texture { id, image, sample: id }
+}
+
+/// Gives its memory back at once. Nothing that is still to be drawn may look at it.
+pub fn Surface.empty(s: Surface, tex: Texture) needs { veins.Page } {
+    if s.device != 0 { veins.send(tex.id, "destroy", []) } else { veins.send(s.context, "deleteTexture", [veins.at(tex.id)]) }
+}
+
+priv fn row_bytes(d: Dye, width: u32) -> u32 { (width + d.block - 1) / d.block * d.bytes }
+
+/// One tightly packed mip of one face or layer, including whole edge blocks.
+pub fn Surface.fill(s: Surface, tex: Texture, layer_index: u32, mip: u32, data: [u8]) needs { veins.Page } {
+    let image = tex.image
+    assert image.pigment != .Depth && mip < image.levels && layer_index < image.layers
+    let w = std.num.max(1, image.width >> mip)
+    let h = std.num.max(1, image.height >> mip)
+    let d = dye(image.pigment)
+    let pitch = row_bytes(d, w)
+    let rows = (h + d.block - 1) / d.block
+    assert data.len() == (pitch * rows).to_u64()
+    let offset = veins.Page.bytes(data).to_f64()
+    let level = mip.to_f64()
+    let z = layer_index.to_f64()
+    if s.device != 0 {
+        let dest = veins.object()
+        veins.put(dest, "texture", tex.id)
+        veins.put(dest, "origin", extent(0, 0, layer_index))
+        veins.set(dest, "mipLevel", level)
+        let layout = veins.object()
+        veins.set(layout, "bytesPerRow", pitch.to_f64())
+        veins.set(layout, "offset", offset)
+        let size = extent(pitch / d.bytes * d.block, rows * d.block, 1)
+        veins.send(veins.get(s.device, "queue"), "writeTexture", [veins.at(dest), veins.at(veins.MEMORY), veins.at(layout), veins.at(size)])
+        return
+    }
+    let gl = s.context
+    let t = binding(image.shape)
+    let a = if image.shape == .Cube { 34069.0 + z } else { t }
+    let stacked = image.shape is .Layers | .Volume
+    let bytes = veins.call(veins.MEMORY, "subarray", [offset, offset + data.len().to_f64()])
+    let pixels = if d.kind == 5121.0 { bytes } else {
+        let half = d.kind == 5131.0
+        let count = data.len().to_f64() / if half { 2.0 } else { 4.0 }
+        veins.new(if half { "Uint16Array" } else { "Uint32Array" }, [veins.at(veins.get(bytes, "buffer")), offset, count])
+    }
+    let x = w.to_f64()
+    let y = h.to_f64()
+    veins.send(gl, "bindTexture", [t, veins.at(tex.id)])
+    veins.send(gl, "pixelStorei", [3317.0, 1.0])
+    if d.block > 1 {
+        if stacked { veins.send(gl, "compressedTexSubImage3D", [a, level, 0.0, 0.0, z, x, y, 1.0, d.internal, veins.at(pixels)]) }
+        else { veins.send(gl, "compressedTexSubImage2D", [a, level, 0.0, 0.0, x, y, d.internal, veins.at(pixels)]) }
+    } else if stacked {
+        veins.send(gl, "texSubImage3D", [a, level, 0.0, 0.0, z, x, y, 1.0, d.format, d.kind, veins.at(pixels)])
+    } else {
+        veins.send(gl, "texSubImage2D", [a, level, 0.0, 0.0, x, y, d.format, d.kind, veins.at(pixels)])
+    }
+    veins.send(gl, "bindTexture", [t, veins.at(0)])
+}
+
+@derive(Copy)
+pub struct Filter {
+    pub compare: bool = false
+    pub smooth: bool = true
+    pub repeat: bool = false
+    pub mipmaps: bool = false
+    pub anisotropy: u32 = 1
+}
+
+pub fn Surface.sampler(s: Surface, filter: Filter) -> u32 needs { veins.Page } {
+    let aniso = if filter.smooth && filter.mipmaps { std.num.min(filter.anisotropy, s.anisotropy) } else { 1 }
+    if s.device != 0 {
+        let desc = veins.object()
+        if filter.compare { veins.name(desc, "compare", "less-equal") }
+        if filter.smooth {
+            veins.name(desc, "minFilter", "linear")
+            veins.name(desc, "magFilter", "linear")
+            if filter.mipmaps { veins.name(desc, "mipmapFilter", "linear") }
+        }
+        if !filter.mipmaps { veins.set(desc, "lodMaxClamp", 0.0) }
+        if aniso > 1 { veins.set(desc, "maxAnisotropy", aniso.to_f64()) }
+        if filter.repeat {
+            for axis in ["addressModeU", "addressModeV", "addressModeW"] { veins.name(desc, axis, "repeat") }
+        }
+        return veins.call(s.device, "createSampler", [veins.at(desc)])
+    }
+    let gl = s.context
+    let id = veins.call(gl, "createSampler", [])
+    let handle = veins.at(id)
+    let mag = if filter.smooth { 9729.0 } else { 9728.0 }
+    let min = if filter.mipmaps { if filter.smooth { 9987.0 } else { 9984.0 } } else { mag }
+    veins.send(gl, "samplerParameteri", [handle, 10241.0, min])
+    veins.send(gl, "samplerParameteri", [handle, 10240.0, mag])
+    if aniso > 1 { veins.send(gl, "samplerParameterf", [handle, 34046.0, aniso.to_f64()]) }
+    for param in [10242.0f64, 10243.0, 32882.0] {
+        veins.send(gl, "samplerParameteri", [handle, param, if filter.repeat { 10497.0 } else { 33071.0 }])
+    }
+    if filter.compare {
+        veins.send(gl, "samplerParameteri", [handle, 34892.0, 34894.0])
+        veins.send(gl, "samplerParameteri", [handle, 34893.0, 515.0])
+    }
+    id
+}

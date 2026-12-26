@@ -1,0 +1,41 @@
+/// Ice run, 90 to 190 m. A wide channel nobody can fall out of, a bend, the best curve with its high outside, and a leap at the end.
+namespace skeleton
+
+/// From the toe of a bank to its middle, less what sinks through the ice.
+const BANK_TOE: f64 = 2.76
+/// Banks this far apart overlap by a hand's breadth on the outside of a bend, and by more within it.
+const BANK_STEP: f64 = 5.08
+
+/// Lays banks end to end down both sides of the ice.
+priv fn lay_banks(mut b: Scaffold, from: f64, to: f64) {
+    let count = std.f64.max(1.0, std.f64.round((to - from - 6.0) / BANK_STEP))
+    for i in 0..=count.to_u64() {
+        let s = from + 3.0 + i.to_f64() * (to - from - 6.0) / count
+        let fall = std.f64.atan((track_height(s - 2.0) - track_height(s + 2.0)) / 4.0)
+        // The side on which the ice widens faces a little outward.
+        let lean = std.f64.atan((ice_half(s + 2.0) - ice_half(s - 2.0)) / 4.0)
+        b.set("snow-bank-a", s, ice_half(s) + BANK_TOE, track_height(s), Pose { yaw: lean, pitch: fall })
+        b.set("snow-bank-b", s, -ice_half(s) - BANK_TOE, track_height(s), Pose { yaw: std.f64.PI - lean, pitch: -fall })
+    }
+}
+
+priv fn build_icerun(mut b: Scaffold) {
+    for (from, to) in LAID_BANKS { lay_banks(mut b, from, to) }
+    // Wide first, then the berries lean into each bend before he has to.
+    berry_line(mut b, 96.0, 110.0, 7.0) { s => sin((s - 96.0) / 4.8) * 1.6 }
+    berry_line(mut b, 116.0, 131.0, 7.0) { s => -1.1 * sin((s - 113.0) / 22.0 * std.f64.PI) }
+    berry_line(mut b, 140.0, 164.0, 8.0) { s => 0.9 * sin((s - 138.0) / 28.0 * std.f64.PI) }
+
+    // The outside line: up the wall, along it and down again. The golden berry is over its highest part.
+    for (s, out) in [(143.5f64, 3.0f64), (146.5, 3.9), (149.5, 4.4)] { b.berry(on_curve(b, s, out).up(PEAKS_BERRY)) }
+    b.golden(on_curve(b, CURVE_FROM + 18.5, 5.6).up(1.15))
+
+    // Out of the slide and over the open stream.
+    b.berry_glide(LIP - 0.6, LIP_HEIGHT, 9.0, 3)
+    b.bridge(LIP - 0.2, LIP_HEIGHT, LAND + 0.3, LAND_HEIGHT)
+    b.open_water(RUN_WATER, 0.8, [(177.6, 3.6, 1.75), (177.6, -3.6, 1.75)])
+    b.snow_berry(187.0)
+}
+
+/// On the swept-up ice of the best curve, `out` meters to the right of the path.
+priv fn on_curve(b: Scaffold, s: f64, out: f64) -> Point { b.beside(s, -out).at(track_height(s) + wall_height(out) * sweep(s)) }

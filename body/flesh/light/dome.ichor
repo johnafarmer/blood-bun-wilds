@@ -1,0 +1,24 @@
+use light
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+varying { ray: vec3 }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 4 - 1
+    let p = frame.unclip * vec4(corner, 1, 1)
+    varying.ray = p.xyz - frame.eye * p.w
+    vec4(corner, 1, 1)
+}
+
+fn fragment() {
+    let ray = normalize(varying.ray)
+    output.color = vec4(mix(air_light(ray), vault(ray), smoothstep(0, 0.16, ray.y)), 1)
+    if MOTION { output.velocity = motion(frame.steady * vec4(ray, 0), frame.clip_before * vec4(ray, 0)) }
+}

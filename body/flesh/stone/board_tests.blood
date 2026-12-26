@@ -1,0 +1,25 @@
+namespace flesh.stone
+
+test "the board looks up, points where it should and goes under the sand behind" {
+    let tip = math.Vec3.new(3.0, 2.0, 1.0)
+    let ahead = math.Vec3.new(0.6, 0.0, 0.8)
+    let b = lay_board(tip, ahead)
+    let count = b.points.len() / 8
+    let deck = (LENGTHS * STRIPS * 2).to_u64()
+    for i in 0..count {
+        let at = math.Vec3.new(b.points[i * 8], b.points[i * 8 + 1], b.points[i * 8 + 2])
+        // Nothing of it reaches past its tip, and it stays small.
+        assert at.sub(tip).dot(ahead) < 0.02 && at.distance(tip) < SHOWS + 0.1
+        if std.f32.abs(b.points[i * 8 + 6]) < 0.12 && b.points[i * 8 + 7] > 0.3 { assert b.points[i * 8 + 4] > 0.6 }
+        if b.points[i * 8 + 7] > SHOWS - 0.01 { assert at.y < tip.y - LIFT + 0.03 }
+    }
+    for t in 0..b.corners.len() / 3 {
+        let p = [{
+            let k = b.corners[t * 3 + n].to_u64() * 8
+            math.Vec3.new(b.points[k], b.points[k + 1], b.points[k + 2])
+        } for n in 0u64..3]
+        let up = p[1].sub(p[0]).cross(p[2].sub(p[0])).y
+        // The deck is wound to be seen from above, its underside from below.
+        if t < deck { assert up > -0.0001 } else { assert up < 0.0001 }
+    }
+}

@@ -1,0 +1,229 @@
+/// The way home. The board lies still, Bun gets up, hops off and runs over the warm sand to Rahn. From the hop on it is the running of every
+/// world: his own paws, the same rules, the same homecoming, the same eye that follows him and settles down beside the two of them.
+///
+/// Whoever plays may run by himself. Whoever does nothing looks on while Bun goes alone, and nobody can walk off or be late.
+namespace gills
+
+priv const STEP: f64 = rush.STEP
+/// A hair under a step still counts as one.
+priv const HAIR: f64 = 0.000000001
+/// Seconds the board lies still before he gets up, and before he hops off.
+priv const RESTS: f64 = 0.35
+priv const HOPS: f64 = 1.05
+/// Seconds the eye takes from the way it looked at the wave to the way it looks at a run.
+priv const COMES_ROUND: f64 = 2.0
+/// How much of his pace he takes when he goes alone.
+priv const EAGER: f64 = 0.86
+/// Meters to each side of the way that are his to run about in, and seconds until he goes home whatever the hands do.
+priv const ROOM: f64 = 4.0
+priv const LATEST: f64 = 14.0
+
+@repr(C)
+pub struct Stroll {
+    outing: pulse.Outing
+    yard: paws.Yard
+    visit: visit.Visit
+    gaze: gaze.Gaze
+    /// He is off the board.
+    pub off: bool
+    /// Seconds since the board came to rest, since he hopped off, and since the hands last said where to.
+    rest: f64
+    since: f64
+    idle: f64
+    budget: f64
+    /// The small flat world he stood in on the deck, as a place on the sand: its middle and which way it is turned. He goes on moving in it, so
+    /// nothing about him jumps when he leaves the board.
+    deck: math.Mat4
+    from: math.Vec3
+    turned: f32
+}
+
+/// The sand he runs on, the way over it and where it ends. Once, before anybody rides.
+fn lay_way(mut bones: marrow.Bones) {
+    bones.goal = marrow.Haven { at: rush.QUILT, radius: 1.7 }
+    bones.floor = -5.0
+    bones.ground.origin_x = -16.0
+    bones.ground.origin_z = 2084.0
+    bones.ground.cell = 0.5
+    bones.ground.count_x = 92
+    bones.ground.count_z = 104
+    for j in 0..bones.ground.count_z {
+        for i in 0..bones.ground.count_x {
+            let at = (j * bones.ground.count_x + i).to_u64()
+            bones.ground.heights[at] = rush.beach(bones.ground.origin_x + i.to_f32() * 0.5, bones.ground.origin_z + j.to_f32() * 0.5)
+        }
+    }
+    bones.path_count = PIECES + 1
+    for i in 0..=PIECES { bones.path[i.to_u64()] = on_way(i) }
+}
+
+/// Pieces of the way from the board to the middle of the quilt.
+priv const PIECES: u32 = 34
+
+priv fn on_way(i: u32) -> math.Vec3 {
+    let at = rush.REST.lerp(rush.QUILT, i.to_f32() / PIECES.to_f32())
+    math.Vec3 { y: rush.beach(at.x, at.z), ..at }
+}
+
+/// What is under his paws there: sand, all the way.
+fn warm_sand() -> skeleton.Floor {
+    let line = [skeleton.Point { x: on_way(i).x.to_f64(), y: on_way(i).y.to_f64(), z: on_way(i).z.to_f64() } for i in 0..=PIECES]
+    let long = std.f64.hypot((rush.QUILT.x - rush.REST.x).to_f64(), (rush.QUILT.z - rush.REST.z).to_f64())
+    skeleton.Floor.Plain { spine: skeleton.Spine.over(move line, long), treads: [(0.0, .Sand)] }
+}
+
+/// Another ride begins.
+fn Stroll.forget(mut w: Stroll) {
+    w.off = false
+    w.rest = 0.0
+    w.since = 0.0
+    w.budget = 0.0
+    // Nobody has said anything yet, so he sets out by himself.
+    w.idle = 10.0
+}
+
+/// Both of them are asleep.
+fn Stroll.is_over(w: Stroll) -> bool { w.off && w.outing.rules.run.phase == .Done }
+
+/// Seconds since the berries tumbled out, or below zero while he has them.
+fn Stroll.poured(w: Stroll) -> f32 {
+    let run = w.outing.rules.run
+    if !w.off || (run.phase != .Delivery && run.phase != .Done) { return -1.0 }
+    if run.phase == .Done { return 100.0 }
+    run.phase_time - w.visit.score[1] - LETS_GO
+}
+
+/// Seconds into the moment at which his head is all the way down.
+priv const LETS_GO: f32 = 0.7
+
+/// Off the board, with a hop.
+priv fn Stroll.hop_off(mut w: Stroll, mut bones: marrow.Bones, floor: skeleton.Floor, trip: rush.Trip) {
+    let seat = trip.seat
+    let yaw = std.f32.atan2(seat.nose.x, seat.nose.z)
+    bones.spawn = marrow.Haven { at: seat.at, heading: yaw }
+    w.outing.open(bones, floor, mut w.yard)
+    w.outing.start(bones, floor)
+    w.outing.rules.run.berries = trip.course.had
+    for i in 0..trip.course.count.to_u64() { w.outing.rules.run.taken[i] = trip.course.taken[i] }
+    w.visit = visit.Visit.new()
+    w.visit.learn()
+    w.gaze.start()
+    w.deck = trip.poise.place(seat, math.Mat4.IDENTITY)
+    let ahead = w.deck.transform_vector3(math.Vec3.Z)
+    w.turned = std.f32.atan2(ahead.x, ahead.z)
+    w.from = seat.at
+    w.off = true
+    w.since = 0.0
+    w.budget = 0.0
+}
+
+/// Once a picture, from when the board lies still. `trip` has written the beat and the lens as if he were still riding, and what is new goes
+/// over that. With `paused` nothing moves.
+fn Stroll.live(mut w: Stroll, mut bones: marrow.Bones, floor: skeleton.Floor, trip: rush.Trip, wish: marrow.Wish, dt: f64, paused: bool, mut beat: marrow.Beat, mut lens: marrow.Lens) {
+    w.rest += dt
+    if !w.off {
+        // He gets up from his crouch, the way he stands anywhere.
+        if w.rest > RESTS { beat.bun.sliding = false }
+        if w.rest < HOPS { return }
+        w.hop_off(mut bones, floor, trip)
+    }
+    w.outing.set_paused(paused)
+    if !paused {
+        w.outing.wish(w.lead(wish, dt), 0.0)
+        w.since += dt
+        w.budget += dt
+        while w.budget >= STEP - HAIR {
+            w.budget = std.f64.max(0.0, w.budget - STEP)
+            w.outing.step(bones, floor, w.yard)
+            w.visit.lead(bones.goal, mut w.outing)
+        }
+    }
+    w.outing.show(bones, floor, beat.dt, std.f64.clamp(w.budget / STEP, 0.0, 1.0).to_f32(), mut beat)
+    w.visit.show(bones.goal, dt, mut beat)
+    beat.wish = wish
+    beat.wind = pulse.wind_at(beat.time)
+    // The shore counts along the wave.
+    beat.along = beat.bun.at.z
+    w.look(bones, mut beat, mut lens)
+}
+
+/// How far the eye has come round, 0 to 1.
+priv fn round_at(since: f64) -> f32 {
+    let t = std.f64.clamp(since / COMES_ROUND, 0.0, 1.0)
+    (t * t * t * (t * (6.0 * t - 15.0) + 10.0)).to_f32()
+}
+
+/// Nothing out here that an eye could bump into but the sand.
+priv struct Air { place: paws.Place, yard: view paws.Yard }
+
+impl gaze.Feeler for Air {
+    fn room(a: Air, x: f64, y: f64, z: f64) -> f64 { a.yard.probe(a.place, x, y, z) }
+}
+
+priv fn Stroll.look(mut w: Stroll, bones: marrow.Bones, mut beat: marrow.Beat, mut lens: marrow.Lens) {
+    let own = lens
+    let air = Air { place: w.outing.place(bones), yard: w.yard }
+    if w.outing.set_down { w.gaze.snap(mut own, beat, bones, air, gaze.Staging.evening()) } else { w.gaze.follow(mut own, beat, bones, air, gaze.Staging.evening()) }
+    w.outing.set_down = false
+    let k = round_at(w.since)
+    let turn = lens.look.slerp(own.look, k)
+    // While it comes round it already goes along with him.
+    let gone = beat.bun.at.sub(w.from).scale(std.f64.smoothstep(0.0, 1.1, w.since).to_f32())
+    own.eye = lens.eye.add(math.Vec3 { y: 0.0, ..gone }).lerp(own.eye, k)
+    own.look = turn
+    own.fov = std.f32.lerp(lens.fov, own.fov, k)
+    own.closeness *= k
+    lens = own
+    beat.lens = own
+}
+
+/// Where the hands want him to go, and where he would go by himself. `Wish.stick` comes back as directions on the map.
+priv fn Stroll.lead(mut w: Stroll, wish: marrow.Wish, dt: f64) -> marrow.Wish {
+    let at = w.outing.bun.stance.at
+    let (right, ahead) = (wish.stick.x.to_f64(), wish.stick.y.to_f64())
+    let hand = std.f64.hypot(right, ahead)
+    w.idle = if hand > 0.15 { 0.0 } else { w.idle + dt }
+    let (sin, cos) = std.f64.sin_cos(w.gaze.yaw)
+    let (x, z) = (sin * ahead - cos * right, cos * ahead + sin * right)
+    let (dx, dz) = ((rush.QUILT.x - at.x).to_f64(), (rush.QUILT.z - at.z).to_f64())
+    let far = std.f64.max(0.001, std.f64.hypot(dx, dz))
+    // The way is as good as straight. Off it, behind the board or past the quilt he turns round of his own accord.
+    let aside = std.f64.abs(at.x.to_f64() - 0.5 * (rush.QUILT.x + rush.REST.x).to_f64()) - ROOM
+    let out = std.f64.max(aside, std.f64.max((rush.REST.z - at.z).to_f64() - 1.5, (at.z - rush.QUILT.z).to_f64()))
+    let alone = std.f64.max(std.f64.smoothstep(0.25, 0.9, w.idle), std.f64.max(std.f64.smoothstep(0.0, 2.0, out), std.f64.smoothstep(LATEST, LATEST + 2.0, w.since)))
+    let (gx, gz) = (std.f64.lerp(x, dx / far * EAGER, alone), std.f64.lerp(z, dz / far * EAGER, alone))
+    marrow.Wish { stick: math.Vec2 { x: -gx.to_f32(), y: gz.to_f32() }, jump: wish.jump || w.since < 0.05, dash: wish.dash, spin: wish.spin }
+}
+
+/// Bun's own motion for this picture, in the small world he has been in all along, and then set down on the sand.
+fn Stroll.move_him(w: Stroll, mut bun: dogs.Bun, mut beat: marrow.Beat) -> dogs.Pose {
+    let (real, eye) = (beat.bun, beat.lens.eye)
+    let back = math.Quat.from_rotation_y(-w.turned)
+    let from = w.from
+    beat.bun.at = back.mul_vec3(real.at.sub(from))
+    beat.bun.velocity = back.mul_vec3(real.velocity)
+    beat.bun.normal = back.mul_vec3(real.normal)
+    beat.bun.glance = back.mul_vec3(real.glance.sub(from))
+    beat.bun.heading = real.heading - w.turned
+    beat.lens.eye = back.mul_vec3(eye.sub(from))
+    let there = math.Quat.from_rotation_y(w.turned)
+    bun.update(beat, false) { x, z =>
+        let p = there.mul_vec3(math.Vec3 { x: x.to_f32(), z: z.to_f32() })
+        (rush.beach(p.x + from.x, p.z + from.z) - from.y).to_f64()
+    }
+    beat.bun = real
+    beat.lens.eye = eye
+    // The board lies a little askew. He comes upright while he is in the air.
+    let k = std.f64.smoothstep(0.0, 0.22, w.since).to_f32()
+    let flat = math.Mat4.from_translation(from).mul(math.Mat4.from_quat(there))
+    let whole = flat
+    if k < 1.0 {
+        whole.x_axis = w.deck.x_axis.lerp(flat.x_axis, k).normalize_or_zero()
+        whole.y_axis = w.deck.y_axis.lerp(flat.y_axis, k).normalize_or_zero()
+        whole.z_axis = w.deck.z_axis.lerp(flat.z_axis, k).normalize_or_zero()
+    }
+    let pose = bun.pose
+    pose.place = whole.mul(pose.place)
+    pose.coat.lean = whole.transform_vector3(pose.coat.lean)
+    pose
+}

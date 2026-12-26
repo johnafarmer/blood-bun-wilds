@@ -1,0 +1,45 @@
+/// What the eye can see of a cave, and what the cave's stone hides from it.
+namespace flesh.stone
+
+/// A straight hall in the rock with one round mouth. Whoever is before it sees the hall only through that opening, and whoever is deep
+/// inside sees nothing of the land. All zero is no hall.
+@repr(C) @derive(Copy)
+pub struct Hall {
+    /// The middle of the mouth, and its radius.
+    pub mouth: math.Vec3 = math.Vec3 {}
+    pub radius: f32 = 0.0
+    /// The way in, seen from above.
+    pub way: math.Vec2 = math.Vec2 {}
+    /// Meters from the mouth along the way: where only sky and sea show any more, where the narrow way before the mouth ends, and the far end.
+    pub from: f32 = 0.0
+    pub door: f32 = 0.0
+    pub to: f32 = 0.0
+    /// Meters to either side that still count as inside, in the narrow way and in the hall, and the height of the land over it.
+    pub narrow: f32 = 0.0
+    pub half: f32 = 0.0
+    pub under: f32 = 0.0
+}
+
+priv fn Hall.into(h: Hall, p: math.Vec3) -> f32 { (p.x - h.mouth.x) * h.way.x + (p.z - h.mouth.z) * h.way.y }
+
+/// Is the eye where nothing of the land outside can be seen?
+pub fn Hall.holds(h: Hall, eye: math.Vec3) -> bool {
+    if h.radius == 0.0 { return false }
+    let along = h.into(eye)
+    let aside = std.f32.abs((eye.x - h.mouth.x) * h.way.y - (eye.z - h.mouth.z) * h.way.x)
+    along > h.from && along < h.to && aside < (if along < h.door { h.narrow } else { h.half }) && eye.y < h.under
+}
+
+/// Does the stone hide this ball from the eye? A piece of the cave is `inside`.
+pub fn Hall.hides(h: Hall, inside: bool, ball: flesh.Chunk, eye: math.Vec3) -> bool {
+    if h.radius == 0.0 { return false }
+    if !inside { return h.holds(eye) }
+    if eye.y > h.under || h.into(eye) > 0.0 || h.into(ball.center) - ball.radius < 1.0 { return false }
+    let door = h.mouth.sub(eye)
+    let there = ball.center.sub(eye)
+    let a = door.length()
+    let b = there.length()
+    if a <= h.radius || b <= ball.radius { return false }
+    let apart = std.f32.acos(std.num.min(1.0, door.dot(there) / (a * b)))
+    apart > std.f32.asin(h.radius / a) + std.f32.asin(ball.radius / b)
+}

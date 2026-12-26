@@ -1,0 +1,53 @@
+/// The delivery: Bun comes home with the berries, and Rahn wakes up to them. Times are counted from the moment he arrives.
+namespace pulse
+
+@derive(Copy)
+pub struct Moment { pub what: marrow.What, pub step: u32 }
+
+/// 120 steps make a second, so every moment falls on a whole one. The dogs, the camera and the sound follow the same times.
+pub const DELIVERY: [Moment; 9] = [
+    Moment { what: .Arrive, step: 0 },
+    Moment { what: .Pour, step: 150 },
+    Moment { what: .Eye, step: 360 },
+    Moment { what: .Tail, step: 510 },
+    Moment { what: .Eat, step: 720 },
+    Moment { what: .Noses, step: 990 },
+    Moment { what: .Sigh, step: 1260 },
+    Moment { what: .Curl, step: 1470 },
+    Moment { what: .End, step: 1920 },
+]
+
+/// Two seconds in, a jump takes whoever has seen it before straight to the end.
+priv const SKIPS_AFTER: u32 = 240
+
+/// Bun is with him. Whatever he still had in the air comes along.
+priv fn arrive(mut p: Pulse) {
+    enter(mut p, .Delivery)
+    p.moment = 0
+    catch_all(mut p)
+    tell(mut p, false)
+}
+
+/// Every moment whose time has come, or all that are left.
+priv fn tell(mut p: Pulse, rest: bool) {
+    while p.moment < 9 {
+        let next = DELIVERY[p.moment.to_u64()]
+        if !rest && next.step > p.phase_steps { return }
+        spill(mut p, marrow.Deed { what: next.what })
+        p.moment += 1
+    }
+    enter(mut p, .Done)
+}
+
+/// Jumps to the last moment, once two seconds have passed. True when it did. All the moments between are still told, in order.
+pub fn Pulse.skip(mut p: Pulse) -> bool {
+    if p.run.phase != .Delivery || p.phase_steps < SKIPS_AFTER { return false }
+    tell(mut p, true)
+    true
+}
+
+priv fn deliver(mut p: Pulse, stride: Stride) {
+    wait(mut p)
+    if (stride.has(.Jump) || stride.has(.Hop)) && p.skip() { return }
+    tell(mut p, false)
+}

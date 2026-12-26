@@ -1,0 +1,289 @@
+/// How much picture the machine has the breath for, when the player leaves the choice to the game. `flesh.pace` decides. This is what it
+/// feels: how often the screen comes round, what a few trial frames cost before the title, and in play how long the card is busy with one.
+namespace stamina
+
+/// Every page keeps these two numbers free: the card is done with a frame, and time to ask whether it is.
+priv const DONE: i32 = 5
+priv const ASK: i32 = 6
+
+priv const TICKS: u32 = 9
+/// The first trial frames fill the pictures that later ones look back at. They do not count.
+priv const WARM: u32 = 2
+priv const TRIALS: u32 = 9
+/// At the screen's own pace an idle card looks as busy as a full one, so every so many frames it is asked.
+priv const ASK_EVERY: u32 = 15
+/// Firefox looks only every 100 ms whether WebGPU is done, and whenever something new is handed in. Without an answer after so many
+/// milliseconds it is handed nothing at all, again and again, until it says so.
+priv const PATIENCE: f64 = 50.0
+/// In play the next frame is handed in long before that, and the answer comes with it: a whole frame, whatever the card did. So there it is
+/// nudged sooner.
+priv const SOON: f64 = 7.0
+/// A browser that is asked more often than this about one frame tells the time in big steps.
+priv const LOOKS: u32 = 3
+/// About six seconds of answers in play.
+priv const ANSWERS: u64 = 24
+
+@repr(u8) @derive(Copy, Eq)
+priv enum Breath { Resting, Trying, Running }
+
+@repr(C)
+pub struct Stamina {
+    pub pace: flesh.Pace = flesh.pace(.High, 60.0, false)
+    /// The player leaves the choice to the game.
+    pub free: bool = false
+    priv breath: Breath = .Resting
+    /// What was measured so far, in order, and how many of them.
+    priv costs: [f64; 9] = [0.0; 9]
+    priv count: u32 = 0
+    priv last: f64 = 0.0
+    /// When the frame began, and the one the card was asked about, or 0. What it said last, or 0.
+    priv began: f64 = 0.0
+    priv asked: f64 = 0.0
+    priv busy: f64 = 0.0
+    priv frames: u32 = 0
+    /// The browser has to be nudged before it says that WebGPU is done.
+    priv drowsy: bool = false
+    /// How often WebGL2 was looked at for this frame, and whether the browser's answers are vague: late by up to a frame, for no fault of
+    /// the card. An answer can come too late and never too soon, so then the quickest of the last ones is the true one.
+    priv looks: u32 = 0
+    priv vague: bool = false
+    priv answers: [f64; 24] = [0.0; 24]
+    priv answered: u64 = 0
+    /// Made before the tray is marked: the next look at the clock, a place for WebGL2's question, one for a pixel, and nothing to do.
+    priv later: u32 = 0
+    priv fence: u32 = 0
+    priv pixel: u32 = 0
+    priv nothing: u32 = 0
+}
+
+pub fn Stamina.start(mut s: Stamina) needs { veins.Page } {
+    s.later = veins.callback(ASK.to_u32())
+    s.fence = veins.slot()
+    s.pixel = veins.new("Uint8Array", [4.0])
+    s.nothing = veins.list()
+}
+
+/// A fixed choice stays as it is, at its full size. Left to the game, `tier` is only where the trial begins.
+pub fn Stamina.choose(mut s: Stamina, tier: flesh.Tier, free: bool) {
+    s.free = free
+    s.pace = flesh.pace(tier, 60.0, !free)
+    s.breath = if free { .Resting } else { .Running }
+    s.count = 0
+    s.frames = 0
+    s.last = 0.0
+    s.forget()
+}
+
+/// What the player wants now: one tier for good, or None to leave it to the game, which then begins with the one that is `shown`. Say it after
+/// anything they changed. True when that is news. Then draw as `pace` has it, which is the only one who knows the tier from here on.
+pub fn Stamina.heed(mut s: Stamina, choice: Option<flesh.Tier>, shown: flesh.Tier) -> bool {
+    if choice is .Some(tier) {
+        if !s.free && tier == s.pace.tier { return false }
+        s.choose(tier, false)
+        return true
+    }
+    if s.free { return false }
+    s.choose(shown, true)
+    true
+}
+
+/// Left to the game, but another page has had its trial frames just now and found this. Play may still change it.
+pub fn Stamina.take_over(mut s: Stamina, tier: flesh.Tier) {
+    s.choose(tier, true)
+    s.breath = .Running
+}
+
+/// The device is gone, and whatever it was asked with it.
+pub fn Stamina.forget(mut s: Stamina) {
+    s.asked = 0.0
+    s.busy = 0.0
+    s.answered = 0
+}
+
+pub fn is_for_stamina(code: i32) -> bool { code == DONE || code == -DONE || code == ASK }
+
+/// Whether the trial frames are over, and the world may begin.
+pub fn Stamina.is_ready(s: Stamina) -> bool { s.breath == .Running }
+
+/// Before the title: first the screen is timed with nothing to draw, then a few frames are. `now` is the frame's own time, in milliseconds.
+/// True when a frame is wanted: `set_off`, draw it, and say so with `tried`.
+pub fn Stamina.wants_frame(mut s: Stamina, now: f64) -> bool {
+    if s.breath == .Trying { return s.asked == 0.0 }
+    if s.last > 0.0 { s.note(now - s.last) }
+    s.last = now
+    if s.count + 1 == TICKS {
+        s.pace = flesh.pace(s.pace.tier, std.f64.round(1000.0 / s.middle()), false)
+        s.breath = .Trying
+        s.count = 0
+    }
+    false
+}
+
+/// A frame begins.
+pub fn Stamina.set_off(mut s: Stamina) needs { veins.Page } { s.began = veins.now() }
+
+/// A trial frame was handed to the card. WebGL2 is made to wait for it, and WebGPU says when it is done.
+pub fn Stamina.tried(mut s: Stamina, surface: arteries.Surface) needs { veins.Page } {
+    s.asked = s.began
+    let mark = veins.Page.mark()
+    if surface.device != 0 {
+        listen_for_the_card(surface)
+        s.look_again(if s.drowsy { 1.0 } else { PATIENCE })
+    } else {
+        veins.send(surface.context, "readPixels", [0.0, 0.0, 1.0, 1.0, 6408.0, 5121.0, veins.at(s.pixel)])
+        s.hear(surface, DONE)
+    }
+    veins.Page.drain(mark)
+}
+
+priv fn Stamina.look_again(s: Stamina, ms: f64) needs { veins.Page } { veins.send(veins.WINDOW, "setTimeout", [veins.at(s.later), ms]) }
+
+/// Whether the browser has kept a question for too long. Once it has, it is nudged from the start. A look that was meant for an earlier
+/// frame comes too soon for this one and says nothing.
+fn Stamina.is_overdue(mut s: Stamina, now: f64) -> bool {
+    if now - s.asked >= (if s.breath == .Running { SOON } else { PATIENCE }) { s.drowsy = true }
+    s.drowsy
+}
+
+priv fn listen_for_the_card(surface: arteries.Surface) needs { veins.Page } {
+    veins.wait(veins.call(veins.get(surface.device, "queue"), "onSubmittedWorkDone", []), DONE.to_u32())
+}
+
+/// Something about a frame the card was asked about.
+pub fn Stamina.hear(mut s: Stamina, surface: arteries.Surface, code: i32) needs { veins.Page } {
+    if s.asked == 0.0 { return }
+    if code == ASK && surface.device != 0 {
+        if s.is_overdue(veins.now()) {
+            let mark = veins.Page.mark()
+            veins.send(veins.get(surface.device, "queue"), "submit", [veins.at(s.nothing)])
+            s.look_again(1.0)
+            veins.Page.drain(mark)
+        }
+        return
+    }
+    if code == ASK && surface.context != 0 {
+        let mark = veins.Page.mark()
+        let answer = veins.Page.number(veins.call(surface.context, "clientWaitSync", [veins.at(s.fence), 0.0, 0.0]))
+        let late = answer == 37147.0
+        if late { s.look_again(1.0) } else { veins.send(surface.context, "deleteSync", [veins.at(s.fence)]) }
+        veins.Page.drain(mark)
+        s.looks += 1
+        if late { return }
+        if s.looks >= LOOKS { s.vague = true }
+    }
+    let cost = veins.now() - s.asked
+    s.asked = 0.0
+    if code == -DONE { return }
+    if s.breath != .Trying {
+        s.busy = s.weigh_answer(cost)
+        return
+    }
+    s.frames += 1
+    if s.frames <= WARM { return }
+    s.note(cost)
+    if s.count < TRIALS { return }
+    s.pace.calibrate(s.middle())
+    s.breath = .Running
+}
+
+/// In play, after a frame was drawn. Nobody waits for the answer.
+pub fn Stamina.wonder(mut s: Stamina, surface: arteries.Surface) needs { veins.Page } {
+    if !s.free || s.asked > 0.0 { return }
+    s.frames += 1
+    if s.frames % ASK_EVERY != 0 { return }
+    s.asked = s.began
+    s.looks = 0
+    let mark = veins.Page.mark()
+    if surface.device != 0 {
+        listen_for_the_card(surface)
+        // A page that took over what another one found has had no trial, so it learns here how its browser answers.
+        s.look_again(if s.drowsy { 1.0 } else { SOON })
+    } else {
+        let gl = surface.context
+        if veins.Page.run([gl.to_f64(), veins.text("fenceSync"), s.fence.to_f64(), 2.0, 37143.0, 0.0]) {
+            veins.send(gl, "flush", [])
+            s.look_again(1.0)
+        } else { s.asked = 0.0 }
+    }
+    veins.Page.drain(mark)
+}
+
+/// The frame is over. True when the pace has another tier or size now, which only happens while Bun has his paws on the ground. A richer
+/// picture waits until he stands still, or until `gliding` says that this is as good a moment, for a page on which he never does.
+pub fn Stamina.spend(mut s: Stamina, beat: marrow.Beat, hidden: bool, gliding: bool = false) -> bool {
+    if !s.free { return false }
+    let (tier, scale) = (s.pace.tier, s.pace.scale)
+    let away = hidden || beat.paused || beat.run.phase != .Playing
+    let still = gliding || beat.bun.grounded && beat.bun.speed < 0.1 && beat.wish.yaw == 0.0 && beat.wish.pitch == 0.0
+    if away { s.busy = 0.0 }
+    let ms = beat.dt.to_f64() * 1000.0
+    // A frame that came late says more than the card does.
+    let cost = if s.busy > 0.0 && ms * s.pace.fps < 1050.0 { std.f64.min(s.busy, ms) } else { ms }
+    s.pace.sample(cost, ms, if away { .Hidden } else if still { .Quiet } else { .Moving }, beat)
+    if tier == s.pace.tier && scale == s.pace.scale { return false }
+    s.busy = 0.0
+    s.answered = 0
+    true
+}
+
+/// What an answer says about the card: itself, or the quickest of the last ones where the browser is vague.
+fn Stamina.weigh_answer(mut s: Stamina, cost: f64) -> f64 {
+    if !s.vague { return cost }
+    s.answers[s.answered % ANSWERS] = cost
+    s.answered += 1
+    let least = cost
+    for i in 0..std.num.min(s.answered, ANSWERS) { least = std.f64.min(least, s.answers[i]) }
+    least
+}
+
+/// One more measurement, put where it belongs.
+priv fn Stamina.note(mut s: Stamina, ms: f64) {
+    let i = s.count.to_u64()
+    while i > 0 && s.costs[i - 1] > ms {
+        s.costs[i] = s.costs[i - 1]
+        i -= 1
+    }
+    s.costs[i] = ms
+    s.count += 1
+}
+
+priv fn Stamina.middle(s: Stamina) -> f64 { (s.costs[(s.count.to_u64() - 1) / 2] + s.costs[s.count.to_u64() / 2]) * 0.5 }
+
+/// Where to begin, by the card's name and the number of pixels. The trial frames know better.
+pub fn guess(card: str, pixels: f64) -> flesh.Tier {
+    for weak in ["swiftshader", "llvmpipe", "adreno", "mali", "apple a#"] { if names(card, weak) { return .Low } }
+    if names(card, "intel") && (names(card, "hd ") || names(card, "uhd")) { return .Low }
+    if pixels <= 4000000.0 {
+        for strong in ["rtx 4###", "rtx 5###", "rtx 3080", "rtx 3090", "rx 69##", "rx 79##", "apple m# max", "apple m# ultra"] {
+            if names(card, strong) { return .Ultra }
+        }
+    }
+    if pixels <= 6000000.0 {
+        for good in ["apple m", "rtx", "radeon rx", "radeon pro", "gtx 16", "arc a"] { if names(card, good) { return .High } }
+    }
+    if pixels > 4000000.0 { .Low } else { .Medium }
+}
+
+/// Whether the words are in the name, in small letters or large. A # is any digit.
+priv fn names(card: str, words: str) -> bool {
+    let text = std.bytes.of_str(card)
+    let wanted = std.bytes.of_str(words)
+    for from in 0..text.len() {
+        let same: u64 = 0
+        while same < wanted.len() && from + same < text.len() && is_like(text[from + same], wanted[same]) { same += 1 }
+        if same == wanted.len() { return true }
+    }
+    false
+}
+
+priv fn is_like(c: u8, wanted: u8) -> bool {
+    if wanted == '#' { return c >= '0' && c <= '9' }
+    (if c >= 'A' && c <= 'Z' { c + 32 } else { c }) == wanted
+}
+
+/// What the browser calls the card, as a handle, or 0. Many of them would rather not say.
+pub fn card_of(surface: arteries.Surface) -> u32 needs { veins.Page } {
+    if surface.device != 0 { veins.get(veins.get(surface.device, "adapterInfo"), "description") }
+        else if veins.call(surface.context, "getExtension", [veins.text("WEBGL_debug_renderer_info")]) == 0 { 0 }
+        else { veins.call(surface.context, "getParameter", [37446.0]) }
+}

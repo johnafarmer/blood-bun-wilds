@@ -1,0 +1,189 @@
+/// A recorded world to walk the camera through: its ground, its solids, and how far the nearest of them is.
+namespace gaze
+
+/// Unpacks columns of numbers. The four bytes of a number lie apart, like with like.
+priv fn unpack(path: str) -> Vec<Vec<f32>> needs { std.sys.Fs } fails { std.sys.IoError, std.compress.deflate.Error } {
+    let packed = std.sys.Fs.read(path)?
+    let options = std.compress.deflate.Options { max_out: 67108864, ..std.compress.deflate.Options.default() }
+    let raw = std.compress.deflate.inflate_zlib(packed, options)?
+    let columns: Vec<Vec<f32>> = []
+    let at: u64 = 0
+    while at < raw.len() {
+        let n = (raw[at].to_u32() | raw[at + 1].to_u32() << 8 | raw[at + 2].to_u32() << 16 | raw[at + 3].to_u32() << 24).to_u64()
+        at += 4
+        let column = Vec.with_capacity<f32>(n)
+        for i in 0..n {
+            let bits = raw[at + i].to_u32() | raw[at + n + i].to_u32() << 8
+            bits = bits | raw[at + n * 2 + i].to_u32() << 16 | raw[at + n * 3 + i].to_u32() << 24
+            column.push(std.f32.from_bits(bits))
+        }
+        at += n * 4
+        columns.push(move column)
+    }
+    columns
+}
+
+/// Numbers read off a column one after another.
+priv struct Drip { from: Vec<f32>, at: u64 = 0 }
+
+priv fn drip(mut d: Drip) -> f32 {
+    let x = d.from[d.at]
+    d.at += 1
+    x
+}
+
+priv fn drip3(mut d: Drip) -> math.Vec3 { math.Vec3 { x: drip(mut d), y: drip(mut d), z: drip(mut d) } }
+
+@derive(Copy)
+priv struct Lump { center: Spot, half: Spot, axis_x: Spot, axis_y: Spot, axis_z: Spot, radius: f64, low: Spot, high: Spot }
+
+priv fn reach_of(l: Lump, x: f64, y: f64, z: f64) -> f64 {
+    std.f64.abs(x) * l.half.x + std.f64.abs(y) * l.half.y + std.f64.abs(z) * l.half.z + l.radius
+}
+
+priv fn drip_lump(mut d: Drip) -> Lump {
+    let center = spot_of(drip3(mut d))
+    let half = spot_of(drip3(mut d))
+    let axis_x = spot_of(drip3(mut d))
+    let axis_y = spot_of(drip3(mut d))
+    let axis_z = spot_of(drip3(mut d))
+    let l = Lump { center, half, axis_x, axis_y, axis_z, radius: drip(mut d).to_f64(), low: center, high: center }
+    let far = Spot {
+        x: reach_of(l, axis_x.x, axis_y.x, axis_z.x)
+        y: reach_of(l, axis_x.y, axis_y.y, axis_z.y)
+        z: reach_of(l, axis_x.z, axis_y.z, axis_z.z)
+    }
+    l.low = minus(center, far)
+    l.high = plus(center, far)
+    l
+}
+
+priv const CELL: f64 = 8.0
+priv const FAR: f64 = 4.0
+
+/// Which still solids touch each square of ground, eight meters wide.
+priv struct Buckets { x0: i64 = 0, z0: i64 = 0, wide: i64 = 0, deep: i64 = 0, starts: Vec<u32> = [], lumps: Vec<u32> = [] }
+
+priv struct Land {
+    x0: f64
+    z0: f64
+    cell: f64
+    wide: u64
+    deep: u64
+    heights: Vec<f32>
+    still: Vec<Lump>
+    drifting: Vec<Lump>
+    buckets: Buckets
+}
+
+priv fn cell_of(x: f64) -> i64 { std.f64.floor(x / CELL).to_i64() }
+
+priv fn buckets_of(still: Vec<Lump>, x0: f64, z0: f64, x1: f64, z1: f64) -> Buckets {
+    let b = Buckets { x0: cell_of(x0) - 8, z0: cell_of(z0) - 8, wide: cell_of(x1) - cell_of(x0) + 17, deep: cell_of(z1) - cell_of(z0) + 17 }
+    for cz in 0..b.deep {
+        for cx in 0..b.wide {
+            b.starts.push(b.lumps.len().to_u32())
+            let x = (cx + b.x0).to_f64() * CELL
+            let z = (cz + b.z0).to_f64() * CELL
+            for i in 0..still.len() {
+                let l = still[i]
+                if l.high.x >= x && l.low.x <= x + CELL && l.high.z >= z && l.low.z <= z + CELL { b.lumps.push(i.to_u32()) }
+            }
+        }
+    }
+    b.starts.push(b.lumps.len().to_u32())
+    b
+}
+
+/// Opens a world: what is solid goes in the land, water and soft looks go in the bones.
+priv fn open_land(path: str, mut bones: marrow.Bones) -> Land needs { std.sys.Fs } fails { std.sys.IoError, std.compress.deflate.Error } {
+    let columns = unpack(path)?
+    let d = Drip { from: columns[0].clone() }
+    let x0 = drip(mut d).to_f64()
+    let z0 = drip(mut d).to_f64()
+    let cell = drip(mut d).to_f64()
+    let wide = drip(mut d).to_u64()
+    let deep = drip(mut d).to_u64()
+    let stills = drip(mut d).to_u64()
+    let movers = drip(mut d).to_u64()
+    bones.water_count = drip(mut d).to_u32()
+    bones.view_count = drip(mut d).to_u32()
+    let still = [drip_lump(mut d) for _ in 0..stills]
+    let drifting = [drip_lump(mut d) for _ in 0..movers]
+    for i in 0..bones.water_count.to_u64() {
+        let kind = drip(mut d)
+        let bends = drip(mut d).to_u32()
+        bones.waters[i].flow = if kind == 0.0 { .Stream } else if kind == 1.0 { .Pool } else { .Fall }
+        bones.waters[i].bends = bends
+        for k in 0..bends.to_u64() { bones.waters[i].line[k] = math.Vec4 { x: drip(mut d), y: drip(mut d), z: drip(mut d), w: drip(mut d) } }
+    }
+    for i in 0..bones.view_count.to_u64() {
+        bones.views[i] = marrow.View {
+            from: drip(mut d), to: drip(mut d), look: drip3(mut d), distance: drip(mut d), up: drip(mut d), left: drip(mut d)
+            holds_up: drip(mut d) != 0.0
+        }
+    }
+    let buckets = buckets_of(still, x0, z0, x0 + wide.to_f64() * cell, z0 + deep.to_f64() * cell)
+    Land { x0, z0, cell, wide, deep, heights: columns[1].clone(), still: move still, drifting: move drifting, buckets: move buckets }
+}
+
+priv fn distance_to(l: Lump, p: Spot) -> f64 {
+    let d = minus(p, l.center)
+    let x = d.x * l.axis_x.x + d.y * l.axis_x.y + d.z * l.axis_x.z
+    let y = d.x * l.axis_y.x + d.y * l.axis_y.y + d.z * l.axis_y.z
+    let z = d.x * l.axis_z.x + d.y * l.axis_z.y + d.z * l.axis_z.z
+    let h = l.half
+    let out = size(Spot { x: x - clamp(x, -h.x, h.x), y: y - clamp(y, -h.y, h.y), z: z - clamp(z, -h.z, h.z) })
+    if out > 0.0 { return out - l.radius }
+    let deep = std.f64.min(h.x - std.f64.abs(x), std.f64.min(h.y - std.f64.abs(y), h.z - std.f64.abs(z)))
+    -(deep + l.radius)
+}
+
+priv fn outside(x: f64, low: f64, high: f64) -> f64 { if x < low { low - x } else if x > high { x - high } else { 0.0 } }
+
+/// Slope and all, as the first version of the game measures it: the height over the ground, shortened by how steep that is.
+priv fn over_ground(l: Land, p: Spot) -> f64 {
+    let gx = clamp((p.x - l.x0) / l.cell, 0.0, l.wide.to_f64() - 1.001)
+    let gz = clamp((p.z - l.z0) / l.cell, 0.0, l.deep.to_f64() - 1.001)
+    let ix = std.f64.floor(gx)
+    let iz = std.f64.floor(gz)
+    let tx = gx - ix
+    let tz = gz - iz
+    let at = iz.to_u64() * l.wide + ix.to_u64()
+    let h00 = l.heights[at].to_f64()
+    let h10 = l.heights[at + 1].to_f64()
+    let h01 = l.heights[at + l.wide].to_f64()
+    let h11 = l.heights[at + l.wide + 1].to_f64()
+    let dx0 = h10 - h00
+    let dx1 = h11 - h01
+    let dz0 = h01 - h00
+    let dz1 = h11 - h10
+    let h = h00 + dx0 * tx + (dz0 + (dz1 - dz0) * tx) * tz
+    let dx = (dx0 + (dx1 - dx0) * tz) / l.cell
+    let dz = (dz0 + (dz1 - dz0) * tx) / l.cell
+    (p.y - h) / std.f64.sqrt(dx * dx + 1.0 + dz * dz)
+}
+
+impl Feeler for Land {
+    fn room(l: Land, x: f64, y: f64, z: f64) -> f64 {
+        let p = Spot { x, y, z }
+        let best = std.f64.min(FAR, over_ground(l, p))
+        let b: view Buckets = l.buckets
+        for cz in cell_of(z - FAR) - b.z0..=cell_of(z + FAR) - b.z0 {
+            for cx in cell_of(x - FAR) - b.x0..=cell_of(x + FAR) - b.x0 {
+                if cx < 0 || cz < 0 || cx >= b.wide || cz >= b.deep { continue }
+                let k = (cz * b.wide + cx).to_u64()
+                for i in b.starts[k]..b.starts[k + 1] {
+                    let lump: view Lump = l.still[b.lumps[i.to_u64()].to_u64()]
+                    let near = std.f64.max(best, 0.0) + 0.000001
+                    let ox = outside(x, lump.low.x, lump.high.x)
+                    let oy = outside(y, lump.low.y, lump.high.y)
+                    let oz = outside(z, lump.low.z, lump.high.z)
+                    if ox * ox + oy * oy + oz * oz <= near * near { best = std.f64.min(best, distance_to(lump, p)) }
+                }
+            }
+        }
+        for lump in l.drifting { best = std.f64.min(best, distance_to(lump, p)) }
+        clamp(best, -FAR, FAR)
+    }
+}

@@ -1,0 +1,36 @@
+/// Bun on the deck: his paws stay on it, his legs do the work, and his ears have the time of their lives.
+namespace rush
+
+test "he sinks into his legs at a landing and is up again within half a second" {
+    let r = Ride.new()
+    r.start_at(0.0, 700.0)
+    r.speed = 12.0
+    assert take_off(mut r)
+    let (poise, beat) = (Poise {}, marrow.Beat {})
+    let ears: f32 = 0.0
+    while r.on == .Air {
+        r.wish(marrow.Wish {})
+        r.step()
+        poise.tell(r.seat(1.0), r.did, r.thump, 1.0 / 120.0, mut beat)
+        ears = std.f32.max(ears, beat.bun.aloft)
+    }
+    assert ears > 0.8
+    let (lowest, when) = (0.0f32, 0u64)
+    for i in 0u64..90 {
+        r.wish(marrow.Wish {})
+        r.step()
+        poise.tell(r.seat(1.0), r.did, r.thump, 1.0 / 120.0, mut beat)
+        if beat.bun.at.y < lowest {
+            lowest = beat.bun.at.y
+            when = i
+        }
+    }
+    // Between an eighth of a second and a fifth to the lowest point, and up again.
+    assert lowest < -0.08 && lowest > -0.22 && when > 6 && when < 24
+    assert beat.bun.at.y > -0.06 && beat.bun.aloft < 0.1
+}
+
+test "the deck he stands on lies where the board does" {
+    let seat = Seat { at: math.Vec3 { x: 1.0, y: 2.0, z: 3.0 }, nose: math.Vec3 { z: 1.0 }, crown: math.Vec3 { y: 1.0 } }
+    assert seat.deck().transform_point3(math.Vec3 { z: 0.5 }).sub(math.Vec3 { x: 1.0, y: 2.0, z: 3.5 }).length() < 0.0001
+}

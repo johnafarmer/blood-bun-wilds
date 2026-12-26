@@ -1,0 +1,79 @@
+namespace pulse
+
+priv const JUMP: marrow.Wish = marrow.Wish { jump: true }
+priv const NOTHING: marrow.Wish = marrow.Wish {}
+
+/// Hands in the middle of play, touching nothing.
+priv fn playing() -> Hands {
+    let h = Hands {}
+    let _ = take_wish(mut h, NOTHING, 0.0, true)
+    h
+}
+
+test "a tap between two steps waits for the next one, and is one press" {
+    let h = playing()
+    let _ = take_wish(mut h, JUMP, 0.0, true)
+    let _ = take_wish(mut h, NOTHING, 0.0, true)
+    assert next_intent(mut h, true).jump
+    assert !next_intent(mut h, true).jump
+}
+
+test "a held button stays held for every step" {
+    let h = playing()
+    let _ = take_wish(mut h, JUMP, 0.0, true)
+    for _ in 0..12 { assert next_intent(mut h, true).jump }
+}
+
+test "a button held since before play does nothing until it has been up, one pressed as play begins counts" {
+    let held = Hands {}
+    let _ = take_wish(mut held, JUMP, 0.0, false)
+    let _ = take_wish(mut held, JUMP, 0.0, true)
+    assert !next_intent(mut held, true).jump
+    let _ = take_wish(mut held, NOTHING, 0.0, true)
+    let _ = take_wish(mut held, JUMP, 0.0, true)
+    assert next_intent(mut held, true).jump
+
+    let fresh = Hands {}
+    let _ = take_wish(mut fresh, JUMP, 0.0, true)
+    assert next_intent(mut fresh, true).jump
+}
+
+test "when play stops in the middle of a frame, a waiting tap is forgotten" {
+    let h = playing()
+    let _ = take_wish(mut h, JUMP, 0.0, true)
+    let _ = take_wish(mut h, NOTHING, 0.0, true)
+    follow(mut h, false)
+    assert !next_intent(mut h, false).jump && !next_intent(mut h, true).jump
+}
+
+test "a new press is told once, however long it is held" {
+    let h = playing()
+    assert take_wish(mut h, JUMP, 0.0, false)
+    assert !take_wish(mut h, JUMP, 0.0, false)
+}
+
+test "the stick turns with the camera, never runs faster than one, and nonsense stands still" {
+    let h = playing()
+    let _ = take_wish(mut h, marrow.Wish { stick: math.Vec2 { y: 1.0 } }, 0.0, true)
+    let ahead = next_intent(mut h, true)
+    assert ahead.x == 0.0 && ahead.z == 1.0
+    let _ = take_wish(mut h, marrow.Wish { stick: math.Vec2 { x: 1.0 } }, 0.0, true)
+    assert next_intent(mut h, true).x == -1.0
+    let _ = take_wish(mut h, marrow.Wish { stick: math.Vec2 { x: 3.0, y: 4.0 } }, 1.0, true)
+    let most = next_intent(mut h, true)
+    assert std.f32.abs(most.x * most.x + most.z * most.z - 1.0) < 0.00001
+    let _ = take_wish(mut h, marrow.Wish { stick: math.Vec2 { x: std.f32.NAN } }, 0.0, true)
+    let none = next_intent(mut h, true)
+    assert none.x == 0.0 && none.z == 0.0
+}
+
+test "a press of spin is one, however short, and one from before play is none" {
+    let h = playing()
+    let _ = take_wish(mut h, marrow.Wish { spin: true }, 0.0, true)
+    let _ = take_wish(mut h, NOTHING, 0.0, true)
+    assert next_intent(mut h, true).spin && !next_intent(mut h, true).spin
+    let held = Hands {}
+    let _ = take_wish(mut held, marrow.Wish { spin: true }, 0.0, false)
+    let _ = take_wish(mut held, marrow.Wish { spin: true }, 0.0, true)
+    assert !next_intent(mut held, true).spin
+}

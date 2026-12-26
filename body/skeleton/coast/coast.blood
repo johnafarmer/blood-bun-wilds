@@ -1,0 +1,36 @@
+/// The Sunny coast: six places along one line round a bay, from the first crest of the dunes to Rahn's nap on the warm sand.
+namespace skeleton
+
+priv fn scaffold_coast(bay: Bay) -> Scaffold {
+    let b = Scaffold.new(bay.spine.clone(), coast_soil(bay))
+    // One sheet of water at 0. The land stands in it, so its edge is the shore wherever that runs.
+    b.waters.push(Pour {
+        flow: .Pool, deep: true, speed: 0.0, line: [(Point { x: 30.0, z: -40.0 }, 330.0), (Point { z: -300.0 }, 330.0)]
+    })
+    build_dunes(mut b)
+    build_pools(mut b, bay)
+    build_driftwood(mut b)
+    build_headland(mut b)
+    build_seacave(mut b, bay)
+    build_beach(mut b, bay.out)
+    build_crags(mut b)
+    dress_coast(mut b)
+    b
+}
+
+/// Sand walks as soil, and the turf of the headland as grass.
+priv fn coast_treads(out: f64) -> Vec<(f64, marrow.Footing)> {
+    [(0.0, .Soil), (96.0, .Rock), (190.0, .Soil), (296.0, .Grass), (377.0, .Rock), (out + 3.0, .Soil)]
+}
+
+priv fn coast_ends(b: Scaffold, out: f64) -> Ends {
+    let nap = b.spine.length - QUILT_BEFORE_END
+    Ends {
+        seed: COAST_SEED
+        spawn: Rest { at: b.ground(b.beside(1.2)), heading: b.heading(1.2), radius: 0.0 }
+        nap: Rest { at: b.ground(b.beside(nap)), heading: b.heading(nap), radius: 1.7 }
+        floor: SEA_BED - 0.8
+        ends: [90.0, 190.0, 290.0, 380.0, out, b.spine.length]
+        treads: coast_treads(out)
+    }
+}

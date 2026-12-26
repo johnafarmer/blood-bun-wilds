@@ -1,0 +1,143 @@
+namespace bank
+
+priv const ASSETS: str = "assets"
+
+/// Everything a model holds, as the reference reads it: each number as a short float, one after the other.
+priv fn fingerprint(g: Glb) -> (u64, u32) fails { Refused } {
+    let print: u32 = 0x811c9dc5
+    let count: u64 = 0
+    for i in 0..g.json.accessors.len() {
+        let n = g.numbers(i)?
+        count += n.values.len()
+        for v in n.values { print = (print ^ v.to_f32().to_bits()).wrapping_mul(0x01000193) }
+    }
+    (count, print)
+}
+
+@tag("native")
+test "every donor is read to the last bit the way the first version of the game read it" {
+    provide { std.sys.Host } {
+        for line in std.sys.Fs.read_text("body/bank/fixtures/shapes.txt")?.lines() {
+            let part = line.split(" ")
+            let path = if part[0] == HEADLAND { HEADLAND } else { "$ASSETS/${part[0]}" }
+            let g = Glb.open(part[0], std.sys.Fs.read(path)?)?
+            let (count, print) = fingerprint(g)?
+            std.test.assert_eq(part[0], "$count $print", "${part[1]} ${part[2]}")
+        }
+    }
+}
+
+@tag("native")
+test "a kit goes into a bag with its looks and the ball it fits in" {
+    let text = """
+        {"family": "wood", "pieces": [{"name": "stump", "file": "assets/wood/wood.glb",
+          "lods": [{"node": "stump_0", "until": 9}, {"node": "stump_1", "until": 140}],
+          "bounds": {"center": {"x": 0, "y": 0.5, "z": -1}, "radius": 1.5},
+          "solids": [{"center": {"x": 1, "y": 2, "z": 3}, "half": {"x": 0, "y": 0.25, "z": 0}, "radius": 0.8,
+            "rotation": [0, 0, 0, 1], "bounce": 9.5, "surface": "mushroom"}]}]}
+        """
+    let kit = read_kit("kit.json", text)?
+    let f = Filling.new(false)
+    for name in ["stump_1", "stump_0"] {
+        let flat = Raw { make: .Scab, corners: [0, 1, 2], groups: [[[0, 0, 0, 0], [1, 0, 0, 0], [0, 1, 0, 0]] for _ in 0u64..5] }
+        let portion = Portion { name: name.clone(), raw: move flat, from: [0.0; 3], span: 1.0, uv_from: [0.0; 2], uv_span: [1.0; 2], steps: [1; 3], ball: [0.0; 4] }
+        f.add_shape(portion, freeze(portion.raw))?
+    }
+    for p in kit.pieces { f.add_piece(p)? }
+    let bytes = f.close()
+    let bag = open(bytes)?
+    let .Some(at) = bag.piece_named("stump") else { return std.test.fail_msg("the stump is gone") }
+    let p = bag.piece(at)
+    assert p.looks == 2 && p.ball == [0.0, 0.5, -1.0, 1.5]
+    assert std.text.from_utf8_slice(bag.shape_name(bag.look(p.first_look.to_u64()).shape.to_u64()))? == "stump_0"
+    assert bag.look(p.first_look.to_u64() + 1).until == 140.0
+    assert bag.piece_named("stum").is_none()
+}
+
+test "a kit that asks for a shape nobody brought is turned away" {
+    let nowhere = KitBall { center: KitPlace { x: 0.0, y: 0.0, z: 0.0 }, radius: 1.0 }
+    let ghost = KitPiece { name: "ghost", file: "f", lods: [KitLook { node: "ghost_0", until: 1.0 }], bounds: nowhere }
+    let f = Filling.new(false)
+    assert (try f.add_piece(ghost)).is_err()
+}
+
+@tag("native")
+test "Bun and Rahn come out of their baskets exactly as they went in" {
+    provide { std.sys.Host } {
+        for order in orders() {
+            if !order.basket || order.kits.is_empty() { continue }
+            // Packing weighs every shape and turns the basket away if one color, joint or weight is another.
+            let (bytes, bill) = pack(order, ASSETS)?
+            let bag = open(bytes)?
+            assert bag.is_basket()
+            assert bill.shapes == 9 && bill.drift.place < 0.0000001
+            let .Some(root) = bag.joint_named("Root") else { return std.test.fail_msg("no Root") }
+            let .Some(jaw) = bag.joint_named("Jaw") else { return std.test.fail_msg("no Jaw") }
+            assert bag.joint(root).parent == -1
+            // From the jaw up through its parents there is always a way to the root, and it ends there.
+            let at = jaw
+            for _ in 0u64..60 { if bag.joint(at).parent >= 0 { at = bag.joint(at).parent.to_u64() } }
+            assert at == root
+        }
+    }
+}
+
+/// A small kit with two looks, tied up.
+priv fn small_kit() -> Vec<u8> fails { Refused } {
+    let f = Filling.new(false)
+    for name in ["stump_1", "stump_0"] {
+        let flat = Raw { make: .Scab, corners: [0, 1, 2], groups: [[[0, 0, 0, 0], [1, 0, 0, 0], [0, 1, 0, 0]] for _ in 0u64..5] }
+        let portion = Portion { name: name.clone(), raw: move flat, from: [0.0; 3], span: 1.0, uv_from: [0.0; 2], uv_span: [1.0; 2], steps: [1; 3], ball: [0.0; 4] }
+        f.add_shape(portion, freeze(portion.raw))?
+    }
+    let here = KitBall { center: KitPlace { x: 0.0, y: 0.0, z: 0.0 }, radius: 1.0 }
+    f.add_piece(KitPiece { name: "stump", file: "f", lods: [KitLook { node: "stump_0", until: 9.0 }, KitLook { node: "stump_1", until: 140.0 }], bounds: here })?
+    f.close()
+}
+
+@tag("native")
+test "a piece that points past the looks there are never gets out of its bag" {
+    let bytes = small_kit()?
+    let row = std.bytes.load_u32_le(bytes, 16 + 2 * 8 + 4).to_u64()
+    // Too many looks, a first one past the end, and two numbers that only seem small once added in 32 bits.
+    for (first, looks) in [(0u32, 3u32), (2, 1), (3, 0), (0xffffffff, 2), (1, 0xffffffff)] {
+        let bad = bytes.clone()
+        bad.put_u32_le(row + 8, first)
+        bad.put_u32_le(row + 12, looks)
+        assert (try open(bad)).err() == .Some(Spoiled.Torn)
+    }
+    assert (try open(bytes)).is_ok()
+}
+
+@tag("native")
+test "every joint hangs on one before it, and a basket that says otherwise stays shut" {
+    provide { std.sys.Host } {
+        let all = orders()
+        let (bytes, _) = pack(Order { name: "bun", basket: true, worlds: [], kits: all[0].kits.clone() }, ASSETS)?
+        let row = std.bytes.load_u32_le(bytes, 16 + 4 * 8 + 4).to_u64() + 3 * JOINT_WORDS * 4
+        for parent in [3u32, 46, 47, 0xfffffffe] {
+            let bad = bytes.clone()
+            bad.put_u32_le(row + 8, parent)
+            assert (try open(bad)).err() == .Some(Spoiled.Torn)
+        }
+    }
+}
+
+@tag("native")
+test "the shore's bag has what it was asked for, and no world is packed with it" {
+    provide { std.sys.Host } {
+        for o in orders() { assert o.name != "shore" && o.only.is_empty() }
+        let order = shore()
+        let (bytes, bill) = pack(order, ASSETS)?
+        let bag = open(bytes)?
+        assert bag.count(.Pieces) == order.only.len() && bill.pictures == order.pictures.len()
+        for name in order.only { assert bag.piece_named(name).is_some() }
+        for name in order.pictures { assert bag.picture_named(name).is_some() }
+        // Whoever draws the berries asks for both kinds, and Rahn needs his quilt.
+        for name in ["quilt", "blueberry", "blueberry-golden"] { assert bag.piece_named(name).is_some() }
+        // Nothing came along that no piece shows.
+        let looks: u64 = 0
+        for i in 0..bag.count(.Pieces) { looks += bag.piece(i).looks.to_u64() }
+        assert bag.count(.Shapes) == looks
+    }
+}

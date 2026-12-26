@@ -1,0 +1,262 @@
+/// What the interface knows and decides, without ever touching a page. Whatever changes leaves a stain, and `drawing` wipes the stains
+/// off by putting them on the page. No stain, no work: a quiet frame costs nothing.
+namespace skin
+
+/// What the player asked for. The heart carries it out.
+@repr(C, u32) @derive(Copy, Eq)
+pub enum Errand {
+    Play, Resume, Checkpoint, Restart, Title
+    /// Off to another world, by its place in `worlds()`. Coming back to `show_title` there plays at once.
+    Travel(u32)
+    /// Something in the settings changed: save them and act on them.
+    Settings
+    /// A press on the pause mark, and one on Skip during the delivery.
+    Pause, Skip
+    /// A prompt was done twice and will not come back. Its `id` goes into the save.
+    Learned(Lesson)
+    /// The touch buttons moved: `layout` says where to.
+    Thumbs
+    /// The world under the skin came out, by its place in `worlds()`. It belongs in the save from now on.
+    Found(u32)
+}
+
+priv const ERRANDS: u32 = 16
+
+/// The stains, one bit each.
+priv const DRESS: u32 = 1
+priv const HAND: u32 = 2
+priv const CARDS: u32 = 4
+priv const GAPS: u32 = 8
+priv const COUNTS: u32 = 16
+priv const WAY_WORDS: u32 = 32
+priv const WAY: u32 = 64
+priv const SCREEN: u32 = 128
+priv const FOCUS: u32 = 256
+/// Bring the focused row into view as well.
+priv const REVEAL: u32 = 512
+priv const ENDING: u32 = 1024
+priv const BERRY_COUNT: u32 = 2048
+priv const GOLDEN_COUNT: u32 = 4096
+priv const NOTE_WORDS: u32 = 8192
+priv const LESSON_WORDS: u32 = 16384
+priv const SKIP_MARK: u32 = 32768
+priv const TELL: u32 = 65536
+priv const DUSK: u32 = 131072
+priv const STICK: u32 = 262144
+/// Where things are on the page, after it changed its shape.
+priv const MEASURE: u32 = 524288
+/// Which world has just come out, or that none has any more.
+priv const FRESH: u32 = 1048576
+/// Seconds before the ending card can be pressed. The delivery can be skipped by jumping, and jump also accepts.
+priv const SETTLE: f64 = 0.8
+
+@repr(C)
+pub struct Mind {
+    priv settings: Settings = Settings {}
+    priv nav: Nav = Nav {}
+    priv screen: Screen = .None
+    /// Where the settings were opened from, and on which row.
+    priv settings_from: Screen = .None
+    priv settings_row: u32 = 0
+    priv cards: [Card; 8] = [Card {}; 8]
+    priv card_count: u32 = 0
+    /// The one world that is not among them yet, and what it takes to feel it.
+    priv tucked: Card = Card {}
+    priv tucks: bool = false
+    priv reflex: Reflex = Reflex {}
+    /// The card that came out while this title has been up, plus one. 0 for none.
+    priv fresh: u32 = 0
+    priv here: u32 = 0
+    priv open: u32 = 0
+    /// The world Play asked for, plus one. 0 for none.
+    priv wanted: u32 = 0
+    /// How much of the way there is done, in hundredths, and where to.
+    priv percent: u32 = 101
+    priv bound: u32 = 63
+    /// The run as the last beat told it.
+    priv berries: u32 = 0
+    priv golden: u32 = 0
+    priv golden_total: u32 = 0
+    priv was_paused: bool = false
+    /// The machine itself asks for less motion.
+    priv calm: bool = false
+    /// What the last key or finger was, since the beat only knows a thumb once it steers.
+    priv hint: marrow.Hand = .Keys
+    priv hand: marrow.Hand = .Keys
+    priv maker: marrow.Maker = .Other
+    priv hud: Hud = Hud {}
+    /// The world the game is in, and the trip that just ended there.
+    priv world: u32 = 0
+    priv trip: Trip = Trip {}
+    priv stains: u32 = 0
+    /// One bit for each slider, switch and picture that no longer shows what is set.
+    priv stained_points: u32 = 0
+    priv errands: [Errand; 16] = [.Play; 16]
+    priv first_errand: u32 = 0
+    priv errand_count: u32 = 0
+}
+
+fn Mind.stain(mut m: Mind, what: u32) { m.stains |= what }
+
+fn Mind.stain_point(mut m: Mind, point: u32) { m.stained_points |= 1 << point }
+
+/// The oldest thing asked for and not yet done.
+fn Mind.next(mut m: Mind) -> Option<Errand> {
+    if m.errand_count == 0 { return .None }
+    let errand = m.errands[m.first_errand.to_u64()]
+    m.first_errand = (m.first_errand + 1) % ERRANDS
+    m.errand_count -= 1
+    .Some(errand)
+}
+
+fn Mind.ask(mut m: Mind, errand: Errand) {
+    if m.errand_count == ERRANDS { return }
+    m.errands[((m.first_errand + m.errand_count) % ERRANDS).to_u64()] = errand
+    m.errand_count += 1
+}
+
+/// The player or the machine wants less motion.
+fn Mind.is_still(m: Mind) -> bool { m.settings.less_motion || m.calm }
+
+/// More than one world to pick from. With a single one the title is plain.
+fn Mind.has_choice(m: Mind) -> bool { m.card_count > 1 }
+
+priv fn shown(m: Mind) -> Shown {
+    Shown { worlds: if m.has_choice() { m.card_count } else { 0 }, open: m.open, picture: m.settings.quality.place(), rides: is_ride(m.world) }
+}
+
+/// The pressure point the focus is on.
+fn Mind.point(m: Mind) -> u32 { point_in(m.screen, m.nav.row, shown(m)) }
+
+/// Moves the focus to a row, counting round at both ends.
+fn Mind.focus(mut m: Mind, row: i32, reveal: bool) {
+    let rows = row_count(m.screen, shown(m)).to_i32()
+    if rows == 0 { return }
+    m.nav.row = ((row + rows) % rows).to_u32()
+    m.stain(if reveal { FOCUS | REVEAL } else { FOCUS })
+}
+
+/// The focus went somewhere by mouse, by touch or by a screen reader.
+fn Mind.focused(mut m: Mind, point: u32) {
+    let row = row_of(m.screen, point, shown(m))
+    if row != NOWHERE { m.nav.row = row }
+}
+
+fn Mind.show(mut m: Mind, screen: Screen, first: u32, now: f64) {
+    m.screen = screen
+    m.stain(SCREEN)
+    if m.fresh > 0 {
+        m.fresh = 0
+        m.stain(FRESH)
+    }
+    if !is_menu(screen) { return }
+    open_nav(mut m.nav, now, if screen == .Ending { SETTLE } else { 0.0 })
+    // Opening leaves the page at its top, so the words come before the buttons.
+    m.focus(first.to_i32(), first > 0)
+}
+
+fn Mind.hide_all(mut m: Mind) { if m.screen != .None { m.show(.None, 0, 0.0) } }
+
+fn Mind.show_loading(mut m: Mind, progress: f64, world: u32) {
+    let percent = std.f64.floor(std.f64.clamp(progress, 0.0, 1.0) * 100.0).to_u32()
+    if world != m.bound {
+        m.bound = world
+        m.stain(WAY_WORDS)
+    }
+    if percent != m.percent {
+        m.percent = percent
+        m.stain(WAY)
+    }
+    if m.screen != .Loading { m.show(.Loading, 0, 0.0) }
+}
+
+fn Mind.show_title(mut m: Mind, cards: [Card], here: u32, now: f64) {
+    m.card_count = std.num.min(cards.len().to_u32(), WORLDS_MOST)
+    for i in 0..m.card_count.to_u64() { m.cards[i] = cards[i] }
+    m.here = here
+    m.open = here
+    m.stain(CARDS | GAPS)
+    let arrived = m.wanted == here + 1
+    m.wanted = 0
+    if arrived { m.ask(.Play) } else { m.show(.Title, if m.has_choice() { 1 } else { 0 }, now) }
+}
+
+fn Mind.choose(mut m: Mind, world: u32) {
+    for i in 0..m.card_count { if m.cards[i.to_u64()].world == world { m.open = i } }
+    m.stain(GAPS)
+}
+
+fn Mind.show_pause(mut m: Mind, row: u32, now: f64) {
+    m.stain(COUNTS)
+    m.show(.Pause, row, now)
+}
+
+fn Mind.show_settings(mut m: Mind, now: f64) {
+    if m.screen == .Settings { return }
+    m.settings_from = m.screen
+    m.settings_row = m.nav.row
+    for point in MASTER..BACK { if speaks_for_itself(point) { m.stain_point(point) } }
+    m.show(.Settings, 0, now)
+}
+
+fn Mind.leave_settings(mut m: Mind, now: f64) {
+    match m.settings_from {
+        .Pause => m.show_pause(m.settings_row, now)
+        .Title => m.show(.Title, m.settings_row, now)
+        _ => m.show(.None, 0, now)
+    }
+}
+
+fn Mind.show_ending(mut m: Mind, trip: Trip, now: f64) {
+    m.trip = trip
+    m.stain(ENDING)
+    m.show(.Ending, 0, now)
+}
+
+/// One beat, with real seconds, which go on in a pause.
+fn Mind.update(mut m: Mind, beat: marrow.Beat, thumb: Thumb, now: f64) {
+    m.berries = beat.run.berries
+    m.golden = beat.run.golden
+    m.maker = beat.wish.maker
+    let hand = if beat.wish.hand == .Keys { m.hint } else { beat.wish.hand }
+    if hand != m.hand {
+        m.hand = hand
+        m.stain(HAND)
+    }
+    let stick = beat.wish.stick
+    if hand == .Pad && (beat.wish.dash || std.f32.abs(stick.x) + std.f32.abs(stick.y) > 0.5) { m.nudge(now) }
+    // The heart pauses by itself on Escape, on Start and when the page loses focus.
+    if beat.paused != m.was_paused {
+        m.was_paused = beat.paused
+        if beat.paused && m.screen == .None { m.show_pause(0, now) }
+        else if !beat.paused && (m.screen == .Pause || m.screen == .Settings && m.settings_from == .Pause) { m.hide_all() }
+    }
+    if m.was_paused && (m.screen == .Title || m.screen == .Ending) { m.ask(.Resume) }
+    if is_menu(m.screen) && beat.wish.hand == .Pad {
+        let way = push_pad(mut m.nav, beat.wish.stick, beat.wish.jump, now)
+        m.go(way, now)
+        // A stick that is still held moves on, but it was pushed once.
+        if way != .Stay && !m.nav.again || beat.wish.dash || beat.wish.pause || beat.wish.recenter { m.tap(way, now) }
+    }
+    m.update_hud(beat, now)
+    m.update_thumbs(beat, thumb)
+}
+
+/// True when a key is the menu's own, so the page must not act on it too.
+fn Mind.key(mut m: Mind, key: Key, again: bool, now: f64) -> bool {
+    match key {
+        .Other => return false
+        .Enter | .Space => {
+            if now < m.nav.accept_from || again { return true }
+            // The page presses a button by itself. A switch only knows Space.
+            if key == .Space || !is_switch(m.point()) { return false }
+            m.press(m.point(), now)
+        }
+        .Up | .TabBack => m.go(.Up, now)
+        .Down | .Tab => m.go(.Down, now)
+        .Left => m.go(.Left, now)
+        .Right => m.go(.Right, now)
+        .Leave => if !again { m.leave(now) }
+    }
+    true
+}

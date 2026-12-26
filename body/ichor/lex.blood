@@ -1,0 +1,128 @@
+/// Cuts sources into words, numbers and marks.
+namespace ichor
+
+@derive(Copy, Eq)
+pub enum Slice { Word, Number, Mark, End }
+
+/// One token, and where it was cut from.
+@derive(Copy)
+pub struct Tok {
+    pub cut: Slice
+    pub from: u64
+    pub to: u64
+    pub line: u64
+    /// The first on its line. A statement ends where the next line starts, as in Blood.
+    pub first: bool
+    pub worth: f64 = 0.0
+    /// A number written without a point.
+    pub whole: bool = false
+}
+
+priv const MARKS: [str; 18] = [
+    "..=", "->", "..", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "+=", "-=", "*=", "/=", "%=", "=>", "::",
+]
+priv const SINGLE: str = "@+-*/%<>=!&|^.,:;()[]{}"
+
+priv fn starts_word(c: u8) -> bool { std.text.is_ascii_alpha(c) || c == '_' }
+
+/// Appends the tokens of one file, which lies in the long source from `start` to its end.
+priv fn lex(v: Vat, start: u64) -> Vec<Tok> fails { Wound } {
+    let source: view str = v.source
+    let out: Vec<Tok> = Vec.with_capacity((source.len() - start) / 4 + 2)
+    let i = start
+    let line: u64 = 1
+    let first = true
+    let n = source.len()
+    while i < n {
+        let c = source.byte(i)
+        if c == '\n' {
+            line += 1
+            i += 1
+            first = true
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\r' {
+            i += 1
+            continue
+        }
+        if c == '/' && i + 1 < n && source.byte(i + 1) == '/' {
+            while i < n && source.byte(i) != '\n' { i += 1 }
+            continue
+        }
+        let from = i
+        if starts_word(c) {
+            while i < n && (starts_word(source.byte(i)) || std.text.is_ascii_digit(source.byte(i))) { i += 1 }
+            out.push(Tok { cut: .Word, from, to: i, line, first })
+        } else if std.text.is_ascii_digit(c) {
+            let t = lex_number(source, from) ?? fail wound_in(v, from, "This number is not one.", "Write it like `12`, `0x1f`, `0.5` or `2.5e-3`.")
+            i = t.to
+            out.push(Tok { line, first, ..t })
+        } else {
+            let size = mark_size(source, i)
+            if size == 0 {
+                fail wound_in(v, from, "Ichor has no use for this character.", if c == '"' || c == '\'' { "There is no text in a shader." } else { "" })
+            }
+            i += size
+            out.push(Tok { cut: .Mark, from, to: i, line, first })
+        }
+        first = false
+    }
+    out.push(Tok { cut: .End, from: n, to: n, line, first: true })
+    out
+}
+
+priv fn mark_size(source: str, at: u64) -> u64 {
+    for m in MARKS {
+        if at + m.len() <= source.len() && same_bytes(source, at, m) { return m.len() }
+    }
+    for i in 0..SINGLE.len() { if SINGLE.byte(i) == source.byte(at) { return 1 } }
+    0
+}
+
+priv fn same_bytes(source: str, at: u64, word: str) -> bool {
+    for i in 0..word.len() { if source.byte(at + i) != word.byte(i) { return false } }
+    true
+}
+
+priv fn lex_number(source: str, from: u64) -> Tok fails { NotFound } {
+    let n = source.len()
+    let i = from
+    let digits: str = ""
+    let t = Tok { cut: .Number, from, to: from, line: 0, first: false }
+    if source.byte(i) == '0' && i + 1 < n && source.byte(i + 1) == 'x' {
+        i += 2
+        let worth: f64 = 0.0
+        let seen = false
+        while i < n {
+            if source.byte(i) != '_' {
+                let .Some(d) = std.enc.hex_nibble(source.byte(i)) else { break }
+                worth = worth * 16.0 + d.to_f64()
+                seen = true
+            }
+            i += 1
+        }
+        if !seen || worth > 4294967295.0 || (i < n && starts_word(source.byte(i))) { fail NotFound {} }
+        return Tok { to: i, worth, whole: true, ..t }
+    }
+    let whole = true
+    while i < n {
+        let c = source.byte(i)
+        let next: u8 = if i + 1 < n { source.byte(i + 1) } else { ' ' }
+        if std.text.is_ascii_digit(c) {
+            digits.push(source[i..i + 1])
+        } else if c == '.' && whole && std.text.is_ascii_digit(next) {
+            digits.push(".")
+            whole = false
+        } else if c == 'e' && (next == '-' || next == '+' || std.text.is_ascii_digit(next)) {
+            digits.push(source[i..i + 2])
+            whole = false
+            i += 1
+        } else if c != '_' {
+            break
+        }
+        i += 1
+    }
+    if i < n && starts_word(source.byte(i)) { fail NotFound {} }
+    let worth = std.num.parse_f64(digits) ?? fail NotFound {}
+    Tok { to: i, worth, whole, ..t }
+}

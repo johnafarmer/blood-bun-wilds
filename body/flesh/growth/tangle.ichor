@@ -1,0 +1,18 @@
+use caster
+use scrub
+
+input { corner: vec2, foot: vec4, side: vec4, shape: vec4, patch: vec4 }
+material { leaves: texture }
+
+varying { uv: vec2, facing: f32 }
+
+fn vertex() -> vec4 {
+    varying.uv = uv()
+    let depth = transpose(frame.clip)[2]
+    varying.facing = dot(normalize(depth.xyz), face())
+    frame.clip * vec4(position(frame.wind, frame.gust, frame.time), 1)
+}
+
+fn fragment() {
+    if material.leaves.sample(varying.uv).a <= cutoff(varying.facing) { discard }
+}

@@ -1,0 +1,16 @@
+use trunk
+
+material { shade: texture<layers, compare> }
+output { light: vec4 }
+
+fn fragment() {
+    let p = varying.pos
+    let near = sun(p, 0)
+    let cascade: i32 = if max(abs(near.x), abs(near.y)) > 0.98 { 1 } else { 0 }
+    let q = sun(p, f32(cascade))
+    let lit = material.shade.nearer(q.xy * vec2(0.5,-0.5) + 0.5, cascade, q.z - 0.005)
+    if outside(varying.mask) { discard }
+    let path = abs(p.x - 2 * sin(p.z * 0.39))
+    let ink = if p.y < 0.001 && path < 1 { vec3(0.88, 0.64, 0.31) } else { varying.ink }
+    output.light = vec4(ink * mix(vec3(0.47,0.58,0.67), vec3(1), lit), 1)
+}

@@ -1,0 +1,55 @@
+/// From columns of whole numbers to points a card can take.
+namespace bank
+
+/// A share from 0 to `most`, spread over 0 to `full`.
+@inline @overflow(wrap)
+priv fn spread(v: i32, most: u32, full: u32) -> u32 { (v.to_u32() * full + most / 2) / most }
+
+@overflow(wrap)
+priv fn lay_scabs(columns: [[i32; 4]], mut out: [Scab], points: u64, group: u64, steps: [u32; 3]) {
+    match group {
+        0 => for i in 0..points {
+            let c = columns[i + 1]
+            for k in 0u64..3 { out[i].at[k] = c[k].to_i16() }
+        }
+        1 => for i in 0..points { out[i].normal = unfold(columns[i + 1][0], columns[i + 1][1]) }
+        2 => for i in 0..points { out[i].uv = [columns[i + 1][0].to_u16(), columns[i + 1][1].to_u16()] }
+        3 => for i in 0..points { out[i].tone = [spread(columns[i + 1][0], steps[0], 65535).to_u16(), spread(columns[i + 1][1], steps[1], 65535).to_u16()] }
+        _ => for i in 0..points { out[i].at[3] = spread(columns[i + 1][0], steps[2], 32767).to_i16() }
+    }
+}
+
+priv fn lay_folds(columns: [[i32; 4]], mut out: [[i16; 4]], points: u64) {
+    for i in 0..points {
+        let c = columns[i + 1]
+        out[i] = [c[0].to_i16(), c[1].to_i16(), c[2].to_i16(), 0]
+    }
+}
+
+/// Bun's and Rahn's points. The fourth weight is what the other three leave.
+@overflow(wrap)
+priv fn lay_fluff(columns: [[i32; 4]], mut out: [Fluff], points: u64, group: u64, steps: [u32; 3]) {
+    match group {
+        0 => for i in 0..points {
+            let c = columns[i + 1]
+            for k in 0u64..3 { out[i].at[k] = c[k].to_i16() }
+        }
+        1 => for i in 0..points { out[i].normal = unfold(columns[i + 1][0], columns[i + 1][1]) }
+        // From bytes to the wider form, exactly.
+        2 => for i in 0..points { out[i].uv = [(columns[i + 1][0] * 257).to_u16(), (columns[i + 1][1] * 257).to_u16()] }
+        3 => for i in 0..points { out[i].at[3] = spread(columns[i + 1][0], steps[2], 32767).to_i16() }
+        // Green first, then how far red and blue are from it, because they go together.
+        4 => for i in 0..points {
+            let c = columns[i + 1]
+            out[i].color = [(c[0] + c[1]).to_u8(), c[0].to_u8(), (c[0] + c[2]).to_u8(), 255]
+        }
+        5 => for i in 0..points {
+            let c = columns[i + 1]
+            out[i].joints = [c[0].to_u8(), c[1].to_u8(), c[2].to_u8(), c[3].to_u8()]
+        }
+        _ => for i in 0..points {
+            let c = columns[i + 1]
+            out[i].weights = [c[0].to_u8(), c[1].to_u8(), c[2].to_u8(), (255 - c[0] - c[1] - c[2]).to_u8()]
+        }
+    }
+}

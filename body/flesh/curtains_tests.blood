@@ -1,0 +1,35 @@
+namespace flesh
+
+@tag("native")
+test "the same folds light the lake and shine above it" {
+    provide { std.sys.SystemFs } {
+        let kit = skeleton.Kit {}
+        for family in skeleton.World.Peaks.kits() { kit.add(std.sys.Fs.read_text("assets/$family/kit.json")?)? }
+        let world: Vec<marrow.Bones> = [marrow.Bones {}]
+        skeleton.World.Peaks.raise(kit, mut world[0])?
+        let c = Curtains {}
+        c.hang(world[0])
+        let count = 0u64
+        for line in std.sys.Fs.read_text("body/flesh/fixtures/peaks.lights")?.lines() {
+            let words = line.split(" ")
+            let n = [std.num.parse_f64(words[k])?.to_f32() for k in 1u64..6]
+            if words[0] == "sky" {
+                c.update(marrow.Beat { dt: n[0] - c.time })
+                assert (c.glow.share - n[1]).abs() < 0.00001
+                assert c.glow.from.sub(math.Vec3.new(n[2], n[3], n[4])).length() < 0.00001
+            } else {
+                let i = std.num.parse_u64(words[0])?
+                assert (c.along[i] - n[0]).abs() < 0.00001
+                for k in 0u64..4 { assert (c.live[i * 4 + k] - n[k + 1]).abs() < 0.0001 }
+                count += 1
+            }
+        }
+        assert count == 88
+        let shine = c.glow.share
+        c.update(marrow.Beat { dt: 1.0, paused: true })
+        c.hang(world[0])
+        assert c.time == 142.0 && c.glow.share == shine
+        c.update(marrow.Beat { dt: 1.0, calm: true })
+        assert c.time == 142.3 && c.glow.share != shine
+    }
+}

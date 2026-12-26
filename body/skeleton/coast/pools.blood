@@ -1,0 +1,89 @@
+/// Tide pools, 90 to 190 m. A splash, a clear pool crossed on flat rocks and a bridge of stone, then three round stones over the first deep
+/// water.
+namespace skeleton
+
+const BRIDGE_S: f64 = 133.0
+/// Large enough that the camera follows Bun in under it.
+const BRIDGE_SCALE: f64 = 1.4
+const CHANNEL_TOP: f64 = 0.95
+
+/// A flat rock in the clear pool, its foot at `foot`, and another under it so that it stands in the water and not over it.
+priv fn flat_rock(mut b: Scaffold, piece: str, s: f64, left: f64, foot: f64, high: f64) {
+    let p = b.beside(s, left)
+    let yaw = b.heading(s) + QUARTER_TURN
+    b.place(piece, p.at(foot), Pose { yaw })
+    b.place(piece, p.at(foot - high + 0.1), Pose { yaw: yaw + 0.5, scale: 1.04 })
+}
+
+priv fn build_pools(mut b: Scaffold, bay: Bay) {
+    for pool in ROCK_POOLS { b.waters.push(Pour { flow: .Pool, deep: pool.deep, speed: 0.02, line: pool_water(bay, pool) }) }
+    // Straight through the first pool, just for the splash.
+    b.berry(b.ground(b.beside(102.0, 0.4)).up(0.5))
+    b.berry(b.ground(b.beside(106.5, -0.3)).up(0.5))
+
+    flat_rock(mut b, "pool-slab-b", 118.8, 0.0, 0.4, 0.6)
+    flat_rock(mut b, "pool-slab-a", 123.1, 0.3, 0.35, 0.7)
+    flat_rock(mut b, "pool-slab-c", 127.7, -0.2, 0.65, 0.6)
+    flat_rock(mut b, "pool-slab-b", 138.6, 0.2, 0.4, 0.6)
+    let bridge = b.ground(b.beside(BRIDGE_S))
+    let deck = bridge.y + 1.36 * BRIDGE_SCALE
+    // Turned, so the opening under it shows from the way in, and its far leg stands clear of the way out.
+    b.place("rock-bridge", bridge, Pose { yaw: b.heading(BRIDGE_S) + 0.5, scale: BRIDGE_SCALE })
+    b.bridge(116.6, 1.0, 120.2, 1.0)
+    b.bridge(120.2, 0.35 + 0.7, 125.0, 0.35 + 0.7)
+    b.bridge(125.0, 1.25, 129.0, 1.25)
+    b.bridge(129.6, deck, 136.4, deck)
+    b.bridge(136.8, 1.0, 140.2, 1.0)
+
+    // One berry on each rock and one in the air between them, so the line is a row of small hops.
+    b.berry(b.beside(118.8).at(1.0 + BERRY_UP))
+    b.berry(b.beside(123.1).at(1.05 + BERRY_UP))
+    b.berry(b.beside(127.7).at(1.25 + BERRY_UP))
+    b.berry(b.beside(130.4).at(deck + 0.75))
+    b.berry(b.beside(138.6).at(1.0 + BERRY_UP))
+    // The low way: wade round on the seaward side and look under the bridge.
+    b.golden(bridge.up(0.52))
+    b.berry(b.ground(b.beside(BRIDGE_S - 0.4, 3.4)).up(0.52))
+
+    let rims: [(f64, f64, f64); 10] = [
+        (115.6, 6.0, 0.5), (120.0, 8.6, 1.4), (126.0, 9.0, 1.57), (131.5, 9.0, 1.6), (137.0, 8.6, 1.8), (124.0, -5.4, -1.5)
+        (131.0, -5.5, -1.6), (102.0, -4.8, -1.5), (107.6, -4.6, -1.7), (104.0, 5.0, 1.5)
+    ]
+    for (s, left, turn) in rims {
+        let p = b.beside(s, left)
+        b.place("pool-rim", p.at(std.f64.max(b.height(p), 0.7) - 0.16), Pose { yaw: b.heading(s) + turn - QUARTER_TURN })
+    }
+    b.mound(b.ground(b.beside(147.0, 5.0)), 3)
+    b.haven_on_path(152.5)
+    build_channel(mut b)
+
+    let shells: [(str, u64); 6] = [
+        ("shingle-a", 10), ("shingle-b", 10), ("mussels", 10), ("bladderwrack", 14), ("sea-lettuce", 10), ("whelk", 5)
+    ]
+    scatter(mut b, 511, Patch { from: 98.0, to: 190.0, near: 3.0, far: 11.0, low: 0.7 }, shells)
+    let under: [(str, u64); 6] = [("anemone-a", 9), ("anemone-b", 9), ("starfish-a", 5), ("starfish-b", 5), ("kelp", 8), ("sea-lettuce", 8)]
+    scatter(mut b, 512, Patch { from: 100.0, to: 141.0, near: 1.6, far: 8.0, low: 0.1, high: 0.55 }, under)
+    let bank: [(str, u64); 3] = [("marram-tall", 6), ("sea-lavender", 10), ("sea-pink", 8)]
+    scatter(mut b, 513, Patch { from: 96.0, to: 190.0, near: 10.0, far: 17.0, side: -1.0 }, bank)
+}
+
+/// Three stones over the channel, larger than the kit's own so that a child's landing holds, and a last flat rock to spring from.
+priv fn build_channel(mut b: Scaffold) {
+    for i in 0..3 {
+        let p = b.beside([160.4f64, 163.7, 167.0][i])
+        let yaw = i.to_f64() * 0.7
+        b.place("channel-stone-a", p.at(CHANNEL_TOP - 0.7 * 1.6), Pose { yaw, scale: 1.6 })
+        b.place("channel-stone-a", p.at(CHANNEL_TOP - 1.35 * 1.6), Pose { yaw: yaw + 1.0, scale: 1.6 * 1.12 })
+        b.berry(p.at(CHANNEL_TOP + BERRY_UP))
+    }
+    // Smaller ones to either side, awash.
+    for (s, left, y) in [(162.0f64, 3.4f64, -0.45f64), (162.0, 3.4, -1.25), (165.4, -3.6, -0.45), (165.4, -3.6, -1.25)] {
+        b.place("channel-stone-b", b.beside(s, left).at(y), Pose { yaw: s + y, scale: 1.2 })
+    }
+    b.bridge(158.4, CHANNEL_TOP, 168.8, CHANNEL_TOP)
+
+    let step = b.ground(b.beside(183.5))
+    b.place("pool-slab-a", step.up(-0.12), Pose { yaw: b.heading(183.5) + QUARTER_TURN })
+    b.bridge(181.3, step.y + 0.58, 185.7, step.y + 0.58)
+    b.berry_leap(b.beside(184.6).at(step.y + 0.58), b.heading(185.0), b.height(b.beside(189.0)), 2.4)
+}

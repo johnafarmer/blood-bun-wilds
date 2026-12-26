@@ -1,0 +1,60 @@
+// The forest's sky: a deep blue vault, slow clouds with the sun in their edges, and five painted watersheds behind the last tree.
+use fog
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+material { drift: vec2, cloud: texture, ridge: texture }
+varying { ray: vec3 }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 4 - 1
+    let p = frame.unclip * vec4(corner, 1, 1)
+    varying.ray = p.xyz - frame.eye * p.w
+    vec4(corner, 1, 1)
+}
+
+// The mountains run on around the horizon. Where the circle closes, the slope of the angle must not see the jump.
+fn mountains(ray: vec3, height: f32) -> vec4 {
+    let at = vec2(atan2(ray.z, ray.x) / (2 * PI), clamp(height, 0.5 / 320, 1 - 0.5 / 320))
+    let dx = dpdx(at)
+    let dy = dpdy(at)
+    material.ridge.sample_grad(at, vec2(dx.x - round(dx.x), dx.y), vec2(dy.x - round(dy.x), dy.y))
+}
+
+fn fragment() {
+    let ray = normalize(varying.ray)
+    let up = max(ray.y, 0)
+    let sun = saturate(dot(ray, frame.sun))
+    let warmth = saturate(0.94 - frame.sun.y * 1.28)
+    let air = mix(vec3(0.74, 0.9, 1.07), vec3(1.42, 1.08, 0.74), warmth)
+    let blue = mix(air, vec3(0.115, 0.37, 0.78), sqrt(saturate(up * 1.32)))
+    let glow = frame.sun_color * (pow(sun, 8) * 0.15 + pow(sun, 360) * 0.57 + smoothstep(0.99992, 0.99998, sun) * 7)
+
+    let plane = ray.xz / (up + 0.12) * 0.138
+    let cover = material.cloud.sample(plane - material.drift)
+    let detail = material.cloud.sample(plane * 2.94 - material.drift * 2 + frame.time * 0.0007)
+    let density = cover.r * 0.76 + detail.g * 0.24
+    let veil = smoothstep(0.52, 0.7, density) * smoothstep(0.055, 0.23, up)
+    let lit = saturate((density - cover.g) * 2.2 + 0.49)
+    let vapor = mix(vec3(0.68, 0.78, 0.94), vec3(1.54, 1.52, 1.43), lit) + frame.sun_color * (pow(sun, 14) * 0.23)
+
+    // Where a high camera sees below the painted hills, the forest floor goes on down without stretching the last row of trees.
+    let height = (ray.y + 0.13 + frame.eye.y * 0.0026) * 2.04
+    let hills = mix(vec4(0.32, cover.g * 0.35 + 0.29, 0, 1), mountains(ray, height), smoothstep(0, 0.065, height))
+    let weather = material.cloud.sample(ray.xz * (height * 0.64 + 0.52) - material.drift * 1.7)
+    let shade = smoothstep(0.35, 0.59, weather.r)
+    let leaves = vec3(0.052, 0.148, 0.082) * (hills.g * 2) * (1 + warmth * vec3(0.5, 0.18, 0))
+    let slope = leaves * (vec3(1.13, 1.12, 1.06) - vec3(0.44, 0.39, 0.19) * shade)
+    let valley = mix(slope, vec3(0.45, 0.62, 0.74), hills.b)
+    let meters = hills.r * 255
+    let far = mix(valley, air_light(ray), air_opacity(meters, frame.eye.y + ray.y * meters * 0.5))
+
+    output.color = vec4(mix(mix(blue, vapor, veil) + glow * (1 - veil * 0.88), far, hills.a), 1)
+    if MOTION { output.velocity = motion(frame.steady * vec4(ray, 0), frame.clip_before * vec4(ray, 0)) }
+}

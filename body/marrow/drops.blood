@@ -1,0 +1,43 @@
+/// Small numbers, drop by drop. Bun's own movement keeps its own arithmetic in `paws`.
+namespace marrow
+
+/// One fixed step of the world, in seconds.
+pub const STEP: f32 = 0.008333334
+
+pub fn clamp(x: f32, low: f32, high: f32) -> f32 { if x < low { low } else if x > high { high } else { x } }
+
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+pub fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+    let t = clamp((x - low) / (high - low), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Bleeds the difference away by the same share each second, at any frame rate.
+pub fn ease(from: f32, to: f32, rate: f32, dt: f32) -> f32 { to + (from - to) * std.f32.exp(-rate * dt) }
+
+/// The shortest turn from one heading to another, -PI to PI.
+pub fn turn(from: f32, to: f32) -> f32 {
+    let around = std.f32.PI * 2.0
+    let d = (to - from) % around
+    if d > std.f32.PI { d - around } else if d < -std.f32.PI { d + around } else { d }
+}
+
+/// Randomness that spills the same way every time it is opened.
+@repr(C) @derive(Copy)
+pub struct Seed { priv at: u32 = 0 }
+
+pub fn Seed.new(at: u32) -> Seed { Seed { at } }
+
+/// Where it stands in its row. `Seed.new` with this goes on from here.
+pub fn Seed.mark(s: Seed) -> u32 { s.at }
+
+/// The next one, 0 to 1 and never 1. The same row for the same seed as the first version of the game drew.
+@overflow(wrap)
+pub fn Seed.next(mut s: Seed) -> f64 {
+    s.at += 0x6d2b79f5
+    let t = s.at
+    t = (t ^ (t >> 15)) * (t | 1)
+    t = t ^ (t + (t ^ (t >> 7)) * (t | 61))
+    (t ^ (t >> 14)).to_f64() / 4294967296.0
+}

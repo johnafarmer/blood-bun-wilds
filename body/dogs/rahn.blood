@@ -1,0 +1,88 @@
+/// Rahn, asleep on his quilt at the end of every path. He is safe, warm and content, and always glad when Bun comes home.
+namespace dogs
+
+/// Where he lies on the quilt, and which way, both measured from the goal. The goal faces along the path. He lies diagonally across the
+/// quilt, facing back down it.
+const ON_QUILT: Spot = Spot { x: 0.28, y: 0.052, z: 0.278 }
+const ON_QUILT_HEADING: f64 = -2.09
+
+/// How much of him there is to see from where Bun is along the path.
+@repr(u8) @derive(Copy, Eq)
+pub enum Sight {
+    /// Too far to see.
+    Away
+    /// A still shape on the quilt.
+    Far
+    /// Breathing, with his lighter coat.
+    Near
+    /// All of him, as well as the picture can.
+    Beside
+}
+
+/// Everything he keeps from one frame to the next. Lent by whoever draws him: call `start` before the first frame.
+@repr(C)
+pub struct Rahn {
+    rig: Rig = Rig {}
+    mouth: Mouth = Mouth {}
+    berries: Berries = Berries {}
+    score: [f32; 9] = [0.0; 9]
+    /// Meters along the main path to the goal.
+    along: f32 = 0.0
+    pub sight: Sight = .Away
+    pub pose: Pose = Pose {}
+    /// The berry he eats and the ones beside it, in his own frame like his bones.
+    pub treat: Fruit = Fruit {}
+    pub spares: [Fruit; 3] = [Fruit {}; 3]
+}
+
+/// Lays him down to nap. `along` is how far the goal is along the main path. `score` is the same one Bun gets.
+pub fn Rahn.start(mut d: Rahn, skeleton: Skeleton, goal: marrow.Haven, along: f32, score: [f32; 9]) {
+    d.rig.start(skeleton)
+    d.mouth = Mouth.new(d.rig)
+    d.berries = Berries {}
+    d.score = score
+    d.along = along
+    d.sight = .Away
+    d.treat = Fruit {}
+    d.spares = [Fruit {}; 3]
+    let heading = goal.heading.to_f64()
+    let at = ON_QUILT.turned(Turn.heading(heading)).plus(Spot.of(goal.at))
+    d.pose.place = matrix(at, Turn.heading(heading + ON_QUILT_HEADING))
+    d.breathe(0.0, 0.0, false)
+}
+
+/// Lays the berries out, once the fruit's points and the quilt's are there. The quilt is pressed first, by `hollow_at`. `lifted` is how
+/// far the quilt's frame is above the goal. `resting` is where the world wants its spare berries, none or three, in the order they are
+/// let go.
+pub fn Rahn.lay_berries(mut d: Rahn, fruit: [math.Vec3], cloth: [math.Vec3], corners: [u32], lifted: f32, resting: [Resting]) {
+    d.berries.lay(fruit, cloth, corners, lifted, resting)
+}
+
+/// One frame.
+pub fn Rahn.update(mut d: Rahn, beat: marrow.Beat) {
+    let run = beat.run
+    let range = std.f32.abs(d.along - beat.along)
+    let sight: Sight = if range < 12.0 { .Beside } else if range <= 60.0 { .Near } else if range <= 140.0 { .Far } else { .Away }
+    if sight == .Far && d.sight != .Far {
+        d.breathe(0.0, 0.0, false)
+        d.treat = Fruit {}
+    }
+    d.sight = sight
+    let gathered = run.berries + run.golden
+    let home = run.phase == .Delivery || run.phase == .Done
+    if !beat.paused && (sight == .Beside || sight == .Near) {
+        let t = if run.phase == .Delivery { run.phase_time.to_f64() } else if run.phase == .Done { d.score[END].to_f64() } else { 0.0 }
+        d.breathe(beat.time, t, gathered > 0)
+        d.treat = d.berries.treat(t, d.score, gathered > 0, d.rig.joints[HEAD])
+    }
+    let t = if run.phase == .Done { 1000.0 } else { run.phase_time.to_f64() }
+    for i in 0..3 {
+        let there = home && i < d.berries.spares.to_u64() && i + 1 < gathered.to_u64()
+        d.spares[i] = if there { d.berries.spare(i, t) } else { Fruit {} }
+    }
+}
+
+fn Rahn.breathe(mut d: Rahn, clock: f64, t: f64, berry: bool) {
+    Nap.at(clock, t, d.score, berry).pose(mut d.rig, d.mouth)
+    d.pose.take(d.rig)
+}

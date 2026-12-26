@@ -1,0 +1,190 @@
+/// Poured by ichor from `skips.ichor`. Change the source, never this file: it heals over.
+namespace flesh.swell.skips
+// Linked sources 14456511277570937311
+
+// `frame` is filled by the struct poured from `frame.ichor`.
+
+/// What fills `material`: 576 bytes.
+@repr(C) @derive(Copy)
+pub struct Material {
+    pub tide: math.Vec4 = math.Vec4 {}
+    pub board: math.Vec4 = math.Vec4 {}
+    pub marks: [math.Vec4; 32] = [math.Vec4 {}; 32]
+    pub landing: math.Vec4 = math.Vec4 {}
+    pub lip: math.Vec4 = math.Vec4 {}
+}
+
+/// `digging`, as the card works it out.
+@overflow(wrap)
+pub fn digging(turn: f32) -> f32 {
+    std.f32.smoothstep(0.065, 0.86, std.f32.abs(turn))
+}
+
+/// `sunlit`, as the card works it out.
+@overflow(wrap)
+pub fn sunlit(point: math.Vec4, fold: f32, spark: f32) -> math.Vec4 {
+    let p: math.Vec2 = math.Vec2 { x: point.x, y: point.y }
+    let pale: math.Vec3 = math.Vec3 { x: 1.06, y: 0.79, z: 0.72 }
+    if (point.w > 0.0) {
+        let radius: f32 = (p.x * p.x + p.y * p.y)
+        let glint: math.Vec2 = math.Vec2 { x: (p.x - 0.3), y: (p.y - 0.52) }
+        let lens: math.Vec2 = math.Vec2 { x: (p.x + 0.18), y: (p.y + 0.54) }
+        let gleam: f32 = (std.f32.exp(((-(glint.x * glint.x + glint.y * glint.y)) * 13.0)) + (0.55 * std.f32.exp(((-(lens.x * lens.x + lens.y * lens.y)) * 22.0))))
+        let rim: f32 = std.f32.smoothstep(0.55, 0.97, radius)
+        let part: f32 = (0.13 + (1.31 * rim))
+        let light: math.Vec3 = math.Vec3 { x: ((pale.x * part) + (4.2 * gleam)), y: ((pale.y * part) + (3.92 * gleam)), z: ((pale.z * part) + (3.41 * gleam)) }
+        return math.Vec4 { x: light.x, y: light.y, z: light.z, w: ((1.0 - std.f32.smoothstep(0.89, 1.0, radius)) * point.z) }
+    }
+    let soft: f32 = (1.0 - std.f32.smoothstep(0.06, 0.98, std.f32.abs(p.x)))
+    let glow: f32 = (0.08 + (0.32 * std.f32.smoothstep(0.29, 0.83, fold)))
+    let gleam_2: f32 = std.f32.smoothstep(0.55, 0.97, spark)
+    let body: f32 = (soft * point.z)
+    math.Vec4 { x: ((pale.x * glow) + (1.87 * gleam_2)), y: ((pale.y * glow) + (1.61 * gleam_2)), z: ((pale.z * glow) + (1.02 * gleam_2)), w: (body * std.f32.smoothstep(0.12, 0.9, (body + ((fold - 0.5) * 1.1)))) }
+}
+
+/// `haze_at`, as the card works it out.
+@overflow(wrap)
+pub fn haze_at(height: f32) -> f32 {
+    std.f32.smoothstep(0.0, 1.0, height)
+}
+
+@derive(Copy, Eq)
+pub enum Cut { Still, Moving }
+
+pub fn pour(cut: Cut) -> stain.Stain {
+    match cut {
+        .Still => pour_still(),
+        .Moving => pour_moving(),
+    }
+}
+
+priv fn pour_still() -> stain.Stain {
+    stain.Stain {
+        name: "skips.still"
+        wgsl: r#"struct F{a:mat4x4f,b:vec3f,c:f32,d:vec3f,e:f32,g:vec4f,h:vec3f,j:f32,k:mat4x4f,l:mat4x4f,n:mat4x4f,p:array<mat4x4f,4>,s:vec4f,t:vec3f,u:f32,w:vec3f,x:f32,y:vec3f,z:f32,aa:vec3f,ab:f32,ac:vec3f,ad:f32,ae:vec3f,af:f32,ag:f32,ah:f32,ai:f32,aj:f32,ak:vec2f,al:f32,am:f32,an:vec3f,ao:f32,ap:vec4f,aq:f32,ar:f32,at:f32,au:f32,av:vec4f,aw:vec4f,ax:vec4f,ay:vec4f,az:vec4f,ba:vec4f,bb:vec4f,bc:vec4f,bd:vec4f,be:vec4f,bf:vec4f,bg:array<vec4f,4>,bh:array<vec4f,7>,}@group(0) @binding(0) var<uniform> f:F;
+struct M{a:vec4f,b:vec4f,c:array<vec4f,32>,d:vec4f,e:vec4f,}@group(1) @binding(0) var<uniform> m:M;
+@group(1) @binding(1) var t3:texture_2d<f32>;@group(1) @binding(2) var s3:sampler;
+struct y{a:f32,b:f32,c:f32,d:f32,e:f32,g:f32,h:f32,}struct z{a:f32,b:f32,c:f32,d:f32,e:f32,g:f32,h:f32,}struct x{a:vec4f,b:vec4f,c:f32,}const aa=array<vec2f,6>(vec2f(.03376524,.085662246),vec2f(.16939531,.18038079),vec2f(.3806904,.23395696),vec2f(.6193096,.23395696),vec2f(.8306047,.18038079),vec2f(.96623474,.085662246));fn w(ab:f32)->f32{let ac=u32(ab)*747796405u+2891336453u;let ad=((ac>>((ac>>28u)+4u))^ac)*277803737u;return f32((ad>>22u)^ad)/4294967300.;}
+fn j(ab:f32,ac:y)->z{let ad=ab+ac.d*37.;let ae=7.4+.45*sin(ad*.029)+.25*sin(ad*.071+1.7);let af=1.22+.09*sin(ad*.043+.6)+.05*sin(ad*.097);let ag=smoothstep(.0,1.,(ac.b-ab)/17.);let ah=smoothstep(.0,1.,(ac.c-ab)/14.);let ai=smoothstep(.0,.6,ah);let aj=smoothstep(.35,1.,ah);let ak=smoothstep(-20.,45.,ab)*(1.-smoothstep(1985.,2065.,ab));let al=.13*sin(ad*.16-ac.a*.7)+.07*sin(ad*.37+ac.a*.5);let am=2.6*sin(ad*.0125+.4)+.9*sin(ad*.034);let an=.5+.3*sin(ad*.105-ac.a*.42)+.2*sin(ad*.23+ac.a*.31+2.);let ao=smoothstep(.72,1.,.5+.5*sin(ad*.047-ac.a*.23+1.))*an;let ap=(ab-ac.g)/6.5;let aq=ak*(1.-ag)*(1.-ah)*(1.-ac.h*exp((-ap)*ap*ap*ap));let ar=1.+.5*ac.e*(1.-smoothstep(4.,46.,ab-ac.b));let at=.5*sin(ad*.83-ac.a*2.3)+.3*sin(ad*1.7+ac.a*1.9);let au=mix(mix(ae+4.4*ag,6.5,ai),ae-1.1+at,aj);let av=1.8*(.45+.75*an+.5*ao)*ar*aq;return z(au+av,mix(mix(af,4.75,ag),1.,aj)*ak,.23*ag*(1.-aj),al*(.35+.65*ak),am,au,1.95*(.55+.55*an+.5*ao)*(.6+.4*ar)*aq);}
+fn k(ab:f32,ac:z)->f32{if(ab>ac.g){let ad=ac.a-ac.g;let ae=min((ab-ac.g)/max(ad,.0001),1.);return ac.b+(1.25*ac.b/ac.g*ad+ac.h*ae)*ae;}let af=clamp(ab/ac.g,.0,1.);let ag=1.-af;let ah=ag*ag;return ac.b*((af-(1.-ah*ah*ag)*.2)*1.25+ac.c*16.*af*af*ah);}
+fn l(ab:f32,ac:f32,ad:z)->vec2f{var ae=vec2f(.0);for(var af=0;af<6;af++){let ag=aa[af];let ah=k(mix(ab,ac,ag.x),ad);ae+=vec2f(cos(ah),sin(ah))*ag.y;}return ae*(ac-ab);}
+fn n(ab:f32,ac:z)->vec2f{if(ab<=.0){return vec2f(ab,.0);}if(ab<=ac.g){return l(.0,ab,ac);}return l(.0,ac.g,ac)+l(ac.g,min(ab,ac.a),ac);}
+fn c(ab:i32,ac:vec2f,ad:y)->x{let ae=floor(m.c[0].y*7.)+f32(ab)-32.;let af=vec3f(w(ae+721.),w(ae+632.),w(ae+199.));let ag=(ae+af.x)/7.;let ah=j(ag,ad);let ai=n(ah.a,ah);let aj=smoothstep(1.7,3.65,ah.b)*(1.-smoothstep(4.1,4.8,ah.b));let ak=fract(af.y+ad.a*(.65+.36*af.z));let al=smoothstep(.0,.19,ak)*(1.-smoothstep(.44,1.,ak));let am=smoothstep(3.9,4.7,ah.b)*(1.-smoothstep(.05,1.1,ai.y));let an=ad.e*(1.-f.j*.73)*aj;let ao=vec3f(mix(-.84,.96,am)*ak,ak*(1.84*af.x-ak*1.56),(4.3+4.2*an)*ak);let ap=vec3f(ai.x+ah.e,max(ai.y,.07)+ah.d,ag)+ao;let aq=smoothstep(1.7,3.2,distance(f.b,ap))*(1.-smoothstep(20.,29.,distance(f.b,ap)));let ar=(.22+(.83+.45*an)*ak)*(.5+af.z)*aq*.84;let at=normalize(vec3f(f.k[0].x,f.k[1].x,f.k[2].x));let au=normalize(vec3f(f.k[0].y,f.k[1].y,f.k[2].y));let av=al*(.064+.37*aj+.72*am+.32*an)*smoothstep(.82,1.52,ah.b);let aw=vec4f(ac,av*(1.-f.j*.65),2.+af.x);let ax=ap+(at*ac.x+au*ac.y)*ar;let ay=j(ax.z,ad).d;return x(f.a*vec4f(ax,1.),aw,(ax.y-ay)/(.21+.36*ar));}
+fn b(ab:i32)->f32{var ac=.0;var ad=1.;for(var ae=0;ae<5;ae++){let af=m.c[clamp(ab+i32(ae)-2,0,31)].w;let ag=3.-abs(f32(ae)-2.);if(af>.0){ac+=(af-2.)*ag;}else{ad-=ag*.25;}}return ac/9.*saturate(ad);}
+fn a(ab:f32)->f32{return smoothstep(.065,.86,abs(ab));}
+fn g(ab:f32)->f32{return smoothstep(.0,1.,ab);}
+fn e(ab:vec4f,ac:f32,ad:f32)->vec4f{let ae=ab.xy;let af=vec3f(1.06,.79,.72);if(ab.w>.0){let ag=dot(ae,ae);let ah=ae-vec2f(.3,.52);let ai=ae+vec2f(.18,.54);let aj=exp((-dot(ah,ah))*13.)+.55*exp((-dot(ai,ai))*22.);let ak=smoothstep(.55,.97,ag);let al=af*(.13+1.31*ak)+vec3f(4.2,3.92,3.41)*aj;return vec4f(al,(1.-smoothstep(.89,1.,ag))*ab.z);}let am=1.-smoothstep(.06,.98,abs(ae.x));let an=.08+.32*smoothstep(.29,.83,ac);let ao=smoothstep(.55,.97,ad);let ap=am*ab.z;return vec4f(af*an+vec3f(1.87,1.61,1.02)*ao,ap*smoothstep(.12,.9,ap+(ac-.5)*1.1));}
+struct V{@builtin(position) p0:vec4f,@location(0) a:vec4f,@location(1) b:f32,}
+struct I{@builtin(vertex_index) n0:u32,@builtin(instance_index) n1:u32,}
+@vertex fn vs(i:I)->V{var v:V;let ab=select(i.n0,6u-i.n0,i.n0>2u);let ac=vec2f(f32(ab>>1u),f32(ab&1u))*2.-1.;let ad=i32(i.n1);let ae=m.a;let af=y(ae.x,ae.y,ae.z,ae.w,m.e.z,m.e.y,m.e.x);v.a=vec4f(.0);v.b=.0;if(ad>=899){let ag=c(ad-899,ac,af);v.a=ag.b;v.b=ag.c;v.p0=ag.a;return v;}let ah=ad%31;let ai=ad/31;let aj=ai>=6;let ak=ai>=26;let al=m.c[ah];let am=select(m.c[ah+1],m.d,ak);let an=m.a.x-am.x;let ao=!aj&&(al.w<=.0||al.x-am.x>.1);if(ao||am.w<=.0||an>.56||(f.j>.0&&ai>=11&&ai!=26)){v.p0=vec4f(.0,.0,2.,1.);return v;}let ap=aj||ac.y>.0;let aq=select(al,am,ap);var ar:f32;if(ak){ar=aq.w-2.;}else{ar=b(select(ah,ah+1,ap));}var at:f32;if(ak){at=aq.w;}else{at=a(ar);}let au=m.a.x-aq.x;let av=(1.-smoothstep(.045,.47,au))*(1.-.48*f.j);let aw=(f32(ai)*2.+ac.x+1.)/6.-1.;let ax=.14+au*(1.9+at*3.8);var ay=aq.z-ar*(.125+au*1.24)+aw*ax;var az=aq.y;var ba=.015+au*.071;var bb=.0;v.a=vec4f(aw,aq.y,av*(.014+1.87*sqrt(at)),.0);if(aj){let bc=floor(am.x*120.)*131.+f32(ai)+select(.0,f32(ah*3),ak);let bd=vec3f(w(bc),w(bc+2891.),w(bc+173.));let be=max(.0,au-bd.z*.031);var bf=(.89+bd.x*2.45)*(.68+.49*at);let bg=(bd.y-.5)*2.;ay=aq.z-ar*(.14+be*1.7)+bg*(.09+be*(1.+3.5*at));az-=bd.z*.19+be*bd.x*1.35;if(ak){let bh=(f32(ah)+bd.y)*.2026834;let bi=.31+be*(1.36+2.2*bd.z);ay=aq.z+bi*cos(bh);az=aq.y+(bi+.33)*sin(bh)+be*(2.3+4.7*bd.x);bf=(1.2+bd.z*2.26)*(.65+.71*at);}ba=.01+be*(bf-be*5.35);bb=(.004+.019*pow(bd.z,4.))*smoothstep(-.004,.03,ba)*(.7+.48*at);v.a=vec4f(ac,av*(.018+1.24*sqrt(at)),1.);}let bj=j(az,af);ay=min(ay,bj.a);let bk=k(ay,bj);let bl=n(ay,bj)+vec2f(bj.e,bj.d);let bm=vec3f(bl+ba*vec2f(-sin(bk),cos(bk)),az);let bn=normalize(vec3f(f.k[0].x,f.k[1].x,f.k[2].x));let bo=normalize(vec3f(f.k[0].y,f.k[1].y,f.k[2].y));v.p0=f.a*vec4f(bm+(bn*ac.x+bo*ac.y)*bb,1.);return v;}
+struct R{@location(0) a:vec4f,}
+@fragment fn fs(v:V,@builtin(front_facing) q:bool)->R{var r:R;let ab=v.a;let ac=ab.xy;var ad=.0;var ae=.0;if(ab.w==.0){let af=textureSampleLevel(t3,s3,ac*vec2f(.18,.32),.0).xy;let ag=textureSampleLevel(t3,s3,ac*vec2f(.43,1.97)+af*.124,.0).xy;ad=af.y*.55+ag.x*.45;ae=(af.x*.45+ag.y*.55)*(1.-f.j);}var ah=vec4f(.0);if(ab.w>=2.){let ai=textureSampleLevel(t3,s3,ac*.31+ab.w,.0).x;let aj=1.-smoothstep(.02,1.,dot(ac,ac));ah=vec4f(1.65,.83,.52,aj*ab.z*ai*g(v.b));}else{ah=e(ab,ad,ae);}r.a=ah;return r;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;mat4 k;mat4 l;mat4 n;mat4[4] p;vec4 s;vec3 t;float u;vec3 w;float x;vec3 y;float z;vec3 aa;float ab;vec3 ac;float ad;vec3 ae;float af;float ag;float ah;float ai;float aj;vec2 ak;float al;float am;vec3 an;float ao;vec4 ap;float aq;float ar;float at;float au;vec4 av;vec4 aw;vec4 ax;vec4 ay;vec4 az;vec4 ba;vec4 bb;vec4 bc;vec4 bd;vec4 be;vec4 bf;vec4[4] bg;vec4[7] bh;}f;
+layout(std140) uniform M{vec4 a;vec4 b;vec4[32] c;vec4 d;vec4 e;}m;
+out vec4 v0;out float v1;
+int m0(int a,int b){return a-a/b*b;}
+struct y{float a;float b;float c;float d;float e;float g;float h;};struct z{float a;float b;float c;float d;float e;float g;float h;};struct x{vec4 a;vec4 b;float c;};const vec2[6] aa=vec2[6](vec2(.03376524,.085662246),vec2(.16939531,.18038079),vec2(.3806904,.23395696),vec2(.6193096,.23395696),vec2(.8306047,.18038079),vec2(.96623474,.085662246));float w(float ab){uint ac=uint(max(ab,0.))*747796405u+2891336453u;uint ad=((ac>>((ac>>28u)+4u))^ac)*277803737u;return float((ad>>22u)^ad)/4294967300.;}
+z j(float ab,y ac){float ad=ab+ac.d*37.;float ae=7.4+.45*sin(ad*.029)+.25*sin(ad*.071+1.7);float af=1.22+.09*sin(ad*.043+.6)+.05*sin(ad*.097);float ag=smoothstep(.0,1.,(ac.b-ab)/17.);float ah=smoothstep(.0,1.,(ac.c-ab)/14.);float ai=smoothstep(.0,.6,ah);float aj=smoothstep(.35,1.,ah);float ak=smoothstep(-20.,45.,ab)*(1.-smoothstep(1985.,2065.,ab));float al=.13*sin(ad*.16-ac.a*.7)+.07*sin(ad*.37+ac.a*.5);float am=2.6*sin(ad*.0125+.4)+.9*sin(ad*.034);float an=.5+.3*sin(ad*.105-ac.a*.42)+.2*sin(ad*.23+ac.a*.31+2.);float ao=smoothstep(.72,1.,.5+.5*sin(ad*.047-ac.a*.23+1.))*an;float ap=(ab-ac.g)/6.5;float aq=ak*(1.-ag)*(1.-ah)*(1.-ac.h*exp((-ap)*ap*ap*ap));float ar=1.+.5*ac.e*(1.-smoothstep(4.,46.,ab-ac.b));float at=.5*sin(ad*.83-ac.a*2.3)+.3*sin(ad*1.7+ac.a*1.9);float au=mix(mix(ae+4.4*ag,6.5,ai),ae-1.1+at,aj);float av=1.8*(.45+.75*an+.5*ao)*ar*aq;return z(au+av,mix(mix(af,4.75,ag),1.,aj)*ak,.23*ag*(1.-aj),al*(.35+.65*ak),am,au,1.95*(.55+.55*an+.5*ao)*(.6+.4*ar)*aq);}
+float k(float ab,z ac){if(ab>ac.g){float ad=ac.a-ac.g;float ae=min((ab-ac.g)/max(ad,.0001),1.);return ac.b+(1.25*ac.b/ac.g*ad+ac.h*ae)*ae;}float af=clamp(ab/ac.g,.0,1.);float ag=1.-af;float ah=ag*ag;return ac.b*((af-(1.-ah*ah*ag)*.2)*1.25+ac.c*16.*af*af*ah);}
+vec2 l(float ab,float ac,z ad){vec2 ae=vec2(.0);for(int af=0;af<6;af++){vec2 ag=aa[af];float ah=k(mix(ab,ac,ag.x),ad);ae+=vec2(cos(ah),sin(ah))*ag.y;}return ae*(ac-ab);}
+vec2 n(float ab,z ac){if(ab<=.0){return vec2(ab,.0);}if(ab<=ac.g){return l(.0,ab,ac);}return l(.0,ac.g,ac)+l(ac.g,min(ab,ac.a),ac);}
+x c(int ab,vec2 ac,y ad){float ae=floor(m.c[0].y*7.)+float(ab)-32.;vec3 af=vec3(w(ae+721.),w(ae+632.),w(ae+199.));float ag=(ae+af.x)/7.;z ah=j(ag,ad);vec2 ai=n(ah.a,ah);float aj=smoothstep(1.7,3.65,ah.b)*(1.-smoothstep(4.1,4.8,ah.b));float ak=fract(af.y+ad.a*(.65+.36*af.z));float al=smoothstep(.0,.19,ak)*(1.-smoothstep(.44,1.,ak));float am=smoothstep(3.9,4.7,ah.b)*(1.-smoothstep(.05,1.1,ai.y));float an=ad.e*(1.-f.j*.73)*aj;vec3 ao=vec3(mix(-.84,.96,am)*ak,ak*(1.84*af.x-ak*1.56),(4.3+4.2*an)*ak);vec3 ap=vec3(ai.x+ah.e,max(ai.y,.07)+ah.d,ag)+ao;float aq=smoothstep(1.7,3.2,distance(f.b,ap))*(1.-smoothstep(20.,29.,distance(f.b,ap)));float ar=(.22+(.83+.45*an)*ak)*(.5+af.z)*aq*.84;vec3 at=normalize(vec3(f.k[0].x,f.k[1].x,f.k[2].x));vec3 au=normalize(vec3(f.k[0].y,f.k[1].y,f.k[2].y));float av=al*(.064+.37*aj+.72*am+.32*an)*smoothstep(.82,1.52,ah.b);vec4 aw=vec4(ac,av*(1.-f.j*.65),2.+af.x);vec3 ax=ap+(at*ac.x+au*ac.y)*ar;float ay=j(ax.z,ad).d;return x(f.a*vec4(ax,1.),aw,(ax.y-ay)/(.21+.36*ar));}
+float b(int ab){float ac=.0;float ad=1.;for(int ae=0;ae<5;ae++){float af=m.c[clamp(ab+int(ae)-2,0,31)].w;float ag=3.-abs(float(ae)-2.);if(af>.0){ac+=(af-2.)*ag;}else{ad-=ag*.25;}}return ac/9.*clamp(ad,0.,1.);}
+float a(float ab){return smoothstep(.065,.86,abs(ab));}
+void main(){uint ab=(uint(gl_VertexID)>2u?6u-uint(gl_VertexID):uint(gl_VertexID));vec2 ac=vec2(float(ab>>1u),float(ab&1u))*2.-1.;int ad=int(uint(gl_InstanceID));vec4 ae=m.a;y af=y(ae.x,ae.y,ae.z,ae.w,m.e.z,m.e.y,m.e.x);v0=vec4(.0);v1=.0;if(ad>=899){x ag=c(ad-899,ac,af);v0=ag.b;v1=ag.c;gl_Position=ag.a;gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;return;}int ah=m0(ad,31);int ai=ad/31;bool aj=ai>=6;bool ak=ai>=26;vec4 al=m.c[ah];vec4 am=(ak?m.d:m.c[ah+1]);float an=m.a.x-am.x;bool ao=!aj&&(al.w<=.0||al.x-am.x>.1);if(ao||am.w<=.0||an>.56||(f.j>.0&&ai>=11&&ai!=26)){gl_Position=vec4(.0,.0,2.,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;return;}bool ap=aj||ac.y>.0;vec4 aq=(ap?am:al);float ar;if(ak){ar=aq.w-2.;}else{ar=b((ap?ah+1:ah));}float at;if(ak){at=aq.w;}else{at=a(ar);}float au=m.a.x-aq.x;float av=(1.-smoothstep(.045,.47,au))*(1.-.48*f.j);float aw=(float(ai)*2.+ac.x+1.)/6.-1.;float ax=.14+au*(1.9+at*3.8);float ay=aq.z-ar*(.125+au*1.24)+aw*ax;float az=aq.y;float ba=.015+au*.071;float bb=.0;v0=vec4(aw,aq.y,av*(.014+1.87*sqrt(at)),.0);if(aj){float bc=floor(am.x*120.)*131.+float(ai)+(ak?float(ah*3):.0);vec3 bd=vec3(w(bc),w(bc+2891.),w(bc+173.));float be=max(.0,au-bd.z*.031);float bf=(.89+bd.x*2.45)*(.68+.49*at);float bg=(bd.y-.5)*2.;ay=aq.z-ar*(.14+be*1.7)+bg*(.09+be*(1.+3.5*at));az-=bd.z*.19+be*bd.x*1.35;if(ak){float bh=(float(ah)+bd.y)*.2026834;float bi=.31+be*(1.36+2.2*bd.z);ay=aq.z+bi*cos(bh);az=aq.y+(bi+.33)*sin(bh)+be*(2.3+4.7*bd.x);bf=(1.2+bd.z*2.26)*(.65+.71*at);}ba=.01+be*(bf-be*5.35);bb=(.004+.019*pow(bd.z,4.))*smoothstep(-.004,.03,ba)*(.7+.48*at);v0=vec4(ac,av*(.018+1.24*sqrt(at)),1.);}z bj=j(az,af);ay=min(ay,bj.a);float bk=k(ay,bj);vec2 bl=n(ay,bj)+vec2(bj.e,bj.d);vec3 bm=vec3(bl+ba*vec2(-sin(bk),cos(bk)),az);vec3 bn=normalize(vec3(f.k[0].x,f.k[1].x,f.k[2].x));vec3 bo=normalize(vec3(f.k[0].y,f.k[1].y,f.k[2].y));gl_Position=f.a*vec4(bm+(bn*ac.x+bo*ac.y)*bb,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;mat4 k;mat4 l;mat4 n;mat4[4] p;vec4 s;vec3 t;float u;vec3 w;float x;vec3 y;float z;vec3 aa;float ab;vec3 ac;float ad;vec3 ae;float af;float ag;float ah;float ai;float aj;vec2 ak;float al;float am;vec3 an;float ao;vec4 ap;float aq;float ar;float at;float au;vec4 av;vec4 aw;vec4 ax;vec4 ay;vec4 az;vec4 ba;vec4 bb;vec4 bc;vec4 bd;vec4 be;vec4 bf;vec4[4] bg;vec4[7] bh;}f;
+uniform highp sampler2D t3;
+layout(location=0) out vec4 r0;in vec4 v0;in float v1;
+float g(float ab){return smoothstep(.0,1.,ab);}
+vec4 e(vec4 ab,float ac,float ad){vec2 ae=ab.xy;vec3 af=vec3(1.06,.79,.72);if(ab.w>.0){float ag=dot(ae,ae);vec2 ah=ae-vec2(.3,.52);vec2 ai=ae+vec2(.18,.54);float aj=exp((-dot(ah,ah))*13.)+.55*exp((-dot(ai,ai))*22.);float ak=smoothstep(.55,.97,ag);vec3 al=af*(.13+1.31*ak)+vec3(4.2,3.92,3.41)*aj;return vec4(al,(1.-smoothstep(.89,1.,ag))*ab.z);}float am=1.-smoothstep(.06,.98,abs(ae.x));float an=.08+.32*smoothstep(.29,.83,ac);float ao=smoothstep(.55,.97,ad);float ap=am*ab.z;return vec4(af*an+vec3(1.87,1.61,1.02)*ao,ap*smoothstep(.12,.9,ap+(ac-.5)*1.1));}
+void main(){vec4 ab=v0;vec2 ac=ab.xy;float ad=.0;float ae=.0;if(ab.w==.0){vec2 af=textureLod(t3,ac*vec2(.18,.32),.0).xy;vec2 ag=textureLod(t3,ac*vec2(.43,1.97)+af*.124,.0).xy;ad=af.y*.55+ag.x*.45;ae=(af.x*.45+ag.y*.55)*(1.-f.j);}vec4 ah=vec4(.0);if(ab.w>=2.){float ai=textureLod(t3,ac*.31+ab.w,.0).x;float aj=1.-smoothstep(.02,1.,dot(ac,ac));ah=vec4(1.65,.83,.52,aj*ab.z*ai*g(v1));}else{ah=e(ab,ad,ae);}r0=ah;}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 1120, stage: .Both }
+            stain.Block { name: "M", group: 1, binding: 0, size: 576, stage: .Both }
+        ]
+        textures: [
+            stain.Texture { name: "t0", group: 0, binding: 1, sampler: .Some(2), shape: .Layers, sample: .Compare, stage: .Both }
+            stain.Texture { name: "t1", group: 0, binding: 3, sampler: .Some(4), shape: .Flat, sample: .Smooth, stage: .Both }
+            stain.Texture { name: "t2", group: 0, binding: 5, sampler: .Some(6), shape: .Flat, sample: .Smooth, stage: .Both }
+            stain.Texture { name: "t3", group: 1, binding: 1, sampler: .Some(2), shape: .Flat, sample: .Smooth, stage: .Both }
+        ]
+        outputs: [
+            stain.Lane { name: "color", location: 0, kind: .Float, width: 4 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}
+
+priv fn pour_moving() -> stain.Stain {
+    stain.Stain {
+        name: "skips.moving"
+        wgsl: r#"struct F{a:mat4x4f,b:vec3f,c:f32,d:vec3f,e:f32,g:vec4f,h:vec3f,j:f32,k:mat4x4f,l:mat4x4f,n:mat4x4f,p:array<mat4x4f,4>,s:vec4f,t:vec3f,u:f32,w:vec3f,x:f32,y:vec3f,z:f32,aa:vec3f,ab:f32,ac:vec3f,ad:f32,ae:vec3f,af:f32,ag:f32,ah:f32,ai:f32,aj:f32,ak:vec2f,al:f32,am:f32,an:vec3f,ao:f32,ap:vec4f,aq:f32,ar:f32,at:f32,au:f32,av:vec4f,aw:vec4f,ax:vec4f,ay:vec4f,az:vec4f,ba:vec4f,bb:vec4f,bc:vec4f,bd:vec4f,be:vec4f,bf:vec4f,bg:array<vec4f,4>,bh:array<vec4f,7>,}@group(0) @binding(0) var<uniform> f:F;
+struct M{a:vec4f,b:vec4f,c:array<vec4f,32>,d:vec4f,e:vec4f,}@group(1) @binding(0) var<uniform> m:M;
+@group(1) @binding(1) var t3:texture_2d<f32>;@group(1) @binding(2) var s3:sampler;
+struct y{a:f32,b:f32,c:f32,d:f32,e:f32,g:f32,h:f32,}struct z{a:f32,b:f32,c:f32,d:f32,e:f32,g:f32,h:f32,}struct x{a:vec4f,b:vec4f,c:f32,}const aa=array<vec2f,6>(vec2f(.03376524,.085662246),vec2f(.16939531,.18038079),vec2f(.3806904,.23395696),vec2f(.6193096,.23395696),vec2f(.8306047,.18038079),vec2f(.96623474,.085662246));fn w(ab:f32)->f32{let ac=u32(ab)*747796405u+2891336453u;let ad=((ac>>((ac>>28u)+4u))^ac)*277803737u;return f32((ad>>22u)^ad)/4294967300.;}
+fn j(ab:f32,ac:y)->z{let ad=ab+ac.d*37.;let ae=7.4+.45*sin(ad*.029)+.25*sin(ad*.071+1.7);let af=1.22+.09*sin(ad*.043+.6)+.05*sin(ad*.097);let ag=smoothstep(.0,1.,(ac.b-ab)/17.);let ah=smoothstep(.0,1.,(ac.c-ab)/14.);let ai=smoothstep(.0,.6,ah);let aj=smoothstep(.35,1.,ah);let ak=smoothstep(-20.,45.,ab)*(1.-smoothstep(1985.,2065.,ab));let al=.13*sin(ad*.16-ac.a*.7)+.07*sin(ad*.37+ac.a*.5);let am=2.6*sin(ad*.0125+.4)+.9*sin(ad*.034);let an=.5+.3*sin(ad*.105-ac.a*.42)+.2*sin(ad*.23+ac.a*.31+2.);let ao=smoothstep(.72,1.,.5+.5*sin(ad*.047-ac.a*.23+1.))*an;let ap=(ab-ac.g)/6.5;let aq=ak*(1.-ag)*(1.-ah)*(1.-ac.h*exp((-ap)*ap*ap*ap));let ar=1.+.5*ac.e*(1.-smoothstep(4.,46.,ab-ac.b));let at=.5*sin(ad*.83-ac.a*2.3)+.3*sin(ad*1.7+ac.a*1.9);let au=mix(mix(ae+4.4*ag,6.5,ai),ae-1.1+at,aj);let av=1.8*(.45+.75*an+.5*ao)*ar*aq;return z(au+av,mix(mix(af,4.75,ag),1.,aj)*ak,.23*ag*(1.-aj),al*(.35+.65*ak),am,au,1.95*(.55+.55*an+.5*ao)*(.6+.4*ar)*aq);}
+fn k(ab:f32,ac:z)->f32{if(ab>ac.g){let ad=ac.a-ac.g;let ae=min((ab-ac.g)/max(ad,.0001),1.);return ac.b+(1.25*ac.b/ac.g*ad+ac.h*ae)*ae;}let af=clamp(ab/ac.g,.0,1.);let ag=1.-af;let ah=ag*ag;return ac.b*((af-(1.-ah*ah*ag)*.2)*1.25+ac.c*16.*af*af*ah);}
+fn l(ab:f32,ac:f32,ad:z)->vec2f{var ae=vec2f(.0);for(var af=0;af<6;af++){let ag=aa[af];let ah=k(mix(ab,ac,ag.x),ad);ae+=vec2f(cos(ah),sin(ah))*ag.y;}return ae*(ac-ab);}
+fn n(ab:f32,ac:z)->vec2f{if(ab<=.0){return vec2f(ab,.0);}if(ab<=ac.g){return l(.0,ab,ac);}return l(.0,ac.g,ac)+l(ac.g,min(ab,ac.a),ac);}
+fn c(ab:i32,ac:vec2f,ad:y)->x{let ae=floor(m.c[0].y*7.)+f32(ab)-32.;let af=vec3f(w(ae+721.),w(ae+632.),w(ae+199.));let ag=(ae+af.x)/7.;let ah=j(ag,ad);let ai=n(ah.a,ah);let aj=smoothstep(1.7,3.65,ah.b)*(1.-smoothstep(4.1,4.8,ah.b));let ak=fract(af.y+ad.a*(.65+.36*af.z));let al=smoothstep(.0,.19,ak)*(1.-smoothstep(.44,1.,ak));let am=smoothstep(3.9,4.7,ah.b)*(1.-smoothstep(.05,1.1,ai.y));let an=ad.e*(1.-f.j*.73)*aj;let ao=vec3f(mix(-.84,.96,am)*ak,ak*(1.84*af.x-ak*1.56),(4.3+4.2*an)*ak);let ap=vec3f(ai.x+ah.e,max(ai.y,.07)+ah.d,ag)+ao;let aq=smoothstep(1.7,3.2,distance(f.b,ap))*(1.-smoothstep(20.,29.,distance(f.b,ap)));let ar=(.22+(.83+.45*an)*ak)*(.5+af.z)*aq*.84;let at=normalize(vec3f(f.k[0].x,f.k[1].x,f.k[2].x));let au=normalize(vec3f(f.k[0].y,f.k[1].y,f.k[2].y));let av=al*(.064+.37*aj+.72*am+.32*an)*smoothstep(.82,1.52,ah.b);let aw=vec4f(ac,av*(1.-f.j*.65),2.+af.x);let ax=ap+(at*ac.x+au*ac.y)*ar;let ay=j(ax.z,ad).d;return x(f.a*vec4f(ax,1.),aw,(ax.y-ay)/(.21+.36*ar));}
+fn b(ab:i32)->f32{var ac=.0;var ad=1.;for(var ae=0;ae<5;ae++){let af=m.c[clamp(ab+i32(ae)-2,0,31)].w;let ag=3.-abs(f32(ae)-2.);if(af>.0){ac+=(af-2.)*ag;}else{ad-=ag*.25;}}return ac/9.*saturate(ad);}
+fn a(ab:f32)->f32{return smoothstep(.065,.86,abs(ab));}
+fn g(ab:f32)->f32{return smoothstep(.0,1.,ab);}
+fn e(ab:vec4f,ac:f32,ad:f32)->vec4f{let ae=ab.xy;let af=vec3f(1.06,.79,.72);if(ab.w>.0){let ag=dot(ae,ae);let ah=ae-vec2f(.3,.52);let ai=ae+vec2f(.18,.54);let aj=exp((-dot(ah,ah))*13.)+.55*exp((-dot(ai,ai))*22.);let ak=smoothstep(.55,.97,ag);let al=af*(.13+1.31*ak)+vec3f(4.2,3.92,3.41)*aj;return vec4f(al,(1.-smoothstep(.89,1.,ag))*ab.z);}let am=1.-smoothstep(.06,.98,abs(ae.x));let an=.08+.32*smoothstep(.29,.83,ac);let ao=smoothstep(.55,.97,ad);let ap=am*ab.z;return vec4f(af*an+vec3f(1.87,1.61,1.02)*ao,ap*smoothstep(.12,.9,ap+(ac-.5)*1.1));}
+struct V{@builtin(position) p0:vec4f,@location(0) a:vec4f,@location(1) b:f32,}
+struct I{@builtin(vertex_index) n0:u32,@builtin(instance_index) n1:u32,}
+@vertex fn vs(i:I)->V{var v:V;let ab=select(i.n0,6u-i.n0,i.n0>2u);let ac=vec2f(f32(ab>>1u),f32(ab&1u))*2.-1.;let ad=i32(i.n1);let ae=m.a;let af=y(ae.x,ae.y,ae.z,ae.w,m.e.z,m.e.y,m.e.x);v.a=vec4f(.0);v.b=.0;if(ad>=899){let ag=c(ad-899,ac,af);v.a=ag.b;v.b=ag.c;v.p0=ag.a;return v;}let ah=ad%31;let ai=ad/31;let aj=ai>=6;let ak=ai>=26;let al=m.c[ah];let am=select(m.c[ah+1],m.d,ak);let an=m.a.x-am.x;let ao=!aj&&(al.w<=.0||al.x-am.x>.1);if(ao||am.w<=.0||an>.56||(f.j>.0&&ai>=11&&ai!=26)){v.p0=vec4f(.0,.0,2.,1.);return v;}let ap=aj||ac.y>.0;let aq=select(al,am,ap);var ar:f32;if(ak){ar=aq.w-2.;}else{ar=b(select(ah,ah+1,ap));}var at:f32;if(ak){at=aq.w;}else{at=a(ar);}let au=m.a.x-aq.x;let av=(1.-smoothstep(.045,.47,au))*(1.-.48*f.j);let aw=(f32(ai)*2.+ac.x+1.)/6.-1.;let ax=.14+au*(1.9+at*3.8);var ay=aq.z-ar*(.125+au*1.24)+aw*ax;var az=aq.y;var ba=.015+au*.071;var bb=.0;v.a=vec4f(aw,aq.y,av*(.014+1.87*sqrt(at)),.0);if(aj){let bc=floor(am.x*120.)*131.+f32(ai)+select(.0,f32(ah*3),ak);let bd=vec3f(w(bc),w(bc+2891.),w(bc+173.));let be=max(.0,au-bd.z*.031);var bf=(.89+bd.x*2.45)*(.68+.49*at);let bg=(bd.y-.5)*2.;ay=aq.z-ar*(.14+be*1.7)+bg*(.09+be*(1.+3.5*at));az-=bd.z*.19+be*bd.x*1.35;if(ak){let bh=(f32(ah)+bd.y)*.2026834;let bi=.31+be*(1.36+2.2*bd.z);ay=aq.z+bi*cos(bh);az=aq.y+(bi+.33)*sin(bh)+be*(2.3+4.7*bd.x);bf=(1.2+bd.z*2.26)*(.65+.71*at);}ba=.01+be*(bf-be*5.35);bb=(.004+.019*pow(bd.z,4.))*smoothstep(-.004,.03,ba)*(.7+.48*at);v.a=vec4f(ac,av*(.018+1.24*sqrt(at)),1.);}let bj=j(az,af);ay=min(ay,bj.a);let bk=k(ay,bj);let bl=n(ay,bj)+vec2f(bj.e,bj.d);let bm=vec3f(bl+ba*vec2f(-sin(bk),cos(bk)),az);let bn=normalize(vec3f(f.k[0].x,f.k[1].x,f.k[2].x));let bo=normalize(vec3f(f.k[0].y,f.k[1].y,f.k[2].y));v.p0=f.a*vec4f(bm+(bn*ac.x+bo*ac.y)*bb,1.);return v;}
+struct R{@location(0) a:vec4f,@location(1) b:vec4f,}
+@fragment fn fs(v:V,@builtin(front_facing) q:bool)->R{var r:R;let ab=v.a;let ac=ab.xy;var ad=.0;var ae=.0;if(ab.w==.0){let af=textureSampleLevel(t3,s3,ac*vec2f(.18,.32),.0).xy;let ag=textureSampleLevel(t3,s3,ac*vec2f(.43,1.97)+af*.124,.0).xy;ad=af.y*.55+ag.x*.45;ae=(af.x*.45+ag.y*.55)*(1.-f.j);}var ah=vec4f(.0);if(ab.w>=2.){let ai=textureSampleLevel(t3,s3,ac*.31+ab.w,.0).x;let aj=1.-smoothstep(.02,1.,dot(ac,ac));ah=vec4f(1.65,.83,.52,aj*ab.z*ai*g(v.b));}else{ah=e(ab,ad,ae);}r.a=ah;r.b=vec4f(.0);return r;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;mat4 k;mat4 l;mat4 n;mat4[4] p;vec4 s;vec3 t;float u;vec3 w;float x;vec3 y;float z;vec3 aa;float ab;vec3 ac;float ad;vec3 ae;float af;float ag;float ah;float ai;float aj;vec2 ak;float al;float am;vec3 an;float ao;vec4 ap;float aq;float ar;float at;float au;vec4 av;vec4 aw;vec4 ax;vec4 ay;vec4 az;vec4 ba;vec4 bb;vec4 bc;vec4 bd;vec4 be;vec4 bf;vec4[4] bg;vec4[7] bh;}f;
+layout(std140) uniform M{vec4 a;vec4 b;vec4[32] c;vec4 d;vec4 e;}m;
+out vec4 v0;out float v1;
+int m0(int a,int b){return a-a/b*b;}
+struct y{float a;float b;float c;float d;float e;float g;float h;};struct z{float a;float b;float c;float d;float e;float g;float h;};struct x{vec4 a;vec4 b;float c;};const vec2[6] aa=vec2[6](vec2(.03376524,.085662246),vec2(.16939531,.18038079),vec2(.3806904,.23395696),vec2(.6193096,.23395696),vec2(.8306047,.18038079),vec2(.96623474,.085662246));float w(float ab){uint ac=uint(max(ab,0.))*747796405u+2891336453u;uint ad=((ac>>((ac>>28u)+4u))^ac)*277803737u;return float((ad>>22u)^ad)/4294967300.;}
+z j(float ab,y ac){float ad=ab+ac.d*37.;float ae=7.4+.45*sin(ad*.029)+.25*sin(ad*.071+1.7);float af=1.22+.09*sin(ad*.043+.6)+.05*sin(ad*.097);float ag=smoothstep(.0,1.,(ac.b-ab)/17.);float ah=smoothstep(.0,1.,(ac.c-ab)/14.);float ai=smoothstep(.0,.6,ah);float aj=smoothstep(.35,1.,ah);float ak=smoothstep(-20.,45.,ab)*(1.-smoothstep(1985.,2065.,ab));float al=.13*sin(ad*.16-ac.a*.7)+.07*sin(ad*.37+ac.a*.5);float am=2.6*sin(ad*.0125+.4)+.9*sin(ad*.034);float an=.5+.3*sin(ad*.105-ac.a*.42)+.2*sin(ad*.23+ac.a*.31+2.);float ao=smoothstep(.72,1.,.5+.5*sin(ad*.047-ac.a*.23+1.))*an;float ap=(ab-ac.g)/6.5;float aq=ak*(1.-ag)*(1.-ah)*(1.-ac.h*exp((-ap)*ap*ap*ap));float ar=1.+.5*ac.e*(1.-smoothstep(4.,46.,ab-ac.b));float at=.5*sin(ad*.83-ac.a*2.3)+.3*sin(ad*1.7+ac.a*1.9);float au=mix(mix(ae+4.4*ag,6.5,ai),ae-1.1+at,aj);float av=1.8*(.45+.75*an+.5*ao)*ar*aq;return z(au+av,mix(mix(af,4.75,ag),1.,aj)*ak,.23*ag*(1.-aj),al*(.35+.65*ak),am,au,1.95*(.55+.55*an+.5*ao)*(.6+.4*ar)*aq);}
+float k(float ab,z ac){if(ab>ac.g){float ad=ac.a-ac.g;float ae=min((ab-ac.g)/max(ad,.0001),1.);return ac.b+(1.25*ac.b/ac.g*ad+ac.h*ae)*ae;}float af=clamp(ab/ac.g,.0,1.);float ag=1.-af;float ah=ag*ag;return ac.b*((af-(1.-ah*ah*ag)*.2)*1.25+ac.c*16.*af*af*ah);}
+vec2 l(float ab,float ac,z ad){vec2 ae=vec2(.0);for(int af=0;af<6;af++){vec2 ag=aa[af];float ah=k(mix(ab,ac,ag.x),ad);ae+=vec2(cos(ah),sin(ah))*ag.y;}return ae*(ac-ab);}
+vec2 n(float ab,z ac){if(ab<=.0){return vec2(ab,.0);}if(ab<=ac.g){return l(.0,ab,ac);}return l(.0,ac.g,ac)+l(ac.g,min(ab,ac.a),ac);}
+x c(int ab,vec2 ac,y ad){float ae=floor(m.c[0].y*7.)+float(ab)-32.;vec3 af=vec3(w(ae+721.),w(ae+632.),w(ae+199.));float ag=(ae+af.x)/7.;z ah=j(ag,ad);vec2 ai=n(ah.a,ah);float aj=smoothstep(1.7,3.65,ah.b)*(1.-smoothstep(4.1,4.8,ah.b));float ak=fract(af.y+ad.a*(.65+.36*af.z));float al=smoothstep(.0,.19,ak)*(1.-smoothstep(.44,1.,ak));float am=smoothstep(3.9,4.7,ah.b)*(1.-smoothstep(.05,1.1,ai.y));float an=ad.e*(1.-f.j*.73)*aj;vec3 ao=vec3(mix(-.84,.96,am)*ak,ak*(1.84*af.x-ak*1.56),(4.3+4.2*an)*ak);vec3 ap=vec3(ai.x+ah.e,max(ai.y,.07)+ah.d,ag)+ao;float aq=smoothstep(1.7,3.2,distance(f.b,ap))*(1.-smoothstep(20.,29.,distance(f.b,ap)));float ar=(.22+(.83+.45*an)*ak)*(.5+af.z)*aq*.84;vec3 at=normalize(vec3(f.k[0].x,f.k[1].x,f.k[2].x));vec3 au=normalize(vec3(f.k[0].y,f.k[1].y,f.k[2].y));float av=al*(.064+.37*aj+.72*am+.32*an)*smoothstep(.82,1.52,ah.b);vec4 aw=vec4(ac,av*(1.-f.j*.65),2.+af.x);vec3 ax=ap+(at*ac.x+au*ac.y)*ar;float ay=j(ax.z,ad).d;return x(f.a*vec4(ax,1.),aw,(ax.y-ay)/(.21+.36*ar));}
+float b(int ab){float ac=.0;float ad=1.;for(int ae=0;ae<5;ae++){float af=m.c[clamp(ab+int(ae)-2,0,31)].w;float ag=3.-abs(float(ae)-2.);if(af>.0){ac+=(af-2.)*ag;}else{ad-=ag*.25;}}return ac/9.*clamp(ad,0.,1.);}
+float a(float ab){return smoothstep(.065,.86,abs(ab));}
+void main(){uint ab=(uint(gl_VertexID)>2u?6u-uint(gl_VertexID):uint(gl_VertexID));vec2 ac=vec2(float(ab>>1u),float(ab&1u))*2.-1.;int ad=int(uint(gl_InstanceID));vec4 ae=m.a;y af=y(ae.x,ae.y,ae.z,ae.w,m.e.z,m.e.y,m.e.x);v0=vec4(.0);v1=.0;if(ad>=899){x ag=c(ad-899,ac,af);v0=ag.b;v1=ag.c;gl_Position=ag.a;gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;return;}int ah=m0(ad,31);int ai=ad/31;bool aj=ai>=6;bool ak=ai>=26;vec4 al=m.c[ah];vec4 am=(ak?m.d:m.c[ah+1]);float an=m.a.x-am.x;bool ao=!aj&&(al.w<=.0||al.x-am.x>.1);if(ao||am.w<=.0||an>.56||(f.j>.0&&ai>=11&&ai!=26)){gl_Position=vec4(.0,.0,2.,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;return;}bool ap=aj||ac.y>.0;vec4 aq=(ap?am:al);float ar;if(ak){ar=aq.w-2.;}else{ar=b((ap?ah+1:ah));}float at;if(ak){at=aq.w;}else{at=a(ar);}float au=m.a.x-aq.x;float av=(1.-smoothstep(.045,.47,au))*(1.-.48*f.j);float aw=(float(ai)*2.+ac.x+1.)/6.-1.;float ax=.14+au*(1.9+at*3.8);float ay=aq.z-ar*(.125+au*1.24)+aw*ax;float az=aq.y;float ba=.015+au*.071;float bb=.0;v0=vec4(aw,aq.y,av*(.014+1.87*sqrt(at)),.0);if(aj){float bc=floor(am.x*120.)*131.+float(ai)+(ak?float(ah*3):.0);vec3 bd=vec3(w(bc),w(bc+2891.),w(bc+173.));float be=max(.0,au-bd.z*.031);float bf=(.89+bd.x*2.45)*(.68+.49*at);float bg=(bd.y-.5)*2.;ay=aq.z-ar*(.14+be*1.7)+bg*(.09+be*(1.+3.5*at));az-=bd.z*.19+be*bd.x*1.35;if(ak){float bh=(float(ah)+bd.y)*.2026834;float bi=.31+be*(1.36+2.2*bd.z);ay=aq.z+bi*cos(bh);az=aq.y+(bi+.33)*sin(bh)+be*(2.3+4.7*bd.x);bf=(1.2+bd.z*2.26)*(.65+.71*at);}ba=.01+be*(bf-be*5.35);bb=(.004+.019*pow(bd.z,4.))*smoothstep(-.004,.03,ba)*(.7+.48*at);v0=vec4(ac,av*(.018+1.24*sqrt(at)),1.);}z bj=j(az,af);ay=min(ay,bj.a);float bk=k(ay,bj);vec2 bl=n(ay,bj)+vec2(bj.e,bj.d);vec3 bm=vec3(bl+ba*vec2(-sin(bk),cos(bk)),az);vec3 bn=normalize(vec3(f.k[0].x,f.k[1].x,f.k[2].x));vec3 bo=normalize(vec3(f.k[0].y,f.k[1].y,f.k[2].y));gl_Position=f.a*vec4(bm+(bn*ac.x+bo*ac.y)*bb,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;mat4 k;mat4 l;mat4 n;mat4[4] p;vec4 s;vec3 t;float u;vec3 w;float x;vec3 y;float z;vec3 aa;float ab;vec3 ac;float ad;vec3 ae;float af;float ag;float ah;float ai;float aj;vec2 ak;float al;float am;vec3 an;float ao;vec4 ap;float aq;float ar;float at;float au;vec4 av;vec4 aw;vec4 ax;vec4 ay;vec4 az;vec4 ba;vec4 bb;vec4 bc;vec4 bd;vec4 be;vec4 bf;vec4[4] bg;vec4[7] bh;}f;
+uniform highp sampler2D t3;
+layout(location=0) out vec4 r0;layout(location=1) out vec4 r1;in vec4 v0;in float v1;
+float g(float ab){return smoothstep(.0,1.,ab);}
+vec4 e(vec4 ab,float ac,float ad){vec2 ae=ab.xy;vec3 af=vec3(1.06,.79,.72);if(ab.w>.0){float ag=dot(ae,ae);vec2 ah=ae-vec2(.3,.52);vec2 ai=ae+vec2(.18,.54);float aj=exp((-dot(ah,ah))*13.)+.55*exp((-dot(ai,ai))*22.);float ak=smoothstep(.55,.97,ag);vec3 al=af*(.13+1.31*ak)+vec3(4.2,3.92,3.41)*aj;return vec4(al,(1.-smoothstep(.89,1.,ag))*ab.z);}float am=1.-smoothstep(.06,.98,abs(ae.x));float an=.08+.32*smoothstep(.29,.83,ac);float ao=smoothstep(.55,.97,ad);float ap=am*ab.z;return vec4(af*an+vec3(1.87,1.61,1.02)*ao,ap*smoothstep(.12,.9,ap+(ac-.5)*1.1));}
+void main(){vec4 ab=v0;vec2 ac=ab.xy;float ad=.0;float ae=.0;if(ab.w==.0){vec2 af=textureLod(t3,ac*vec2(.18,.32),.0).xy;vec2 ag=textureLod(t3,ac*vec2(.43,1.97)+af*.124,.0).xy;ad=af.y*.55+ag.x*.45;ae=(af.x*.45+ag.y*.55)*(1.-f.j);}vec4 ah=vec4(.0);if(ab.w>=2.){float ai=textureLod(t3,ac*.31+ab.w,.0).x;float aj=1.-smoothstep(.02,1.,dot(ac,ac));ah=vec4(1.65,.83,.52,aj*ab.z*ai*g(v1));}else{ah=e(ab,ad,ae);}r0=ah;r1=vec4(.0);}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 1120, stage: .Both }
+            stain.Block { name: "M", group: 1, binding: 0, size: 576, stage: .Both }
+        ]
+        textures: [
+            stain.Texture { name: "t0", group: 0, binding: 1, sampler: .Some(2), shape: .Layers, sample: .Compare, stage: .Both }
+            stain.Texture { name: "t1", group: 0, binding: 3, sampler: .Some(4), shape: .Flat, sample: .Smooth, stage: .Both }
+            stain.Texture { name: "t2", group: 0, binding: 5, sampler: .Some(6), shape: .Flat, sample: .Smooth, stage: .Both }
+            stain.Texture { name: "t3", group: 1, binding: 1, sampler: .Some(2), shape: .Flat, sample: .Smooth, stage: .Both }
+        ]
+        outputs: [
+            stain.Lane { name: "color", location: 0, kind: .Float, width: 4 }
+            stain.Lane { name: "velocity", location: 1, kind: .Float, width: 4 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}

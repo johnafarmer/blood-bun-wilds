@@ -1,0 +1,86 @@
+// The coast's sky: clear air, heaped clouds that take their light from wherever the sun stands, thin streaks above them, the sun's own
+// disc, and headlands far along the shore that fade into the haze.
+use clear
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+material { drift: vec4, noise: texture, heaps: texture }
+varying { ray: vec3 }
+output { color: vec4, velocity: vec2 if MOTION }
+
+// Radians above the horizon that the heaps are painted up to.
+const REACH = 0.7853982
+
+fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 4 - 1
+    let p = frame.unclip * vec4(corner, 1, 1)
+    varying.ray = p.xyz - frame.eye * p.w
+    vec4(corner, 1, 1)
+}
+
+// Land beyond the level, higher the further it runs from the sea. `shape` is where it rises and where it is highest, in turns from +z
+// toward +x, how high, and how much haze lies over it.
+fn headland(sky: vec3, air: vec3, ray: vec3, around: f32, shape: vec4, row: f32) -> vec3 {
+    let along = (around - shape.x) / (shape.y - shape.x)
+    let bumps = material.noise.sample(vec2(around * 3.1, row)).r * 0.7 + material.noise.sample(vec2(around * 17, 0.63)).r * 0.3 - 0.5
+    let crowns = scattered(floor(around * 5200)) * 0.0011
+    let top = smoothstep(0, 0.75, along) * (1 - smoothstep(1.1, 1.6, along)) * (bumps * 1.1 + 0.8) * shape.z + crowns
+    let land = smoothstep(0, 0.0016, top - ray.y) * smoothstep(0, 0.02, along)
+    let green = mix(vec3(0.1, 0.2, 0.2), vec3(0.16, 0.2, 0.3), evening()) * (material.noise.sample(vec2(around * 40, ray.y * 14)).r * 0.5 + 0.75)
+    mix(sky, mix(green, air, min(saturate(1 - ray.y / shape.z) * 0.25 + shape.w, 0.95)), land)
+}
+
+fn fragment() {
+    let ray = normalize(varying.ray)
+    let up = max(ray.y, 0)
+    let low = evening()
+    let turn = atan2(ray.x, ray.z) / (2 * PI)
+    let around = fract(turn + 1)
+    // Counted from the other side, for whatever repeats a whole number of times. Of the two one never jumps, so no line shows.
+    let smooth = if fwidth(turn) <= fwidth(around) { turn } else { around }
+    let sun = saturate(dot(ray, frame.sun))
+    let air = clear_sky(ray)
+
+    // Streaks of ice high up, drawn out along the wind.
+    let plane = ray.xz / (up + 0.2)
+    let streaks = material.noise.sample(vec2(plane.x * 0.05 + plane.y * 0.035, plane.y * 0.2 - plane.x * 0.13) - material.drift.x * 2).r
+    let wisp = smoothstep(0.52, 0.85, streaks) * smoothstep(0.1, 0.4, up) * 0.36
+    let icy = mix(vec3(1.15, 1.2, 1.28), vec3(1.25, 0.62, 0.42), low)
+
+    // The heaps swell and fray slowly: one noise leans on their outline, a finer one eats at it.
+    let rough = material.noise.sample(vec2(smooth * 7, ray.y * 1.1) + frame.time * 0.0006)
+    let fine = material.noise.sample(vec2(smooth * 31, ray.y * 4.9) - frame.time * 0.0011)
+    let at = vec2(around + material.drift.x, asin(ray.y) / REACH) + (rough.rg - 0.5) * vec2(0.004, 0.03) + (fine.rg - 0.5) * vec2(0.0024, 0.018)
+    let heap = material.heaps.sample_level(vec2(at.x, clamp(at.y, 0.0014, 0.995)), 0)
+    let frayed = heap.a + (fine.r - 0.5) * 0.7 + (rough.b - 0.5) * 0.12 - (1 - heap.b) * 0.14
+    let solid = smoothstep(0.2, 0.92, frayed) * smoothstep(0.02, 0.1, at.y) * (1 - smoothstep(0.85, 0.98, at.y))
+    let right = normalize(vec3(ray.z, 0, -ray.x))
+    let above = normalize(cross(ray, right))
+    let lean = (heap.rg - 0.5) * 2
+    let out = sqrt(max(1 - dot(lean, lean), 0.02))
+    let facing = normalize(right * lean.x + above * (lean.y + 0.12) - ray * out)
+    let lit = saturate(dot(facing, frame.sun) * 0.62 + 0.42 + (heap.b - 0.4) * 0.5 + (fine.g - 0.5) * 0.42 + (rough.r - 0.5) * 0.3)
+    // Against the sun the thin rims light up and the thick middle stays in shade.
+    let rim = (1 - smoothstep(0.35, 1.15, frayed)) * pow(sun, 7) * 1.1
+    let shade = mix(vec3(0.6, 0.72, 0.92), vec3(0.64, 0.35, 0.36), low)
+    let bright = mix(vec3(1.62, 1.6, 1.55), vec3(1.7, 0.8, 0.42), low)
+    // Far heaps stand in the haze near the horizon.
+    let cloud = mix(mix(shade, bright, lit) + frame.sun_color * (rim * 0.16), air, (1 - smoothstep(0, 0.4, at.y)) * 0.42)
+
+    // By day the sun is only a glare. In the evening one can look at it: a pale gold disc in a warm halo.
+    let gold = mix(frame.sun_color * 0.2, vec3(1.5, 0.52, 0.09), low)
+    let halo = gold * (pow(sun, 24) * 0.4 + pow(sun, 260) * 0.75)
+    let face = mix(vec3(2.9, 1.3, 0.08), vec3(4.4, 1.85, 0.12), smoothstep(0.99976, 0.99995, sun))
+    let sky = mix(air, icy, wisp) + halo * (1 - solid * 0.5)
+    sky = mix(sky, mix(vec3(9), face, golden_sun()), smoothstep(0.99972, 0.9998, sun))
+    sky = mix(sky, cloud, solid * 0.96)
+    sky = headland(sky, air, ray, around, vec4(0.712, 0.5, 0.036, 0.45), 0.31)
+    sky = headland(sky, air, ray, around, vec4(0.78, 0.95, 0.024, 0.72), 0.58)
+    output.color = vec4(sky, 1)
+    if MOTION { output.velocity = motion(frame.steady * vec4(ray, 0), frame.clip_before * vec4(ray, 0)) }
+}

@@ -1,0 +1,185 @@
+namespace arteries
+
+/// Lists follow the stain within this group. A shared sampler uses one handle.
+pub struct Paint {
+    pub blocks: Vec<Buffer> = []
+    pub images: Vec<Picture> = []
+}
+
+/// It may be kept in the page's memory from one event to the next.
+@repr(C) @derive(Copy)
+pub struct Picture {
+    pub texture: Texture
+    pub sampler: u32 = 0
+}
+
+pub struct Group {
+    /// Batches with the same one share a group.
+    pub id: u32
+    paint: Paint
+    sizes: Vec<u32> = []
+}
+
+pub struct Batch {
+    pub mesh: Mesh
+    pub groups: Vec<Group> = []
+}
+
+priv fn visibility(stage_id: stain.Stage) -> f64 {
+    match stage_id { .Vertex => 1.0, .Fragment => 2.0, .Both => 3.0 }
+}
+
+priv fn entry(layout: u32, key: u32, visible: f64, kind: str, info: u32) needs { veins.Page } {
+    let desc = veins.object()
+    veins.set(desc, "binding", key.to_f64())
+    veins.set(desc, "visibility", visible)
+    veins.put(desc, kind, info)
+    veins.send(layout, "push", [veins.at(desc)])
+}
+
+priv fn sample_type(sample: stain.Sample) -> str {
+    match sample { .Smooth => "float", .Compare | .Depth => "depth", .Whole => "uint", .Raw => "unfilterable-float" }
+}
+
+priv fn first_sampler(ink: stain.Stain, i: u64) -> bool {
+    let b = ink.textures[i]
+    for j in 0..i {
+        if ink.textures[j].group == b.group && ink.textures[j].sampler == b.sampler { return false }
+    }
+    true
+}
+
+priv fn entries(ink: stain.Stain, group: u32) -> u32 needs { veins.Page } {
+    let layout = veins.list()
+    for b in ink.blocks {
+        if b.group != group { continue }
+        let info = veins.object()
+        veins.set(info, "minBindingSize", b.size.to_f64())
+        if group == 2 { veins.set(info, "hasDynamicOffset", 1.0) }
+        entry(layout, b.binding, visibility(b.stage), "buffer", info)
+    }
+    for i in 0..ink.textures.len() {
+        let b = ink.textures[i]
+        if b.group != group { continue }
+        let info = veins.object()
+        veins.name(info, "sampleType", sample_type(b.sample))
+        veins.name(info, "viewDimension", dimension(b.shape))
+        entry(layout, b.binding, visibility(b.stage), "texture", info)
+        let .Some(sampler) = b.sampler else { continue }
+        if first_sampler(ink, i) {
+            let f = veins.object()
+            let kind = match b.sample { .Compare => "comparison", .Smooth => "filtering", _ => "non-filtering" }
+            veins.name(f, "type", kind)
+            entry(layout, sampler, 3.0, "sampler", f)
+        }
+    }
+    layout
+}
+
+priv fn groups(device: u32, ink: stain.Stain, mut handles: Vec<u32>) -> u32 needs { veins.Page } {
+    let all = veins.list()
+    for i in 0..group_count(ink) {
+        let spec = veins.object()
+        veins.put(spec, "entries", entries(ink, i))
+        let handle = veins.call(device, "createBindGroupLayout", [veins.at(spec)])
+        veins.send(all, "push", [veins.at(handle)])
+        handles.push(handle)
+    }
+    let bindings = veins.object()
+    veins.put(bindings, "bindGroupLayouts", all)
+    veins.call(device, "createPipelineLayout", [veins.at(bindings)])
+}
+
+priv fn group_count(ink: stain.Stain) -> u32 {
+    let count: u32 = 0
+    for b in ink.blocks { count = std.num.max(count, b.group + 1) }
+    for b in ink.textures { count = std.num.max(count, b.group + 1) }
+    count
+}
+
+priv fn resource(items: u32, key: u32, value: u32) needs { veins.Page } {
+    let item = veins.object()
+    veins.set(item, "binding", key.to_f64())
+    veins.put(item, "resource", value)
+    veins.send(items, "push", [veins.at(item)])
+}
+
+pub fn Pipeline.group(p: Pipeline, group: u32, move paint: Paint) -> Group needs { veins.Page } {
+    let gpu = p.surface.device != 0
+    let items = if gpu { veins.list() } else { 0 }
+    let sizes = Vec.new<u32>()
+    for b in p.ink.blocks {
+        if b.group != group { continue }
+        let buffer = paint.blocks[sizes.len()]
+        assert b.size <= buffer.size && buffer.usage == .Uniform
+        sizes.push(b.size)
+        if gpu {
+            let range = veins.object()
+            veins.put(range, "buffer", buffer.id)
+            veins.set(range, "size", b.size.to_f64())
+            resource(items, b.binding, range)
+        }
+    }
+    let n: u64 = 0
+    for i in 0..p.ink.textures.len() {
+        let b = p.ink.textures[i]
+        if b.group != group { continue }
+        if b.sample is .Depth | .Raw | .Whole { paint.images[n].sampler = p.surface.point }
+        let pic = paint.images[n]
+        assert pic.texture.image.shape == b.shape
+        n += 1
+        if gpu {
+            resource(items, b.binding, pic.texture.sample)
+            if b.sampler is .Some(sampler) && first_sampler(p.ink, i) {
+                resource(items, sampler, pic.sampler)
+            }
+        }
+    }
+    assert paint.blocks.len() == sizes.len() && paint.images.len() == n
+    if !gpu { return Group { id: veins.slot(), paint, sizes } }
+    let spec = veins.object()
+    veins.put(spec, "layout", p.groups[group.to_u64()])
+    veins.put(spec, "entries", items)
+    let id = veins.call(p.surface.device, "createBindGroup", [veins.at(spec)])
+    Group { id, paint, sizes }
+}
+
+/// The same group with other textures in place of its own, each old one next to the new one. None when it has none of the old ones.
+pub fn Pipeline.swap(p: Pipeline, group: u32, old: Group, swaps: [(Texture, Texture)]) -> Option<Group> needs { veins.Page } {
+    let paint = old.paint.clone()
+    let found = false
+    for pic in mut paint.images {
+        for (was, new) in swaps {
+            if pic.texture.id != was.id { continue }
+            pic.texture = new
+            found = true
+            // A handle is given out again, so the new one may bear the number of an old one further on.
+            break
+        }
+    }
+    if found { .Some(p.group(group, move paint)) } else { .None }
+}
+
+/// Dense slots in group order keep frame bindings at the same indices even
+/// when two shaders declare them in different places.
+priv fn locations(gl: u32, id: u32, ink: stain.Stain) needs { veins.Page } {
+    veins.send(gl, "useProgram", [veins.at(id)])
+    let block: u32 = 0
+    let unit: u32 = 0
+    for group in 0..group_count(ink) {
+        for b in ink.blocks {
+            if b.group != group { continue }
+            let index = veins.call(gl, "getUniformBlockIndex", [veins.at(id), veins.text(b.name)])
+            if veins.Page.number(index) != 4294967295.0 {
+                veins.send(gl, "uniformBlockBinding", [veins.at(id), veins.at(index), block.to_f64()])
+            }
+            block += 1
+        }
+        for b in ink.textures {
+            if b.group != group { continue }
+            let loc = veins.call(gl, "getUniformLocation", [veins.at(id), veins.text(b.name)])
+            if loc != 0 { veins.send(gl, "uniform1i", [veins.at(loc), unit.to_f64()]) }
+            unit += 1
+        }
+    }
+}

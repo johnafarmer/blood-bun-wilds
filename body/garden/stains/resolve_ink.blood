@@ -1,0 +1,49 @@
+/// Poured by ichor from `resolve.ichor`. Change the source, never this file: it heals over.
+namespace garden.stains.resolve
+
+/// What fills `frame`: 16 bytes.
+@repr(C) @derive(Copy)
+pub struct Frame {
+    pub step: math.Vec2 = math.Vec2 {}
+    pub gap_0: [u32; 2] = [0; 2]
+}
+
+pub fn pour() -> stain.Stain {
+    stain.Stain {
+        name: "resolve"
+        wgsl: r#"struct F{a:vec2f,}@group(0) @binding(0) var<uniform> f:F;
+@group(0) @binding(1) var t0:texture_2d<f32>;@group(0) @binding(2) var s0:sampler;
+@group(0) @binding(3) var t1:texture_2d<f32>;@group(0) @binding(4) var s1:sampler;
+struct V{@builtin(position) p0:vec4f,@location(0) a:vec2f,}
+struct I{@builtin(vertex_index) n0:u32,@builtin(instance_index) n1:u32,}
+@vertex fn vs(i:I)->V{var v:V;let c=vec2f(f32(i.n0&1u),f32(i.n0>>1u))*4.-1.;v.a=c*vec2f(.5,-.5)+.5;v.p0=vec4f(c,.0,1.);return v;}
+struct R{@location(0) a:vec4f,}
+@fragment fn fs(v:V,@builtin(front_facing) q:bool)->R{var r:R;let c=v.a;let d=vec2f(f.a.x,.0);let e=vec2f(.0,f.a.y);let g=textureSample(t0,s0,c).xyz;let h=textureSample(t0,s0,c-d).xyz;let j=textureSample(t0,s0,c+d).xyz;let k=textureSample(t0,s0,c-e).xyz;let l=textureSample(t0,s0,c+e).xyz;let n=textureSample(t1,s1,c).xyz;let p=min(g,min(min(h,j),min(k,l)));let s=max(g,max(max(h,j),max(k,l)));r.a=vec4f(mix(g,clamp(n,p,s),.72),1.);return r;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+out vec2 v0;
+void main(){vec2 c=vec2(float(uint(gl_VertexID)&1u),float(uint(gl_VertexID)>>1u))*4.-1.;v0=c*vec2(.5,-.5)+.5;gl_Position=vec4(c,.0,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{vec2 a;}f;
+uniform highp sampler2D t0;
+uniform highp sampler2D t1;
+layout(location=0) out vec4 r0;in vec2 v0;
+void main(){vec2 c=v0;vec2 d=vec2(f.a.x,.0);vec2 e=vec2(.0,f.a.y);vec3 g=texture(t0,c).xyz;vec3 h=texture(t0,c-d).xyz;vec3 j=texture(t0,c+d).xyz;vec3 k=texture(t0,c-e).xyz;vec3 l=texture(t0,c+e).xyz;vec3 n=texture(t1,c).xyz;vec3 p=min(g,min(min(h,j),min(k,l)));vec3 s=max(g,max(max(h,j),max(k,l)));r0=vec4(mix(g,clamp(n,p,s),.72),1.);}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 16, stage: .Both }
+        ]
+        textures: [
+            stain.Texture { name: "t0", group: 0, binding: 1, sampler: .Some(2), shape: .Flat, sample: .Smooth, stage: .Both }
+            stain.Texture { name: "t1", group: 0, binding: 3, sampler: .Some(4), shape: .Flat, sample: .Smooth, stage: .Both }
+        ]
+        outputs: [
+            stain.Lane { name: "light", location: 0, kind: .Float, width: 4 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}

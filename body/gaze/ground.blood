@@ -1,0 +1,53 @@
+/// The ground the camera is about to cross on its way after Bun: a ledge he just left, a bank, a step.
+namespace gaze
+
+/// Height kept over it, on top of the camera's own clearance, and how far down it is looked for.
+priv const GROUND_ROOM: f64 = 0.4
+priv const GROUND_SINK: f64 = 6.0
+priv const GROUND_STEP: f64 = 0.35
+/// The ground this near to Bun is his own.
+priv const GROUND_NEAR: f64 = 0.5
+/// Rise per meter of the way up to something as high as the camera, and the most it climbs over that.
+priv const GROUND_SLOPE: f64 = 0.5
+priv const GROUND_PUSH: f64 = 0.8
+
+/// Whether what is nearest to a point is under it, and not a wall beside it.
+priv fn stands_on<F: Feeler>(s: Sense<F>, p: Spot) -> bool {
+    room(s, above(p, 0.05)) - room(s, Spot { y: p.y - 0.05, ..p }) > 0.05
+}
+
+/// How far the camera may sink from where it is, negative when it has to climb, and infinite over open air.
+priv fn room_to_sink<F: Feeler>(s: Sense<F>, eye: Spot, him: Spot) -> f64 {
+    let dx = him.x - eye.x
+    let dz = him.z - eye.z
+    let flat = std.f64.sqrt(dx * dx + dz * dz)
+    let sink = std.f64.INFINITY
+    let d = 0.0
+    while d <= flat - GROUND_NEAR {
+        let p = Spot { x: eye.x + (dx * d) / flat, y: eye.y, z: eye.z + (dz * d) / flat }
+        if room(s, p) >= TRACE_R {
+            let fall = 0.0
+            let i: u32 = 0
+            while i < 40 && fall < GROUND_SINK {
+                let free = room(s, Spot { y: eye.y - fall, ..p }) - TRACE_R
+                if free < 0.002 { break }
+                fall += free
+                i += 1
+            }
+            if fall < GROUND_SINK && stands_on(s, Spot { y: eye.y - fall, ..p }) {
+                sink = std.f64.min(sink, std.f64.max(0.0, fall - GROUND_ROOM))
+            }
+        } else if room(s, Spot { y: him.y + PIVOT_Y, ..p }) <= 0.0 {
+            // Something ahead is as high as the camera: climb it in time, unless it is a wall or a roof over Bun.
+            let up = 0.0
+            let free = 0.0
+            while free < TRACE_R && up < GROUND_PUSH {
+                up += std.f64.max(0.02, TRACE_R - free)
+                free = room(s, above(p, up))
+            }
+            if free >= TRACE_R && stands_on(s, above(p, up)) { sink = std.f64.min(sink, d * GROUND_SLOPE - up) }
+        }
+        d += GROUND_STEP
+    }
+    sink
+}

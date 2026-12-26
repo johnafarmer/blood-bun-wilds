@@ -1,0 +1,43 @@
+// The light in the sea cave and its wet gray-green stone, for the rocks and for the floor between them.
+use frame
+
+// Each opening lights what faces it. Rough stone catches a little even where it turns away. `openings` say where light comes in and how
+// strong it is.
+fn daylight(openings: [vec4; 8], colors: [vec4; 8], p: vec3, n: vec3) -> vec3 {
+    let sum = vec3(0)
+    for i in 0..8 {
+        let to = openings[i].xyz - p
+        let far = dot(to, to)
+        let facing = max(dot(n, to / sqrt(far)) * 0.85 + 0.15, 0)
+        sum += colors[i].rgb * (facing * openings[i].w / (far + 9))
+    }
+    sum
+}
+
+// The deep blue that comes up out of the pool, and how much of its swimming net reaches here. `pool` is where the pool's line begins with
+// half its width, `line` how far it goes east and south.
+fn pool_glow(pool: vec4, line: vec2, p: vec3, n: vec3) -> vec4 {
+    let to = p.xz - pool.xz
+    let t = saturate(dot(to, line) / max(dot(line, line), 0.0001))
+    let aside = max(length(to - line * t) - pool.w, 0)
+    let up = p.y - pool.y
+    let near = (1 - smoothstep(0, 16, aside)) * ((1 - smoothstep(5, 20, up)) * 0.75 + 0.25)
+    // Only what looks down or across at the water catches its light. Shelves and the floor stay dark.
+    let facing = 1 - smoothstep(-0.2, 0.45, n.y)
+    vec4(vec3(0.015, 0.2, 0.44) * near * (facing * 0.75 + 0.25), near * facing * smoothstep(0.1, 1.2, up))
+}
+
+// Only the light and dark of the tile are kept, softly, or the stone would look speckled and dry. A breath of green grows where water
+// stands.
+fn wet_stone(tile: vec3, patches: f32, up: f32) -> vec3 {
+    let tone = clamp((dot(tile, vec3(0.3, 0.6, 0.1)) / 0.13 - 1) * 0.5 + 1, 0.45, 1.6)
+    let gray = mix(vec3(0.078, 0.1, 0.096), vec3(0.155, 0.165, 0.14), patches)
+    mix(gray, vec3(0.088, 0.115, 0.062), up * (1 - smoothstep(0.35, 0.6, patches)) * 0.4) * tone
+}
+
+// Past the last shadow map the sun would shine straight through the roof. This darkens what it would strike there.
+fn roofed(stone: vec3, p: vec3, n: vec3) -> vec3 {
+    let end = frame.ends[i32(frame.cascades) - 1]
+    let past = smoothstep(end * 0.8, end * 0.97, distance(p, frame.eye)) * smoothstep(-0.05, 0.35, dot(n, frame.sun))
+    stone * (1 - past * 0.93)
+}

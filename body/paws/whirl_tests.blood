@@ -1,0 +1,153 @@
+namespace paws
+
+priv const LEAP: marrow.Intent = marrow.Intent { jump: true }
+priv const ROUND: marrow.Intent = marrow.Intent { spin: true }
+const NONE: marrow.Intent = marrow.Intent {}
+
+struct Out { stage: Stage, yard: Yard, bun: Paws, jumps: u32 = 0, whirls: u32 = 0, extras: u32 = 0 }
+
+/// On a flat field, `up` meters above it.
+fn out(up: f32) -> Out {
+    let o = Out { stage: field([]), yard: Yard.new(), bun: Paws.new() }
+    o.bun.wake(Tuning.of(Feel {}))
+    o.bun.place(math.Vec3 { y: up }, 0.0)
+    // Long enough in the air that it is no late jump from the ground.
+    if up > 0.0 { o.go(NONE, 20) }
+    o
+}
+
+fn Out.go(mut o: Out, wish: marrow.Intent, steps: u32) {
+    for _ in 0..steps {
+        o.bun.step(o.yard, o.stage.place(), .Grass, wish)
+        for i in 0..o.bun.deed_count.to_u64() {
+            match o.bun.deeds[i].what {
+                .Jump | .Hop => { o.jumps += 1 }
+                .Whirl => { o.whirls += 1 }
+                .Extra => { o.extras += 1 }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// One press, and up again.
+fn Out.press(mut o: Out, wish: marrow.Intent) {
+    o.go(wish, 2)
+    o.go(NONE, 2)
+}
+
+/// As many jumps as he will give, high above everything.
+fn Out.jump_on(mut o: Out) -> u32 {
+    let before = o.jumps
+    for _ in 0..6 { o.press(LEAP) }
+    o.jumps - before
+}
+
+test "without a whirl he has his hop and no more, and the first whirl in the air gives one more jump, once" {
+    let plain = out(200.0)
+    assert plain.jump_on() == 1
+    let o = out(200.0)
+    for _ in 0..3 {
+        o.press(ROUND)
+        o.go(NONE, WHIRL)
+    }
+    assert o.whirls == 3 && o.extras == 1
+    assert o.jump_on() == 2
+    o.press(ROUND)
+    assert o.jump_on() == 0
+}
+
+test "the extra jump comes with the hop unused, and after it is used up as well" {
+    let o = out(0.0)
+    o.press(LEAP)
+    o.press(LEAP)
+    assert o.jumps == 2
+    o.press(LEAP)
+    assert o.jumps == 2
+    o.press(ROUND)
+    o.press(LEAP)
+    assert o.jumps == 3
+}
+
+test "jump and spin pressed together count, whichever is a little earlier" {
+    let o = out(0.0)
+    o.go(marrow.Intent { jump: true, spin: true }, 2)
+    assert o.extras == 1 && o.jumps == 1
+    let early = out(0.0)
+    early.press(ROUND)
+    early.press(LEAP)
+    assert early.extras == 1 && early.jumps == 1
+    // One from long before is only for joy, and so is one that never leaves the ground.
+    let late = out(0.0)
+    late.press(ROUND)
+    late.go(NONE, 30)
+    late.press(LEAP)
+    assert late.whirls == 1 && late.extras == 0
+}
+
+test "pressed again in the middle of one, another follows, and that one counts in the air" {
+    let o = out(0.0)
+    o.press(ROUND)
+    o.go(NONE, 30)
+    o.press(LEAP)
+    o.press(ROUND)
+    assert o.whirls == 1
+    o.go(NONE, 20)
+    assert o.whirls == 2 && o.extras == 1
+}
+
+test "landing takes it back, however he lands" {
+    // On the ground.
+    let o = out(3.0)
+    o.press(ROUND)
+    assert o.bun.stance.hops_left == 2
+    o.go(NONE, 120)
+    assert o.bun.stance.grounded && o.bun.stance.hops_left == 1
+    // Lifted by water, and set down somewhere.
+    let wet = out(200.0)
+    wet.press(ROUND)
+    wet.bun.raise(6.0)
+    assert wet.bun.stance.hops_left == 1
+    wet.go(NONE, WHIRL)
+    wet.press(ROUND)
+    assert wet.bun.stance.hops_left == 2
+    wet.bun.place(math.Vec3 {}, 0.0)
+    assert wet.bun.stance.hops_left == 1 && wet.bun.stance.spin == 0.0
+    // On something that throws him up again, with the whirl still going.
+    let up = out(0.0)
+    up.stage.solids = [marrow.Solid { center: math.Vec3 { y: 0.5 }, half: math.Vec3 { x: 2.0, y: 0.5, z: 2.0 }, id: 7, bounce: 9.0 }]
+    up.yard.learn(up.stage.solids)
+    up.bun.place(math.Vec3 { y: 1.8 }, 0.0)
+    up.go(NONE, 1)
+    up.press(ROUND)
+    up.go(NONE, 50)
+    assert !up.bun.stance.grounded && up.bun.stance.velocity.y > 0.0 && up.bun.stance.hops_left == 1
+}
+
+test "a whirl changes nothing about where he goes, on the ground, in the air or in a dash" {
+    let plain = out(0.0)
+    let round = out(0.0)
+    for i in 0..600 {
+        let wish = marrow.Intent { x: std.f32.sin(i.to_f32() * 0.01), z: std.f32.cos(i.to_f32() * 0.01), jump: i % 150 < 20, dash: i % 130 == 60 }
+        plain.go(wish, 1)
+        wish.spin = i % 70 == 0
+        round.go(wish, 1)
+        assert plain.bun.stance.at == round.bun.stance.at && plain.bun.stance.velocity == round.bun.stance.velocity
+        assert plain.bun.stance.facing == round.bun.stance.facing
+    }
+    assert round.whirls > 5
+}
+
+test "it goes evenly from nothing to once around, in 0.45 seconds" {
+    let o = out(0.0)
+    let last: f32 = 0.0
+    for _ in 0..WHIRL {
+        o.go(ROUND, 1)
+        assert o.bun.stance.spin > last
+        last = o.bun.stance.spin
+    }
+    assert last == 1.0
+    // Held down, it is still only one.
+    o.go(ROUND, 200)
+    assert o.bun.stance.spin == 0.0 && o.whirls == 1
+}

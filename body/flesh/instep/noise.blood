@@ -1,0 +1,26 @@
+/// Smooth noise in the round, for rock: about -1 to 1, the same every time.
+namespace flesh.instep
+
+/// One number for each corner of the grid, below zero as well.
+@overflow(wrap)
+priv fn dot_at(x: i32, y: i32, z: i32) -> f32 {
+    let h = (x + 40000).to_u32() * 374761393 + (y + 40000).to_u32() * 668265263 + (z + 40000).to_u32() * 1274126177
+    h = (h ^ (h >> 13)) * 1274126177
+    h = (h ^ (h >> 16)) * 2246822519
+    ((h ^ (h >> 13)) & 0xffff).to_f32() / 32767.5 - 1.0
+}
+
+fn grain(at: math.Vec3) -> f32 {
+    let (fx, fy, fz) = (std.f32.floor(at.x), std.f32.floor(at.y), std.f32.floor(at.z))
+    let (x, y, z) = (fx.to_i32(), fy.to_i32(), fz.to_i32())
+    let (u, v, w) = (at.x - fx, at.y - fy, at.z - fz)
+    u = u * u * (3.0 - 2.0 * u)
+    v = v * v * (3.0 - 2.0 * v)
+    w = w * w * (3.0 - 2.0 * w)
+    let sum: f32 = 0.0
+    for k in 0i32..2 {
+        let near = marrow.lerp(marrow.lerp(dot_at(x, y, z + k), dot_at(x + 1, y, z + k), u), marrow.lerp(dot_at(x, y + 1, z + k), dot_at(x + 1, y + 1, z + k), u), v)
+        sum += near * if k == 0 { 1.0 - w } else { w }
+    }
+    sum
+}

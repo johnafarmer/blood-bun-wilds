@@ -1,0 +1,320 @@
+/// Waking a world, a little at a time. What it is made of is worked out in short calls while the page shows how far it is, so nothing ever
+/// stands still for long. What owns lists of its own is kept in a box between two calls. The rest lies in the memory the page lends.
+namespace heart
+
+/// Longer than this no call goes on, in milliseconds.
+priv const PATIENCE: f64 = 4.0
+
+struct Stock {
+    floor: skeleton.Floor
+    /// It goes on to the strewer once everything is sown.
+    field: Option<skeleton.Field> = .None
+    beds: Vec<marrow.Bed> = []
+    sprigs: Vec<marrow.Sprig> = []
+    /// The far woods: which cards stand together, and all of the cards.
+    stands: Vec<marrow.Stand> = []
+    cards: Vec<marrow.Card> = []
+    crust: flesh.ground.Crust = flesh.ground.Crust {}
+    /// Roots and soil across the path.
+    weave: Option<flesh.ground.Weave> = .None
+    /// Everything hard, and where it is wet.
+    pile: Option<flesh.stone.Pile> = .None
+    shore: Option<flesh.stone.Shore> = .None
+    /// The tables of light, and the pictures of the sky.
+    glass: flesh.light.Glass = flesh.light.Glass {}
+    heavens: flesh.sky.Heavens
+    /// The coast's own: everything wet, and the heaped clouds.
+    lap: flesh.water.Lap
+    heaping: flesh.sky.Heaping
+    /// The sky of the peaks, in place of the forest's.
+    evening: Option<flesh.sky.Heights> = .None
+    wings: flesh.life.Wings
+    /// The scrub on the coast's hills. The groves over the snow are cards.
+    shrubs: Vec<marrow.Shrub> = []
+    /// What only the coast has, and what only the peaks have.
+    beach: Option<Beach> = .None
+    sand: Option<flesh.ground.Beach> = .None
+    snow: Option<flesh.ground.Snow> = .None
+    /// What the peaks' ice mirrors in.
+    rink: flesh.water.Rink = flesh.water.Rink {}
+}
+
+/// The rungs of the way up. Each takes as many calls as it needs.
+@repr(u8) @derive(Copy, Eq)
+enum Rung { Asleep, Land, Seeds, Sowing, Thickets, Litter, Stones, Crust, Weave, Light, Sky, Wings, Bun, Awake }
+
+priv fn now() -> f64 needs { veins.Page } { veins.now() }
+
+/// One more rung. False when a bag turned out to be no good.
+priv fn climb(mut h: Body) -> bool needs { veins.Page } {
+    let land = h.larder.shelves[LAND].key
+    match h.rung {
+        .Asleep => {
+            let whole = std.hot.with_box<Vec<u8>, bool>(land) { bytes => raise_land(mut h, bytes) }
+            if !whole { return false }
+            h.rung = .Land
+        }
+        .Land => {
+            let seed = h.life.bones.seed
+            let stock = Stock {
+                floor: world_at(h.larder.world).floor(), heavens: flesh.sky.Heavens.over(h.life.bones), wings: flesh.life.Wings.new()
+                lap: flesh.water.Lap.new(seed), heaping: flesh.sky.Heaping.new(seed ^ 5309)
+            }
+            if h.larder.world == 2 { stock.evening = .Some(flesh.sky.Heights.over(h.life.bones)) }
+            h.life.stage = staging_of(world_at(h.larder.world))
+            h.life.open(stock.floor)
+            h.life.beat.calm = h.face.is_calm(h.calm)
+            h.stock = std.hot.box_new(move stock)
+            h.rung = .Seeds
+        }
+        .Seeds => {
+            let ground: view marrow.Ground = h.life.bones.ground
+            let field = std.hot.with_box<Vec<u8>, Option<skeleton.Field>>(land) { bytes => open_seeds(bytes, ground) }
+            let .Some(ready) = move field else { return false }
+            std.hot.with_box_mut<Stock, ()>(h.stock) { s => s.dig_in(move ready) }
+            h.sown = 0
+            h.rung = .Sowing
+        }
+        .Sowing => {
+            let until = now() + PATIENCE
+            let next = std.hot.with_box_mut<Stock, u32>(h.stock) { s => s.sow(h.sown, until) }
+            h.sown = next
+            if next == 0 { h.rung = .Thickets }
+        }
+        .Thickets => {
+            let until = now() + PATIENCE
+            h.sown = std.hot.with_box_mut<Stock, u32>(h.stock) { s => s.grow(h.sown, until) }
+            if h.sown == 0 { h.rung = .Litter }
+        }
+        .Litter => {
+            let field = std.hot.with_box_mut<Stock, Option<skeleton.Field>>(h.stock) { s => std.mem.replace(mut s.field, .None) }
+            let .Some(sown) = move field else { return false }
+            scatter(mut h, move sown)
+            h.rung = .Stones
+        }
+        .Stones => {
+            if h.larder.world != 0 {
+                let heat = dig_elsewhere(mut h, false)
+                if heat == .Done { h.rung = .Crust }
+                return heat != .Spoiled
+            }
+            let until = now() + PATIENCE
+            let bones: view marrow.Bones = h.life.bones
+            let kiln = h.kiln
+            let heat = std.hot.with_box<Vec<u8>, Heat>(h.larder.shelves[SHAPES].key) { bytes =>
+                std.hot.with_box_mut<Kiln, Heat>(kiln) { k => k.pile_up(bones, bytes, until) }
+            }
+            if heat != .Done { return heat != .Spoiled }
+            let pile = std.hot.with_box_mut<Kiln, flesh.stone.Pile>(kiln) { k => std.mem.replace(mut k.piling, flesh.stone.Piling.new()).pile }
+            std.hot.with_box_mut<Stock, ()>(h.stock) { s => s.take_stones(move pile, bones) }
+            h.rung = .Crust
+        }
+        .Crust => {
+            if h.larder.world != 0 {
+                let heat = dig_elsewhere(mut h, true)
+                if heat == .Done { h.rung = .Light }
+                return heat != .Spoiled
+            }
+            let until = now() + PATIENCE
+            let bones: view marrow.Bones = h.life.bones
+            let kiln = h.kiln
+            let heat = std.hot.with_box<Stock, Heat>(h.stock) { s => std.hot.with_box_mut<Kiln, Heat>(kiln) { k => k.bake(bones, s.floor, until) } }
+            if heat != .Done { return true }
+            let crust = std.hot.with_box_mut<Kiln, flesh.ground.Crust>(kiln) { k => k.crusting.take() }
+            std.hot.with_box_mut<Stock, ()>(h.stock) { s => s.crust = move crust }
+            h.rung = .Weave
+        }
+        .Weave => {
+            let bones: view marrow.Bones = h.life.bones
+            let kiln = h.kiln
+            let weave = std.hot.with_box<Stock, Option<flesh.ground.Weave>>(h.stock) { s =>
+                std.hot.with_box<Kiln, Option<flesh.ground.Weave>>(kiln) { k => k.weave(bones, s.floor) }
+            }
+            std.hot.with_box_mut<Stock, ()>(h.stock) { s => s.weave = move weave }
+            h.rung = .Light
+        }
+        .Light => {
+            let until = now() + PATIENCE
+            let whole = std.hot.with_box_mut<Stock, bool>(h.stock) { s => s.polish(until) }
+            if whole { h.rung = .Sky }
+        }
+        .Sky => {
+            let until = now() + PATIENCE
+            let bones: view marrow.Bones = h.life.bones
+            let whole = std.hot.with_box_mut<Stock, bool>(h.stock) { s => s.paint_sky(bones, until) }
+            if whole { h.rung = .Wings }
+        }
+        .Wings => {
+            let until = now() + PATIENCE
+            // No butterflies fly in the snow. Whoever lives there looks for a good place meanwhile.
+            let whole = if h.larder.world == 2 { settle_wild(mut h, until) } else { std.hot.with_box_mut<Stock, bool>(h.stock) { s => s.dust_wings(until) } }
+            if whole { h.rung = .Bun }
+        }
+        .Bun => {
+            let fits = std.hot.with_box<Vec<u8>, bool>(h.larder.shelves[BUN].key) { bytes => fit(mut h.skeleton, bytes) }
+            if !fits { return false }
+            h.bun.start(h.skeleton, h.life.bones.spawn.at, h.life.score())
+            h.rung = .Awake
+        }
+        .Awake => {}
+    }
+    true
+}
+
+/// The seeds have done their work in the field. What is left is strewn on the forest floor, or stands on hills far off.
+priv fn scatter(mut h: Body, move sown: skeleton.Field) {
+    let world = h.larder.world
+    if world == 0 {
+        let litter = skeleton.Litter.new(sown, h.life.bones)
+        h.strewer = std.hot.box_new(flesh.ground.Strewer.new(move sown, move litter))
+    } else { std.hot.with_box_mut<Stock, ()>(h.stock) { s => s.look_far(world, sown) } }
+}
+
+/// The stone, or the ground, of the coast or of the peaks, out of the world's shapes.
+priv fn dig_elsewhere(mut h: Body, ground: bool) -> Heat needs { veins.Page } {
+    let bones: view marrow.Bones = h.life.bones
+    let world = h.larder.world
+    let until = now() + PATIENCE
+    let kiln = h.kiln
+    let heat = std.hot.with_box<Vec<u8>, Heat>(h.larder.shelves[SHAPES].key) { bytes =>
+        std.hot.with_box<Stock, Heat>(h.stock) { s =>
+            std.hot.with_box_mut<Kiln, Heat>(kiln) { k => k.dig_elsewhere(world, ground, bones, s.floor, bytes, until) }
+        }
+    }
+    if heat != .Done { return heat }
+    let made = std.hot.with_box_mut<Kiln, Made>(kiln) { k => std.mem.replace(mut k.made, Made {}) }
+    std.hot.with_box_mut<Stock, ()>(h.stock) { s => s.take_in(move made) }
+    .Done
+}
+
+fn Stock.take_in(mut s: Stock, move made: Made) {
+    let Made { beach, sand, pile, snow } = made
+    if beach is .Some(new) { s.beach = .Some(new) }
+    if sand is .Some(new) { s.sand = .Some(new) }
+    if pile is .Some(new) { s.pile = .Some(new) }
+    if snow is .Some(new) { s.snow = .Some(new) }
+}
+
+priv fn settle_wild(mut h: Body, until: f64) -> bool needs { veins.Page } {
+    let bones: view marrow.Bones = h.life.bones
+    std.hot.with_box<Vec<u8>, bool>(h.larder.shelves[SHAPES].key) { bytes =>
+        std.hot.with_box<Stock, bool>(h.stock) { s => settle_from(mut h.one.peaks.wild, bones, s, bytes, until) }
+    }
+}
+
+/// Without good shapes nobody comes, and the climb goes on.
+priv fn settle_from(mut wild: flesh.life.Wild, bones: marrow.Bones, s: Stock, bytes: [u8], until: f64) -> bool needs { veins.Page } {
+    let bag = bank.open(bytes) catch {
+        e => {
+            let _ = turn_away(e)
+            return true
+        }
+    }
+    while !wild.settle(bones, s.floor, bag, s.sprigs) { if now() > until { return false } }
+    true
+}
+
+priv fn raise_land(mut h: Body, bytes: [u8]) -> bool needs { veins.Page } {
+    try {
+        let bag = bank.open(bytes)?
+        bag.raise(mut h.life.bones)?
+        bag.light(mut h.life.plan)?
+        true
+    } catch { e => turn_away(e) }
+}
+
+priv fn open_seeds(bytes: [u8], ground: marrow.Ground) -> Option<skeleton.Field> needs { veins.Page } {
+    try { .Some(skeleton.Field.unpack(bank.open(bytes)?.seeds()?, ground)?) } catch {
+        bank.Spoiled.Label | bank.Spoiled.Torn | bank.Spoiled.Leaked | std.Malformed { .. } | bind.TooLarge { .. } => {
+            let _ = turn_away(.Torn)
+            .None
+        }
+    }
+}
+
+priv fn fit(mut joints: dogs.Skeleton, bytes: [u8]) -> bool needs { veins.Page } {
+    try {
+        flesh.coat.fit(bank.open(bytes)?, mut joints)?
+        true
+    } catch { e => turn_away(e) }
+}
+
+fn Stock.dig_in(mut s: Stock, move field: skeleton.Field) {
+    s.beds = field.bag.beds.clone()
+    s.sprigs = [marrow.Sprig {} for _ in 0..field.bag.sprigs()]
+    s.stands = [c.stand() for c in field.bag.clumps]
+    s.cards = [marrow.Card {} for _ in 0..field.bag.cards()]
+    s.field = .Some(field)
+}
+
+/// Sows bed after bed until the time is up. Gives the bed to go on with, or 0 when all of them are sown.
+fn Stock.sow(mut s: Stock, from: u32, until: f64) -> u32 needs { veins.Page } {
+    let tray = skeleton.Tray.new()
+    let bed = from.to_u64()
+    if s.field is .Some(field) {
+        while bed < s.beds.len() {
+            tray.sow(field, bed, mut s.sprigs)
+            bed += 1
+            if bed % 8 == 0 && now() > until { return bed.to_u32() }
+        }
+    }
+    0
+}
+
+/// The far woods, stand after stand, in the same way.
+fn Stock.grow(mut s: Stock, from: u32, until: f64) -> u32 needs { veins.Page } {
+    let tray = skeleton.Tray.new()
+    let stand = from.to_u64()
+    if s.field is .Some(field) {
+        while stand < s.stands.len() {
+            tray.grow(field, stand, mut s.cards)
+            stand += 1
+            if stand % 4 == 0 && now() > until { return stand.to_u32() }
+        }
+    }
+    0
+}
+
+fn Stock.take_stones(mut s: Stock, move pile: flesh.stone.Pile, bones: marrow.Bones) {
+    s.pile = .Some(pile)
+    s.shore = .Some(flesh.stone.shore(bones))
+}
+
+/// What stands on hills nobody walks on: the scrub round the bay, or the groves over the snow.
+fn Stock.look_far(mut s: Stock, world: u32, field: skeleton.Field) {
+    if world == 1 { s.shrubs = [b.shrub() for b in field.bag.shrubs] } else { s.cards = [g.card() for g in field.bag.groves] }
+}
+
+fn Stock.polish(mut s: Stock, until: f64) -> bool needs { veins.Page } {
+    while !s.glass.step() { if now() > until { return false } }
+    true
+}
+
+fn Stock.dust_wings(mut s: Stock, until: f64) -> bool needs { veins.Page } {
+    while !s.wings.step() { if now() > until { return false } }
+    true
+}
+
+/// Over the ice, once the snow lies.
+priv fn Stock.lay_mirror(mut s: Stock, until: f64) -> bool needs { veins.Page } {
+    let .Some(snow) = std.mem.replace(mut s.snow, .None) else { return true }
+    let whole = s.rink.step(snow.blanket)
+    while !whole && now() <= until { whole = s.rink.step(snow.blanket) }
+    s.snow = .Some(snow)
+    whole
+}
+
+fn Stock.paint_sky(mut s: Stock, bones: marrow.Bones, until: f64) -> bool needs { veins.Page } {
+    if std.mem.replace(mut s.evening, .None) is .Some(evening) {
+        let whole = evening.step()
+        while !whole && now() <= until { whole = evening.step() }
+        s.evening = .Some(evening)
+        return whole && s.lay_mirror(until)
+    }
+    let done = false
+    while !done {
+        done = if s.beach is .Some(beach) { s.lap.step(bones, beach.bay) && s.heaping.step() } else { s.heavens.step() }
+        if !done && now() > until { return false }
+    }
+    true
+}

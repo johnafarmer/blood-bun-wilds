@@ -1,0 +1,162 @@
+// White water at the back of the tube. The first thing he sees is the spray that runs ahead of it.
+use sheet
+use clear
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+varying { point: vec4, turn: vec3 }
+output { color: vec4, velocity: vec4 if MOTION }
+
+struct Foam { at: vec3, size: f32, opacity: f32, uv: vec2 }
+
+// The lip may already be over him while the foam is still a long way off.
+@both fn closing(gap: f32, warning: f32) -> f32 {
+    max(1 - smoothstep(3, 12, gap), smoothstep(0.45, 1, warning))
+}
+
+// A tumble starts in shadow, catches the setting sun and falls back into the one behind it.
+@both fn tumble(t: f32) -> vec2 {
+    vec2(4 * t * (1 - t), smoothstep(0, 0.18, t) * (1 - smoothstep(0.68, 1, t)))
+}
+
+// The main fold travels up the water itself. Only its fine spray leaves the surface.
+fn front(id: i32, luck: vec4, tide: Tide, close: f32) -> Foam {
+    let side = if (id & 1) == 0 { 1.0 } else { -1.0 }
+    let t = fract(luck.x + material.clock.x * (0.64 + luck.w * 0.49))
+    let wave = tumble(t)
+    let rush = 0.46 + 0.54 * tide.surge
+    let z = tide.foam - 0.4 + t * (5 + 5.8 * luck.y + 3 * rush)
+    let cut = slice(z, tide)
+    let up = min(cut.long, 1.22 + side * (1.14 + 1.11 * luck.z) + 0.28 * t)
+    let steep = steepness(up, cut)
+    let lift = wave.x * (0.31 + 1.58 * luck.z)
+    let spray = face(up, cut) + vec2(cut.aside, cut.lift) + vec2(-sin(steep), cos(steep)) * lift
+    let size = 0.003 + 0.013 * pow(luck.w, 4)
+    Foam { at: vec3(spray, z), size: size, opacity: (0.42 + 0.58 * rush) * close * wave.y, uv: vec2(0) }
+}
+
+// One fan turns to the left with the board. A drop remembers which way the rail was pointing when it left.
+@both fn fan(spun: f32, start: f32, speed: f32) -> vec3 {
+    let age = spun - start
+    let rise = age * (speed - 4.9 * age)
+    let light = smoothstep(0, 0.04, age) * (1 - smoothstep(0.29, 0.56, age))
+    vec3(0.49 + age * (0.91 + speed * 0.74), max(0, rise), light * smoothstep(-0.08, 0.02, rise))
+}
+
+// The crown rises behind him. On the near side it just runs over the rail.
+@both fn crown(azimuth: f32, across: f32, clock: f32, coat: f32) -> vec3 {
+    let forward = cos(azimuth)
+    let high = smoothstep(-0.71, 0.86, forward)
+    let crest = sin(azimuth * 5 - clock * 6) * 0.093 + sin(azimuth * 9 + clock * 5) * 0.063
+    let arch = across * (2 - across)
+    let height = (0.14 + 0.49 * high + crest) * arch * coat - 0.066
+    let radius = 0.53 + 0.26 * abs(forward) + 0.27 * across + crest * 0.73 + 0.35 * (1 - coat)
+    vec3(radius, height, coat * (0.41 + 0.59 * high))
+}
+
+fn around(id: i32, corner: vec2, luck: vec4, tide: Tide, coat: f32, spinning: bool, fleck: bool) -> Foam {
+    let deck = material.deck[3].xyz
+    let b = material.breakers
+    let clock = material.clock.x
+    let cut = slice(deck.z, tide)
+    let up = material.track[0].z
+    let angle = steepness(up, cut)
+    let above = vec3(-sin(angle), cos(angle), 0)
+    let across = vec3(above.y, -above.x, 0)
+    let base = vec3(face(up, cut) + vec2(cut.aside, cut.lift), deck.z)
+    // Each edge belongs to two neighboring patches. The spray leaves that edge in little arcs.
+    let u = if fleck { luck.x } else { (f32(id % 32) + 0.5 + 0.5 * corner.x) / 32 }
+    let v = if fleck { luck.y } else { (f32(id / 32) + 0.5 + 0.5 * corner.y) / 3 }
+    let azimuth = u * 6.283185
+    let wave = crown(azimuth, v, clock, coat)
+    let back = 0.0
+    let size = if fleck { 0.003 + 0.016 * pow(luck.z, 3) } else { 0.0 }
+    if spinning {
+        let start = 0.8 * u
+        wave = fan(b.w, start, 0.88 + 2.16 * v)
+        let fringe = if fleck { luck.z * 0.56 } else { 0.0 }
+        wave.x += fringe * (b.w - start)
+        wave.y += fringe * 0.39
+        wave.z *= smoothstep(0, 0.11, u) * (1 - smoothstep(0.89, 1, u))
+        azimuth = 6.283185 * smoothstep(0, 1, u) + (v - 0.5) * 0.51 + fringe * 0.31
+        back = -2.7 * (b.w - start)
+        base = deck
+    } else if fleck {
+        let t = fract(clock * (0.88 + 0.75 * luck.w) + luck.y)
+        let turn = tumble(t)
+        wave.x += t * 0.78
+        wave.y += (0.14 + 0.59 * luck.z) * turn.x * coat
+        wave.z *= turn.y
+        back = -0.72 * t
+    }
+    let height = wave.y * (1 - frame.reduced * 0.52)
+    let at = base + across * (wave.x * sin(azimuth)) + above * height + vec3(0, 0, wave.x * cos(azimuth) + back)
+    Foam { at: at, size: size, opacity: wave.z, uv: vec2(u, v) }
+}
+
+fn vertex() -> vec4 {
+    let v = if vertex.index > 2 { 6 - vertex.index } else { vertex.index }
+    let corner = vec2(f32(v >> 1), f32(v & 1)) * 2 - 1
+    let id = i32(vertex.instance)
+    let tide = sea(material.tide, material.clock)
+    let board = material.deck[3].xyz
+    let close = closing(board.z - tide.foam, material.breakers.x)
+    let near = id >= 262
+    let fleck = !near || id >= 358
+    let b = material.breakers
+    let coat = carried(b.y, b.z)
+    let spinning = b.w >= 0 && b.w < 1.32 && coat <= 0
+    varying.point = vec4(0)
+    varying.turn = vec3(0)
+    if near {
+        if !spinning && coat <= 0 { return vec4(0, 0, 2, 1) }
+    } else if close <= 0 { return vec4(0, 0, 2, 1) }
+    if frame.reduced > 0 && fleck && (id & 3) != 0 { return vec4(0, 0, 2, 1) }
+    let seed = f32(id) + 199.0
+    let luck = vec4(scattered(seed), scattered(seed + 156), scattered(seed + 817), scattered(seed + 1421))
+    let part = if near { around(id - 262, corner, luck, tide, coat, spinning, fleck) } else { front(id, luck, tide, close) }
+    let right = normalize(vec3(frame.steady[0].x, frame.steady[1].x, frame.steady[2].x))
+    let above = normalize(vec3(frame.steady[0].y, frame.steady[1].y, frame.steady[2].y))
+    let d = part.at - frame.eye
+    let far = dot(d, cross(right, above)) * -1
+    if far < 0.26 { return vec4(0, 0, 2, 1) }
+    let radius = min(part.size, far * 0.119)
+    let opacity = part.opacity * smoothstep(0.3, 0.9, far) * (1 - 0.46 * frame.reduced)
+    // Leave his head and the path out in the light, even with the eye right in the froth.
+    let lift = smoothstep(0, 0.6, b.y) * (1 - smoothstep(0.68, 1.3, b.y))
+    let to_dog = normalize(board + vec3(0, 0.3 + 0.64 * lift, 0) - frame.eye)
+    let away = length(cross(d, to_dog))
+    let room = if near { smoothstep(0.081, 0.142, (away - radius) / far) } else { smoothstep(0.12, 0.31, (away - radius * 0.68) / far) }
+    varying.turn = vec3(part.uv, material.clock.x)
+    varying.point = vec4(corner, opacity * room, if fleck { 1.0 } else { 0.0 })
+    frame.clip * vec4(part.at + (right * corner.x + above * corner.y) * radius, 1)
+}
+
+fn fragment() {
+    let p = varying.point.xy
+    let radius = dot(p, p)
+    let glint = p - vec2(0.25, 0.41)
+    let light = vec3(1.12, 0.84, 0.65) * (0.74 + 1.6 * radius) + vec3(4.8, 3.6, 1.76) * exp(-dot(glint, glint) * 12)
+    let opacity = (1 - smoothstep(0.67, 1, radius)) * (0.33 + 0.61 * smoothstep(0.11, 0.51, radius) + 0.18 * p.y)
+    if varying.point.w == 0 {
+        let arc = varying.turn
+        let uv = vec2(arc.x * 7, arc.y * 0.78 - arc.z * 0.97)
+        let folds = material.eddies.sample_level(uv, 0).rg - 0.5
+        let foam = material.eddies.sample_level(uv * 3.2 + folds * 0.08, 0).rg - 0.5
+        let distance = arc.y + folds.x * 0.88 + foam.x * 0.55
+        let fill = smoothstep(-0.1, 0.81, distance + folds.y * 0.67)
+        let silver = smoothstep(0.08, 0.34, foam.y + folds.x * 0.22)
+        light = mix(vec3(0.37, 0.4, 0.56), vec3(1.85, 1.57, 1.07), fill)
+        light += vec3(1.1, 0.92, 0.56) * silver * (0.32 + fill * 0.9)
+        let lace = 1 - smoothstep(0.022, 0.118, abs(foam.x + folds.y * 0.47))
+        let low = smoothstep(-0.12, 0.27, distance) * smoothstep(0, 0.12, arc.y)
+        let high = (1 - smoothstep(0.28, 0.94, distance)) * (1 - smoothstep(0.76, 1, arc.y))
+        opacity = (lace * 0.84 + 0.39 - arc.y * 0.24) * low * high
+    }
+    output.color = vec4(light, opacity * varying.point.z)
+    if MOTION { output.velocity = vec4(0) }
+}

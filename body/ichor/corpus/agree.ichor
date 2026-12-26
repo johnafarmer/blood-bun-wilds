@@ -1,0 +1,24 @@
+// The card's half of a comparison: every pixel is one question to a function for both sides, and the answer is written out in whole
+// bytes. `ichor --taste` asks the Blood twins the same and lays the answers side by side.
+use swell
+
+output { height: uvec4, slope: uvec4, gust: uvec4, medley: uvec4 }
+
+fn vertex() -> vec4 { vec4(vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 4 - 1, 0.5, 1) }
+
+// 24 bits for -32 to 32, in steps of 4 millionths.
+fn bytes(x: f32) -> uvec4 {
+    let n = u32((x + 32) * 262144)
+    uvec4(n & 255, (n >> 8) & 255, (n >> 16) & 255, 0)
+}
+
+fn fragment() {
+    let cell = floor(pixel.at)
+    let at = cell * 0.37 - 11
+    let time = cell.x * 0.11
+    let sea = swell(at, time)
+    output.height = bytes(sea.height)
+    output.slope = bytes(sea.slope.y)
+    output.gust = bytes(gust(vec3(at.x, cell.y * 0.08, at.y), vec3(1.2, 0, 0.4), time))
+    output.medley = bytes(medley(vec3(at.x * 0.25, cell.y * 0.05 - 1.5, at.y * 0.3), i32(cell.x) / 2 - 10))
+}

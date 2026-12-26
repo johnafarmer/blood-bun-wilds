@@ -1,0 +1,105 @@
+/// The rock pools: sheets cut to the ground they lie in, one for each pool that stands higher than the sea.
+namespace flesh.water
+
+/// Meters between two points of a sheet, and to the farthest rock a point still knows of.
+priv const STEP: f64 = 0.3
+priv const NEAR: f64 = 1.5
+/// A place, how high the ground lies there, and the meters to the nearest thing that stands in the water.
+priv const POOL_ROW: u64 = 5
+
+struct Sheet { points: Vec<f32> = [], order: Vec<u32> = [], roofed: bool = false }
+
+priv fn is_rock_pool(w: marrow.Water) -> bool { w.flow == .Pool && w.bends > 0 && w.line[0].y > 0.05 }
+
+priv fn sheet_of(bones: marrow.Bones, w: marrow.Water) -> Sheet {
+    let out = Sheet {}
+    let path = bends(w)
+    let y = path[0].y
+    let reach = 0.0
+    let low_x = path[0].x
+    let low_z = path[0].z
+    let high_x = low_x
+    let high_z = low_z
+    for p in path {
+        reach = std.f64.max(reach, p.half + 1.0)
+        low_x = std.f64.min(low_x, p.x)
+        low_z = std.f64.min(low_z, p.z)
+        high_x = std.f64.max(high_x, p.x)
+        high_z = std.f64.max(high_z, p.z)
+    }
+    low_x -= reach
+    low_z -= reach
+    let nx = std.f64.ceil((high_x + reach - low_x) / STEP).to_u64() + 1
+    let nz = std.f64.ceil((high_z + reach - low_z) / STEP).to_u64() + 1
+    // What cuts the surface, and whether anything hangs over the middle.
+    let near: Vec<marrow.Solid> = []
+    for s in bones.solids[0..bones.solid_count.to_u64()] {
+        let size = s.half.length().to_f64() + s.radius.to_f64()
+        let cx = s.center.x.to_f64()
+        let cy = s.center.y.to_f64()
+        let cz = s.center.z.to_f64()
+        if cx + size < low_x || cx - size > high_x + reach || cz + size < low_z || cz - size > high_z + reach { continue }
+        if cy > y + 2.0 && flesh.away_from(s, path[0].x, cy, path[0].z) < 0.0 { out.roofed = true }
+        if std.f64.abs(cy - y) < size { near.push(s) }
+    }
+    let wet: Vec<bool> = []
+    for j in 0..nz {
+        for i in 0..nx {
+            let x = low_x + i.to_f64() * STEP
+            let z = low_z + j.to_f64() * STEP
+            let bed = flesh.ground_height(bones.ground, x, z)
+            let under = bed < y && flesh.outside_of(w, x, z) < 0.8
+            let rock = NEAR
+            if under { for s in near { rock = std.f64.min(rock, flesh.away_from(s, x, y, z)) } }
+            for v in [x, y, z, bed, rock] { out.points.push(v.to_f32()) }
+            wet.push(under)
+        }
+    }
+    for j in 0..nz - 1 {
+        for i in 0..nx - 1 {
+            let a = j * nx + i
+            if !(wet[a] || wet[a + 1] || wet[a + nx] || wet[a + nx + 1]) { continue }
+            for k in [a, a + nx, a + 1, a + 1, a + nx, a + nx + 1] { out.order.push(k.to_u32()) }
+        }
+    }
+    out
+}
+
+priv fn add_pools(mut t: flesh.Tray, sheets: [Sheet], lent: flesh.Shallows) needs { veins.Page } {
+    let tier = step_of(t.budget)
+    let s = t.surface
+    for roofed in [false, true] {
+        let points: Vec<f32> = []
+        let order: Vec<u32> = []
+        let reaches: Vec<Reach> = []
+        for sheet in sheets {
+            if sheet.roofed != roofed || sheet.order.is_empty() { continue }
+            let first = points.len()
+            let start = order.len()
+            for f in sheet.points { points.push(f) }
+            for k in sheet.order { order.push(k + (first / POOL_ROW).to_u32()) }
+            reaches.push(reach_of(points, POOL_ROW, first, start, order.len(), 0.0))
+        }
+        if order.is_empty() { continue }
+        let images: Vec<arteries.Picture> = [lent.net]
+        if t.budget.motion {
+            let behind = t.behind_water()
+            images.push(t.picture(behind.color))
+            images.push(arteries.Picture { texture: behind.depth, sampler: s.sampler(arteries.Filter { smooth: false }) })
+        }
+        let p = s.pipeline(pool.pour(pool_cut(t.budget.motion, tier, roofed)), move arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }, move [
+            arteries.Layout { stride: 20, lanes: [arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 12 }, arteries.Attribute { location: 2, offset: 16 }] }
+        ])
+        let mesh = p.mesh(move [arteries.Stream { buffer: s.floats(.Vertex, points) }], .Some(s.indices(order)))
+        let batch = arteries.Batch { mesh, groups: [t.group(p, .Clear), p.group(1, move arteries.Paint { images: images })] }
+        let drops: Vec<flesh.Drop> = [flesh.Drop { batch: batch.clone(), draw: r.draw, chunk: r.chunk } for r in reaches]
+        t.add(.Clear, move p, move drops)
+    }
+}
+
+priv fn pool_cut(moving: bool, tier: u64, roofed: bool) -> pool.Cut {
+    if !moving { return if roofed { .CaveLow } else { .Low } }
+    if tier < 2 { return if roofed { .CaveMedium } else { .Medium } }
+    if tier == 2 { return if roofed { .CaveHigh } else { .High } }
+    if roofed { .CaveUltra } else { .Ultra }
+}

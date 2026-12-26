@@ -1,0 +1,47 @@
+/// What the soundings know, in lent memory, for whatever floats or runs along the edge from beat to beat. The bed under the sea is the ground
+/// of the bones, so only the rest is kept.
+namespace flesh
+
+@repr(C)
+pub struct Tides {
+    priv arrival: [f32; 480000] = [0.0; 480000]
+    priv open: [f32; 480000] = [0.0; 480000]
+}
+
+/// Once while loading.
+pub fn Tides.keep(mut t: Tides, bay: Soundings) {
+    for i in 0..bay.arrival.len() {
+        t.arrival[i] = bay.arrival[i]
+        t.open[i] = bay.open[i]
+    }
+}
+
+/// What the bay is like at a place, but for the rocks. Past the charted land the bed goes on down.
+@budget(max_heap_allocs: 0)
+fn Tides.at(t: Tides, bones: marrow.Bones, x: f32, z: f32) -> Sounding {
+    let wide = bones.ground.count_x.to_u64()
+    let deep = bones.ground.count_z.to_u64()
+    let u = (x - bones.ground.origin_x).to_f64() / bones.ground.cell.to_f64()
+    let v = (z - bones.ground.origin_z).to_f64() / bones.ground.cell.to_f64()
+    let off_u = u - std.f64.min(std.f64.max(u, 0.0), (wide - 1).to_f64())
+    let off_v = v - std.f64.min(std.f64.max(v, 0.0), (deep - 1).to_f64())
+    let beyond = std.f64.sqrt(off_u * off_u + off_v * off_v) * bones.ground.cell.to_f64()
+    Sounding {
+        bed: between(bones.ground.heights, wide, deep, u, v) - beyond.to_f32() * 0.09
+        arrival: between(t.arrival, wide, deep, u, v), open: between(t.open, wide, deep, u, v), rock: SURF.to_f32()
+    }
+}
+
+/// How high the water stands there now, over y = 0. There is water where this is above the ground.
+@budget(max_heap_allocs: 0)
+pub fn Tides.height(t: Tides, bones: marrow.Bones, x: f32, z: f32, time: f32) -> f32 {
+    let here = t.at(bones, x, z)
+    surf.sea_height(math.Vec2.new(x, z), time, here.bed, here.arrival, here.open)
+}
+
+/// How wet the ground is at a place in the world: 1 under water or its film, 0.4 and less for sand that is only dark, 0 when dry.
+@budget(max_heap_allocs: 0)
+pub fn Tides.wetness(t: Tides, bones: marrow.Bones, at: math.Vec3, time: f32) -> f32 {
+    let here = t.at(bones, at.x, at.z)
+    surf.sea_wetness(math.Vec2.new(at.x, at.z), at.y, time, here.arrival, here.open)
+}

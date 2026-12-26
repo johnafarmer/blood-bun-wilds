@@ -1,0 +1,232 @@
+/// The parts of the lungs, joined up once. Each one that changes in play leaves the places of its numbers on the tape.
+namespace throat
+
+/// A loop's way in, the slots its sources wait in, its dials, and where the tape goes on after them.
+@repr(C) @derive(Copy)
+priv struct Pipe { mouth: u32 = 0, sources: [u32; 2] = [0; 2], blowing: u32 = 0, gain: u64 = 0, cutoff: u64 = 0, pan: u64 = 0, from: u64 = 0, to: u64 = 0 }
+
+/// One of the eighteen slots: its own pan and gain, and the piece of tape that breathes a new sound into them.
+@repr(C) @derive(Copy)
+priv struct Bronchus {
+    /// Letting the last sound go, then beginning the next. The very first one has nothing to let go of.
+    from: u64 = 0
+    begin: u64 = 0
+    to: u64 = 0
+    used: bool = false
+    /// The two short pieces that lead it to Bun's own sounds or to those of the place, and which of them was run last.
+    lead: [u64; 2] = [0; 2]
+    ambient: bool = false
+    /// Where on the tape these numbers lie.
+    buffer: u64 = 0
+    rate: u64 = 0
+    cutoff: u64 = 0
+    pan: u64 = 0
+    gain: u64 = 0
+}
+
+/// One of the reeds that written notes are played on.
+@repr(C) @derive(Copy)
+priv struct Reed {
+    from: u64 = 0
+    begin: u64 = 0
+    /// The end of a note that rings out. One that is let go runs on to `to`.
+    rings: u64 = 0
+    to: u64 = 0
+    used: bool = false
+    layer: u64 = 0
+    pan: u64 = 0
+    gain: u64 = 0
+    buffer: u64 = 0
+    rate: u64 = 0
+    when: u64 = 0
+    /// Holding, fading and falling still.
+    hold: u64 = 0
+    fade: u64 = 0
+    stop: u64 = 0
+}
+
+priv fn join(from: u32, to: u32) needs { veins.Page } { veins.send(from, "connect", [veins.at(to)]) }
+
+/// Puts one dial on the tape, and tells where its number lies.
+priv fn dial(mut t: veins.Tape, node: u32, name: str) -> u64 needs { veins.Page } {
+    t.set(veins.get(node, name), "value", 0.0)
+    t.used - 1
+}
+
+priv fn gain_into(air: u32, to: u32) -> u32 needs { veins.Page } {
+    let gain = veins.call(air, "createGain", [])
+    veins.set(veins.get(gain, "gain"), "value", 0.0)
+    join(gain, to)
+    gain
+}
+
+priv fn filter_into(air: u32, to: u32, q: f64) -> u32 needs { veins.Page } {
+    let filter = veins.call(air, "createBiquadFilter", [])
+    veins.set(veins.get(filter, "Q"), "value", q)
+    veins.set(veins.get(filter, "frequency"), "value", 18000.0)
+    join(filter, to)
+    filter
+}
+
+priv fn panner_into(air: u32, to: u32) -> u32 needs { veins.Page } {
+    let panner = veins.call(air, "createStereoPanner", [])
+    join(panner, to)
+    panner
+}
+
+/// A loop's way to a bus: a gain, and a pan and a filter before it where it has them.
+priv fn pipe_into(air: u32, mut t: veins.Tape, bus: u32, filtered: bool, panned: bool, q: f64 = 0.5) -> Pipe needs { veins.Page } {
+    let from = t.used
+    let gain = gain_into(air, bus)
+    let p = Pipe { from, mouth: gain, sources: [veins.slot(), veins.slot()], gain: dial(mut t, gain, "gain") }
+    if panned {
+        p.mouth = panner_into(air, p.mouth)
+        p.pan = dial(mut t, p.mouth, "pan")
+    }
+    if filtered {
+        p.mouth = filter_into(air, p.mouth, q)
+        p.cutoff = dial(mut t, p.mouth, "frequency")
+        t.words[p.cutoff] = 18000.0
+    }
+    p.to = t.used
+    p
+}
+
+/// Records how a sound is let go and the next one begun. The source is new each time, because a browser's source plays once. So is the
+/// filter: a browser puts one to sleep a moment after its last sound has died away, and a sound that comes in that moment sleeps with it.
+priv fn bronchus_into(air: u32, mut t: veins.Tape, buses: [u32; 2], reflect: u32) -> Bronchus needs { veins.Page } {
+    let gain = gain_into(air, buses[0])
+    let panner = panner_into(air, gain)
+    let filter = veins.slot()
+    let source = veins.slot()
+    let part = veins.slot()
+    let b = Bronchus {}
+    for i in 0..2 {
+        b.lead[i] = t.used
+        t.call(gain, "disconnect", [], 0)
+        t.call(gain, "connect", [veins.at(buses[i])], 0)
+    }
+    b.from = t.used
+    t.call(source, "stop", [], 0)
+    t.call(source, "disconnect", [], 0)
+    t.call(filter, "disconnect", [], 0)
+    b.begin = t.used
+    b.pan = dial(mut t, panner, "pan")
+    b.gain = dial(mut t, gain, "gain")
+    t.call(air, "createBiquadFilter", [], filter)
+    let _ = part_into(mut t, filter, "Q", 0.4, part, reflect)
+    b.cutoff = part_into(mut t, filter, "frequency", 18000.0, part, reflect)
+    t.call(filter, "connect", [veins.at(panner)], 0)
+    let (buffer, bend) = source_into(air, mut t, source, part, reflect)
+    b.buffer = buffer
+    b.rate = bend
+    t.call(source, "connect", [veins.at(filter)], 0)
+    t.call(source, "start", [], 0)
+    b.to = t.used
+    b
+}
+
+/// Records a new source in its slot. Tells where its sound and its rate go.
+priv fn source_into(air: u32, mut t: veins.Tape, source: u32, part: u32, reflect: u32) -> (u64, u64) needs { veins.Page } {
+    t.call(air, "createBufferSource", [], source)
+    t.set(source, "buffer", 0.0)
+    let buffer = t.used - 1
+    (buffer, part_into(mut t, source, "playbackRate", 1.0, part, reflect))
+}
+
+/// Records how a dial on something new is found and set. Tells where its number lies.
+priv fn part_into(mut t: veins.Tape, node: u32, name: str, value: f64, part: u32, reflect: u32) -> u64 needs { veins.Page } {
+    t.call(reflect, "get", [veins.at(node), veins.text(name)], part)
+    t.set(part, "value", value)
+    t.used - 1
+}
+
+/// Records how a note is struck: led to its layer, and faded once it is let go.
+priv fn reed_into(air: u32, mut t: veins.Tape, music: u32, reflect: u32) -> Reed needs { veins.Page } {
+    let panner = panner_into(air, music)
+    let gain = gain_into(air, panner)
+    let level = veins.get(gain, "gain")
+    let source = veins.slot()
+    let rate = veins.slot()
+    let r = Reed { from: t.used }
+    t.call(source, "stop", [], 0)
+    t.call(source, "disconnect", [], 0)
+    r.begin = t.used
+    t.call(panner, "disconnect", [], 0)
+    t.call(panner, "connect", [0.0], 0)
+    r.layer = t.used - 1
+    r.pan = dial(mut t, panner, "pan")
+    t.call(level, "cancelScheduledValues", [0.0], 0)
+    r.gain = dial(mut t, gain, "gain")
+    let (buffer, bend) = source_into(air, mut t, source, rate, reflect)
+    r.buffer = buffer
+    r.rate = bend
+    t.call(source, "connect", [veins.at(gain)], 0)
+    t.call(source, "start", [0.0], 0)
+    r.when = t.used - 1
+    r.rings = t.used
+    t.call(level, "setValueAtTime", [0.0, 0.0], 0)
+    r.hold = t.used - 2
+    t.call(level, "linearRampToValueAtTime", [0.0, 0.0], 0)
+    r.fade = t.used - 1
+    t.call(source, "stop", [0.0], 0)
+    r.stop = t.used - 1
+    r.to = t.used
+    r
+}
+
+// ---------------------------------------------------------------- what every world has its own of
+
+/// Level from which a world's own ceiling bends the tops down. Everything quieter passes as it is.
+priv const KNEE: f64 = 0.7
+priv const BENDS: u64 = 2049
+
+/// The last guard before the speakers. Many sounds at once may push this far and no farther.
+priv fn squeeze(x: f64, ceiling: Option<f64>) -> f64 {
+    let y = 0.92 * std.f64.tanh(1.8 * x) / std.f64.tanh(1.8)
+    let over = std.f64.abs(y) - KNEE
+    if ceiling is .Some(top) && over > 0.0 { std.f64.copysign(KNEE + (top - KNEE) * std.f64.tanh(over / (top - KNEE)), y) } else { y }
+}
+
+/// Numbers of Blood's own as an array the browser may keep: a copy, since the memory they lie in is about to be used again.
+priv fn floats_of(numbers: [f32]) -> u32 needs { veins.Page } {
+    let memory = veins.get(veins.MEMORY, "buffer")
+    let lent = veins.new("Float32Array", [veins.at(memory), veins.Page.floats(numbers).to_f64(), numbers.len().to_f64()])
+    veins.call(lent, "slice", [])
+}
+
+priv fn limiter_of(air: u32) -> u32 needs { veins.Page } {
+    let limiter = veins.call(air, "createDynamicsCompressor", [])
+    for (name, value) in [("threshold", -10.0f64), ("knee", 5.0), ("ratio", 18.0), ("attack", 0.002), ("release", 0.16)] {
+        veins.set(veins.get(limiter, name), "value", value)
+    }
+    limiter
+}
+
+/// Hangs the last guard behind the limiter. A browser lets each of them be bent only once, so every world gets a new one.
+priv fn hang_guard(air: u32, limiter: u32, ceiling: Option<f64>) needs { veins.Page } {
+    let clip = veins.call(air, "createWaveShaper", [])
+    let curve = [squeeze(i.to_f64() / (BENDS - 1).to_f64() * 2.0 - 1.0, ceiling).to_f32() for i in 0..BENDS]
+    veins.put(clip, "curve", floats_of(curve))
+    veins.name(clip, "oversample", "2x")
+    veins.send(limiter, "disconnect", [])
+    join(limiter, clip)
+    join(clip, veins.get(air, "destination"))
+}
+
+/// Gives what Bun does a room to ring in, or takes the last one away. In the open air there is none, and it costs nothing.
+priv fn hang_room(air: u32, send: u32, master: u32, room: Option<Room>, seed: u32) needs { veins.Page } {
+    veins.send(send, "disconnect", [])
+    let .Some(walls) = room else { return }
+    let rate = veins.Page.number(veins.get(air, "sampleRate"))
+    let left = ring_of(walls, rate, seed, false)
+    let right = ring_of(walls, rate, seed, true)
+    let answer = veins.call(air, "createBuffer", [2.0, left.len().to_f64(), rate])
+    veins.send(answer, "copyToChannel", [veins.at(floats_of(left)), 0.0])
+    veins.send(answer, "copyToChannel", [veins.at(floats_of(right)), 1.0])
+    let ring = veins.call(air, "createConvolver", [])
+    veins.set(ring, "normalize", 0.0)
+    veins.put(ring, "buffer", answer)
+    join(send, ring)
+    join(ring, master)
+}

@@ -1,0 +1,74 @@
+/// How deep Bun stands in the water and what it leaves of his run. This is water. The other stuff stays out of his way.
+namespace pulse
+
+/// Feet deeper than this in water marked deep, and he is carried back to the checkpoint.
+priv const DEEP: f64 = 0.35
+/// Wading is slowest from this depth on, at this share of his run.
+priv const WADE_FULL: f64 = 0.3
+priv const WADE_SLOWEST: f64 = 0.62
+/// A hair of width, so that a rounding never drops the water off its own bank.
+priv const BANK: f64 = 0.000001
+
+/// The water at one point, for feet at one height.
+@derive(Copy)
+pub struct Wet {
+    /// Meters from his feet to the surface. 0 when he is dry.
+    pub depth: f64 = 0.0
+    /// The part of it around his legs.
+    pub wade: f64 = 0.0
+    /// The share of his run it leaves him, 1 when he is dry.
+    pub pace: f64 = 1.0
+    pub deep: bool = false
+}
+
+/// The share of a run left with this much around his legs, water or loose snow.
+pub fn wade_pace(depth: f64) -> f64 {
+    1.0 - (1.0 - WADE_SLOWEST) * if depth < WADE_FULL { depth / WADE_FULL } else { 1.0 }
+}
+
+/// Where two waters meet, the deeper one counts.
+pub fn water_at(bones: marrow.Bones, at: math.Vec3) -> Wet {
+    let depth: f64 = 0.0
+    let deep = false
+    for i in 0..bones.water_count.to_u64() {
+        let here = depth_in(bones.waters[i], at)
+        if here > depth {
+            depth = here
+            deep = bones.waters[i].deep
+        }
+    }
+    if depth <= 0.0 { return Wet {} }
+    Wet { depth, wade: if depth < DEEP { depth } else { DEEP }, pace: wade_pace(depth), deep: deep && depth > DEEP }
+}
+
+priv fn depth_in(water: marrow.Water, at: math.Vec3) -> f64 {
+    let bends = water.bends.to_u64()
+    if bends == 0 { return 0.0 }
+    if bends == 1 { return std.f64.max(0.0, depth_between(water.line[0], water.line[0], at)) }
+    let depth: f64 = 0.0
+    for i in 1..bends { depth = std.f64.max(depth, depth_between(water.line[i - 1], water.line[i], at)) }
+    depth
+}
+
+/// Along one stretch of the line, whose width and height change evenly from end to end.
+priv fn depth_between(a: math.Vec4, b: math.Vec4, at: math.Vec3) -> f64 {
+    let x = at.x.to_f64()
+    let z = at.z.to_f64()
+    let ax = a.x.to_f64()
+    let az = a.z.to_f64()
+    let bx = b.x.to_f64()
+    let bz = b.z.to_f64()
+    let wide = std.f64.max(a.w.to_f64(), b.w.to_f64()) + BANK
+    // Most of the water is nowhere near, and a box round each stretch says so cheaply.
+    if (x < ax - wide && x < bx - wide) || (x > ax + wide && x > bx + wide) { return 0.0 }
+    if (z < az - wide && z < bz - wide) || (z > az + wide && z > bz + wide) { return 0.0 }
+    let dx = bx - ax
+    let dz = bz - az
+    let long = dx * dx + dz * dz
+    let t = if long > 0.0 { std.f64.clamp(((x - ax) * dx + (z - az) * dz) / long, 0.0, 1.0) } else { 0.0 }
+    let half = a.w.to_f64() + (b.w.to_f64() - a.w.to_f64()) * t
+    let ox = x - (ax + dx * t)
+    let oz = z - (az + dz * t)
+    if ox * ox + oz * oz > half * half { return 0.0 }
+    a.y.to_f64() + (b.y.to_f64() - a.y.to_f64()) * t - at.y.to_f64()
+}

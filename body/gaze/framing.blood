@@ -1,0 +1,163 @@
+/// Works out from where a picture holds both dogs, on any screen, and how the last one makes room for the words.
+namespace gaze
+
+/// The three shots of the delivery for one shape of screen, and the part of the last that stays in view beside the words.
+@repr(C)
+priv struct Pictures {
+    aspect: f64 = 0.0
+    arrival: Pose = Pose {}
+    heads: Pose = Pose {}
+    rise: Pose = Pose {}
+    crop: math.Vec4 = math.Vec4 { z: 1.0, w: 1.0 }
+}
+
+/// The directions of a picture: toward the camera, to the right and up.
+@derive(Copy)
+priv struct Axes { back: Spot = Spot {}, right: Spot = Spot {}, up: Spot = Spot {} }
+
+priv fn dot(a: Spot, b: Spot) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+priv fn axes_of(toward: Spot) -> Axes {
+    let len = size(toward)
+    let back = Spot { x: toward.x / len, y: toward.y / len, z: toward.z / len }
+    let flat = std.f64.hypot(back.x, back.z)
+    let wide = if flat == 0.0 { 1.0 } else { flat }
+    let right = Spot { x: back.z / wide, z: -back.x / wide }
+    Axes { back, right, up: cross(back, right) }
+}
+
+/// How large a share of the picture the crowd may fill, across and up.
+@derive(Copy)
+priv struct Limits { x: f64 = 0.0, y: f64 = 0.0 }
+
+/// How far back the camera has to be to hold everybody.
+priv fn fit_distance(c: Crowd, look: Spot, ax: Axes, half: f64, aspect: f64, most: Limits) -> f64 {
+    let need = 0.35
+    for i in 0..c.count.to_u64() {
+        let r = minus(c.at[i], look)
+        let across = std.f64.abs(dot(r, ax.right)) / (most.x * half * aspect)
+        let upright = std.f64.abs(dot(r, ax.up)) / (most.y * half)
+        need = std.f64.max(need, dot(r, ax.back) + std.f64.max(across, upright))
+    }
+    need
+}
+
+/// How wide the lens has to open to hold everybody from a given distance, as the tangent of half its angle.
+priv fn fit_lens(c: Crowd, look: Spot, ax: Axes, far: f64, aspect: f64, most: Limits) -> f64 {
+    let need = 0.0
+    for i in 0..c.count.to_u64() {
+        let r = minus(c.at[i], look)
+        let deep = std.f64.max(0.2, far - dot(r, ax.back))
+        let across = std.f64.abs(dot(r, ax.right)) / (most.x * aspect * deep)
+        need = std.f64.max(need, std.f64.max(across, std.f64.abs(dot(r, ax.up)) / (most.y * deep)))
+    }
+    need
+}
+
+priv fn to_wall(at: f64, way: f64, low: f64, high: f64) -> f64 {
+    if std.f64.abs(way) < 0.000000001 { std.f64.INFINITY } else { ((if way > 0.0 { high } else { low }) - at) / way }
+}
+
+/// Meters from a point to the wall of the room, both in Rahn's frame. Endless outdoors.
+priv fn wall_distance(bones: marrow.Bones, den: Den, nest: Berth, look: Spot, way: Spot) -> f64 {
+    if !den.there { return std.f64.INFINITY }
+    let yaw = bones.goal.heading.to_f64() + den.turn
+    let p = rotated(minus(to_world(nest, look), spot_of(bones.goal.at)), -yaw)
+    let d = rotated(way, nest.heading - yaw)
+    let x = to_wall(p.x, d.x, den.low.x, den.high.x)
+    let y = to_wall(p.y, d.y, den.low.y, den.high.y)
+    std.f64.max(0.35, std.f64.min(std.f64.min(x, y), to_wall(p.z, d.z, den.low.z, den.high.z)))
+}
+
+/// One picture in Rahn's frame. A shot that needs more distance than the room has stops at the wall and sees wider instead.
+priv fn compose(bones: marrow.Bones, den: Den, nest: Berth, p: Picture, aspect: f64, c: Crowd, limits: Limits) -> Pose {
+    let ax = axes_of(p.toward)
+    let most = if p.fill > 0.0 { Limits { x: p.fill, y: p.fill } } else { limits }
+    let wanted = fit_distance(c, p.look, ax, std.f64.tan((p.fov * std.f64.PI) / 360.0), aspect, most)
+    let wall = wall_distance(bones, den, nest, p.look, ax.back)
+    let fov = if wanted > wall { std.f64.atan(fit_lens(c, p.look, ax, wall, aspect, most)) * 360.0 / std.f64.PI } else { p.fov }
+    Pose { eye: along(p.look, ax.back, std.f64.min(wanted, wall)), look: p.look, fov }
+}
+
+priv fn in_world(nest: Berth, p: Pose) -> Pose { Pose { eye: to_world(nest, p.eye), look: to_world(nest, p.look), fov: p.fov } }
+
+/// How much of the width the words cover, from the left. On a tall screen they lie below, across all of it.
+priv fn words_width(aspect: f64) -> f64 { if aspect < 1.0 { 1.0 } else if aspect > 2.05 { 0.6 } else if aspect > 1.5 { 0.41 } else { 0.5 } }
+
+priv fn arrive_crowd(bones: marrow.Bones, den: Den, nest: Berth, goal: Spot, tall: bool, mut c: Crowd) {
+    if tall {
+        // Tall screens frame Rahn and the side Bun comes from along the path, not the whole circle round the goal.
+        // The way into a room takes longer than Bun does, so there he is already beside Rahn.
+        if !den.there {
+            let s = path_near(bones, spot_of(bones.goal.at)) - bones.goal.radius.to_f64()
+            let entry = path_at(bones, s)
+            join_box(mut c, BUN_BOX, Berth { at: to_nest(nest, entry.at), heading: entry.heading - nest.heading })
+        }
+        join_box(mut c, BUN_BOX, BUN_WATCH)
+        join_box(mut c, RAHN_BOX, Berth {})
+        return
+    }
+    for i in 0..16u32 {
+        let a = i.to_f64() / 16.0 * std.f64.PI * 2.0
+        join(mut c, plus(goal, Spot { x: std.f64.cos(a) * 1.7, y: 0.4, z: std.f64.sin(a) * 1.7 }))
+    }
+    join_box(mut c, RAHN_HEAD, Berth {})
+}
+
+/// Composes all three for a shape of screen. Only needed again when that shape changes.
+priv fn compose_all(mut out: Pictures, bones: marrow.Bones, stage: Staging, aspect: f64) {
+    let nest = nest_of(bones)
+    let den = stage.den
+    let tall = aspect < 1.0
+    let goal = to_nest(nest, spot_of(bones.goal.at))
+    let first = Crowd {}
+    arrive_crowd(bones, den, nest, goal, tall, mut first)
+    let picture = if tall { stage.arrival_tall } else { Picture { look: plus(goal, stage.arrival.look), ..stage.arrival } }
+    let share = if tall { 0.8 } else { 0.68 }
+    out.arrival = in_world(nest, compose(bones, den, nest, picture, aspect, first, Limits { x: share, y: share }))
+
+    let both = Crowd {}
+    join_box(mut both, BUN_BOX, BUN_WATCH)
+    join_box(mut both, RAHN_BOX, Berth {})
+    let close = if tall { stage.heads_tall } else { stage.heads }
+    out.heads = in_world(nest, compose(bones, den, nest, close, aspect, both, Limits { x: 0.86, y: 0.86 }))
+
+    let asleep = Crowd {}
+    join_box(mut asleep, RAHN_BOX, Berth {})
+    for i in 0..=22u32 { join_box(mut asleep, BUN_BOX, curling_up(SIGH_TIME + i.to_f64() * 0.25)) }
+    let limits = if tall { Limits { x: 0.78, y: 0.52 } } else { Limits { x: (0.97 - (words_width(aspect) + 0.03)) * 0.84, y: 0.78 } }
+    let rise = compose(bones, den, nest, stage.rise, aspect, asleep, limits)
+    out.rise = in_world(nest, rise)
+    out.crop = crop_beside_words(rise, aspect)
+    out.aspect = aspect
+}
+
+/// The part of the last picture that keeps the resting pair in the space the words leave.
+priv fn crop_beside_words(p: Pose, aspect: f64) -> math.Vec4 {
+    let pair = Crowd {}
+    join_box(mut pair, RAHN_BOX, Berth {})
+    join_box(mut pair, BUN_BOX, BUN_REST)
+    let ax = axes_of(minus(p.eye, p.look))
+    let half = std.f64.tan((p.fov * std.f64.PI) / 360.0)
+    let low = Limits { x: std.f64.INFINITY, y: std.f64.INFINITY }
+    let high = Limits { x: std.f64.NEG_INFINITY, y: std.f64.NEG_INFINITY }
+    for i in 0..pair.count.to_u64() {
+        let r = minus(pair.at[i], p.eye)
+        let deep = -dot(r, ax.back)
+        let x = dot(r, ax.right) / (deep * half * aspect)
+        let y = dot(r, ax.up) / (deep * half)
+        low = Limits { x: std.f64.min(low.x, x), y: std.f64.min(low.y, y) }
+        high = Limits { x: std.f64.max(high.x, x), y: std.f64.max(high.y, y) }
+    }
+    let words = words_width(aspect) + 0.03
+    let tall = aspect < 1.0
+    let space = if tall { Limits { x: 0.92, y: 0.6 } } else { Limits { x: 0.97 - words, y: 0.9 } }
+    // Close in a room the pair is already large. Crop only as far as both stay whole.
+    let least = if tall { 0.58 } else if aspect > 2.05 { 0.46 } else { 0.54 }
+    let fits = std.f64.max((high.x - low.x) / 2.0 / space.x, (high.y - low.y) / 2.0 / space.y)
+    let zoom = std.f64.min(1.0, std.f64.max(least, fits))
+    let to = if tall { Limits { x: 0.5, y: 0.32 } } else { Limits { x: (words + 0.97) / 2.0, y: 0.47 } }
+    let x = ((low.x + high.x) / 2.0 + 1.0) / 2.0 - to.x * zoom
+    let y = (1.0 - (low.y + high.y) / 2.0) / 2.0 - to.y * zoom
+    math.Vec4 { x: x.to_f32(), y: y.to_f32(), z: zoom.to_f32(), w: zoom.to_f32() }
+}

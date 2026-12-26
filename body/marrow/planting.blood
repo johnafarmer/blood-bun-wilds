@@ -1,0 +1,94 @@
+/// All that grows in a world: plants in beds 16 m wide, and the cards that stand in for woods too far away or too many to plant one by
+/// one. A world's art says what each piece looks like. This says where it stands.
+namespace marrow
+
+/// Width of a bed, in meters. Beds lie on a grid with a corner at 0, 0.
+pub const BED: f32 = 16.0
+
+/// One plant, or a berry, a berry bush or the quilt, which are drawn the way plants are.
+@repr(C) @derive(Copy)
+pub struct Sprig {
+    pub at: math.Vec3 = math.Vec3 {}
+    /// It turns by roll about z, then pitch about x, then yaw about y.
+    pub yaw: f32 = 0.0
+    pub pitch: f32 = 0.0
+    pub roll: f32 = 0.0
+    pub size: f32 = 1.0
+    /// 0 to 1: how its color differs from the next one's.
+    pub tint: f32 = 0.5
+    /// 0 to 1, lowest first in a bed: a tier draws the ones up to its own share. -1 for one that was set down by hand.
+    pub density: f32 = -1.0
+    /// Its number in the world's list of pieces.
+    pub piece: u32 = 0
+    /// The berry, haven or mound it is, as a number in `Bones`, or -1.
+    pub berry: i32 = -1
+    pub haven: i32 = -1
+    pub mound: i32 = -1
+}
+
+/// The sprigs of one bed lie together: first those set down by hand, then the wild ones.
+@repr(C) @derive(Copy, bind.Pack)
+pub struct Bed {
+    /// Its middle, and the lowest and highest ground anything in it stands on.
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub low: f32 = 0.0
+    pub high: f32 = 0.0
+    pub from: u32 = 0
+    pub set: u32 = 0
+    pub wild: u32 = 0
+}
+
+/// A flat picture of trees, bushes or tall grass, from its foot up. Its corners are `foot` plus or minus half of `side`, and the same
+/// again with `rise` on top.
+@repr(C) @derive(Copy)
+pub struct Card {
+    pub foot: math.Vec3 = math.Vec3 {}
+    /// Which picture of the sheet, counted along its rows of four from the bottom one up.
+    pub tile: f32 = 0.0
+    pub side: math.Vec3 = math.Vec3 {}
+    pub light: f32 = 1.0
+    pub rise: math.Vec3 = math.Vec3 {}
+    /// The way the bank behind it climbs, in radians from +x toward +z.
+    pub aspect: f32 = 0.0
+}
+
+/// Cards that are drawn or left out together, and the ball that holds them.
+@repr(C) @derive(Copy)
+pub struct Stand {
+    pub middle: math.Vec3 = math.Vec3 {}
+    pub radius: f32 = 0.0
+    /// Undergrowth: only drawn as far as single plants are.
+    pub near: bool = false
+    pub from: u32 = 0
+    pub count: u32 = 0
+}
+
+/// A fallen leaf or a pebble, lying flat on the ground.
+@repr(C) @derive(Copy)
+pub struct Crumb {
+    pub at: math.Vec3 = math.Vec3 {}
+    /// How high and long it is against the art tool's own, and how wide.
+    pub size: f32 = 1.0
+    pub wide: f32 = 1.0
+    /// How much of its color is left after dirt and shade.
+    pub light: f32 = 1.0
+    pub turn: math.Quat = math.Quat { w: 1.0 }
+    /// A leaf, or a pebble, in the first or the second of its two colors.
+    pub leaf: bool = false
+    pub second: bool = false
+}
+
+/// A bush or a tree on far hills, made of crossed cards that never move.
+@repr(C) @derive(Copy)
+pub struct Shrub {
+    pub at: math.Vec3 = math.Vec3 {}
+    pub yaw: f32 = 0.0
+    pub size: f32 = 1.0
+    /// 0 to 1: how its color differs from the next one's.
+    pub shade: f32 = 0.5
+    /// Meters along the path beside it, so that a stretch of hills can be drawn at once.
+    pub along: f32 = 0.0
+    /// A tree and not a bush.
+    pub tree: bool = false
+}

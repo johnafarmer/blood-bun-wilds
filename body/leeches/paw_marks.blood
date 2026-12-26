@@ -1,0 +1,243 @@
+/// What a friend wants, done on a real device: keys and a mouse, a gamepad, or thumbs on glass. Nothing here waits for a receipt, because a
+/// thumb does not either. The browser keeps the order.
+namespace leeches
+
+@derive(Copy, std.Eq)
+pub enum Device { Keyboard, Gamepad, Touch, Bench }
+
+pub fn Device.name(d: Device) -> str { if d == .Keyboard { "keyboard" } else if d == .Gamepad { "gamepad" } else if d == .Touch { "touch" } else { "none" } }
+
+/// How far each device turns the camera, as the game has it: radians for each pixel of the mouse and of a thumb, and radians a second for
+/// a stick pushed all the way, which does nothing in its middle.
+priv const MOUSE: f64 = 0.0024
+priv const THUMB: f64 = 0.0045
+priv const STICK: f64 = 2.6
+priv const DEAD: f64 = 0.14
+/// The four ways of the cross, a bit each, and the most steps on it from one button to another.
+priv const CROSS_UP: u32 = 4096
+priv const CROSS_DOWN: u32 = 8192
+priv const CROSS_LEFT: u32 = 16384
+priv const CROSS_RIGHT: u32 = 32768
+priv const FAR_TO_GO: u32 = 12
+/// Buttons whose middles are no further apart in height than this many pixels stand on one line.
+priv const SAME_LINE: f64 = 24.0
+/// Pixels from the middle of the drawn stick to its edge.
+priv const RIM: f64 = 48.0
+priv const EDGE: f64 = 8.0
+/// Pixels to try the mouse with.
+priv const TRY: f64 = 40.0
+/// And the most it goes in a frame on its way back to the middle.
+priv const STRIDE: f64 = 60.0
+
+pub struct Hands {
+    pub device: Device
+    priv keys: Vec<str> = []
+    /// How the browser treats the mouse, and where it is.
+    pub mouse: Mouse = .Held
+    pub pointer: Pointer
+    /// How the mouse came to turn the camera, in a few words.
+    pub grasp: str = ""
+    /// Chooses with the mouse, where it would press Enter.
+    pub clicks: bool = false
+    /// How far the camera should have turned by now, to the left, by everything that the page has heard, in radians.
+    pub turned: f64 = 0.0
+    priv fingers: Fingers = Fingers {}
+    /// The middle of the stick, of jump, of dash and, where there is one, of spin.
+    priv thumbs: Vec<Vec<f64>> = []
+    priv width: f64 = 0.0
+    priv look_x: f64 = 0.0
+    priv look_y: f64 = 0.0
+    priv looking: bool = false
+}
+
+pub fn Hands.new(device: Device, grip: Grip) -> Hands {
+    Hands { device, width: grip.width.to_f64(), mouse: grip.mouse, pointer: Pointer.new(grip), look_y: grip.height.to_f64() * 0.28 }
+}
+
+/// Once a run is on: takes hold of the mouse, or finds the buttons on the glass.
+pub fn Hands.settle(mut h: Hands, mut l: Leech) needs { Wet } fails { Clot } {
+    if h.device == .Keyboard { h.take_mouse(mut l)? }
+    if h.device == .Touch {
+        let spots = l.ask(THUMBS)?
+        h.thumbs = std.json.decode<Vec<Vec<f64>>>(spots) catch { e => fail Clot { why: "There is nothing to put a thumb on: $e" } }
+    }
+}
+
+/// Where the page did not take the mouse by itself, a click into the picture asks for it. A mouse that nothing holds turns the camera by
+/// itself on some pages and only with its button down on others, so the hand tries.
+priv fn Hands.take_mouse(mut h: Hands, mut l: Leech) needs { Wet } fails { Clot } {
+    h.drop_mouse(mut l)?
+    h.grasp = "taken at once"
+    if !l.is_caught()? {
+        h.grasp = "taken after a click"
+        l.move_mouse(h.pointer)?
+        for down in [true, false] { l.press_mouse(mut h.pointer, down)? }
+        l.frames(4)?
+    }
+    let caught = l.is_caught()?
+    if caught && h.mouse == .Held {
+        h.pointer.catch()
+        return
+    }
+    if !caught { h.grasp = "free" }
+    let before = l.told()?.yaw
+    let _ = h.pointer.push(TRY)
+    l.move_mouse(h.pointer)?
+    l.frames(3)?
+    let turns = std.f64.abs(turn_between(before, l.told()?.yaw)) > TRY * MOUSE / 2.0
+    let _ = h.pointer.push(-TRY)
+    l.move_mouse(h.pointer)?
+    l.frames(3)?
+    if turns { return }
+    h.grasp = "dragged"
+    l.press_mouse(mut h.pointer, true)?
+}
+
+priv fn Leech.is_caught(mut l: Leech) -> bool needs { Wet } fails { Clot } { l.ask("!!document.pointerLockElement")? == "true" }
+
+/// The page has let go of it, for a menu.
+priv fn Hands.drop_mouse(mut h: Hands, mut l: Leech) needs { Wet } fails { Clot } {
+    h.pointer.free()
+    if h.pointer.down { l.press_mouse(mut h.pointer, false)? }
+}
+
+/// Turns the camera to the left by as much as `look`, as far as the screen lets it.
+priv fn Hands.push_mouse(mut h: Hands, mut l: Leech, look: f64) needs { Wet } fails { Clot } {
+    let by = -look / MOUSE
+    if h.pointer.down && h.pointer.at_edge(by) {
+        // Up with the button, over to the other side, and down again.
+        l.press_mouse(mut h.pointer, false)?
+        h.pointer.x = if by < 0.0 { h.width - EDGE } else { EDGE }
+        l.move_mouse(h.pointer)?
+        l.press_mouse(mut h.pointer, true)?
+    }
+    let from = h.pointer.x
+    h.turned -= h.pointer.push(by) * MOUSE
+    if h.pointer.x == from { return }
+    l.move_mouse(h.pointer)?
+    if h.mouse == .Claimed && h.pointer.near_edge() && l.is_caught()? { for _ in 0..PUSHES { l.move_mouse(h.pointer)? } }
+}
+
+/// Brings a loose mouse back to the middle of the page, a stride a frame.
+pub fn Hands.center_mouse(mut h: Hands, mut l: Leech) needs { Wet } fails { Clot } {
+    if h.device != .Keyboard || h.pointer.held || h.pointer.down { return }
+    let middle = std.f64.floor(h.width / 2.0)
+    while std.f64.abs(middle - h.pointer.x) > 1.0 {
+        h.push_mouse(mut l, -std.f64.clamp(middle - h.pointer.x, -STRIDE, STRIDE) * MOUSE)?
+        l.frames(1)?
+    }
+}
+
+/// Does what is wanted until the next frame. `dt` is how long that is likely to be, in seconds.
+pub fn Hands.hold(mut h: Hands, mut l: Leech, held: Held, dt: f64) needs { Wet } fails { Clot } {
+    match h.device {
+        .Keyboard => h.type_keys(mut l, held)?
+        .Gamepad => {
+            // A stick turns the camera at a speed, so a small turn is a small push.
+            let push = std.f64.clamp(-held.look / (STICK * std.f64.clamp(dt, 0.004, 0.1)), -1.0, 1.0)
+            let look_x = if push == 0.0 { 0.0 } else { std.f64.copysign(DEAD + (1.0 - DEAD) * std.f64.sqrt(std.f64.abs(push)), push) }
+            h.turned -= push * STICK * dt
+            let buttons = (if held.jump { 1u32 } else { 0u32 }) | (if held.dash { 4u32 } else { 0u32 }) | (if held.spin { 2u32 } else { 0u32 })
+            l.squeeze(Pad { x: held.x, y: -held.y, look_x, buttons })?
+        }
+        .Touch => h.press_glass(mut l, held)?
+        .Bench => ()
+    }
+}
+
+pub fn Hands.let_go(mut h: Hands, mut l: Leech) needs { Wet } fails { Clot } {
+    for id in 1u32..=5 { h.fingers.lift(mut l, id)? }
+    h.looking = false
+    if h.device != .Touch { h.hold(mut l, Held {}, 0.02)? }
+}
+
+pub fn Hands.type_keys(mut h: Hands, mut l: Leech, held: Held) needs { Wet } fails { Clot } {
+    let next: Vec<str> = []
+    if held.jump { next.push("Space") }
+    if held.dash { next.push("ShiftLeft") }
+    if held.spin { next.push("KeyQ") }
+    if held.y > 0.3 { next.push("KeyW") }
+    if held.y < -0.3 { next.push("KeyS") }
+    if held.x > 0.3 { next.push("KeyD") }
+    if held.x < -0.3 { next.push("KeyA") }
+    for key in h.keys { if !next.contains(key) { l.key_up(key)? } }
+    for key in next { if !h.keys.contains(key) { l.key_down(key)? } }
+    h.keys = next
+    if std.f64.abs(held.look) > 0.00001 { h.push_mouse(mut l, held.look)? }
+}
+
+pub fn Hands.press_glass(mut h: Hands, mut l: Leech, held: Held) needs { Wet } fails { Clot } {
+    if std.f64.hypot(held.x, held.y) >= 0.05 {
+        // A thumb comes down in the middle and is pushed from there.
+        if !h.fingers.is_down(1) { h.fingers.touch(mut l, 1, h.thumbs[0][0], h.thumbs[0][1])? }
+        h.fingers.touch(mut l, 1, h.thumbs[0][0] + held.x * RIM, h.thumbs[0][1] - held.y * RIM)?
+    } else { h.fingers.lift(mut l, 1)? }
+    for (id, wanted, button) in [(2u32, held.jump, 1u64), (3u32, held.dash, 2u64), (5u32, held.spin, 3u64)] {
+        if wanted == h.fingers.is_down(id) || button >= h.thumbs.len() { continue }
+        let spot = h.thumbs[button].clone()
+        if wanted { h.fingers.touch(mut l, id, spot[0], spot[1])? } else { h.fingers.lift(mut l, id)? }
+    }
+    if std.f64.abs(held.look) < 0.000001 { return }
+    let by = -held.look / THUMB
+    if h.looking && (h.look_x + by < EDGE || h.look_x + by > h.width - EDGE) {
+        h.fingers.lift(mut l, 4)?
+        h.looking = false
+    }
+    if !h.looking {
+        h.look_x = h.width * 0.72
+        h.fingers.touch(mut l, 4, h.look_x, h.look_y)?
+        h.looking = true
+    }
+    let from = h.look_x
+    h.look_x = std.f64.clamp(from + by, EDGE, h.width - EDGE)
+    h.turned -= (h.look_x - from) * THUMB
+    h.fingers.touch(mut l, 4, h.look_x, h.look_y)?
+}
+
+/// Presses a button of the page, the way this device does. Says whether there was one.
+pub fn Hands.choose(mut h: Hands, mut l: Leech, name: str) -> bool needs { Wet } fails { Clot } {
+    if h.device == .Gamepad { return h.steer_to(mut l, name)? }
+    let found = l.ask("$BUTTON(${quoted(name)})")?
+    let spot = std.json.decode<Vec<f64>>(found) catch { e => fail Clot { why: "Where is $name? $e" } }
+    if spot.len() < 2 { return false }
+    match h.device {
+        .Keyboard => {
+            if h.clicks {
+                h.drop_mouse(mut l)?
+                h.pointer.x = std.f64.floor(spot[0])
+                h.pointer.y = std.f64.floor(spot[1])
+                l.click(h.pointer.x, h.pointer.y)?
+            } else { l.press("Enter")? }
+        }
+        .Touch => {
+            h.fingers.touch(mut l, 9, spot[0], spot[1])?
+            h.fingers.lift(mut l, 9)?
+        }
+        .Gamepad | .Bench => return false
+    }
+    true
+}
+
+/// Goes there on the cross, one button after another, first to the right line and then along it, and presses once he is on it.
+priv fn Hands.steer_to(mut h: Hands, mut l: Leech, name: str) -> bool needs { Wet } fails { Clot } {
+    for _ in 0..FAR_TO_GO {
+        let said = l.ask("$WAY_TO(${quoted(name)})")?
+        let way = std.json.decode<Vec<f64>>(said) catch { e => fail Clot { why: "Where is $name? $e" } }
+        if way.len() < 2 { return false }
+        if way[0] == 0.0 && way[1] == 0.0 {
+            h.squeeze_once(mut l, 1)?
+            return true
+        }
+        let to_side = std.f64.abs(way[1]) < SAME_LINE
+        h.squeeze_once(mut l, if to_side { if way[0] < 0.0 { CROSS_LEFT } else { CROSS_RIGHT } } else if way[1] < 0.0 { CROSS_UP } else { CROSS_DOWN })?
+    }
+    fail Clot { why: "The cross does not lead to $name" }
+}
+
+/// A gamepad is only looked at once a frame, so a button stays down for a few.
+pub fn Hands.squeeze_once(mut h: Hands, mut l: Leech, buttons: u32) needs { Wet } fails { Clot } {
+    for held in [buttons, 0] {
+        l.squeeze(Pad { buttons: held })?
+        l.frames(3)?
+    }
+}

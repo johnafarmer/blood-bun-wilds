@@ -1,0 +1,221 @@
+/// Undoes the wrapping the art tools put round their numbers, EXT_meshopt_compression: points as differences in byte
+/// planes, triangles as steps along shared edges, directions folded onto a square.
+/// https://github.com/zeux/meshoptimizer describes the format.
+namespace bank
+
+/// Undoes the zigzag that keeps small steps back small as well.
+@inline
+priv fn unzig(v: u32) -> u32 { (v >> 1) ^ (0u32.wrapping_sub(v & 1)) }
+
+/// Reads on, and gives nothing past the end. Whoever asks checks at the end that it was all there.
+@derive(Copy)
+priv struct Straw { bytes: [u8], at: u64 }
+
+@inline @overflow(wrap)
+priv fn Straw.byte(mut s: Straw) -> u8 {
+    let at = s.at
+    s.at += 1
+    if at < s.bytes.len() { s.bytes[at] } else { 0 }
+}
+
+pub fn unwrap_points(bytes: [u8], count: u64, stride: u64) -> Option<Vec<u8>> {
+    if bytes.is_empty() || (bytes[0] != 0xa0 && bytes[0] != 0xa1) || stride == 0 || stride % 4 != 0 || stride > 256 { return .None }
+    let newer = bytes[0] == 0xa1
+    let tail = if newer { stride + stride / 4 } else { stride }
+    let padded = std.num.max(tail, if newer { 24 } else { 32 })
+    if bytes.len() < 1 + padded { return .None }
+    let last: Vec<u8> = bytes[bytes.len() - tail..bytes.len() - tail + stride].to_vec()
+    let ways: [u8] = if newer { bytes[bytes.len() - stride / 4..] } else { bytes[0..0] }
+    let most = std.num.min(8192 / stride / 16 * 16, 256)
+    let out: Vec<u8> = Vec.zeroed_u8(count * stride)
+    let steps: Vec<u8> = Vec.zeroed_u8(most * stride)
+    let s = Straw { bytes: bytes[0..bytes.len() - padded], at: 1 }
+    let base: u64 = 0
+    while base < count {
+        let rows = std.num.min(count - base, most)
+        s.planes(mut steps, rows, stride, newer)
+        for row in 0..rows {
+            for k in 0..stride / 4 {
+                let way = if newer { ways[k] } else { 0 }
+                let at = k * 4
+                let now = std.bytes.load_u32_le(last, at)
+                let step = steps[at * rows + row].to_u32() | steps[(at + 1) * rows + row].to_u32() << 8
+                    | steps[(at + 2) * rows + row].to_u32() << 16 | steps[(at + 3) * rows + row].to_u32() << 24
+                let next: u32 = match way & 3 {
+                    0 => by_lanes(now, step, 8)
+                    1 => by_lanes(now, step, 16)
+                    _ => now ^ step.rotate_right((way >> 4).to_u32())
+                }
+                std.bytes.store_u32_le_slice(mut last, at, next)
+                std.bytes.store_u32_le_slice(mut out, (base + row) * stride + at, next)
+            }
+        }
+        base += rows
+    }
+    if s.at == s.bytes.len() { .Some(out) } else { .None }
+}
+
+/// Adds zigzag steps to each lane of a word by itself.
+@overflow(wrap)
+priv fn by_lanes(now: u32, step: u32, bits: u32) -> u32 {
+    let mask: u32 = (1 << bits) - 1
+    let out: u32 = 0
+    let shift: u32 = 0
+    while shift < 32 {
+        out |= (((now >> shift) + unzig(step >> shift & mask)) & mask) << shift
+        shift += bits
+    }
+    out
+}
+
+/// One block's steps, a plane for each byte of the stride. Sixteen rows at a time say how many bits theirs need.
+priv fn Straw.planes(mut s: Straw, mut steps: [u8], rows: u64, stride: u64, newer: bool) {
+    let groups = (rows + 15) / 16
+    let controls = s.at
+    if newer { s.at += stride / 4 }
+    let room: [u8; 256] = [0; 256]
+    for plane in 0..stride {
+        let control: u8 = if newer && controls + plane / 4 < s.bytes.len() { s.bytes[controls + plane / 4] >> (2 * (plane % 4).to_u8()) & 3 } else { 0 }
+        if control >= 2 {
+            for r in 0..rows { steps[plane * rows + r] = if control == 3 { s.byte() } else { 0 } }
+            continue
+        }
+        let heads = s.at
+        s.at += (groups + 3) / 4
+        for g in 0..groups {
+            let head = if heads + g / 4 < s.bytes.len() { s.bytes[heads + g / 4] >> (2 * (g % 4).to_u8()) & 3 } else { 0 }
+            let bits: u64 = if !newer { [0u64, 2, 4, 8][head.to_u64()] } else if control == 0 { [0u64, 1, 2, 4][head.to_u64()] } else { [1u64, 2, 4, 8][head.to_u64()] }
+            s.sixteen(mut room, g * 16, bits)
+        }
+        for r in 0..rows { steps[plane * rows + r] = room[r] }
+    }
+}
+
+/// Sixteen bytes of `bits` bits each. The largest value says that the real one follows whole.
+priv fn Straw.sixteen(mut s: Straw, mut room: [u8], at: u64, bits: u64) {
+    if bits == 0 || bits == 8 {
+        for k in 0u64..16 { room[at + k] = if bits == 8 { s.byte() } else { 0 } }
+        return
+    }
+    let from = s.at
+    s.at += 2 * bits
+    let full = (1u32 << bits.to_u32()) - 1
+    let each = 8 / bits
+    for k in 0u64..16 {
+        let byte = if from + k / each < s.bytes.len() { s.bytes[from + k / each].to_u32() } else { 0 }
+        // One bit at a time starts at the low end, wider ones at the high end.
+        let shift = if bits == 1 { k % 8 } else { 8 - bits - (k % each) * bits }
+        let v = byte >> shift.to_u32() & full
+        room[at + k] = if v == full { s.byte() } else { v.to_u8() }
+    }
+}
+
+priv fn Straw.long(mut s: Straw) -> u32 {
+    let out: u32 = 0
+    for i in 0u32..5 {
+        let b = s.byte().to_u32()
+        out |= (b & 127) << (7 * i)
+        if b < 128 { break }
+    }
+    out
+}
+
+/// The points and edges the last triangles left open, and the next new point.
+priv struct Weave {
+    edges: [(u32, u32); 16]
+    edge_at: u64
+    points: [u32; 16]
+    point_at: u64
+    next: u32
+    last: u32
+}
+
+priv fn Weave.edge(mut w: Weave, a: u32, b: u32) {
+    w.edges[w.edge_at & 15] = (a, b)
+    w.edge_at += 1
+}
+
+priv fn Weave.point(mut w: Weave, p: u32) {
+    w.points[w.point_at & 15] = p
+    w.point_at += 1
+}
+
+@overflow(wrap)
+priv fn Weave.seen(w: Weave, back: u32) -> u32 { w.points[(w.point_at - 1 - back.to_u64()) & 15] }
+
+@overflow(wrap)
+priv fn Weave.fresh(mut w: Weave) -> u32 {
+    w.next += 1
+    w.next - 1
+}
+
+@overflow(wrap)
+priv fn Weave.stepped(mut w: Weave, step: u32) -> u32 {
+    w.last += unzig(step)
+    w.last
+}
+
+@overflow(wrap)
+pub fn unwrap_triangles(bytes: [u8], count: u64, stride: u64) -> Option<Vec<u8>> {
+    if bytes.is_empty() || bytes[0] != 0xe1 || count % 3 != 0 || (stride != 2 && stride != 4) { return .None }
+    let triangles = count / 3
+    if bytes.len() < 1 + triangles + 16 { return .None }
+    let usual = bytes[bytes.len() - 16..]
+    let s = Straw { bytes: bytes[0..bytes.len() - 16], at: 1 + triangles }
+    let w = Weave { edges: [(0, 0); 16], edge_at: 0, points: [0; 16], point_at: 0, next: 0, last: 0 }
+    let out: Vec<u8> = Vec.with_capacity(count * stride)
+    for t in 0..triangles {
+        let code = bytes[1 + t].to_u32()
+        let high = code >> 4
+        let low = code & 15
+        let (a, b, c): (u32, u32, u32) = (0, 0, 0)
+        if high < 15 {
+            let open = w.edges[(w.edge_at - 1 - high.to_u64()) & 15]
+            a = open.0
+            b = open.1
+            c = match low {
+                0 => w.fresh()
+                13 => w.stepped(1)
+                14 => w.stepped(2)
+                15 => w.stepped(s.long())
+                _ => w.seen(low)
+            }
+            if low == 0 || low > 12 { w.point(c) }
+            w.edge(c, b)
+            w.edge(a, c)
+        } else {
+            let pair = if low < 14 { usual[low.to_u64()].to_u32() } else { s.byte().to_u32() }
+            if low >= 14 && pair == 0 { w.next = 0 }
+            let (y, z) = (pair >> 4, pair & 15)
+            a = if low == 15 { w.stepped(s.long()) } else { w.fresh() }
+            b = if y == 0 { w.fresh() } else if y == 15 && low >= 14 { w.stepped(s.long()) } else { w.seen(y - 1) }
+            c = if z == 0 { w.fresh() } else if z == 15 && low >= 14 { w.stepped(s.long()) } else { w.seen(z - 1) }
+            w.point(a)
+            if y == 0 || (y == 15 && low >= 14) { w.point(b) }
+            if z == 0 || (z == 15 && low >= 14) { w.point(c) }
+            w.edge(b, a)
+            w.edge(c, b)
+            w.edge(a, c)
+        }
+        for p in [a, b, c] { if stride == 2 { out.push_u16_le(p.to_u16()) } else { out.push_u32_le(p) } }
+    }
+    if s.at == s.bytes.len() { .Some(out) } else { .None }
+}
+
+/// Directions folded onto a square in bytes, back to three numbers of up to 127. Rounds the way the reference does,
+/// halves upward.
+pub fn unwrap_directions(mut bytes: [u8]) {
+    for i in 0..bytes.len() / 4 {
+        let at = i * 4
+        let one = bytes[at + 2].to_i8().to_f64()
+        let x = bytes[at].to_i8().to_f64() / one
+        let y = bytes[at + 1].to_i8().to_f64() / one
+        let z = 1.0 - x.abs() - y.abs()
+        let over = std.f64.max(-z, 0.0)
+        x -= if x >= 0.0 { over } else { -over }
+        y -= if y >= 0.0 { over } else { -over }
+        let k = 127.0 / (x * x + y * y + z * z).sqrt()
+        let whole: [f64; 3] = [x, y, z]
+        for j in 0u64..3 { bytes[at + j] = (whole[j] * k + 0.5).floor().to_i8().to_u8() }
+    }
+}

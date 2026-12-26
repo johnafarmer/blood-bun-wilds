@@ -1,0 +1,99 @@
+/// How it feels to ride. Every number that a hand would notice is here and has a name. Meters, seconds, radians.
+namespace rush
+
+pub const STEP: f64 = 1.0 / 120.0
+
+// Weight. A key goes into his lean first, and the lean goes into the board, so a turn begins softly and ends softly.
+const LEANS: f64 = 13.0
+const TURNS: f64 = 7.5
+/// How steeply he goes up and down the wall when he leans all the way.
+const CLIMBS: f64 = 0.72
+const DROPS: f64 = 0.66
+
+// Speed. Height is worth what it is worth, and the wave gives and takes the rest.
+const GRAVITY: f64 = 12.0
+/// What the calm water and the wall carry him at when nobody does anything.
+const ADRIFT: f64 = 7.2
+const CARRIED: f64 = 9.8
+/// What of that is gone when nobody has steered for a while. The wave comes after whoever dawdles.
+const DAWDLES: f64 = 1.3
+/// Meters over which speed above that is spent, and speed below it is won back.
+const SPENDS: f64 = 27.0
+const GAINS: f64 = 12.0
+/// What a run up the wall and one down it are worth on top, in meters a second squared: pumping.
+const PUMPS: f64 = 2.2
+const DIVES: f64 = 5.4
+const SLOWEST: f64 = 3.2
+const FASTEST: f64 = 18.0
+const DASH: f64 = 10.0
+const DASHES: f64 = 0.42
+const RESTS: f64 = 2.2
+/// The same from under the lip: it shoots him toward the light, and for so many seconds the wave takes a breath.
+const SHOOTS: f64 = 17.0
+const SHOT: f64 = 1.7
+
+// The line that holds itself. Hands off, the board settles where the wall is this steep, and takes its time about it.
+const HOME: f64 = 0.5
+const STEADY: f64 = 0.55
+/// How early the lip and the calm water begin to turn him back, as a share of the way left each second.
+const TURNS_BACK: f64 = 3.0
+const CALMEST: f64 = -7.0
+/// The same inside the barrel, a board's length in front of where its lip comes down.
+const TUCKED: f64 = -1.2
+
+// Air.
+const HOP: f64 = 3.7
+const HOP_FALLS: f64 = 9.5
+/// A press this many seconds early still counts, at the lip and at a landing.
+const EARLY: f64 = 0.75
+const PATIENT: f64 = 0.16
+/// How fast he leaves the lip, from a slow climb to a fast one: a hop just over the edge, or four meters of sky.
+const LEAST: f64 = 2.4
+const MOST: f64 = 7.7
+const SLOW_CLIMB: f64 = 2.8
+const FAST_CLIMB: f64 = 5.8
+/// What pulls him back on the way up, near the top and on the way down. Up is soft, the top floats, and down has weight.
+const RISES: f64 = 7.4
+const FLOATS: f64 = 4.4
+const FALLS: f64 = 15.0
+/// Where on the wall he comes down when he lets it happen, as a share of the way to the lip, and how fast he moves out from the wall then,
+/// so that he meets the water nearly along it.
+const COMES_DOWN: f64 = 0.86
+const SLIDES_IN: f64 = -4.2
+/// The same for a mere hop, which has no time to swing out.
+const DROPS_IN: f64 = -1.5
+const SPINS: f64 = 5.2
+/// How far from straight a landing may be. It counts both ways round, since the board rides backwards as well.
+const FORGIVES: f64 = 0.98
+
+/// The most the board may turn from one step to the next, in degrees, in any air and any landing. A whole turn in the sky needs most of it.
+pub const MOST_TURN: f32 = 4.8
+
+/// Seconds from a splash until everything is as it was, and how long the water holds the board.
+const DUNKED: f64 = 1.9
+const HELD: f64 = 0.5
+
+/// 0 up to `low`, 1 from `high`, and soft at both ends.
+@inline fn soft(low: f64, high: f64, x: f64) -> f64 {
+    let t = std.f64.clamp((x - low) / (high - low), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+@inline fn mix(a: f64, b: f64, share: f64) -> f64 { a + (b - a) * share }
+
+/// The shortest way back to a whole number of these turns.
+fn off_by(angle: f64, every: f64) -> f64 { angle - std.f64.floor(angle / every + 0.5) * every }
+
+/// Something that goes where it is wanted without ever jumping: it has weight, and it does not swing past. One formula and no small
+/// steps, so it goes the same way at any frame rate.
+@repr(C) @derive(Copy)
+struct Drawn { now: f64 = 0.0, going: f64 = 0.0 }
+
+fn Drawn.to(mut d: Drawn, want: f64, rate: f64, dt: f64) -> f64 {
+    let off = d.now - want
+    let push = (d.going + rate * off) * dt
+    let fade = std.f64.exp(-rate * dt)
+    d.now = want + (off + push) * fade
+    d.going = (d.going - rate * push) * fade
+    d.now
+}

@@ -1,0 +1,217 @@
+/// Where Bun touches the world, and how it moves him out of itself.
+/// One rounding for each operation, in the order written. The order is part of the feel: change none of it.
+namespace paws
+
+priv const OVERLAP: f32 = -0.005
+/// A wall is something that pushes sideways at least this much, squared.
+priv const ACROSS: f32 = 0.01
+/// This near to a floor is on it.
+priv const TOUCHING: f32 = 0.0005
+priv const NOWHERE_NEAR: f32 = 1000.0
+
+/// How far off something is, below zero inside it, and which way it pushes. For the ground, its height.
+@derive(Copy)
+priv struct Touch { far: f32, normal: math.Vec3 }
+
+/// What a push out of the world came to. -1 for the ground, or for no wall.
+@derive(Copy)
+priv struct Contact {
+    held: bool = false
+    normal: math.Vec3 = math.Vec3 { y: 1.0 }
+    by: i32 = -1
+    walled: bool = false
+    wall: math.Vec3 = math.Vec3 { z: 1.0 }
+    wall_by: i32 = -1
+    lift: f32 = 0.0
+}
+
+/// The nearest floor just under his feet, for when nothing holds them.
+@derive(Copy)
+priv struct Floor { found: bool = false, far: f32, normal: math.Vec3 = math.Vec3 { y: 1.0 }, by: i32 = -1 }
+
+priv fn row_at(first: i64, count: u32) -> u64 { std.num.clamp(first, 0, count.to_i64() - 1).to_u64() }
+
+priv fn in_patch(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > PATCH_EDGE { PATCH_EDGE } else { x } }
+
+/// The height of the ground at a point, and which way it faces.
+priv fn ground_touch(g: Place, patch: Patch, x: f32, z: f32) -> Touch {
+    let u = in_patch((x - patch.origin_x) * patch.per_meter)
+    let v = in_patch((z - patch.origin_z) * patch.per_meter)
+    let ix = std.num.min(u.to_i32(), LAST_CELL)
+    let iz = std.num.min(v.to_i32(), LAST_CELL)
+    let tx = u - ix.to_f32()
+    let tz = v - iz.to_f32()
+    let x0 = row_at(patch.first_x + ix.to_i64(), g.count_x)
+    let x1 = row_at(patch.first_x + ix.to_i64() + 1, g.count_x)
+    let z0 = row_at(patch.first_z + iz.to_i64(), g.count_z) * g.count_x.to_u64()
+    let z1 = row_at(patch.first_z + iz.to_i64() + 1, g.count_z) * g.count_x.to_u64()
+    let h00 = g.heights[z0 + x0]
+    let h10 = g.heights[z0 + x1]
+    let h01 = g.heights[z1 + x0]
+    let h11 = g.heights[z1 + x1]
+    let dx0 = h10 - h00
+    let dx1 = h11 - h01
+    let dz0 = h01 - h00
+    let dz1 = h11 - h10
+    let a = h00 + dx0 * tx
+    let b = h01 + dx1 * tx
+    let nx = -((dx0 + (dx1 - dx0) * tz) * patch.per_meter)
+    let nz = -((dz0 + (dz1 - dz0) * tx) * patch.per_meter)
+    let len = std.f32.sqrt(nx * nx + 1.0 + nz * nz)
+    Touch { far: a + (b - a) * tz, normal: math.Vec3 { x: nx / len, y: 1.0 / len, z: nz / len } }
+}
+
+priv fn hold_near(x: f32, half: f32) -> f32 { if x < -half { -half } else if x > half { half } else { x } }
+
+priv fn along(axis: math.Vec3, way: f32) -> math.Vec3 { math.Vec3 { x: axis.x * way, y: axis.y * way, z: axis.z * way } }
+
+/// The gap between a solid and a ball, and which way out of the solid the ball lies.
+priv fn solid_touch(s: marrow.Solid, cx: f32, cy: f32, cz: f32, ball: f32) -> Touch {
+    let dx = cx - s.center.x
+    let dy = cy - s.center.y
+    let dz = cz - s.center.z
+    let h = s.half
+    let reach = h.x + h.y + h.z + (s.radius + ball)
+    if dx * dx + dy * dy + dz * dz > reach * reach { return Touch { far: NOWHERE_NEAR, normal: math.Vec3 {} } }
+    let ax = s.axis_x
+    let ay = s.axis_y
+    let az = s.axis_z
+    let lx = dx * ax.x + dy * ax.y + dz * ax.z
+    let ly = dx * ay.x + dy * ay.y + dz * ay.z
+    let lz = dx * az.x + dy * az.y + dz * az.z
+    let ex = lx - hold_near(lx, h.x)
+    let ey = ly - hold_near(ly, h.y)
+    let ez = lz - hold_near(lz, h.z)
+    let apart = ex * ex + ey * ey + ez * ez
+    if apart > 0.0 {
+        let far = std.f32.sqrt(apart)
+        let inv = 1.0 / far
+        let nx = ex * inv
+        let ny = ey * inv
+        let nz = ez * inv
+        let normal = math.Vec3 {
+            x: nx * ax.x + ny * ay.x + nz * az.x
+            y: nx * ax.y + ny * ay.y + nz * az.y
+            z: nx * ax.z + ny * ay.z + nz * az.z
+        }
+        return Touch { far: far - s.radius - ball, normal }
+    }
+    if h.x == 0.0 && h.y == 0.0 && h.z == 0.0 {
+        return Touch { far: -(s.radius + ball), normal: math.Vec3 { y: 1.0 } }
+    }
+    // His middle is inside the box: out through the nearest side.
+    let px = h.x - (if lx < 0.0 { -lx } else { lx })
+    let py = h.y - (if ly < 0.0 { -ly } else { ly })
+    let pz = h.z - (if lz < 0.0 { -lz } else { lz })
+    if px <= py && px <= pz {
+        return Touch { far: -(px + s.radius + ball), normal: along(ax, if lx >= 0.0 { 1.0 } else { -1.0 }) }
+    }
+    if py <= pz {
+        return Touch { far: -(py + s.radius + ball), normal: along(ay, if ly >= 0.0 { 1.0 } else { -1.0 }) }
+    }
+    Touch { far: -(pz + s.radius + ball), normal: along(az, if lz >= 0.0 { 1.0 } else { -1.0 }) }
+}
+
+/// Whether there is no room for Bun to stand somewhere.
+priv fn blocked(g: Place, near: Nearby, ball: f32, at: math.Vec3) -> bool {
+    if ground_touch(g, near.patch, at.x, at.z).far > at.y + 0.005 { return true }
+    let cy = at.y + ball
+    for i in 0..near.count.to_u64() {
+        if solid_touch(neighbor(g, near, i), at.x, cy, at.z, ball).far < OVERLAP { return true }
+    }
+    false
+}
+
+/// Takes away the part of a speed that goes into a surface.
+priv fn stop_into(mut v: math.Vec3, n: math.Vec3) {
+    let into = v.x * n.x + (v.y * n.y + v.z * n.z)
+    if into < 0.0 { v = math.Vec3 { x: v.x - n.x * into, y: v.y - n.y * into, z: v.z - n.z * into } }
+}
+
+priv fn Contact.stand(mut c: Contact, normal: math.Vec3, by: i32) {
+    c.held = true
+    c.normal = normal
+    c.by = by
+}
+
+/// Moves him out of ground and solids, in four passes. With `snap` above zero his feet were down,
+/// and they settle on the nearest floor under them, up to that far away.
+priv fn push_out(g: Place, near: Nearby, tune: Tuning, snap: f32, mut at: math.Vec3, mut velocity: math.Vec3) -> Contact {
+    let out = Contact {}
+    for pass in 0..4 {
+        let settles = pass == 0 && snap > 0.0
+        let floor = Floor { far: snap }
+        touch_ground(g, near.patch, tune.walk_cos, settles, mut at, mut velocity, mut out, mut floor)
+        for i in 0..near.count.to_u64() {
+            touch_solid(neighbor(g, near, i), i.to_i32(), tune, settles, mut at, mut velocity, mut out, mut floor)
+        }
+        if settles && !out.held && floor.found {
+            let before = at.y
+            if floor.by < 0 {
+                at.y = before - floor.far
+            } else {
+                at.x = at.x - floor.normal.x * floor.far
+                at.y = before - floor.normal.y * floor.far
+                at.z = at.z - floor.normal.z * floor.far
+            }
+            out.lift = at.y - before
+            out.stand(floor.normal, floor.by)
+        }
+    }
+    out
+}
+
+priv fn touch_ground(
+    g: Place, patch: Patch, walk_cos: f32, settles: bool,
+    mut at: math.Vec3, mut velocity: math.Vec3, mut out: Contact, mut floor: Floor
+) {
+    let t = ground_touch(g, patch, at.x, at.z)
+    let n = t.normal
+    let walkable = n.y >= walk_cos
+    if at.y < t.far {
+        if walkable {
+            at.y = t.far
+            out.stand(n, -1)
+            return
+        }
+        // Too steep to stand on: a wall, and one that never throws him up.
+        let rise = if velocity.y > 0.0 { velocity.y } else { 0.0 }
+        let push = -((at.y - t.far) * n.y)
+        at = math.Vec3 { x: at.x + n.x * push, y: at.y + n.y * push, z: at.z + n.z * push }
+        stop_into(mut velocity, n)
+        if velocity.y > rise { velocity.y = rise }
+    } else if walkable && at.y - t.far <= TOUCHING {
+        at.y = t.far
+        out.stand(n, -1)
+    } else if settles && walkable && at.y - t.far <= floor.far {
+        floor = Floor { found: true, far: at.y - t.far, normal: n }
+    }
+}
+
+priv fn touch_solid(
+    s: marrow.Solid, i: i32, tune: Tuning, settles: bool,
+    mut at: math.Vec3, mut velocity: math.Vec3, mut out: Contact, mut floor: Floor
+) {
+    let t = solid_touch(s, at.x, at.y + tune.radius, at.z, tune.radius)
+    let n = t.normal
+    let walkable = n.y >= tune.walk_cos
+    if t.far < 0.0 {
+        let push = -t.far
+        at = math.Vec3 { x: at.x + n.x * push, y: at.y + n.y * push, z: at.z + n.z * push }
+        if walkable {
+            out.stand(n, i)
+            return
+        }
+        stop_into(mut velocity, n)
+        if n.x * n.x + n.z * n.z > ACROSS {
+            out.walled = true
+            out.wall = n
+            out.wall_by = i
+        }
+    } else if walkable && t.far <= TOUCHING {
+        at = math.Vec3 { x: at.x - n.x * t.far, y: at.y - n.y * t.far, z: at.z - n.z * t.far }
+        out.stand(n, i)
+    } else if settles && walkable && t.far <= floor.far {
+        floor = Floor { found: true, far: t.far, normal: n, by: i }
+    }
+}

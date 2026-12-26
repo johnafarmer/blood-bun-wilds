@@ -1,0 +1,166 @@
+/// The whole loop in a small yard with one of everything, at frame rates that jump about: given the same hands, every frame has to
+/// show what the first version of the game showed.
+namespace pulse
+
+priv const TREADS: [marrow.Footing; 13] = [.Grass, .Soil, .Moss, .Rock, .Wood, .Leaf, .Mushroom, .Gravel, .Water, .Quilt, .Ice, .Snow, .Sand]
+priv const PHASES: [marrow.Phase; 5] = [.Title, .Playing, .Returning, .Delivery, .Done]
+
+priv fn solid_from(mut v: Vial) -> marrow.Solid {
+    let center = v.vec3()
+    let half = v.vec3()
+    let radius = v.real()
+    let bounce = v.real()
+    let id = v.int().to_i32()
+    marrow.Solid { center, half, radius, bounce, id, footing: TREADS[v.int().to_u64()] }
+}
+
+/// The rest of a world, for whoever walks on it.
+priv fn landscape(mut v: Vial, mut bones: marrow.Bones) {
+    bones.ground.origin_x = v.real()
+    bones.ground.origin_z = v.real()
+    bones.ground.cell = v.real()
+    bones.ground.count_x = v.int()
+    bones.ground.count_z = v.int()
+    for i in 0..(bones.ground.count_x * bones.ground.count_z).to_u64() { bones.ground.heights[i] = v.real() }
+    bones.solid_count = v.int()
+    for i in 0..=bones.solid_count.to_u64() { bones.solids[i] = solid_from(mut v) }
+    bones.drifter_count = 1
+    let drifter = marrow.Drifter { solids_from: bones.solid_count, solids: 1 }
+    drifter.placed.at = v.vec3()
+    drifter.to = v.vec3()
+    drifter.period = v.real()
+    drifter.phase = v.real()
+    bones.drifters[0] = drifter
+    bones.path_count = v.int()
+    for i in 0..bones.path_count.to_u64() { bones.path[i] = v.vec3() }
+    bones.zone_count = v.int()
+    for i in 0..bones.zone_count.to_u64() {
+        let from = v.real()
+        bones.zones[i] = marrow.Zone { name: i.to_u32(), from, to: v.real() }
+    }
+}
+
+/// What lies under him there: one kind of ground after another along the path, as in the forest.
+priv fn floor_from(mut v: Vial, bones: marrow.Bones) -> skeleton.Floor {
+    let points = [skeleton.Point { x: p.x.to_f64(), y: p.y.to_f64(), z: p.z.to_f64() } for p in bones.path[0..bones.path_count.to_u64()]]
+    let treads: Vec<(f64, marrow.Footing)> = []
+    for _ in 0..v.int() {
+        let from = v.real().to_f64()
+        treads.push((from, TREADS[v.int().to_u64()]))
+    }
+    let long = bones.zones[(bones.zone_count - 1).to_u64()].to.to_f64()
+    skeleton.Floor.Plain { spine: skeleton.Spine.over(move points, long), treads }
+}
+
+/// Both are far too big to pass around, so each is made where it stays.
+priv fn new_world() -> Vec<marrow.Bones> { [marrow.Bones {}] }
+
+priv fn new_outing() -> Vec<Outing> { [Outing {}] }
+
+/// One frame of the recording, column by column.
+priv struct Film { real: Vec<Vec<u32>>, whole: Vec<Vec<u32>> }
+
+priv fn film(mut v: Vial, frames: u64) -> Film {
+    let real: Vec<Vec<u32>> = []
+    for _ in 0..41 { real.push(v.column(frames)) }
+    let whole: Vec<Vec<u32>> = []
+    for _ in 0..6 { whole.push(v.column(frames)) }
+    Film { real, whole }
+}
+
+priv fn cell(f: Film, column: u64, frame: u64) -> f32 { std.f32.from_bits(f.real[column][frame]) }
+
+/// Tells which number of a frame went astray. The heading may go round, so it is compared as a turn.
+priv fn check_reals(f: Film, frame: u64, from: u64, got: [f32], hair: f32) needs { std.test.Asserts } {
+    for i in 0..got.len() {
+        let want = cell(f, from + i, frame)
+        if std.f32.abs(got[i] - want) > hair { std.test.fail_msg("frame $frame, column ${from + i}: ${got[i]} for $want") }
+    }
+}
+
+priv fn check_frame(o: Outing, beat: marrow.Beat, f: Film, frame: u64) needs { std.test.Asserts } {
+    let bun = beat.bun
+    let look = if bun.glances { bun.glance } else { math.Vec3 {} }
+    check_reals(f, frame, 37, [o.bun.stance.at.x, o.bun.stance.at.y, o.bun.stance.at.z], 0.0001)
+    check_reals(f, frame, 5, [bun.at.x, bun.at.y, bun.at.z, bun.velocity.x, bun.velocity.y, bun.velocity.z, bun.speed], 0.0005)
+    if std.f32.abs(marrow.turn(bun.heading, cell(f, 12, frame))) > 0.0005 { std.test.fail_msg("frame $frame: heading ${bun.heading}") }
+    check_reals(f, frame, 13, [bun.turn_rate], 0.005)
+    check_reals(f, frame, 14, [bun.air_time, bun.wade, bun.lift, look.x, look.y, look.z], 0.001)
+    check_reals(f, frame, 20, [beat.through, beat.along], 0.0005)
+    assert beat.zone == f.whole[5][frame]
+    assert bun.footing == TREADS[f.whole[2][frame].to_u64()]
+    let log = beat.drifters[0]
+    check_reals(f, frame, 22, [log.x, log.y, log.z, beat.run.clock, beat.run.phase_time, bun.normal.x, bun.normal.y, bun.normal.z], 0.0002)
+    let wind = wind_at(cell(f, 30, frame).to_f64())
+    check_reals(f, frame, 31, [wind.toward.x, wind.toward.z, wind.speed, wind.gust], 0.0002)
+    check_reals(f, frame, 36, [beat.dig.dug[0]], 0.0001)
+    check_reals(f, frame, 40, [bun.snow + bun.shake], 0.0001)
+
+    let flags = f.whole[1][frame]
+    let got: [bool; 8] = [beat.paused, bun.grounded, bun.dashing, bun.dash_ready, bun.sliding, bun.glances, o.set_down, o.is_playing()]
+    for i in 0..8 { if got[i] != ((flags >> (i.to_u32() + 3)) & 1 == 1) { std.test.fail_msg("frame $frame: flag $i") } }
+    let support = f.whole[3][frame].to_i32()
+    assert bun.support == if support >= 100 { FIRST_ID + support - 100 } else { support - 1 }
+    assert beat.run.phase == PHASES[f.whole[4][frame].to_u64()]
+}
+
+/// Who said what, frame by frame.
+priv struct Said { left: u32, frame: u64, what: marrow.What }
+
+priv fn hear(mut s: Said, mut vial: Vial) {
+    if s.left == 0 {
+        s.frame = std.u64.MAX
+        return
+    }
+    s.left -= 1
+    s.frame = vial.int().to_u64()
+    s.what = what_of(vial.int())
+}
+
+priv fn play_frame(mut o: Outing, bones: marrow.Bones, floor: skeleton.Floor, yard: paws.Yard, film: Film, frame: u64, mut beat: marrow.Beat) {
+    let act = film.whole[0][frame] & 255
+    let flags = film.whole[1][frame]
+    if act == 1 { o.start(bones, floor) }
+    if act == 2 { o.to_title(bones, floor) }
+    if act == 1 || act == 2 { o.show(bones, floor, 0.0, 0.0, mut beat) }
+    if act >= 3 { o.set_paused(act == 3) }
+    let stick = math.Vec2 { x: cell(film, 0, frame), y: cell(film, 1, frame) }
+    o.wish(marrow.Wish { stick, jump: flags & 1 == 1, dash: flags & 2 == 2, pause: flags & 4 == 4 }, cell(film, 2, frame).to_f64())
+    for _ in 0..(film.whole[0][frame] >> 8) { o.step(bones, floor, yard) }
+    o.show(bones, floor, cell(film, 3, frame), cell(film, 4, frame), mut beat)
+}
+
+@tag("native")
+test "a yard with one of everything is played the same, frame by frame" {
+    provide { std.sys.Host } {
+        let vial = uncork("yard")?
+        let worlds = new_world()
+        let outings = new_outing()
+        let beats: Vec<marrow.Beat> = [marrow.Beat {}]
+        let yards = [paws.Yard.new()]
+        vial.bones(mut worlds[0])
+        assert vial.door() is .None
+        assert vial.int() == 0
+        landscape(mut vial, mut worlds[0])
+        let floor = floor_from(mut vial, worlds[0])
+        let frames = vial.int().to_u64()
+        let film = film(mut vial, frames)
+        outings[0].open(worlds[0], floor, mut yards[0])
+        // The recording begins once the title has been shown.
+        outings[0].show(worlds[0], floor, 0.0, 0.0, mut beats[0])
+        outings[0].set_down = false
+        let said = Said { left: vial.int(), frame: 0, what: .Jump }
+        hear(mut said, mut vial)
+        for frame in 0..frames {
+            play_frame(mut outings[0], worlds[0], floor, yards[0], film, frame, mut beats[0])
+            check_frame(outings[0], beats[0], film, frame)
+            outings[0].set_down = false
+            for i in 0..beats[0].deed_count.to_u64() {
+                if said.frame != frame || beats[0].deeds[i].what != said.what { std.test.fail_msg("frame $frame: a deed out of turn, one was due in ${said.frame}") }
+                hear(mut said, mut vial)
+            }
+            assert said.frame > frame
+        }
+        assert vial.is_dry()
+    }
+}

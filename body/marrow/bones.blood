@@ -1,0 +1,155 @@
+/// A world's bones: ground, solids and all that is placed in it. Flat, so it can be packed as it lies and read as it is.
+/// Meters, seconds, radians. x east, y up, z south.
+namespace marrow
+
+/// How much of each fits. An array wants its size as a plain number, so each is written twice and a test holds them together.
+pub const HEIGHTS: u64 = 480000
+pub const SOLIDS: u64 = 1024
+pub const PLACED: u64 = 1024
+pub const PATH: u64 = 2304
+pub const BERRIES: u64 = 192
+pub const WATERS: u64 = 16
+pub const BENDS: u64 = 36
+pub const FEW: u64 = 16
+
+/// Ground heights on a square grid, row by row along x. The picture and the paws read the same numbers.
+@repr(C)
+pub struct Ground {
+    pub origin_x: f32 = 0.0
+    pub origin_z: f32 = 0.0
+    pub cell: f32 = 1.0
+    pub count_x: u32 = 0
+    pub count_z: u32 = 0
+    pub heights: [f32; 480000] = [0.0; 480000]
+}
+
+/// A rounded box, the only solid shape. A half extent of zero makes it a log or a boulder.
+@repr(C) @derive(Copy)
+pub struct Solid {
+    pub center: math.Vec3 = math.Vec3 {}
+    pub radius: f32 = 0.0
+    pub half: math.Vec3 = math.Vec3 {}
+    /// Upward speed it throws Bun with. 0 for most.
+    pub bounce: f32 = 0.0
+    pub axis_x: math.Vec3 = math.Vec3 { x: 1.0 }
+    pub axis_y: math.Vec3 = math.Vec3 { y: 1.0 }
+    pub axis_z: math.Vec3 = math.Vec3 { z: 1.0 }
+    pub velocity: math.Vec3 = math.Vec3 {}
+    pub id: i32 = 0
+    pub footing: Footing = .Rock
+}
+
+/// One piece from a kit, set down. It turns by roll about z, then pitch about x, then yaw about y.
+@repr(C) @derive(Copy)
+pub struct Placed {
+    pub at: math.Vec3 = math.Vec3 {}
+    pub yaw: f32 = 0.0
+    pub pitch: f32 = 0.0
+    pub roll: f32 = 0.0
+    pub scale: f32 = 1.0
+    /// Its number in the world's list of pieces.
+    pub piece: u32 = 0
+}
+
+/// A placed piece that drifts from where it is set down, straight to one other place and back.
+@repr(C) @derive(Copy)
+pub struct Drifter {
+    pub placed: Placed = Placed {}
+    pub to: math.Vec3 = math.Vec3 {}
+    /// Seconds for one full trip, and where in it the world begins, 0 to 1.
+    pub period: f32 = 1.0
+    pub phase: f32 = 0.0
+    /// Its own solids in `Bones.solids`, where they lie as the drift begins: the first one's number, and how many.
+    pub solids_from: u32 = 0
+    pub solids: u32 = 0
+}
+
+@repr(u8) @derive(Copy, Eq)
+pub enum Flow { Stream, Pool, Fall }
+
+@repr(C) @derive(Copy)
+pub struct Water {
+    pub flow: Flow = .Stream
+    /// Deeper than Bun can wade: he is carried back to the checkpoint, dry and fine.
+    pub deep: bool = false
+    /// Meters per second along the line.
+    pub speed: f32 = 0.0
+    pub bends: u32 = 0
+    /// Center line with the surface height in y, and the half width in w.
+    pub line: [math.Vec4; 36] = [math.Vec4 {}; 36]
+}
+
+@repr(C) @derive(Copy)
+pub struct Berry { pub at: math.Vec3 = math.Vec3 {}, pub golden: bool = false }
+
+@repr(C) @derive(Copy)
+pub struct Haven { pub at: math.Vec3 = math.Vec3 {}, pub heading: f32 = 0.0, pub radius: f32 = 0.0 }
+
+/// A stretch of the main path, in meters along it. `name` is its number in the world's list of places.
+@repr(C) @derive(Copy)
+pub struct Zone { pub name: u32 = 0, pub from: f32 = 0.0, pub to: f32 = 0.0 }
+
+/// What the ground is made of from here along the main path, until the next one begins. A point beside the path goes by the nearest point on it.
+@repr(C) @derive(Copy)
+pub struct Tread { pub from: f32 = 0.0, pub footing: Footing = .Grass }
+
+/// A soft look along the main path: ease back and tilt toward something worth seeing.
+@repr(C) @derive(Copy)
+pub struct View {
+    pub from: f32 = 0.0
+    pub to: f32 = 0.0
+    pub look: math.Vec3 = math.Vec3 {}
+    pub distance: f32 = 0.0
+    /// Meters over the ground line, and to the left of straight behind him. Used when the flag is set.
+    pub up: f32 = 0.0
+    pub left: f32 = 0.0
+    pub holds_up: bool = false
+}
+
+/// A soft mound with berries under it.
+@repr(C) @derive(Copy)
+pub struct Mound { pub at: math.Vec3 = math.Vec3 {}, pub radius: f32 = 0.0, pub berries: [u32; 8] = [0; 8], pub count: u32 = 0 }
+
+/// A hole in the rock that lifts Bun on a column of sea, on a steady beat.
+@repr(C) @derive(Copy)
+pub struct Spout { pub at: math.Vec3 = math.Vec3 {}, pub radius: f32 = 0.0, pub height: f32 = 0.0, pub period: f32 = 1.0, pub phase: f32 = 0.0 }
+
+/// All the bones of one world.
+@repr(C)
+pub struct Bones {
+    pub seed: u32 = 0
+    /// Below this height anywhere, Bun is carried back to the checkpoint.
+    pub floor: f32 = 0.0
+    pub spawn: Haven = Haven {}
+    /// Where Rahn naps, warm and content. Coming within the radius starts the delivery.
+    pub goal: Haven = Haven {}
+    /// The way in, for a world that ends indoors. Bun shakes the snow off there.
+    pub door: math.Vec3 = math.Vec3 {}
+    pub has_door: bool = false
+    pub path_count: u32 = 0
+    pub path: [math.Vec3; 2304] = [math.Vec3 {}; 2304]
+    pub zone_count: u32 = 0
+    pub zones: [Zone; 16] = [Zone {}; 16]
+    pub tread_count: u32 = 0
+    pub treads: [Tread; 16] = [Tread {}; 16]
+    pub view_count: u32 = 0
+    pub views: [View; 16] = [View {}; 16]
+    pub placed_count: u32 = 0
+    pub placed: [Placed; 1024] = [Placed {}; 1024]
+    pub drifter_count: u32 = 0
+    pub drifters: [Drifter; 16] = [Drifter {}; 16]
+    /// The solids that never move. Those of the drifters lie right behind them, and are not counted here.
+    pub solid_count: u32 = 0
+    pub solids: [Solid; 1024] = [Solid {}; 1024]
+    pub water_count: u32 = 0
+    pub waters: [Water; 16] = [Water {}; 16]
+    pub berry_count: u32 = 0
+    pub berries: [Berry; 192] = [Berry {}; 192]
+    pub haven_count: u32 = 0
+    pub havens: [Haven; 16] = [Haven {}; 16]
+    pub mound_count: u32 = 0
+    pub mounds: [Mound; 16] = [Mound {}; 16]
+    pub spout_count: u32 = 0
+    pub spouts: [Spout; 16] = [Spout {}; 16]
+    pub ground: Ground = Ground {}
+}

@@ -1,0 +1,102 @@
+/// How it went, for whoever was not there: one friend's own story, or what many of them have in common and where it was hard.
+namespace friends
+
+priv fn fixed(x: f64, digits: u64) -> str { std.text.fmt_f64_fixed(x, digits) }
+
+/// One line for each visit. Two versions of the game that say the same here played the same.
+pub fn brief(visits: [Visit]) -> str {
+    let out = ""
+    for o in visits {
+        out.push("${o.guest.skill.name()} ${o.guest.seed} ${if o.finished { "home" } else { "away" }} ${fixed(o.clock.to_f64(), 3)} s ${o.steps} steps, falls")
+        if o.falls.is_empty() { out.push(" 0") }
+        for fall in o.falls { out.push(" ${fixed(fall.along, 1)}") }
+        out.push(", stuck ${o.stuck}, berries ${o.berries}, golden ${o.golden}, dug ${o.dug}, rides ${o.rides}, wishes ${o.digest}\n")
+    }
+    out
+}
+
+/// One friend's visit, place by place.
+pub fn story(o: Visit, world: skeleton.World) -> str {
+    let out = "${world.id()}, ${o.guest.skill.name()} ${o.guest.seed}: ${if o.finished { "home with Rahn" } else { "not home yet" }}\n"
+    out.push("time ${fixed(o.clock.to_f64(), 2)} s, ${o.steps} steps, falls ${o.falls.len()}, back to the checkpoint ${o.stuck}\n")
+    for fall in o.falls { out.push("  fell at ${fixed(fall.clock.to_f64(), 2)} s, ${fixed(fall.along, 1)} m along\n") }
+    out.push("berries ${o.berries}, golden ${o.golden}, mounds ${o.dug}, rides ${o.rides}, whirls ${o.whirls}, extra jumps ${o.extras}, longest without getting further ${fixed(o.stalled, 2)} s\n")
+    let names = world.places()
+    for i in 0..o.places.len() {
+        let p = o.places[i]
+        out.push("  ${names[i]}: jump ${p.jump}, hop ${p.hop}, dash ${p.dash}, ledge ${p.ledge}, bounce ${p.bounce}, waited ${fixed(p.waited, 2)} s, falls ${p.falls}\n")
+    }
+    out
+}
+
+/// One stretch of path as everybody together found it.
+pub struct Shared { pub from: f64, pub falls: f64, pub tries: f64, pub time: f64, pub near_misses: f64, pub stuck: f64 }
+
+/// How hard it is: falls count most, then tries, near misses and time.
+pub fn Shared.toil(s: Shared) -> f64 { s.falls * 20.0 + (s.tries - 1.0) * 5.0 + s.near_misses * 2.0 + s.time * 0.05 }
+
+pub fn share(visits: [Visit]) -> Vec<Shared> {
+    let runs = visits.len().to_f64()
+    let out: Vec<Shared> = []
+    for i in 0..visits[0].stretches.len() {
+        let falls: u32 = 0
+        let near: u32 = 0
+        let stuck: u32 = 0
+        let reached: u32 = 0
+        let tries: u32 = 0
+        let time: f64 = 0.0
+        for o in visits {
+            let s = o.stretches[i]
+            falls += s.falls
+            near += s.near_misses
+            stuck += s.stuck
+            time += s.time
+            if s.reached {
+                reached += 1
+                tries += 1 + s.falls
+            }
+        }
+        out.push(Shared {
+            from: i.to_f64() * STRETCH
+            falls: falls.to_f64() / runs
+            tries: if reached > 0 { tries.to_f64() / reached.to_f64() } else { 0.0 }
+            time: time / runs
+            near_misses: near.to_f64() / runs
+            stuck: stuck.to_f64() / runs
+        })
+    }
+    out
+}
+
+/// The harder one first, and of two just as hard the one Bun comes to first.
+priv fn harder(a: Shared, b: Shared) -> std.Ordering {
+    let by_toil = b.toil().cmp(a.toil())
+    if by_toil == .Equal { a.from.cmp(b.from) } else { by_toil }
+}
+
+/// What many friends found, and the five hardest stretches.
+pub fn diary(visits: [Visit], world: skeleton.World) -> str {
+    let runs = visits.len().to_f64()
+    let home: u64 = 0
+    let falls: u64 = 0
+    let stuck: u32 = 0
+    let time: f64 = 0.0
+    let stalled: f64 = 0.0
+    for o in visits {
+        if o.finished { home += 1 }
+        falls += o.falls.len()
+        stuck += o.stuck
+        time += o.clock.to_f64()
+        stalled += o.stalled
+    }
+    let out = "${world.id()}, ${visits.len()} friends who play like ${visits[0].guest.skill.name()}: $home home with Rahn\n"
+    out.push("falls each ${fixed(falls.to_f64() / runs, 2)}, time ${fixed(time / runs, 2)} s, back to the checkpoint ${fixed(stuck.to_f64() / runs, 2)}, longest without getting further ${fixed(stalled / runs, 2)} s\n")
+    let stretches = share(visits)
+    out.push("the hardest stretches:\n")
+    stretches.sort_by { a, b => harder(a, b) }
+    for i in 0..std.num.min(5u64, stretches.len()) {
+        let s = stretches[i]
+        out.push("  ${fixed(s.from, 0)} to ${fixed(s.from + STRETCH, 0)} m: falls ${fixed(s.falls, 2)}, tries ${fixed(s.tries, 2)}, near misses ${fixed(s.near_misses, 2)}, stuck ${fixed(s.stuck, 2)}, ${fixed(s.time, 2)} s\n")
+    }
+    out
+}

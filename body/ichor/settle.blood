@@ -1,0 +1,111 @@
+/// Lets loose numbers clot into a type, and works out ahead of time what is already known.
+namespace ichor
+
+priv fn at_node(v: Vat, n: u32) -> Node { v.nodes[n.to_u64()] }
+
+/// Makes the value `want`, if it can be. `what` says who asks: "The index", "`tint`".
+priv fn fit(mut v: Vat, n: u32, want: Kind, what: str) fails { Wound } {
+    let x = at_node(v, n)
+    if x.kind == want { return }
+    if x.kind.is_loose() && want.is_number() && !want.is_loose() {
+        if want.base != .Float {
+            if x.kind.base == .Real { fail wound(v, x.at, "$what has to be ${a_kind(v, want)}, and this has a fraction.", "Drop the point, or say `${kind_words(v, want)}(..)`.") }
+            if x.known && (want.base == .Uint && x.worth < 0.0 || std.f64.abs(x.worth) > (if want.base == .Uint { 4294967295.0 } else { 2147483647.0 })) {
+                fail wound(v, x.at, "This does not fit in ${a_kind(v, want)}.", "")
+            }
+        } else if x.known && std.f64.abs(x.worth) > 3.4e38 {
+            fail wound(v, x.at, "This does not fit in an f32.", "")
+        }
+        clot(mut v, n, want)
+        return
+    }
+    let cure = if want.is_lanes() && x.kind.is_lanes() && want.width == x.kind.width {
+        "Say `${kind_words(v, want)}(..)` around it."
+    } else if want.is_vector() && x.kind.is_number() {
+        "Say `${kind_words(v, want)}(..)` to put it in every lane."
+    } else { "" }
+    fail wound(v, x.at, "$what has to be ${a_kind(v, want)}, and this is ${a_kind(v, x.kind)}.", cure)
+}
+
+/// Gives a loose value its type, down through the arms of an `if`.
+priv fn clot(mut v: Vat, n: u32, want: Kind) {
+    let i = n.to_u64()
+    let x = v.nodes[i]
+    if !x.kind.is_loose() { return }
+    v.nodes[i].kind = want
+    if x.op == .If {
+        clot(mut v, v.blocks[x.b.to_u64()].tail, want)
+        clot(mut v, v.blocks[x.c.to_u64()].tail, want)
+    } else if x.op == .Block {
+        clot(mut v, v.blocks[x.a.to_u64()].tail, want)
+    }
+}
+
+/// A loose number nobody asked anything of: `2` is an `i32`, `2.0` an `f32`.
+priv fn set_firm(mut v: Vat, n: u32) fails { Wound } {
+    let k = at_node(v, n).kind
+    if k.is_loose() { fit(mut v, n, if k.base == .Real { FLOAT } else { INT }, "This")? }
+}
+
+/// Two values that meet in one operation end up on the same base. Only two known loose numbers stay loose.
+priv fn meet(mut v: Vat, a: u32, b: u32) fails { Wound } {
+    let x = at_node(v, a)
+    let y = at_node(v, b)
+    if x.kind.is_loose() && y.kind.is_loose() {
+        let real = x.kind.base == .Real || y.kind.base == .Real
+        let both = if x.known && y.known { Kind { base: if real { .Real } else { .Whole } } } else if real { FLOAT } else { INT }
+        clot(mut v, a, both)
+        clot(mut v, b, both)
+    } else if x.kind.is_loose() && y.kind.is_lanes() {
+        fit(mut v, a, Kind { base: y.kind.base }, "This side")?
+    } else if y.kind.is_loose() && x.kind.is_lanes() {
+        fit(mut v, b, Kind { base: x.kind.base }, "This side")?
+    }
+}
+
+/// The value in every lane of a vector, or as it is when it already has them.
+priv fn spread(mut v: Vat, n: u32, width: u32) -> u32 {
+    let x = at_node(v, n)
+    if x.kind.width == width { return n }
+    node(mut v, Node { op: .Splat, at: x.at, a: n, kind: Kind { width, ..x.kind }, varies: x.varies, heavy: x.heavy })
+}
+
+priv fn worth_of(yes: bool) -> f64 { if yes { 1.0 } else { 0.0 } }
+
+/// The answer when both sides are known. `.None` when it is better left to the card: a typed whole number that would run over.
+priv fn fold(v: Vat, at: u32, join: Join, a: Node, b: Node) -> Option<f64> fails { Wound } {
+    let x = a.worth
+    let y = b.worth
+    let whole = a.kind.is_whole()
+    let out = match join {
+        .Add => x + y,
+        .Sub => x - y,
+        .Mul => x * y,
+        .Div => {
+            if whole && a.kind.base == .Whole && x % y != 0.0 {
+                fail wound(v, at, "Two whole numbers divide without the fraction, so this is ${std.f64.trunc(x / y).to_i64()}.", "Give one of them a point: `${word_at(v, b.at)}.0`.")
+            }
+            if whole { std.f64.trunc(x / y) } else { x / y }
+        },
+        .Rem => x - y * std.f64.trunc(x / y),
+        .Lt => worth_of(x < y),
+        .Le => worth_of(x <= y),
+        .Gt => worth_of(x > y),
+        .Ge => worth_of(x >= y),
+        .Eq => worth_of(x == y),
+        .Ne => worth_of(x != y),
+        .And => worth_of(x + y == 2.0),
+        .Or => worth_of(x + y > 0.0),
+        .Shl | .Shr | .BitAnd | .BitXor | .BitOr => {
+            if x < 0.0 || y < 0.0 || ((join is .Shl | .Shr) && y > 31.0) { return .None }
+            let p = x.to_u64()
+            let q = y.to_u64()
+            let r = match join { .Shl => p << q, .Shr => p >> q, .BitAnd => p & q, .BitXor => p ^ q, _ => p | q }
+            r.to_f64()
+        },
+    }
+    if whole && (out > 4294967295.0 || out < -2147483648.0 || (a.kind.base == .Int && out > 2147483647.0) || (a.kind.base == .Uint && out < 0.0)) {
+        return .None
+    }
+    .Some(out)
+}

@@ -1,0 +1,61 @@
+/// What Bun is doing in this frame, taken from the beat once and in the numbers the motion is worked out in.
+namespace dogs
+
+@repr(C) @derive(Copy)
+struct Moment {
+    time: f64 = 0.0
+    dt: f64 = 0.0
+    at: Spot = Spot {}
+    velocity: Spot = Spot {}
+    normal: Spot = Spot {}
+    speed: f64 = 0.0
+    heading: f64 = 0.0
+    turn_rate: f64 = 0.0
+    /// Meters of loose snow around his legs, and how far through shaking it off he is, 0 to 1.
+    snow: f64 = 0.0
+    shake: f64 = 0.0
+    /// How far through a whirl his movement is, 0 to 1.
+    spin: f64 = 0.0
+    lift: f64 = 0.0
+    aloft: f64 = 0.0
+    grounded: bool = false
+    dashing: bool = false
+    sliding: bool = false
+    airborne: bool = false
+    wet: bool = false
+    icy: bool = false
+    /// On a log, a rock or anything else set down in the world, not on the ground itself.
+    on_solid: bool = false
+    glances: bool = false
+    glance: Spot = Spot {}
+    eye: Spot = Spot {}
+}
+
+fn Moment.of(beat: marrow.Beat) -> Moment {
+    let b = beat.bun
+    Moment {
+        time: beat.time
+        dt: beat.dt.to_f64()
+        at: Spot.of(b.at)
+        velocity: Spot.of(b.velocity)
+        normal: Spot.of(b.normal)
+        speed: b.speed.to_f64()
+        heading: b.heading.to_f64()
+        turn_rate: b.turn_rate.to_f64()
+        snow: b.snow.to_f64()
+        shake: b.shake.to_f64()
+        spin: b.spin.to_f64()
+        lift: b.lift.to_f64()
+        aloft: b.aloft.to_f64()
+        grounded: b.grounded
+        dashing: b.dashing
+        sliding: b.sliding
+        airborne: b.air_time > 0.0
+        wet: b.wade > 0.01 || b.footing == .Water
+        icy: b.footing == .Ice
+        on_solid: b.support >= 0
+        glances: b.glances
+        glance: Spot.of(b.glance)
+        eye: Spot.of(beat.lens.eye)
+    }
+}

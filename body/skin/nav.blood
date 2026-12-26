@@ -1,0 +1,80 @@
+/// Moving through a menu by keyboard and pad. Mouse and touch use the page as it is. It knows rows and seconds, and never touches a page:
+/// it says what should happen, and `skin` makes it so.
+namespace skin
+
+/// Seconds a stick is held before it moves again, first and then each time.
+priv const REPEAT_FIRST: f64 = 0.42
+priv const REPEAT_NEXT: f64 = 0.13
+priv const PUSH: f32 = 0.55
+priv const REST: f32 = 0.3
+
+/// The keys a menu answers to, in the order the page lists them for us. The page only says which number was pressed.
+priv const KEYS: str = "Enter NumpadEnter Space ArrowUp KeyW ArrowDown KeyS ArrowLeft KeyA ArrowRight KeyD Tab Escape KeyP"
+
+@derive(Copy, Eq)
+priv enum Key { Enter, Space, Up, Down, Left, Right, Tab, TabBack, Leave, Other }
+
+priv fn key_of(place: f64) -> Key {
+    if place < 0.0 { return .Other }
+    match place.to_u32() {
+        0 | 1 => .Enter
+        2 => .Space
+        3 | 4 => .Up
+        5 | 6 => .Down
+        7 | 8 => .Left
+        9 | 10 => .Right
+        11 => .Tab
+        12 | 13 => .Leave
+        _ => .Other
+    }
+}
+
+@repr(u8) @derive(Copy, Eq)
+priv enum Move { Stay, Accept, Up, Down, Left, Right }
+
+@repr(C) @derive(Copy)
+priv struct Nav {
+    row: u32 = 0
+    /// Nothing is accepted before this, for a card that arrives while buttons are being pressed.
+    accept_from: f64 = 0.0
+    pad_armed: bool = false
+    stick_armed: bool = false
+    held: Move = .Stay
+    /// The last move came of a stick that was still held from the one before.
+    again: bool = false
+    repeat_at: f64 = 0.0
+}
+
+/// A button or a stick already held has to be let go before it counts here.
+priv fn open_nav(mut n: Nav, now: f64, settle: f64) {
+    n.accept_from = now + settle
+    n.pad_armed = false
+    n.stick_armed = false
+    n.held = .Stay
+}
+
+/// Once a frame. `now` is real time, since the world's own clock stops in a pause.
+priv fn push_pad(mut n: Nav, stick: math.Vec2, jump: bool, now: f64) -> Move {
+    if !jump { n.pad_armed = true }
+    else if n.pad_armed && now >= n.accept_from {
+        n.pad_armed = false
+        n.again = false
+        return .Accept
+    }
+    let wide = std.f32.abs(stick.x)
+    let tall = std.f32.abs(stick.y)
+    let far = std.f32.max(wide, tall)
+    if far < REST {
+        n.stick_armed = true
+        n.held = .Stay
+        return .Stay
+    }
+    if !n.stick_armed || far < PUSH { return .Stay }
+    let way: Move = if wide > tall { if stick.x > 0.0 { .Right } else { .Left } } else if stick.y > 0.0 { .Up } else { .Down }
+    let same = way == n.held
+    if same && now < n.repeat_at { return .Stay }
+    n.repeat_at = now + if same { REPEAT_NEXT } else { REPEAT_FIRST }
+    n.held = way
+    n.again = same
+    way
+}

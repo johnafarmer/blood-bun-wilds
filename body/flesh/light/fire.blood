@@ -1,0 +1,87 @@
+/// Four tongues of fire behind one screen, the lanterns and windows outside, and the smoke above.
+namespace flesh.light
+
+/// Keep the painting between recordings. A new surface still needs its own draws.
+pub struct Fire {
+    clouds: flesh.sky.Clouds = flesh.sky.Clouds.new(0)
+    seed: Option<u32> = .None
+    noise: flesh.Painting = flesh.Painting {}
+}
+
+/// A few rows at a time, then one smaller picture at a time.
+pub fn Fire.step(mut fire: Fire, seed: u32) -> bool {
+    if fire.seed != .Some(seed) {
+        fire.seed = .Some(seed)
+        fire.clouds = flesh.sky.Clouds.new(seed ^ 2203)
+        fire.noise = flesh.Painting {}
+    }
+    if !fire.noise.is_blank() { return fire.noise.step() }
+    for _ in 0..48 {
+        if fire.clouds.step() {
+            let size = flesh.sky.CLOUD_SIDE
+            fire.noise = flesh.Painting.of(size, size, std.mem.take(mut fire.clouds.pixels))
+            break
+        }
+    }
+    false
+}
+
+priv fn hang(
+    mut t: flesh.Tray, ink: stain.Stain, blend: arteries.Blend, noise: arteries.Picture, rows: [f32], chunk: flesh.Chunk
+) needs { veins.Page } {
+    let s = t.surface
+    let style = arteries.Style { depth: .Read, blend, colors: t.colors() }
+    let p = s.pipeline(ink, move style, move [
+        arteries.Layout { stride: 32, instance: true, lanes: [arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 16 }] }
+    ])
+    let mesh = p.mesh(move [arteries.Stream { buffer: s.floats(.Vertex, rows) }], .Some(s.indices([0, 1, 2, 2, 1, 3])))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Clear), p.group(1, move arteries.Paint { images: [noise] })] }
+    let draw = arteries.Draw { count: 6, instances: (rows.len() / 8).to_u32() }
+    t.add(.Clear, move p, move [flesh.Drop { batch, draw, chunk }])
+}
+
+/// Center of the foot in cabin space, width, then height and the part of the cloud the flame reads.
+priv const LOGS: [f32; 32] = [
+    2.81, 0.30, -0.838, 0.74, 0.50, 0.13, 0.0, 0.0
+    2.74, 0.30, -0.988, 0.50, 0.42, 0.47, 0.0, 0.0
+    2.68, 0.30, -0.738, 0.46, 0.44, 0.71, 0.0, 0.0
+    2.63, 0.30, -0.868, 0.60, 0.30, 0.92, 0.0, 0.0
+]
+
+priv fn lamps(posts: [math.Vec3]) -> Vec<f32> {
+    // The two windows follow the cabin. The lanterns already stand in the world.
+    let rows: Vec<f32> = [
+        -1.9, 1.5, 2.68, 1.56, 0.13, 1.0, 0.0, 0.0
+        -3.701, 1.65, 2.68, 1.0972, 0.13, 1.0, 0.0, 0.0
+    ]
+    for at in posts {
+        for f in [at.x, at.y, at.z, 0.95, 0.12, 0.0, 0.0, 0.0] { rows.push(f) }
+    }
+    rows
+}
+
+priv fn chimney(tier: flesh.Tier) -> Vec<f32> {
+    let count = match tier { .Low => 8u64, .Medium => 12, .High | .Ultra => 16 }
+    let rows: Vec<f32> = []
+    for i in 0..count {
+        for f in [2.907f32, 5.72, -0.868, 0.0, i.to_f32() / count.to_f32(), i.to_f32() * 0.618, 0.0, 0.0] { rows.push(f) }
+    }
+    rows
+}
+
+/// The wire comes after the flames so its strands shade them. The two share one small patch of the room.
+pub fn Fire.add(f: Fire, mut t: flesh.Tray, home: math.Vec3, posts: [math.Vec3], tier: flesh.Tier) needs { veins.Page } {
+    let noise = f.noise.hang(t.surface, true)
+    let moving = t.budget.motion
+    let room = flesh.Chunk { center: home, radius: 4.0, reach: 42.0 }
+    let roof = flesh.Chunk { center: home.add(math.Vec3 { y: 8.3 }), radius: 9.0, reach: 42.0 }
+    let sheets: Vec<f32> = [v for v in LOGS]
+    // A few flecks lift off the logs, still behind the wire.
+    for i in 0..5 {
+        for v in [2.60f32, 0.39, -0.868, 0.012, 0.021, i.to_f32() * 0.617, 1.0, 0.0] { sheets.push(v) }
+    }
+    hang(mut t, flame.pour(if moving { .Moving } else { .Still }), .Add, noise, sheets, room)
+    hang(mut t, flame.pour(if moving { .MovingWire } else { .Wire }), .Over, noise, [2.495, 0.25, -0.868, 1.17, 0.965, 0.0, 0.0, 0.0], room)
+    hang(mut t, plume.pour(if moving { .MovingLamp } else { .Lamp }), .Add, noise, lamps(posts), flesh.Chunk {})
+    hang(mut t, plume.pour(if moving { .Moving } else { .Still }), .Over, noise, chimney(tier), roof)
+}

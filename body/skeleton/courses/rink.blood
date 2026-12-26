@@ -1,0 +1,146 @@
+/// The ground of the ice course: a rink, a winding channel, a curve with a wall to ride, a slalom, a ramp with a big jump, three ledges,
+/// and a last slide onto a lake.
+namespace skeleton
+
+/// What stands for bottomless here. Below the floor he is carried back.
+const PIT: f64 = -19.0
+const RINK_CELL: f64 = 0.5
+/// The gap after the ramp is too wide for a run. He has to come off the slide.
+const BIG_GAP: f64 = 8.5
+const LEDGE_GAP: f64 = 2.2
+/// A ledge is ice where Bun lands, and snow where he leaves.
+const LEDGE_ICE: f64 = 2.5
+const LEDGE_SNOW: f64 = 1.3
+const LEDGE_LONG: f64 = LEDGE_ICE + LEDGE_SNOW
+/// The wall of the curve begins this far from the middle, and is this wide.
+const WALL_FROM: f64 = 1.0
+const WALL_WIDTH: f64 = 5.0
+
+/// Meters along the spine where each part ends.
+@derive(Copy)
+struct RinkMarks {
+    start: f64 = 3.0, rink: f64 = 19.0, channel: f64 = 59.0, curve: f64 = 77.0, slalom: f64 = 104.0, pad: f64 = 108.0, ramp: f64 = 122.0
+    lip: f64 = 123.0, landing: f64 = 136.5, ledges: f64 = 156.7, brow: f64 = 159.7, descent: f64 = 168.7, lake: f64 = 192.7, end: f64 = 196.7
+}
+
+const RINK: RinkMarks = RinkMarks {}
+
+/// The straights and bends between them, in meters and degrees. Above zero he turns left.
+const RINK_TURNS: [(f64, f64); 18] = [
+    (3.0, 0.0), (16.0, 0.0), (10.0, 45.0), (20.0, -90.0), (10.0, 45.0), (18.0, 90.0), (27.0, 0.0), (4.0, 0.0), (14.0, 0.0), (1.0, 0.0)
+    (13.5, 0.0), (3.0 * (LEDGE_LONG + LEDGE_GAP) + LEDGE_GAP, 0.0), (3.0, 0.0), (9.0, 0.0), (6.0, 40.0), (12.0, -80.0), (6.0, 40.0), (4.0, 0.0)
+]
+
+/// How far down a slope of so many degrees takes him.
+priv fn drop(long: f64, degrees: f64) -> f64 { long * std.f64.tan(degrees * std.f64.PI / 180.0) }
+
+/// A heap of snow to steer round.
+@derive(Copy)
+struct Snowheap { at: Spot, radius: f64, high: f64 }
+
+pub struct Rink {
+    spine: Spine
+    /// How high the ice runs and how wide it is to each side, in meters along the spine.
+    slope: Vec<(f64, f64)>
+    width: Vec<(f64, f64)>
+    heaps: Vec<Snowheap> = []
+    /// Where the two pits begin and end, along x. The spine runs straight along +x there.
+    lip_x: f64, land_x: f64, ledge_x: f64, brow_x: f64
+    lip_y: f64, land_y: f64, brow_y: f64
+}
+
+/// To the nearest line of the grid, so that an edge falls between two heights.
+priv fn snap(x: f64) -> f64 { std.f64.floor(x / RINK_CELL + 0.5) * RINK_CELL }
+
+pub fn Rink.new() -> Rink {
+    let m = RINK
+    let walker = Walker { heading: 0.0 }
+    for (length, degrees) in RINK_TURNS { walker.go(length, degrees) }
+    walker.control.push(walker.at.at(0.0))
+    let spine = Spine.through(walker.control, 0.25)
+
+    let channel = -drop(40.0, 5.5)
+    let curve = channel - drop(18.0, 4.0)
+    let slalom = curve - drop(27.0, 2.5)
+    let lip = slalom - drop(14.0, 14.0)
+    let land = lip - 0.5
+    let brow = land + 0.4
+    let lake = brow - drop(9.0, 12.0)
+    let lip_x = snap(spine.beside(m.lip).x)
+    let ledge_x = snap(spine.beside(m.landing).x)
+    let rink = Rink {
+        slope: [
+            (m.rink, 0.0), (m.channel, channel), (m.curve, curve), (m.slalom, slalom), (m.pad, slalom), (m.ramp, lip), (m.lip, lip)
+            (m.lip + 0.1, land), (m.landing, land), (m.landing + 0.1, brow), (m.brow, brow), (m.descent, lake)
+        ]
+        width: [
+            (0.0, 5.0), (m.start, 7.5), (m.rink - 3.0, 7.5), (m.rink + 1.0, 2.5), (m.curve, 2.5), (m.curve + 4.0, 4.5), (m.slalom, 4.5)
+            (m.pad, 2.6), (m.descent, 2.6), (m.descent + 4.0, 11.0), (m.lake, 11.0)
+        ]
+        spine, lip_x, land_x: lip_x + BIG_GAP, ledge_x, brow_x: ledge_x + snap(3.0 * (LEDGE_LONG + LEDGE_GAP) + LEDGE_GAP)
+        lip_y: lip, land_y: land, brow_y: brow
+    }
+    for (along, left) in [(4.5f64, -0.9f64), (13.5, 0.9), (22.5, -0.9)] {
+        rink.heaps.push(Snowheap { at: rink.spine.beside(m.curve + 2.0 + along, left), radius: 1.3, high: 0.5 })
+    }
+    for (share, left, radius) in [(0.2f64, 4.2f64, 2.0f64), (0.42, -4.6, 2.4), (0.62, 3.9, 1.8), (0.85, -3.6, 1.7)] {
+        rink.heaps.push(Snowheap { at: rink.spine.beside(m.descent + 1.0 + (m.lake - m.descent) * share, left), radius, high: 0.7 })
+    }
+    rink
+}
+
+/// Meters along the spine, and meters to the left of it.
+pub fn Rink.frame(rink: Rink, x: f64, z: f64) -> (f64, f64) {
+    let s = rink.spine.along(x, z).s
+    let p = rink.spine.at(s)
+    let way = rink.spine.way(s)
+    (s, (x - p.x) * way.z - (z - p.z) * way.x)
+}
+
+/// How much of the curve's wall stands here, 0 to 1. The spine turns left there, so the wall is on the right.
+priv fn wall_share(s: f64) -> f64 {
+    smoothstep(RINK.channel - 3.0, RINK.channel + 4.0, s) * (1.0 - smoothstep(RINK.curve - 3.0, RINK.curve + 3.0, s))
+}
+
+/// Where the ice ends on this side of the spine.
+priv fn Rink.edge(rink: Rink, s: f64, left: f64) -> f64 {
+    let half = through(rink.width, s)
+    if left < 0.0 { lerp(half, WALL_FROM + WALL_WIDTH, wall_share(s)) } else { half }
+}
+
+/// How high the land is at any place.
+pub fn Rink.height(rink: Rink, x: f64, z: f64) -> f64 {
+    let (s, left) = rink.frame(x, z)
+    let y = through(rink.slope, s)
+    if s > RINK.pad && s < RINK.brow {
+        if (x > rink.lip_x && x < rink.land_x) || (x > rink.ledge_x && x < rink.brow_x) { return PIT }
+        // Past the lips the height follows where the edge was cut, not where the spine says.
+        y = if x <= rink.lip_x { through(rink.slope, std.f64.min(s, RINK.lip)) } else if x <= rink.ledge_x { rink.land_y } else { rink.brow_y }
+    }
+    let up = clamp(-left - WALL_FROM, 0.0, WALL_WIDTH)
+    y += 0.075 * up * up * wall_share(s)
+    let bank = through([(RINK.start, 0.7), (RINK.rink, 1.0), (RINK.descent, 1.0), (RINK.lake, 0.6)], s)
+    y += bank * smoothstep(0.0, 1.9, std.f64.abs(left) - rink.edge(s, left))
+    for heap in rink.heaps {
+        let away = heap.at.to(Spot { x, z })
+        if away < heap.radius { y += heap.high * (1.0 - smoothstep(0.0, heap.radius, away)) }
+    }
+    y
+}
+
+pub fn Rink.footing(rink: Rink, x: f64, z: f64) -> marrow.Footing {
+    let (s, left) = rink.frame(x, z)
+    if s < RINK.start || s > RINK.lake || (s > RINK.slalom && s < RINK.pad) { return .Snow }
+    if (s > RINK.pad && s < RINK.brow && x > rink.lip_x) || std.f64.abs(left) > rink.edge(s, left) { return .Snow }
+    for heap in rink.heaps { if heap.at.to(Spot { x, z }) < heap.radius * 0.9 { return .Snow } }
+    .Ice
+}
+
+pub fn Rink.soil(rink: Rink) -> Soil {
+    let line: Vec<Spot> = [p.spot() for p in rink.spine.points]
+    let (low, high) = bounds(line)
+    let origin = Spot { x: snap(low.x - 16.0), z: snap(low.z - 16.0) }
+    let count_x = std.f64.ceil((high.x + 16.0 - origin.x) / RINK_CELL).to_u64() + 1
+    let count_z = std.f64.ceil((high.z + 16.0 - origin.z) / RINK_CELL).to_u64() + 1
+    Soil.dig(origin, RINK_CELL, count_x, count_z) { x, z => rink.height(x, z) }
+}

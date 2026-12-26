@@ -1,0 +1,95 @@
+/// Good text, bad text, and text that somebody sat on. Held against Blood's own reader, which is thorough and too heavy to carry along.
+namespace pulse
+
+priv fn is_good(text: str) -> bool { sip(std.bytes.of_str(text)) is .Some(_) }
+
+test "it knows good text from bad, letter by letter" {
+    for good in ["0", "-0", " 1 ", "1.5e+3", "2E9", "\"\"", "\"a\\u00e9\\n\\/\"", "[]", "{ }", "[1, [2], {\"a\" : [ ]}]", "{\"a\":{\"a\":null}}", "true", "\t[\n]\r"] {
+        std.test.assert_eq(good, is_good(good), true)
+    }
+    for bad in [
+        "", " ", "01", "-", "1.", ".5", "1e", "+1", "0x1", "tru", "nulll", "\"", "\"\\x\"", "\"\\u12g4\"", "\"a\nb\"", "'a'", "[", "]", "[1,]", "[,1]", "[1 2]"
+        "{", "{\"a\"}", "{\"a\":}", "{\"a\":1,}", "{a:1}", "{\"a\":1]", "[1}", "1 2", "{} x", "[1]]", "NaN", "Infinity", "// no\n1"
+    ] { std.test.assert_eq(bad, is_good(bad), false) }
+}
+
+priv fn words_of(text: str) -> str { if sip(std.bytes.of_str(text)) is .Some(d) { d.words() ?? "none" } else { "bad" } }
+
+test "words come out as a browser reads them, and half a pair does no harm" {
+    assert words_of(r#""say \"hi\"\n\t\/\\""#) == "say \"hi\"\n\t/\\"
+    assert words_of(r#""\u0062\u00FCn \ud83d\udc3e""#) == "b\u{fc}n \u{1f43e}"
+    assert words_of(r#""\ud83d!""#) == "\u{fffd}!" && words_of(r#""\udc3e\ud83d""#) == "\u{fffd}\u{fffd}"
+    assert words_of("5") == "none"
+}
+
+test "a field is found wherever it stands, and the last one of a name counts" {
+    let text = std.bytes.of_str(r#"{ "a" : 1 , "b":{"a":2,"c":[3,{"a":4}]},"\u0061":5 }"#)
+    let .Some(d) = sip(text) else { return std.test.fail_msg("it is good text") }
+    assert d.get("a") is .Some(a) && a.number() == Option.Some(5.0)
+    assert d.get("c").is_none()
+    let .Some(b) = d.get("b") else { return std.test.fail_msg("b is there") }
+    let .Some(c) = b.get("c") else { return std.test.fail_msg("c is there") }
+    let at: u64 = 0
+    assert c.next_item(mut at) is .Some(first) && first.number() == Option.Some(3.0)
+    assert c.next_item(mut at) is .Some(second) && second.is_object()
+    assert c.next_item(mut at).is_none() && c.next_item(mut at).is_none()
+    // Nobody finds a field in a number, or a value in an object.
+    at = 0
+    assert d.next_item(mut at).is_none() && d.get("a") is .Some(n) && n.get("a").is_none()
+}
+
+@tag("native")
+test "a save buried under a hundred thousand brackets is read all the same" {
+    let deep = "[".repeat(100000)
+    let save = Save.read("{\"version\":1,\"mostBerries\":7,\"tide\":$deep${"]".repeat(100000)}}")
+    assert save.first.berries == 7
+    assert Save.read("{\"version\":1,\"mostBerries\":7,\"tide\":$deep}").first.berries == 0
+}
+
+/// What people and full disks do to a text: letters lost, doubled, swapped, cut off, and bits of it put in again somewhere else.
+priv fn sit_on(text: str, mut seed: marrow.Seed) -> str {
+    let t = std.bytes.of_str(text)
+    for _ in 0..1 + (seed.next() * 3.0).to_u64() {
+        if t.is_empty() { break }
+        let at = (seed.next() * t.len().to_f64()).to_u64()
+        let what = (seed.next() * 6.0).to_u64()
+        let letters = std.bytes.of_str("{}[]\",:\\0123456789.-+eEntfau \n")
+        let any = letters[(seed.next() * letters.len().to_f64()).to_u64()]
+        if what == 0 { t.truncate(at) }
+        else if what == 1 { t[at] = any }
+        else if what == 2 { let _ = t.remove(at) ?? 0 }
+        else if what == 3 { t.insert(at, any) ?? () }
+        else {
+            let to = std.num.min(t.len(), at + (seed.next() * 40.0).to_u64())
+            let piece = t.slice(at, to)
+            let there = (seed.next() * t.len().to_f64()).to_u64()
+            let out = t.slice(0, there)
+            out.append_copy(piece)
+            out.append_copy(t.slice(there, t.len()))
+            t = move out
+        }
+    }
+    std.text.from_utf8_lossy(t)
+}
+
+@tag("native")
+test "four thousand spoiled saves: none is taken for good that is not, and every good one is read as before" {
+    provide { std.sys.Host } {
+        let seed = marrow.Seed.new(1224)
+        let good: u32 = 0
+        for sample in samples()? {
+            for _ in 0..250 {
+                let text = sit_on(sample.before, mut seed)
+                let sound = (try std.json.Doc.parse(text)).is_ok()
+                std.test.assert_eq(text, is_good(text), sound)
+                if sound { good += 1 }
+                // Whatever came of it goes into the next save, and stays the same from then on.
+                let once = Save.read(text).write()
+                assert is_good(once)
+                std.test.assert_eq(text, Save.read(once).write(), once)
+            }
+        }
+        // Enough of them are still good to have tried both.
+        assert good > 400 && good < 3600
+    }
+}

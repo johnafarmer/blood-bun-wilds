@@ -1,0 +1,107 @@
+/// The best bath of his life, and the ways not to have one.
+namespace rush
+
+/// Sets him deep in the tunnel with the foam right behind him, and rides until he feels it.
+priv fn deep(along: f64) -> Ride {
+    let r = Ride.new()
+    r.start_at(0.0, along)
+    r.speed = 9.0
+    r.front = Drawn { now: along + 26.0, going: 12.0 }
+    r.foam = along - 5.0
+    for _ in 0..480 {
+        if r.did == .Warned { break }
+        r.wish(marrow.Wish {})
+        r.front.going = 14.0
+        r.step()
+    }
+    r
+}
+
+@tag("native")
+test "without a hand the foam has him, never without a warning, and he is up and away within two seconds" {
+    let r = deep(300.0)
+    assert r.did == .Warned && r.feels_foam() && r.washes == 0
+    hold(mut r, marrow.Wish {}, GRACE - 0.05)
+    assert r.washes == 0
+    hold(mut r, marrow.Wish {}, 0.1)
+    assert r.washes == 1 && r.is_washed() && !r.can_dash() && r.since_washed() < 0.1 && r.since_popped() == -1.0
+    let popped = 0.0f64
+    for i in 0u64..300 {
+        r.wish(cat(r, mut marrow.Seed.new(i.to_u32()), mut marrow.Wish {}))
+        r.step()
+        // It never stops him short, and the water under him never lets go of him.
+        assert r.on == .Water || popped > 0.0
+        assert r.speed > 5.0
+        if r.did == .Popped { popped = r.since_washed().to_f64() }
+    }
+    assert popped > 1.0 && popped < 2.0 && r.since_popped() > 0.0
+    // Out in the open, ahead of the curl.
+    assert r.front.now - r.along < 2.0
+}
+
+@tag("native")
+test "whoever dashes in the moment of grace gets away, however late" {
+    for i in 0..9 {
+        let r = deep(300.0 + i.to_f64() * 31.0)
+        hold(mut r, marrow.Wish {}, i.to_f64() * 0.09)
+        hold(mut r, keys(false, false, false, true), 0.1)
+        let gap = r.front.now - r.along
+        hold(mut r, marrow.Wish {}, 1.6)
+        assert r.washes == 0
+        // The mouth has come up to him, and there is the sky.
+        assert r.front.now - r.along < gap - 14.0 && r.speed > 11.0
+    }
+}
+
+@tag("native")
+test "a hard turn down the wall saves him too" {
+    for i in 0..5 {
+        let r = deep(300.0 + i.to_f64() * 40.0)
+        hold(mut r, keys(false, true, false, false), 1.5)
+        assert r.washes == 0
+    }
+}
+
+@tag("native")
+test "in the bath he goes over once, over the water, and his face looks ahead all the while" {
+    let r = deep(300.0)
+    hold(mut r, marrow.Wish {}, GRACE + 0.05)
+    let (most, high, last) = (0.0f32, 0.0f32, 0.0f32)
+    let a = Poise {}
+    while r.is_washed() {
+        r.wish(marrow.Wish {})
+        r.step()
+        let s = r.seat(1.0)
+        assert s.round >= last || s.round == 0.0
+        assert s.round - last < 0.09
+        last = s.round
+        most = std.f32.max(most, s.round)
+        high = std.f32.max(high, s.high)
+        let him = a.place(s, math.Mat4.IDENTITY)
+        assert him.transform_vector3(math.Vec3.Z).dot(math.Vec3.Z) > 0.5
+        // The middle of him, wherever he is on the way round.
+        assert over(him.transform_point3(math.Vec3 { y: 0.3 }), s.up, r.tide()).height > 0.1
+    }
+    assert most > 5.8 && high > 0.25 && high < 0.6
+}
+
+@tag("native")
+test "no bath in the air, in the last meters or soon after another, and none without a warning before it" (number: u64) {
+    let r = Ride.new()
+    r.start((number % 7).to_f32())
+    let seed = marrow.Seed.new(number.to_u32())
+    let last = marrow.Wish {}
+    let (washed, warned, was) = (-100.0f64, -100.0f64, On.Water)
+    while !r.home && r.steps < 120 * 300 {
+        r.wish(if number % 3 == 0 { marrow.Wish {} } else { cat(r, mut seed, mut last) })
+        r.step()
+        let now = r.steps.to_f64() * STEP
+        if r.did == .Warned { warned = now }
+        if r.did == .Washed {
+            assert was == .Water && now - washed > 10.0 && now - warned >= GRACE - 0.01 && now - warned < 6.0 && r.along < 2025.0
+            washed = now
+        }
+        was = r.on
+    }
+    assert r.home
+}

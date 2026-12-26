@@ -1,0 +1,233 @@
+/// Whole runs of the first version of the game in all three worlds, key by key and frame by frame. The same presses have to put Bun and the eye in the same places here, and
+/// the same things have to happen in the same frames.
+namespace heart
+
+/// How far apart Bun, the eye and the way it looks may be from the ones written down: meters, meters and radians.
+priv const BUN_APART: f64 = 0.001
+priv const EYE_APART: f64 = 0.001
+priv const LOOK_APART: f64 = 0.001
+/// The path is measured from point to point here, and along its curve there.
+priv const ALONG_APART: f64 = 0.005
+
+/// The keys of a recording, one bit each, and the buttons of a gamepad.
+priv const KEYS: [str; 8] = ["KeyW", "KeyS", "KeyA", "KeyD", "Space", "ShiftLeft", "KeyP", "KeyR"]
+priv const BUTTONS: [u32; 4] = [0, 2, 9, 11]
+
+/// A recording, column by column: what was pressed in every frame, what came of it once in so many, and every deed.
+priv struct Film { pressed: Vec<Vec<f32>>, came: Vec<Vec<f32>>, deeds: Vec<Vec<f32>>, every: u64 }
+
+/// Unpacks columns of numbers. The four bytes of a number lie apart, like with like.
+priv fn unroll(path: str) -> Film needs { std.sys.Fs } fails { std.sys.IoError, std.compress.deflate.Error } {
+    let options = std.compress.deflate.Options { max_out: 67108864, ..std.compress.deflate.Options.default() }
+    let raw = std.compress.deflate.inflate_zlib(std.sys.Fs.read(path)?, options)?
+    let columns: Vec<Vec<f32>> = []
+    let at: u64 = 0
+    while at < raw.len() {
+        let n = std.bytes.load_u32_le(raw, at).to_u64()
+        at += 4
+        let column = Vec.with_capacity<f32>(n)
+        for i in at..at + n {
+            column.push(std.f32.from_bits(raw[i].to_u32() | raw[i + n].to_u32() << 8 | raw[i + n * 2].to_u32() << 16 | raw[i + n * 3].to_u32() << 24))
+        }
+        at += n * 4
+        columns.push(move column)
+    }
+    let first = columns[0][1].to_u64() + 1
+    let second = first + columns[0][2].to_u64()
+    Film {
+        every: columns[0][4].to_u64()
+        pressed: columns.slice(1, first)
+        came: columns.slice(first, second)
+        deeds: columns.slice(second, columns.len())
+    }
+}
+
+/// Bun's world, raised as the build raises it.
+fn raise(world: skeleton.World, mut lives: Vec<Life>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, skeleton.UnknownFooting, skeleton.Fracture } {
+    let kit = skeleton.Kit {}
+    for family in world.kits() { kit.add(std.sys.Fs.read_text("assets/$family/kit.json")?)? }
+    lives.push(Life.new())
+    world.raise(kit, mut lives[0].bones)?
+}
+
+/// Presses what was pressed.
+@derive(Copy)
+priv struct Hands { held: u32 = 0, mouse: f64 = 640.0, pads: [nerves.Pad; 1] = [nerves.Pad.new()] }
+
+priv fn Hands.press(mut h: Hands, mut n: nerves.Nerves, film: Film, i: u64, on_pad: bool) {
+    let down = film.pressed[2][i].to_u32()
+    if on_pad {
+        h.pads[0] = nerves.Pad.new()
+        h.pads[0].here = true
+        h.pads[0].maker = .Xbox
+        for k in 0..4 { h.pads[0].axes[k] = film.pressed[4 + k][i].to_f64() }
+        for k in 0..4 { h.pads[0].press(BUTTONS[k], down & (1u32 << k.to_u32()) != 0, 0.0) }
+        return
+    }
+    for k in 0..8 {
+        let bit = 1u32 << k.to_u32()
+        if h.held & bit != 0 && down & bit == 0 { let _ = n.key_up(KEYS[k], KEYS[k], false) }
+        if h.held & bit == 0 && down & bit != 0 { let _ = n.key_down(KEYS[k], false, false) }
+    }
+    h.held = down
+    let moved = film.pressed[3][i].to_f64()
+    if moved != 0.0 {
+        h.mouse += moved
+        n.mouse_move(h.mouse, 360.0, moved, 0.0)
+    }
+}
+
+/// The widest gap of a whole run, and the first frame with one too wide.
+@derive(Copy)
+priv struct Gap { bun: f64 = 0.0, eye: f64 = 0.0, look: f64 = 0.0, yaw: f64 = 0.0, heading: f64 = 0.0, along: f64 = 0.0, first: u64 = 0, off: u64 = 0 }
+
+priv fn apart(a: math.Vec3, film: Film, k: u64, i: u64) -> f64 {
+    std.f64.sqrt(near(a, math.Vec3 { x: film.came[k][i], y: film.came[k + 1][i], z: film.came[k + 2][i] }))
+}
+
+/// The turn between two looks, in radians.
+priv fn near(a: math.Vec3, b: math.Vec3) -> f64 {
+    let d = a.sub(b)
+    d.x.to_f64() * d.x.to_f64() + d.y.to_f64() * d.y.to_f64() + d.z.to_f64() * d.z.to_f64()
+}
+
+priv fn shortest(turn: f64) -> f64 { turn - std.f64.round(turn / std.f64.TAU) * std.f64.TAU }
+
+priv fn turned_by(q: math.Quat, film: Film, k: u64, i: u64) -> f64 {
+    let ahead = math.Vec3.NEG_Z
+    let was = math.Quat { x: film.came[k][i], y: film.came[k + 1][i], z: film.came[k + 2][i], w: film.came[k + 3][i] }
+    std.f64.sqrt(near(q.mul_vec3(ahead), was.mul_vec3(ahead)) + near(q.mul_vec3(math.Vec3.Y), was.mul_vec3(math.Vec3.Y)))
+}
+
+priv fn Gap.widen(mut g: Gap, l: Life, film: Film, i: u64) {
+    let flags = film.came[0][i].to_u32()
+    let b: view marrow.Beat = l.beat
+    let phase: u32 = match b.run.phase { .Title => 0, .Playing => 1, .Returning => 2, .Delivery => 3, .Done => 4 }
+    let bun = apart(b.bun.at, film, 1, i)
+    let eye = apart(b.lens.eye, film, 9, i)
+    let look = turned_by(b.lens.look, film, 12, i)
+    let yaw = std.f64.abs(shortest(l.gaze.yaw - film.came[17][i].to_f64()))
+    let heading = std.f64.abs(shortest(b.bun.heading.to_f64() - film.came[7][i].to_f64()))
+    let along = std.f64.abs(b.along.to_f64() - film.came[18][i].to_f64())
+    g.bun = std.f64.max(g.bun, bun)
+    g.eye = std.f64.max(g.eye, eye)
+    g.look = std.f64.max(g.look, look)
+    g.yaw = std.f64.max(g.yaw, yaw)
+    g.heading = std.f64.max(g.heading, heading)
+    g.along = std.f64.max(g.along, along)
+    let same = phase == flags & 7 && b.bun.grounded == (flags & 8 != 0) && b.bun.dashing == (flags & 16 != 0) && b.bun.glances == (flags & 32 != 0) && b.paused == (flags & 64 != 0)
+    let still = b.run.clock == film.came[20][i] && std.f32.abs(b.wind.gust - film.came[22][i]) < 0.0001 && std.f32.abs(b.bun.wade - film.came[19][i]) < 0.001
+    if !same || !still || bun > BUN_APART || eye > EYE_APART || look > LOOK_APART || along > ALONG_APART {
+        if g.off == 0 { g.first = i * film.every }
+        g.off += 1
+    }
+}
+
+priv fn hold_deeds(film: Film, mut next: u64, frame: u64, beat: marrow.Beat) needs { std.test.Asserts } {
+    for i in 0..beat.deed_count.to_u64() {
+        let d = beat.deeds[i]
+        if next >= film.deeds[0].len() { return std.test.fail_msg("frame $frame: one deed too many") }
+        let same = film.deeds[0][next].to_u64() == frame && film.deeds[1][next].to_u32() == what_number(d.what)
+            && film.deeds[3][next].to_u32() == d.id && film.deeds[4][next].to_u32() == d.chain
+        if !same { std.test.fail_msg("frame $frame: deed $next is ${what_number(d.what)}, and was ${film.deeds[1][next]} in frame ${film.deeds[0][next]}") }
+        next += 1
+    }
+}
+
+priv fn what_number(what: marrow.What) -> u32 {
+    let all: [marrow.What; 27] = [
+        .Jump, .Hop, .Dash, .Land, .Bounce, .Ledge, .Berry, .Golden, .Haven, .Splash, .Scoop, .Dug, .SpoutWarns, .SpoutOpens
+        .SpoutCalms, .Ride, .Fell, .Returned, .Arrive, .Pour, .Eye, .Tail, .Eat, .Noses, .Sigh, .Curl, .End
+    ]
+    for i in 0..27 { if all[i] == what { return i.to_u32() } }
+    27
+}
+
+@budget(max_heap_allocs: 0)
+priv fn beat_dry(mut l: Life, floor: skeleton.Floor, mut n: nerves.Nerves, pads: [nerves.Pad], clock: f64) {
+    let dt = l.tick(clock)
+    l.live(floor, n.read(pads, dt))
+}
+
+/// Each run is played by somebody who has just been in another world, and nothing of it may be left.
+priv fn follow_film(world: skeleton.World, name: str, on_pad: bool)
+    needs { std.sys.Fs, std.sys.Stdio, std.test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, skeleton.UnknownFooting, skeleton.Fracture, std.compress.deflate.Error } {
+    let film = unroll("body/heart/runs/$name.run")?
+    let lives = Vec.with_capacity<Life>(1)
+    let before: skeleton.World = match world { .Forest => .Peaks, .Coast => .Forest, .Peaks => .Coast }
+    raise(before, mut lives)?
+    before.light(mut lives[0].plan)
+    let away = before.floor()
+    lives[0].stage = staging_of(before)
+    lives[0].open(away)
+    assert lives[0].beat.lens.far == lives[0].plan.far
+    lives[0].play(away)
+    let idle = nerves.Nerves.new()
+    for i in 0..300 { beat_dry(mut lives[0], away, mut idle, [], i.to_f64() / 60.0) }
+    lives[0].leave()
+    let kit = skeleton.Kit {}
+    for family in world.kits() { kit.add(std.sys.Fs.read_text("assets/$family/kit.json")?)? }
+    world.raise(kit, mut lives[0].bones)?
+    world.light(mut lives[0].plan)
+    for i in 0..WORLDS { if world_at(i) == world { assert golden_in(lives[0].bones) == GOLDEN[i.to_u64()] } }
+    let floor = world.floor()
+    lives[0].stage = staging_of(world)
+    lives[0].open(floor)
+    assert lives[0].beat.lens.far == lives[0].plan.far
+    let n = nerves.Nerves.new()
+    n.wake()
+    let hands = Hands {}
+    if on_pad { n.pad_came(0, .Xbox) } else { let _ = n.mouse_down(0, 640.0, 360.0) }
+    let gap = Gap {}
+    let deed: u64 = 0
+    let clock: f64 = 0.0
+    let frames = film.pressed[0].len()
+    let began = std.perf.now_ns()
+    let slowest: u64 = 0
+    for i in 0..frames {
+        clock += std.f64.min(LONGEST, film.pressed[0][i].to_f64() / 1000.0)
+        if film.pressed[1][i] != 0.0 { lives[0].play(floor) }
+        hands.press(mut n, film, i, on_pad)
+        let from = std.perf.now_ns()
+        beat_dry(mut lives[0], floor, mut n, hands.pads, clock)
+        slowest = std.num.max(slowest, std.perf.now_ns() - from)
+        let _ = n.set_playing(lives[0].is_playing())
+        hold_deeds(film, mut deed, i, lives[0].beat)
+        if i % film.every == 0 { gap.widen(lives[0], film, i / film.every) }
+    }
+    let each = (std.perf.now_ns() - began).to_f64() / frames.to_f64() / 1000.0
+    std.sys.Stdio.eprintln("$name: $frames frames, $deed deeds, $each us a frame, the slowest ${slowest.to_f64() / 1000.0} us. ${gap.off} off, from frame ${gap.first}")
+    std.sys.Stdio.eprintln("  Bun ${gap.bun * 1000.0} mm, eye ${gap.eye * 1000.0} mm, look ${gap.look} rad, yaw ${gap.yaw} rad, heading ${gap.heading} rad, along ${gap.along * 1000.0} mm")
+    assert deed == film.deeds[0].len() && gap.off == 0
+}
+
+@tag("native")
+test "the whole forest on keys and a mouse, with a fall and a pause, home to Rahn" {
+    provide { std.sys.Host } { follow_film(.Forest, "forest-keys", false)? }
+}
+
+@tag("native")
+test "the whole forest on a gamepad, with an uneven heartbeat" {
+    provide { std.sys.Host } { follow_film(.Forest, "forest-pad", true)? }
+}
+
+@tag("native")
+test "the whole coast on keys and a mouse, with its spouts, a dig and a fall" {
+    provide { std.sys.Host } { follow_film(.Coast, "coast-keys", false)? }
+}
+
+@tag("native")
+test "the whole coast on a gamepad, with an uneven heartbeat" {
+    provide { std.sys.Host } { follow_film(.Coast, "coast-pad", true)? }
+}
+
+@tag("native")
+test "the whole mountain on keys and a mouse, down the ice and through the powder" {
+    provide { std.sys.Host } { follow_film(.Peaks, "peaks-keys", false)? }
+}
+
+@tag("native")
+test "the whole mountain on a gamepad, with an uneven heartbeat" {
+    provide { std.sys.Host } { follow_film(.Peaks, "peaks-pad", true)? }
+}

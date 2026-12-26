@@ -1,0 +1,158 @@
+/// What the trial and the play make of it, without any card.
+namespace stamina
+
+test "the card's name says where to begin, and a large screen asks for less" {
+    let small = 2000000.0
+    let large = 8300000.0
+    assert guess("ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11)", small) == .Ultra
+    assert guess("ANGLE (NVIDIA, NVIDIA GeForce RTX 3080)", 5000000.0) == .High
+    assert guess("NVIDIA GeForce RTX 2060", small) == .High
+    assert guess("ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Max)", small) == .Ultra
+    assert guess("Apple M4", small) == .High
+    assert guess("Apple A17", small) == .Low
+    assert guess("ANGLE (Intel, Intel(R) UHD Graphics 770)", small) == .Low
+    assert guess("Adreno (TM) 740", small) == .Low
+    assert guess("", small) == .Medium
+    assert guess("", large) == .Low
+}
+
+test "a fixed choice needs no trial and never changes" {
+    let s = Stamina {}
+    s.choose(.Ultra, false)
+    assert s.is_ready()
+    let beat = marrow.Beat { dt: 0.1, bun: marrow.Bun { grounded: true } }
+    beat.run.phase = .Playing
+    for _ in 0..2000 { assert !s.spend(beat, false) }
+    assert s.pace.tier == .Ultra && s.pace.scale == 1.0
+}
+
+test "whatever the player chose last is what the pace says, however often they change their mind" {
+    let s = Stamina {}
+    s.choose(.High, false)
+    for tier in [flesh.Tier.Low, .Ultra, .Medium, .Low] {
+        assert s.heed(.Some(tier), .High)
+        assert s.pace.tier == tier && !s.free && s.is_ready()
+        // Another switch in the settings is no other choice.
+        assert !s.heed(.Some(tier), .High)
+    }
+}
+
+test "leaving it to the game begins with what is shown, and a choice ends the trial" {
+    let s = Stamina {}
+    s.choose(.Ultra, false)
+    assert s.heed(.None, .Medium)
+    assert s.free && s.pace.tier == .Medium && !s.is_ready()
+    assert !s.heed(.None, .High)
+    assert s.pace.tier == .Medium
+    // The same tier as it has now, but this time for good.
+    assert s.heed(.Some(.Medium), .Medium)
+    assert !s.free && s.is_ready()
+}
+
+test "before the trial the screen's own pace is counted, and a hiccup does not matter" {
+    let s = Stamina {}
+    s.choose(.Ultra, true)
+    let at = 1000.0
+    for i in 0..9 {
+        assert !s.is_ready() && !s.wants_frame(at)
+        at += if i == 4 { 90.0 } else { 1000.0 / 120.0 }
+    }
+    assert s.wants_frame(at)
+    assert s.pace.fps == 120.0
+}
+
+test "a browser is only nudged once it kept a question too long, and then every time" {
+    let s = Stamina {}
+    s.asked = 1000.0
+    // A look meant for the frame before this one.
+    assert !s.is_overdue(1003.0) && !s.is_overdue(1049.0)
+    assert s.is_overdue(1050.0)
+    s.asked = 2000.0
+    assert s.is_overdue(2001.0)
+}
+
+/// So many frames of play on a card that is busy for so long with each.
+priv fn play(mut s: Stamina, frames: u32, ms: f64, busy: f64, on_the_ground: bool) -> u32 {
+    let beat = marrow.Beat { dt: (ms / 1000.0).to_f32(), bun: marrow.Bun { grounded: on_the_ground } }
+    beat.run.phase = .Playing
+    let changes: u32 = 0
+    for _ in 0..frames {
+        s.busy = busy
+        if s.spend(beat, false) { changes += 1 }
+    }
+    changes
+}
+
+test "a card with too much to do gets less, but only while Bun has his paws on the ground" {
+    let s = Stamina { breath: .Running, free: true, pace: flesh.pace(.High, 60.0, false) }
+    assert play(mut s, 600, 30.0, 0.0, false) == 0
+    assert play(mut s, 600, 30.0, 0.0, true) > 0
+    assert s.pace.tier == .Medium
+}
+
+test "an idle card behind a sixty hertz screen is known by what it says itself" {
+    let quick = Stamina { breath: .Running, free: true, pace: flesh.pace(.Medium, 60.0, false) }
+    let _ = play(mut quick, 900, 16.67, 3.0, true)
+    assert quick.pace.tier == .High
+    let silent = Stamina { breath: .Running, free: true, pace: flesh.pace(.Medium, 60.0, false) }
+    assert play(mut silent, 900, 16.67, 0.0, true) == 0
+}
+
+test "what another page found needs no trial, and still gives way" {
+    let s = Stamina {}
+    s.take_over(.Medium)
+    assert s.is_ready() && s.free && s.pace.tier == .Medium
+    assert play(mut s, 900, 40.0, 0.0, true) > 0
+    assert s.pace.tier == .Low
+}
+
+test "a pause, the title and a hidden page count for nothing" {
+    let s = Stamina { breath: .Running, free: true, pace: flesh.pace(.High, 60.0, false) }
+    let beat = marrow.Beat { dt: 0.05, bun: marrow.Bun { grounded: true } }
+    for _ in 0..600 { assert !s.spend(beat, false) }
+    beat.run.phase = .Playing
+    for _ in 0..600 { assert !s.spend(beat, true) }
+    beat.paused = true
+    for _ in 0..600 { assert !s.spend(beat, false) }
+    assert s.pace.tier == .High && s.pace.scale == 1.0
+}
+
+/// So many frames of a ride, on which he never stands still.
+priv fn glide(mut s: Stamina, frames: u32, busy: f64, gliding: bool) {
+    let beat = marrow.Beat { dt: 0.01667, bun: marrow.Bun { grounded: true, speed: 9.0 } }
+    beat.run.phase = .Playing
+    for _ in 0..frames {
+        s.busy = busy
+        let _ = s.spend(beat, false, gliding)
+    }
+}
+
+test "on a board he never stands still, so a richer picture comes while he glides, and only when the card has room for it" {
+    let (easy, wild, full) = (Stamina {}, Stamina {}, Stamina {})
+    easy.take_over(.Medium)
+    wild.take_over(.Medium)
+    full.take_over(.Medium)
+    glide(mut easy, 900, 3.0, true)
+    glide(mut wild, 900, 3.0, false)
+    glide(mut full, 900, 15.0, true)
+    assert easy.pace.tier == .High && wild.pace.tier == .Medium && full.pace.tier == .Medium
+}
+
+test "where a browser answers late, the quickest of its last answers counts, and elsewhere each one for itself" {
+    let vague = Stamina { vague: true }
+    let exact = Stamina {}
+    // A quick card whose answers are a whole frame late but for one in ten.
+    let last = 0.0
+    for i in 0u64..60 {
+        let cost = if i % 10 == 7 { 6.0 } else { 18.0 }
+        last = vague.weigh_answer(cost)
+        assert exact.weigh_answer(cost) == cost
+        if i >= 8 { assert last == 6.0 }
+    }
+    // A card that has more to do from now on is found out once the quick answers are old.
+    for _ in 0u64..24 { last = vague.weigh_answer(18.0) }
+    assert last == 18.0
+    // Another picture is another question.
+    vague.forget()
+    assert vague.weigh_answer(12.0) == 12.0
+}

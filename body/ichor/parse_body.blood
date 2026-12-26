@@ -1,0 +1,272 @@
+/// Reads what is inside a function: lines, and the values in them.
+namespace ichor
+
+/// `{ lines, then the value }`.
+priv fn parse_block(mut v: Vat) -> u32 fails { Wound } {
+    let at = here(v)
+    need(mut v, "{", "to open the block")?
+    deeper(mut v)?
+    // A block inside brackets is a place of its own, where lines end again.
+    let nest = v.nest
+    let bare = v.bare
+    v.nest = 0
+    v.bare = false
+    let b = Block { at }
+    let lines: Vec<u32> = []
+    while !take(mut v, "}") {
+        if peek(v).cut == .End { fail wound(v, at, "This `{` is never closed. It runs right out of the file.", "") }
+        if !take(mut v, ";") {
+            if b.tail != NONE {
+                // What looked like the value has more after it, so it was a line.
+                lines.push(just(mut v, b.tail))
+                b.tail = NONE
+            }
+            if !peek(v).first && !sees_at(v, v.pos - 1, "{") && !sees_at(v, v.pos - 1, ";") {
+                fail wound(v, here(v), "Expected the line to end, and found `${word_at(v, here(v))}`.", "One thing to a line.")
+            }
+            let line = parse_line(mut v)?
+            if line.act == .Just { b.tail = line.a } else { lines.push(keep_line(mut v, line)) }
+        }
+    }
+    b.end = here(v) - 1
+    b.count = lines.len().to_u32()
+    b.from = keep_list(mut v, lines)
+    v.nest = nest
+    v.bare = bare
+    v.depth -= 1
+    v.blocks.push(b)
+    (v.blocks.len() - 1).to_u32()
+}
+
+priv fn just(mut v: Vat, value: u32) -> u32 { keep_line(mut v, Line { act: .Just, at: v.nodes[value.to_u64()].at, a: value }) }
+
+priv fn keep_line(mut v: Vat, line: Line) -> u32 {
+    v.lines.push(line)
+    (v.lines.len() - 1).to_u32()
+}
+
+priv fn parse_line(mut v: Vat) -> Line fails { Wound } {
+    let at = here(v)
+    if take(mut v, "let") {
+        let name = need_word(mut v, "a name")?
+        let written = if take(mut v, ":") { parse_type(mut v)? } else { NONE }
+        need(mut v, "=", "and the value")?
+        return Line { act: .Let, at: name, b: parse_value(mut v)?, c: written }
+    }
+    if take(mut v, "for") {
+        let name = need_word(mut v, "a name for the counter")?
+        need(mut v, "in", "and a range")?
+        let bare = v.bare
+        v.bare = true
+        let from = parse_value(mut v)?
+        let closed = take(mut v, "..=")
+        if !closed { need(mut v, "..", "or `..=` and the end of the range")? }
+        let to = parse_value(mut v)?
+        v.bare = bare
+        return Line { act: .For, at: name, b: from, c: to, d: parse_block(mut v)?, closed }
+    }
+    if take(mut v, "discard") { return Line { act: .Discard, at } }
+    if take(mut v, "return") {
+        return Line { act: .Return, at, a: if peek(v).first || sees(v, "}") { NONE } else { parse_value(mut v)? } }
+    }
+    for word in ["while", "loop", "break", "continue"] {
+        if sees(v, word) { fail wound(v, at, "Ichor has no `$word`.", "Every loop is a `for` over a range.") }
+    }
+    let value = parse_value(mut v)?
+    let set = here(v)
+    if take(mut v, "=") { return Line { act: .Set, at: set, a: value, b: parse_value(mut v)? } }
+    for (mark, join) in [("+=", Join.Add), ("-=", Join.Sub), ("*=", Join.Mul), ("/=", Join.Div)] {
+        if take(mut v, mark) { return Line { act: .Set, at: set, a: value, b: parse_value(mut v)?, join, joins: true } }
+    }
+    Line { act: .Just, at, a: value }
+}
+
+priv fn parse_value(mut v: Vat) -> u32 fails { Wound } { parse_pair(mut v, 1)? }
+
+/// The operator here and how tightly it binds, as in Blood.
+priv fn join_here(v: Vat) -> Option<(Join, u32)> {
+    let t = peek(v)
+    if t.cut != .Mark { return .None }
+    // On a new line, `- x` goes on and `-x` starts over.
+    if t.first && v.nest == 0 && (t.to >= v.source.len() || v.source.byte(t.to) != ' ') { return .None }
+    let word: str = v.source[t.from..t.to].clone()
+    let found: (Join, u32) = match word {
+        "||" => (Join.Or, 1),
+        "&&" => (Join.And, 2),
+        "==" => (Join.Eq, 3),
+        "!=" => (Join.Ne, 3),
+        "<" => (Join.Lt, 4),
+        "<=" => (Join.Le, 4),
+        ">" => (Join.Gt, 4),
+        ">=" => (Join.Ge, 4),
+        "|" => (Join.BitOr, 5),
+        "^" => (Join.BitXor, 6),
+        "&" => (Join.BitAnd, 7),
+        "<<" => (Join.Shl, 8),
+        ">>" => (Join.Shr, 8),
+        "+" => (Join.Add, 9),
+        "-" => (Join.Sub, 9),
+        "*" => (Join.Mul, 10),
+        "/" => (Join.Div, 10),
+        "%" => (Join.Rem, 10),
+        _ => return .None,
+    }
+    .Some(found)
+}
+
+priv fn parse_pair(mut v: Vat, least: u32) -> u32 fails { Wound } {
+    deeper(mut v)?
+    let left = parse_front(mut v)?
+    while join_here(v) is .Some(found) {
+        let (join, binds) = found
+        if binds < least { break }
+        let at = here(v)
+        v.pos += 1
+        let right = parse_pair(mut v, binds + 1)?
+        if binds == 4 && (join_here(v) is .Some(next)) && next.1 == 4 {
+            fail wound(v, here(v), "Two comparisons in a row do not mean what they look like.", "Write `a < b && b < c`.")
+        }
+        left = node(mut v, Node { op: .Pair, at, a: left, b: right, join })
+    }
+    v.depth -= 1
+    left
+}
+
+priv fn parse_front(mut v: Vat) -> u32 fails { Wound } {
+    let at = here(v)
+    if take(mut v, "-") {
+        deeper(mut v)?
+        let a = parse_front(mut v)?
+        v.depth -= 1
+        return node(mut v, Node { op: .Neg, at, a })
+    }
+    if take(mut v, "!") {
+        deeper(mut v)?
+        let a = parse_front(mut v)?
+        v.depth -= 1
+        return node(mut v, Node { op: .Not, at, a })
+    }
+    let out = parse_core(mut v)?
+    loop {
+        let on = here(v)
+        if take(mut v, ".") {
+            let b = need_word(mut v, "a field or a method")?
+            out = node(mut v, Node { op: .Dot, at: b, a: out, b })
+        } else if peek(v).first && v.nest == 0 {
+            break
+        } else if take(mut v, "[") {
+            v.nest += 1
+            let b = parse_value(mut v)?
+            need(mut v, "]", "after the index")?
+            v.nest -= 1
+            out = node(mut v, Node { op: .Index, at: on, a: out, b })
+        } else if take(mut v, "(") {
+            let args = parse_items(mut v, ")")?
+            out = node(mut v, Node { op: .Call, at: v.nodes[out.to_u64()].at, a: out, b: keep_list(mut v, args), c: args.len().to_u32() })
+        } else {
+            break
+        }
+    }
+    out
+}
+
+/// Values with commas between, up to and with the closing mark.
+priv fn parse_items(mut v: Vat, closing: str) -> Vec<u32> fails { Wound } {
+    v.nest += 1
+    let out: Vec<u32> = []
+    while !take(mut v, closing) {
+        out.push(parse_value(mut v)?)
+        if !take(mut v, ",") && !sees(v, closing) {
+            fail wound(v, here(v), "Expected `,` or `$closing`, and found `${word_at(v, here(v))}`.", "")
+        }
+    }
+    v.nest -= 1
+    out
+}
+
+priv fn parse_core(mut v: Vat) -> u32 fails { Wound } {
+    let at = here(v)
+    let t = peek(v)
+    if t.cut == .Number {
+        v.pos += 1
+        return node(mut v, Node { op: .Number, at, kind: Kind { base: if t.whole { .Whole } else { .Real } }, known: true, worth: t.worth })
+    }
+    if take(mut v, "(") {
+        v.nest += 1
+        let bare = v.bare
+        v.bare = false
+        let out = parse_value(mut v)?
+        need(mut v, ")", "after the value")?
+        v.nest -= 1
+        v.bare = bare
+        return out
+    }
+    if take(mut v, "[") { return parse_row(mut v, at)? }
+    if take(mut v, "if") { return parse_if(mut v, at)? }
+    if t.cut != .Word { fail wound(v, at, "Expected a value, and found `${word_at(v, at)}`.", "") }
+    v.pos += 1
+    if sees_at(v, at.to_u64(), "true") || sees_at(v, at.to_u64(), "false") {
+        return node(mut v, Node { op: .Truth, at, kind: BOOL, known: true, worth: if word_at(v, at) == "true" { 1.0 } else { 0.0 } })
+    }
+    let c = v.source.byte(t.from)
+    if !v.bare && c >= 'A' && c <= 'Z' && sees(v, "{") { return parse_pack(mut v, at)? }
+    node(mut v, Node { op: .Name, at })
+}
+
+/// `[a, b, c]` or `[a; 3]`.
+priv fn parse_row(mut v: Vat, at: u32) -> u32 fails { Wound } {
+    v.nest += 1
+    let first = parse_value(mut v)?
+    v.nest -= 1
+    if take(mut v, ";") {
+        let b = parse_value(mut v)?
+        need(mut v, "]", "after the length")?
+        return node(mut v, Node { op: .Fill, at, a: first, b })
+    }
+    let items: Vec<u32> = [first]
+    if take(mut v, ",") {
+        for x in parse_items(mut v, "]")? { items.push(x) }
+    } else {
+        need(mut v, "]", "or `,` after the value")?
+    }
+    node(mut v, Node { op: .Row, at, b: keep_list(mut v, items), c: items.len().to_u32() })
+}
+
+/// `Name { field: value, .. }`. `field` alone stands for `field: field`.
+priv fn parse_pack(mut v: Vat, at: u32) -> u32 fails { Wound } {
+    need(mut v, "{", "before the fields")?
+    v.nest += 1
+    let pairs: Vec<u32> = []
+    while !take(mut v, "}") {
+        let name = need_word(mut v, "a field or `}`")?
+        pairs.push(name)
+        pairs.push(if take(mut v, ":") { parse_value(mut v)? } else { node(mut v, Node { op: .Name, at: name }) })
+        if !take(mut v, ",") && !sees(v, "}") && !peek(v).first {
+            fail wound(v, here(v), "Expected `,` or `}`, and found `${word_at(v, here(v))}`.", "")
+        }
+    }
+    v.nest -= 1
+    node(mut v, Node { op: .Pack, at, b: keep_list(mut v, pairs), c: (pairs.len() / 2).to_u32() })
+}
+
+priv fn parse_if(mut v: Vat, at: u32) -> u32 fails { Wound } {
+    deeper(mut v)?
+    let bare = v.bare
+    v.bare = true
+    let a = parse_value(mut v)?
+    v.bare = bare
+    let b = parse_block(mut v)?
+    let c = NONE
+    if take(mut v, "else") {
+        let on = here(v)
+        if take(mut v, "if") {
+            let tail = parse_if(mut v, on)?
+            v.blocks.push(Block { at: on, tail })
+            c = (v.blocks.len() - 1).to_u32()
+        } else {
+            c = parse_block(mut v)?
+        }
+    }
+    v.depth -= 1
+    node(mut v, Node { op: .If, at, a, b, c })
+}

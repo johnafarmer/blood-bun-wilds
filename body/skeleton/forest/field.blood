@@ -1,0 +1,133 @@
+/// The forest as somebody who sows it sees it: the few hundred things that decide where one of its plants may stand.
+namespace skeleton
+
+/// Farther from water than this, how far no longer matters to a plant.
+const DRY: f64 = 3.0
+
+/// A stretch of water between two of its bends, and the box a plant has to be in to notice it.
+@derive(Copy, bind.Pack)
+struct Reach { a: Point, b: Point, from: f64, to: f64, low: Spot, high: Spot }
+
+/// A piece somebody jumps from or onto, longer than it is wide or not.
+@derive(Copy, bind.Pack)
+struct Perch { at: Point, scale: f64, long: bool, sin: f64, cos: f64 }
+
+/// What only the forest's plants have to know.
+@derive(bind.Pack)
+pub struct Wood {
+    phase: f64 = 0.0
+    nap: Nap = Nap {}
+    /// Where the falling water leaves the cliff, and where it lands.
+    lip: Spot = Spot {}
+    foot: Spot = Spot {}
+    reaches: Vec<Reach> = []
+    perches: Vec<Perch> = []
+    berries: Vec<Point> = []
+    /// Branches and platforms the path runs over.
+    walks: Vec<Point> = []
+    /// Squares of 16 m, row by row from the land's corner, that lie wholly past the verge.
+    outside: Vec<bool> = []
+}
+
+priv fn reaches(waters: [Pour]) -> Vec<Reach> {
+    let found: Vec<Reach> = []
+    for water in waters {
+        if water.flow is .Fall { continue }
+        for i in 0..water.line.len() {
+            let (a, from) = water.line[i]
+            let (b, to) = water.line[std.num.min(i + 1, water.line.len() - 1)]
+            let room = std.f64.max(from, to) + DRY
+            found.push(Reach {
+                a, b, from, to
+                low: Spot { x: std.f64.min(a.x, b.x) - room, z: std.f64.min(a.z, b.z) - room }
+                high: Spot { x: std.f64.max(a.x, b.x) + room, z: std.f64.max(a.z, b.z) + room }
+            })
+        }
+    }
+    found
+}
+
+/// Meters from a place to the edge of the nearest water at about its height. Below zero it stands in it. Anything past `DRY` is as good as
+/// the desert.
+pub fn Field.bank_distance(field: Field, p: Point) -> f64 {
+    let gap = std.f64.INFINITY
+    for r in field.bag.wood.reaches {
+        if p.x < r.low.x || p.x > r.high.x || p.z < r.low.z || p.z > r.high.z { continue }
+        let near = graze(p.spot(), r.a.spot(), r.b.spot())
+        if std.f64.abs(r.a.y + (r.b.y - r.a.y) * near.t - p.y) > 1.6 { continue }
+        gap = std.f64.min(gap, near.away - (r.from + (r.to - r.from) * near.t))
+    }
+    gap
+}
+
+priv fn perches(laid: [Laid]) -> Vec<Perch> {
+    let found: Vec<Perch> = []
+    for piece in laid {
+        let long = starts_with_any(piece.piece, ["log-", "twig-", "branch-", "trunk-"])
+        if !long && !starts_with_any(piece.piece, ["stone-step", "ledge", "shelf-", "boulder", "stump-", "platform-"]) { continue }
+        let (sin, cos) = sin_cos(piece.pose.yaw)
+        found.push(Perch { at: piece.at, scale: piece.pose.scale, long, sin, cos })
+    }
+    found
+}
+
+priv fn starts_with_any(name: str, starts: [str]) -> bool {
+    for start in starts {
+        if name.starts_with(start) { return true }
+    }
+    false
+}
+
+/// Is somebody on this perch about to jump past here, or to land here?
+priv fn Perch.holds(perch: Perch, p: Point) -> bool {
+    if std.f64.abs(perch.at.y - p.y) > 2.5 { return false }
+    let dx = p.x - perch.at.x
+    let dz = p.z - perch.at.z
+    if std.f64.abs(dx) + std.f64.abs(dz) > 12.0 * perch.scale + 2.0 { return false }
+    let wide = if perch.long { 0.78 } else { 1.35 }
+    let deep = if perch.long { 5.0 } else { 1.35 }
+    std.f64.abs(dx * perch.cos - dz * perch.sin) < wide * perch.scale + 0.65 && std.f64.abs(dx * perch.sin + dz * perch.cos) < deep * perch.scale + 0.8
+}
+
+priv fn under_berry(berry: Point, p: Point) -> bool {
+    let dx = berry.x - p.x
+    let dz = berry.z - p.z
+    std.f64.abs(berry.y - p.y) < 2.5 && dx * dx + dz * dz < 1.6
+}
+
+/// Does somebody look at this place from where the camera draws back: to the quilt, or over the shallows to the fall?
+pub fn Field.in_view(field: Field, x: f64, z: f64) -> bool {
+    let dx = x - field.bag.wood.foot.x
+    let dz = z - field.bag.wood.foot.z
+    let ox = field.bag.wood.foot.x - field.bag.wood.lip.x
+    let oz = field.bag.wood.foot.z - field.bag.wood.lip.z
+    // The quarter to the left of the falling water.
+    if dx * dx + dz * dz < 196.0 && dx * ox + dz * oz > 0.0 && dx * oz - dz * ox > 0.0 { return true }
+    field.bag.wood.nap.in_view(x, z, 0.0)
+}
+
+pub fn Field.is_outside(field: Field, x: f64, z: f64) -> bool {
+    let column = ((x - field.soil.origin.x) / BED).to_u64()
+    let row = ((z - field.soil.origin.z) / BED).to_u64()
+    field.bag.wood.outside[row * field.soil.across() + column]
+}
+
+/// Is this a run-up, a landing or the air under a berry? Those stay clear, off the main way too.
+pub fn Tray.near_jump(tray: Tray, field: Field, p: Point) -> bool {
+    for berry in tray.berries { if under_berry(berry, p) { return true } }
+    for perch in tray.perches { if perch.holds(p) { return true } }
+    false
+}
+
+/// Picks out the perches and berries that matter to the square of land round `middle`.
+pub fn Tray.lay_wood(mut tray: Tray, wood: Wood, middle: Spot, half: f64) {
+    tray.perches.clear()
+    for perch in wood.perches {
+        let room = 12.0 * perch.scale + 2.0 + half
+        if std.f64.abs(perch.at.x - middle.x) <= room && std.f64.abs(perch.at.z - middle.z) <= room { tray.perches.push(perch) }
+    }
+    tray.berries.clear()
+    for berry in wood.berries {
+        if std.f64.abs(berry.x - middle.x) <= half + 2.0 && std.f64.abs(berry.z - middle.z) <= half + 2.0 { tray.berries.push(berry) }
+    }
+}

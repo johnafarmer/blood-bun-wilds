@@ -1,0 +1,79 @@
+// Drops that leave a spout for all sides, and now and then a puff of mist.
+use shy
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+material { spouts: [vec4; 16] }
+
+// `middle` is the ring it leaves and which spout that is, `luck` four rolls of the dice.
+input { middle: vec4, luck: vec4 }
+varying { world: vec3, corner: vec2, kind: vec2, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+// How far through its flight one is.
+fn lived(time: f32) -> f32 { fract(time * (input.luck.x * 0.5 + 1.15) + input.luck.y * 11) }
+
+// How far out from the middle it is then, and how high.
+fn flung(life: f32, state: vec4) -> vec2 {
+    let luck = input.luck
+    let high = state.x
+    let sec = life * 0.85
+    let fall = sec * sec * 4.9
+    // Most leave the crown. Some are torn off the column's flank, and in the warning a few hop off the dome.
+    let flank = luck.z < 0.3
+    let from = if flank { high * (luck.w * 0.8 + 0.1) } else { high }
+    let lift = if flank { luck.x * 1.2 } else { luck.x * 2.2 + 0.6 }
+    let hop = if high < 0.05 { state.y } else { 0.0 }
+    let reach = mix((luck.w * 1.15 + 0.45) * sec + 0.36, luck.w * 0.62 + sec * 0.55, hop)
+    let y = mix(from + lift * sec - fall, (sec * (luck.x * 1.3 + 1.5) - fall) * state.y + 0.12, hop)
+    vec2(reach, y)
+}
+
+fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 2 - 1
+    let luck = input.luck
+    let state = material.spouts[i32(input.middle.w)]
+    let high = state.x
+    let life = lived(frame.time)
+    let place = flung(life, state)
+    let reach = place.x
+    let y = place.y
+    let hops = if luck.z > 0.4 && high < 0.05 { state.y * 0.95 } else { 0.0 }
+    let alive = max(smoothstep(0.25, 0.8, high), hops) * (1 - smoothstep(0.7, 1, life)) * (if y > 0 { 1.0 } else { 0.0 })
+    let a = luck.y * 2 * PI
+    let at = input.middle.xyz + vec3(sin(a) * reach, y, cos(a) * reach)
+
+    let puff = luck.w > 0.84
+    let look = normalize(frame.eye - at)
+    let right = normalize(vec3(look.z, 0, -look.x))
+    let up = cross(look, right)
+    let size = (if puff { luck.z * 0.16 + 0.14 + sin(a) * reach * 0.05 } else { luck.z * luck.z * 0.022 + 0.007 }) * smoothstep(0, 0.2, alive)
+    let world = at + right * (corner.x * size) + up * (corner.y * size * 1.7)
+    varying.world = world
+    varying.corner = corner
+    varying.kind = vec2(if puff { 1.0 } else { 0.0 }, alive)
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        // One that has just set off again did not fly back there.
+        let old = lived(frame.time_before)
+        let last = flung(if old <= life { old } else { life }, state) - place
+        varying.before = frame.clip_before * vec4(world + vec3(sin(a) * last.x, last.y, cos(a) * last.x), 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let r = length(varying.corner)
+    let soft = varying.kind.x
+    let glint = 1 - smoothstep(0, 0.6, length(varying.corner - vec2(-0.25, 0.35)))
+    let solid = (1 - smoothstep(0.55, 1, r)) * 0.9
+    let mist = pow(max(1 - r, 0), 1.5) * 0.11
+    let opacity = mix(solid, mist, soft) * varying.kind.y * clear_of_lens(distance(varying.world, frame.eye)) * clear_of_bun(varying.world)
+    output.color = vec4(vec3(0.5, 0.8, 0.86) + glint * 0.6 * (1 - soft), opacity)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, opacity) }
+}

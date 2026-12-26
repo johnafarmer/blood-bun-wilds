@@ -1,0 +1,93 @@
+// The one great shaft of sun in the cave: the piece of air under the skylight that the sun shines through. For every pixel the way of the
+// look through that slanted column is worked out, so it has depth, can be walked through and ends where the rock does. Dust and spray drift
+// in it.
+use glass
+use clear
+
+choice SEES = false
+variants {
+    low: SEES = false
+    full: SEES = true
+}
+
+// Half the width of the hole in the roof, and how much wider the light is by the time it lands.
+const HOLE = 1.25
+const WIDER = 0.3
+// Meters over the sea where the wide rock catches it.
+const LANDS = 1.0
+
+// `top` is the skylight.
+material { top: vec4, ripples: texture, depth: texture<depth> if SEES }
+
+// On a round post: which way out, and 0 at the foot or 1 at the head.
+input { at: vec3 }
+varying { world: vec3 }
+output { color: vec4, velocity: vec4 if SEES }
+
+// The dusk outside has no business here. In the cave the sun always stands high.
+fn leaning() -> vec3 {
+    let flat = normalize(frame.sun.xz) * 0.53
+    normalize(if frame.sun.y < 0.85 { vec3(flat.x, 0.85, flat.y) } else { frame.sun })
+}
+
+fn vertex() -> vec4 {
+    let axis = leaning()
+    let right = normalize(cross(axis, vec3(0, 0, 1)))
+    let ahead = cross(right, axis)
+    let long = (material.top.y - LANDS) / axis.y + 1
+    let world = material.top.xyz + axis * (0.3 - long * (1 - input.at.y)) + (right * input.at.x + ahead * input.at.z) * (HOLE + WIDER)
+    varying.world = world
+    let clip = frame.clip * vec4(world, 1)
+    // With the picture behind at hand the light is cut off there, pixel by pixel. Until then nothing may hide it.
+    if SEES { vec4(clip.xy, 0, clip.w) } else { clip }
+}
+
+fn fragment() {
+    let axis = leaning()
+    let top = material.top.xyz
+    let line = varying.world - frame.eye
+    let ray = normalize(line)
+    let from = frame.eye - top
+    let middle = HOLE + WIDER * 0.5
+    // The look and the eye, each without its part along the shaft: what is left is a plain circle to cut.
+    let across = ray - axis * dot(ray, axis)
+    let start = from - axis * dot(from, axis)
+    let a = max(dot(across, across), 0.0001)
+    let nearest = -dot(across, start) / a
+    let miss = length(start + across * nearest) / middle
+    let inside = max(1 - miss * miss, 0)
+    let half = sqrt(inside * middle * middle / a)
+    // Between the roof and the rock it lands on, and never behind the eye.
+    let y1 = (top.y - frame.eye.y) / ray.y
+    let y0 = (LANDS - frame.eye.y) / ray.y
+    let near = max(max(nearest - half, min(y0, y1)), 0)
+    let far = min(nearest + half, max(y0, y1))
+    if SEES {
+        let deep = (frame.steady * vec4(varying.world, 1)).w
+        far = min(far, meters_at(material.depth, pixel.at / frame.size) / deep * length(line))
+    }
+    // Whoever stands in the light himself sees less of it. Otherwise it would lie over the whole picture.
+    let outside = smoothstep(0.75, 1.7, length(start) / middle) * 0.8 + 0.2
+    let long = max(far - near, 0)
+    let at = from + ray * (near + long * 0.5)
+    // Uneven edges of the hole make rays inside the shaft. They run all the way down it.
+    let side = at - axis * dot(at, axis)
+    let rays = smoothstep(0.32, 0.72, material.ripples.sample(side.xz * 0.075 + frame.time * 0.004).b)
+    let drift = material.ripples.sample(vec2(side.x + side.z, at.y * 0.6 + frame.time * 0.05) * 0.06 + frame.time * 0.003).b
+    let soft = pow(inside, 0.8)
+    let air = min(long / (HOLE * 2), 1.4) * soft * (rays * 0.75 + 0.4) * (drift * 0.7 + 0.6) * (1 - smoothstep(0, 11, -at.y) * 0.45)
+    // Motes: one to a cell of the slice that faces the eye, sinking slowly, each lit for a while. Every column of cells hangs at a height of
+    // its own, so they never line up in rows.
+    let sideways = normalize(vec3(start.z + 0.0001, 0, -start.x))
+    let fine = if SEES { 8.0 } else { 5.0 }
+    let column = dot(side, sideways) * fine
+    let flat = vec2(column, (at.y + frame.time * 0.06) * fine + scattered(floor(column) + 500) * 7)
+    let seed = scattered(dot(floor(flat), vec2(1, 157)) + 9000)
+    let twinkle = smoothstep(0.35, 0.9, abs(fract(frame.time * (seed * 0.3 + 0.12) + seed * 19) - 0.5) * 2)
+    let off = length(fract(flat) - vec2(seed * 0.5 + 0.25, fract(seed * 9) * 0.5 + 0.25))
+    let mote = (1 - smoothstep(0.015, seed * 0.06 + 0.05, off)) * twinkle * (if seed > 0.45 { 1.0 } else { 0.0 })
+    let lit = (air * 0.42 + mote * soft * min(long, 1) * 0.9) * outside
+    // It only adds light, and moves nothing.
+    output.color = vec4(vec3(1.25, 0.86, 0.47) * lit, 1)
+    if SEES { output.velocity = vec4(0) }
+}

@@ -1,0 +1,133 @@
+/// What stands on the ice course, the line to follow over it, and the berries along that line.
+namespace skeleton
+
+/// The middle of a berry over what he slides on.
+const OVER_ICE: f64 = 0.3
+const EAST: f64 = std.f64.PI / 2.0
+/// He leaves the ramp at about this speed, and the berries over the big gap hang where that takes him.
+const OFF_THE_RAMP: f64 = 10.3
+
+priv fn ice_kit() -> Kit {
+    // It runs along +x from its origin, with its top at 0.
+    let lumps: Vec<Lump> = [ledge_part(0.0, LEDGE_ICE, .Ice), ledge_part(LEDGE_ICE, LEDGE_LONG, .Snow)]
+    Kit { pieces: [Piece { name: "ice-ledge", family: "grey-ice", lumps }] }
+}
+
+priv fn ledge_part(from: f64, to: f64, footing: marrow.Footing) -> Lump {
+    box_lump(Point { x: (from + to) / 2.0, y: -0.4 }, Point { x: (to - from) / 2.0, y: 0.4, z: 1.7 }, 0.03, footing, 0.0)
+}
+
+/// The course while things are set down on it: the way over it, and the stops along x where it runs over ledges.
+struct Line { rink: Rink, soil: Soil, way: Spine, stops: Vec<(f64, f64)> }
+
+/// How high he stands on the line there.
+pub fn Line.standing(line: Line, x: f64, z: f64) -> f64 {
+    let on_ground = x <= line.rink.lip_x || x >= line.rink.brow_x || line.rink.spine.along(x, z).s < RINK.pad
+    if on_ground { line.soil.height(x, z) } else { through(line.stops, x) }
+}
+
+/// Meters along the line beside a mark on the spine.
+pub fn Line.mark(line: Line, s: f64) -> f64 {
+    let p = line.rink.spine.beside(s)
+    line.way.along(p.x, p.z).s
+}
+
+/// Berries along the line, from one mark on the spine to another.
+pub fn Line.trail(line: Line, mut berries: Vec<Fruit>, from: f64, to: f64, step: f64) {
+    let s = line.mark(from)
+    let last = line.mark(to)
+    while s <= last {
+        let p = line.way.at(s)
+        berries.push(Fruit { at: Point { x: p.x, y: line.standing(p.x, p.z) + OVER_ICE, z: p.z }, golden: false })
+        s += step
+    }
+}
+
+/// The line goes round the heaps of the slalom, and a little way up the wall of the curve.
+priv fn weave(s: f64) -> f64 {
+    let u = s - RINK.curve - 2.0
+    let round = if u < 0.0 || u > 27.0 { 0.0 } else {
+        1.45 * sin(u / 18.0 * std.f64.PI * 2.0) * smoothstep(0.0, 4.0, u) * (1.0 - smoothstep(23.0, 27.0, u))
+    }
+    round - 1.4 * wall_share(s)
+}
+
+pub fn Rink.way(rink: Rink) -> Spine {
+    let control: Vec<Point> = []
+    for s in 0..rink.spine.length.to_u64() + 1 { control.push(rink.spine.beside(s.to_f64(), weave(s.to_f64())).at(0.0)) }
+    Spine.through(control, 0.1)
+}
+
+priv fn draw_line(move rink: Rink, ledges: [(f64, f64)]) -> Line {
+    let stops: Vec<(f64, f64)> = [(rink.lip_x, rink.lip_y), (rink.land_x, rink.land_y), (rink.ledge_x, rink.land_y)]
+    for (x, y) in ledges {
+        stops.push((x, y))
+        stops.push((x + LEDGE_LONG, y))
+    }
+    stops.push((rink.brow_x, rink.brow_y))
+    let soil = rink.soil()
+    let way = rink.way()
+    Line { rink, soil, way, stops }
+}
+
+priv fn ice_berries(line: Line, ledges: [(f64, f64)], lane: f64) -> Vec<Fruit> {
+    let m = RINK
+    let berries: Vec<Fruit> = []
+    line.trail(mut berries, 2.0, m.start + 4.0, 2.0)
+    // A ring on the rink.
+    let middle = line.rink.spine.beside(m.start + 8.0)
+    for i in 0..10 {
+        let turn = i.to_f64() / 10.0 * std.f64.PI * 2.0
+        berries.push(Fruit { at: Point { x: middle.x + sin(turn) * 4.0, y: OVER_ICE, z: middle.z + cos(turn) * 4.0 }, golden: false })
+    }
+    line.trail(mut berries, m.rink, m.channel - 1.0, 2.6)
+    line.trail(mut berries, m.channel + 2.0, m.curve - 1.0, 2.0)
+    // The high line up the wall, with a golden one in it.
+    for i in 0..5 {
+        let p = line.rink.spine.beside(m.channel + 5.0 + 2.0 * i.to_f64(), -4.6)
+        berries.push(Fruit { at: p.at(line.soil.height(p.x, p.z) + OVER_ICE), golden: i == 2 })
+    }
+    line.trail(mut berries, m.curve + 1.5, m.slalom, 2.0)
+    line.trail(mut berries, m.pad + 2.0, m.ramp, 2.6)
+    for i in 0..7 {
+        let time = 0.12 + 0.1 * i.to_f64()
+        let rising = std.f64.min(time, JUMP_RISE)
+        let falling = time - rising
+        let y = JUMP_SPEED * rising - 0.5 * GRAVITY_UP * rising * rising - 0.5 * GRAVITY_DOWN * falling * falling
+        berries.push(Fruit { at: Point { x: line.rink.lip_x + OFF_THE_RAMP * time, y: line.rink.lip_y + y + OVER_ICE, z: lane }, golden: false })
+    }
+    for (x, y) in ledges {
+        for along in [1.2f64, LEDGE_LONG - 0.6] { berries.push(Fruit { at: Point { x: x + along, y: y + OVER_ICE, z: lane }, golden: false }) }
+    }
+    line.trail(mut berries, m.brow + 1.0, m.lake, 2.4)
+    berries
+}
+
+priv fn scaffold_ice(move rink: Rink) -> (Scaffold, Ends) {
+    let m = RINK
+    let lane = rink.spine.beside(m.landing).z
+    let ledges: Vec<(f64, f64)> = []
+    for i in 0..3 {
+        ledges.push((rink.ledge_x + LEDGE_GAP + i.to_f64() * (LEDGE_LONG + LEDGE_GAP), rink.land_y + [0.1f64, 0.45, 0.7][i]))
+    }
+    let line = draw_line(rink, ledges)
+    let b = Scaffold.new(line.way.clone(), line.soil.clone())
+    b.line = .Some([line.standing(p.x, p.z) for p in line.way.points])
+    for (x, y) in ledges { b.laid.push(Laid { piece: "ice-ledge", at: Point { x, y, z: lane }, pose: Pose {} }) }
+    b.berries = ice_berries(line, ledges, lane)
+
+    let pad = line.rink.spine.beside(m.slalom + 2.0)
+    b.havens.push(Rest { at: b.ground(pad), heading: EAST, radius: 2.6 })
+    b.havens.push(Rest { at: Point { x: line.rink.land_x + 2.8, y: line.rink.land_y, z: lane }, heading: EAST, radius: 2.4 })
+    b.havens.push(Rest { at: Point { x: line.rink.brow_x + 1.7, y: line.rink.brow_y, z: lane }, heading: EAST, radius: 1.5 })
+    let long = line.rink.spine.length
+    let ends = Ends {
+        seed: 77
+        spawn: Rest { at: b.ground(Spot { z: 1.0 }), heading: 0.0, radius: 0.0 }
+        nap: Rest { at: b.ground(line.rink.spine.beside(long - 1.5)), heading: line.rink.spine.heading(long), radius: 1.6 }
+        floor: PIT + 3.0
+        ends: [line.mark(m.rink), line.mark(m.curve), line.mark(m.pad), line.mark(m.landing), line.mark(m.brow), b.spine.length]
+        treads: [(0.0, .Ice)]
+    }
+    (b, ends)
+}

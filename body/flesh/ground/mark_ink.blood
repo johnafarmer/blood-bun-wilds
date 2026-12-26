@@ -1,0 +1,76 @@
+/// Poured by ichor from `mark.ichor`. Change the source, never this file: it heals over.
+namespace flesh.ground.mark
+
+@derive(Copy, Eq)
+pub enum Cut { Marks, Wipes }
+
+pub fn pour(cut: Cut) -> stain.Stain {
+    match cut {
+        .Marks => pour_marks(),
+        .Wipes => pour_wipes(),
+    }
+}
+
+priv fn pour_marks() -> stain.Stain {
+    stain.Stain {
+        name: "mark.marks"
+        wgsl: r#"fn b(d:f32,e:f32,g:f32)->f32{return 1.-smoothstep(d,e,g);}
+struct V{@builtin(position) p0:vec4f,@location(0) a:vec2f,@location(1) b:vec2f,}
+struct I{@location(0) a:vec4f,@location(1) b:vec4f,@builtin(vertex_index) n0:u32,@builtin(instance_index) n1:u32,}
+@vertex fn vs(i:I)->V{var v:V;let d=select(i.n0,6u-i.n0,i.n0>2u);var e=vec2f(f32(d&1u),f32(d>>1u))*2.-1.;e*=1.+.001953125/i.a.zw;let g=e*i.a.zw;let h=i.b.x;let j=i.b.y;let k=i.a.xy+vec2f(g.x*j+g.y*h,g.y*j-g.x*h);v.a=e;v.b=i.b.zw;v.p0=vec4f(k.x*2.-1.,1.-k.y*2.,.0,1.);return v;}
+struct R{@location(0) a:vec4f,}
+@fragment fn fs(v:V,@builtin(front_facing) q:bool)->R{var r:R;let d=v.a;let e=v.b.y;let g=abs(d.x);let h=abs(d.y);var j=vec3f(.0);if(v.b.x<.5){let k=sin(d.y*2.3+e*51.)*.3+.7;let l=b(.5,1.,h);j=vec3f(b(.2,.62,g)*l,b(.02,.27,abs(g-.7))*l*k,.0);}else{if(v.b.x<1.5){let n=b(.62,1.02,length((d+vec2f(.0,.28))*vec2f(1.75,2.)));let p=length(vec2f(g-.24,d.y-.6)*vec2f(4.6,3.3));let s=length(vec2f(g-.66,d.y-.22)*vec2f(4.6,3.3));j.x=max(n,b(.62,1.05,min(p,s))*.85);}else{if(v.b.x<2.5){let t=length(d);j=vec3f(b(.25,.72,t),b(.02,.2,abs(t-.8)),.0);}else{j.z=b(.0,1.,g)*b(.7,1.,h);}}}if(max(g,h)>1.){j=vec3f(.0);}r.a=vec4f(j*e,1.);return r;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(location=0) in vec4 i0;layout(location=1) in vec4 i1;out vec2 v0;out vec2 v1;
+void main(){uint d=(uint(gl_VertexID)>2u?6u-uint(gl_VertexID):uint(gl_VertexID));vec2 e=vec2(float(d&1u),float(d>>1u))*2.-1.;e*=1.+.001953125/i0.zw;vec2 g=e*i0.zw;float h=i1.x;float j=i1.y;vec2 k=i0.xy+vec2(g.x*j+g.y*h,g.y*j-g.x*h);v0=e;v1=i1.zw;gl_Position=vec4(k.x*2.-1.,1.-k.y*2.,.0,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+precision highp float;precision highp int;
+layout(location=0) out vec4 r0;in vec2 v0;in vec2 v1;
+float b(float d,float e,float g){return 1.-smoothstep(d,e,g);}
+void main(){vec2 d=v0;float e=v1.y;float g=abs(d.x);float h=abs(d.y);vec3 j=vec3(.0);if(v1.x<.5){float k=sin(d.y*2.3+e*51.)*.3+.7;float l=b(.5,1.,h);j=vec3(b(.2,.62,g)*l,b(.02,.27,abs(g-.7))*l*k,.0);}else{if(v1.x<1.5){float n=b(.62,1.02,length((d+vec2(.0,.28))*vec2(1.75,2.)));float p=length(vec2(g-.24,d.y-.6)*vec2(4.6,3.3));float s=length(vec2(g-.66,d.y-.22)*vec2(4.6,3.3));j.x=max(n,b(.62,1.05,min(p,s))*.85);}else{if(v1.x<2.5){float t=length(d);j=vec3(b(.25,.72,t),b(.02,.2,abs(t-.8)),.0);}else{j.z=b(.0,1.,g)*b(.7,1.,h);}}}if(max(g,h)>1.){j=vec3(.0);}r0=vec4(j*e,1.);}
+"#
+        inputs: [
+            stain.Lane { name: "place", location: 0, kind: .Float, width: 4 }
+            stain.Lane { name: "look", location: 1, kind: .Float, width: 4 }
+        ]
+        outputs: [
+            stain.Lane { name: "color", location: 0, kind: .Float, width: 4 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}
+
+priv fn pour_wipes() -> stain.Stain {
+    stain.Stain {
+        name: "mark.wipes"
+        wgsl: r#"struct V{@builtin(position) p0:vec4f,@location(0) a:vec2f,@location(1) b:vec2f,}
+struct I{@location(0) a:vec4f,@location(1) b:vec4f,@builtin(vertex_index) n0:u32,@builtin(instance_index) n1:u32,}
+@vertex fn vs(i:I)->V{var v:V;let c=select(i.n0,6u-i.n0,i.n0>2u);let d=vec2f(f32(c&1u),f32(c>>1u))*2.-1.;let e=d*i.a.zw;let g=i.b.x;let h=i.b.y;let j=i.a.xy+vec2f(e.x*h+e.y*g,e.y*h-e.x*g);v.a=d;v.b=i.b.zw;v.p0=vec4f(j.x*2.-1.,1.-j.y*2.,.0,1.);return v;}
+struct R{@location(0) a:vec4f,}
+@fragment fn fs(v:V,@builtin(front_facing) q:bool)->R{var r:R;let c=v.a;let d=v.b.y;let e=abs(c.x);let g=abs(c.y);var h=vec3f(.0);if(max(e,g)>1.){h=vec3f(.0);}r.a=vec4f(h*d,.0);return r;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(location=0) in vec4 i0;layout(location=1) in vec4 i1;out vec2 v0;out vec2 v1;
+void main(){uint c=(uint(gl_VertexID)>2u?6u-uint(gl_VertexID):uint(gl_VertexID));vec2 d=vec2(float(c&1u),float(c>>1u))*2.-1.;vec2 e=d*i0.zw;float g=i1.x;float h=i1.y;vec2 j=i0.xy+vec2(e.x*h+e.y*g,e.y*h-e.x*g);v0=d;v1=i1.zw;gl_Position=vec4(j.x*2.-1.,1.-j.y*2.,.0,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+precision highp float;precision highp int;
+layout(location=0) out vec4 r0;in vec2 v0;in vec2 v1;
+void main(){vec2 c=v0;float d=v1.y;float e=abs(c.x);float g=abs(c.y);vec3 h=vec3(.0);if(max(e,g)>1.){h=vec3(.0);}r0=vec4(h*d,.0);}
+"#
+        inputs: [
+            stain.Lane { name: "place", location: 0, kind: .Float, width: 4 }
+            stain.Lane { name: "look", location: 1, kind: .Float, width: 4 }
+        ]
+        outputs: [
+            stain.Lane { name: "color", location: 0, kind: .Float, width: 4 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}

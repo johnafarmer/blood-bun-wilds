@@ -1,0 +1,36 @@
+// Roots across the path, and crumbled soil where something heavy presses into the ground.
+use light
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+input { at: vec3, tone: vec4 }
+material { soil: texture }
+varying { world: vec3, tone: vec3, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    varying.world = input.at
+    varying.tone = input.tone.rgb
+    if MOTION {
+        varying.now = frame.steady * vec4(input.at, 1)
+        varying.before = frame.clip_before * vec4(input.at, 1)
+    }
+    frame.clip * vec4(input.at, 1)
+}
+
+fn fragment() {
+    let world = varying.world
+    let normal = normalize(cross(dpdx(world), dpdy(world)))
+    normal *= sign(dot(normal, frame.eye - world))
+    let color = shade(Surface {
+        world: world, normal: normal, tint: material.soil.sample(world.xz * 1.66).rgb * varying.tone
+        rough: 0.84, metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    output.color = vec4(fog(color, world), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

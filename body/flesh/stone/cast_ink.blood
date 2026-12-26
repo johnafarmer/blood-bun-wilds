@@ -1,0 +1,141 @@
+/// Poured by ichor from `cast.ichor`. Change the source, never this file: it heals over.
+namespace flesh.stone.cast
+
+// `frame` is filled by the struct poured from `caster.ichor`.
+
+@derive(Copy, Eq)
+pub enum Cut { Stiff, Slack, Blades }
+
+pub fn pour(cut: Cut) -> stain.Stain {
+    match cut {
+        .Stiff => pour_stiff(),
+        .Slack => pour_slack(),
+        .Blades => pour_blades(),
+    }
+}
+
+priv fn pour_stiff() -> stain.Stain {
+    stain.Stain {
+        name: "cast.stiff"
+        wgsl: r#"struct F{a:mat4x4f,b:vec3f,c:f32,d:vec3f,e:f32,g:vec4f,h:vec3f,j:f32,}@group(0) @binding(0) var<uniform> f:F;
+fn b(d:vec3f,e:vec3f)->vec3f{let g=sqrt(max(1.-dot(d,d),.0));return e+cross(d,cross(d,e)+e*g)*2.;}
+fn c(d:vec3f,e:f32)->vec3f{return d+d*vec3f(.21,-1.,.21)*e;}
+struct V{@builtin(position) p0:vec4f,}
+struct I{@location(0) a:vec4f,@location(1) b:vec4f,@location(2) c:vec2f,@location(3) d:vec2f,@location(4) e:vec4f,@location(5) g:vec4f,@location(6) h:vec4f,@location(7) j:vec4f,@location(8) k:vec4f,}
+@vertex fn vs(i:I)->V{var v:V;let d=b(i.g.xyz,i.k.xyz+i.a.xyz*i.g.w);let e=i.e.xyz+c(d,i.j.w);v.p0=f.a*vec4f(e,1.);return v;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;}f;
+layout(location=0) in vec4 i0;layout(location=1) in vec4 i1;layout(location=2) in vec2 i2;layout(location=3) in vec2 i3;layout(location=4) in vec4 i4;layout(location=5) in vec4 i5;layout(location=6) in vec4 i6;layout(location=7) in vec4 i7;layout(location=8) in vec4 i8;
+vec3 b(vec3 d,vec3 e){float g=sqrt(max(1.-dot(d,d),.0));return e+cross(d,cross(d,e)+e*g)*2.;}
+vec3 c(vec3 d,float e){return d+d*vec3(.21,-1.,.21)*e;}
+void main(){vec3 d=b(i5.xyz,i8.xyz+i0.xyz*i5.w);vec3 e=i4.xyz+c(d,i7.w);gl_Position=f.a*vec4(e,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+void main(){}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 128, stage: .Both }
+        ]
+        inputs: [
+            stain.Lane { name: "at", location: 0, kind: .Float, width: 4 }
+            stain.Lane { name: "normal", location: 1, kind: .Float, width: 4 }
+            stain.Lane { name: "uv", location: 2, kind: .Float, width: 2 }
+            stain.Lane { name: "tone", location: 3, kind: .Float, width: 2 }
+            stain.Lane { name: "foot", location: 4, kind: .Float, width: 4 }
+            stain.Lane { name: "turn", location: 5, kind: .Float, width: 4 }
+            stain.Lane { name: "sheet", location: 6, kind: .Float, width: 4 }
+            stain.Lane { name: "before", location: 7, kind: .Float, width: 4 }
+            stain.Lane { name: "corner", location: 8, kind: .Float, width: 4 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}
+
+priv fn pour_slack() -> stain.Stain {
+    stain.Stain {
+        name: "cast.slack"
+        wgsl: r#"struct F{a:mat4x4f,b:vec3f,c:f32,d:vec3f,e:f32,g:vec4f,h:vec3f,j:f32,}@group(0) @binding(0) var<uniform> f:F;
+fn b(e:vec3f,g:vec3f)->vec3f{let h=sqrt(max(1.-dot(e,e),.0));return g+cross(e,cross(e,g)+g*h)*2.;}
+fn c(e:vec3f,g:f32)->vec3f{return e+e*vec3f(.21,-1.,.21)*g;}
+fn d(e:vec3f,g:f32,h:f32)->vec3f{let j=g*1.15+(e.x+e.z)*.24;return vec3f(sin(j*.7)*.014,sin(j)*.022,cos(j*.7)*.01)*(h*.6+.55);}
+struct V{@builtin(position) p0:vec4f,}
+struct I{@location(0) a:vec4f,@location(1) b:vec4f,@location(2) c:vec2f,@location(3) d:vec2f,@location(4) e:vec4f,@location(5) g:vec4f,@location(6) h:vec4f,@location(7) j:vec4f,@location(8) k:vec4f,}
+@vertex fn vs(i:I)->V{var v:V;let e=b(i.g.xyz,i.k.xyz+i.a.xyz*i.g.w);var g=i.e.xyz+c(e,i.j.w);g+=d(g,f.c,f.e)*(max(i.a.w,.0)*(1.-f.j));v.p0=f.a*vec4f(g,1.);return v;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;}f;
+layout(location=0) in vec4 i0;layout(location=1) in vec4 i1;layout(location=2) in vec2 i2;layout(location=3) in vec2 i3;layout(location=4) in vec4 i4;layout(location=5) in vec4 i5;layout(location=6) in vec4 i6;layout(location=7) in vec4 i7;layout(location=8) in vec4 i8;
+vec3 b(vec3 e,vec3 g){float h=sqrt(max(1.-dot(e,e),.0));return g+cross(e,cross(e,g)+g*h)*2.;}
+vec3 c(vec3 e,float g){return e+e*vec3(.21,-1.,.21)*g;}
+vec3 d(vec3 e,float g,float h){float j=g*1.15+(e.x+e.z)*.24;return vec3(sin(j*.7)*.014,sin(j)*.022,cos(j*.7)*.01)*(h*.6+.55);}
+void main(){vec3 e=b(i5.xyz,i8.xyz+i0.xyz*i5.w);vec3 g=i4.xyz+c(e,i7.w);g+=d(g,f.c,f.e)*(max(i0.w,.0)*(1.-f.j));gl_Position=f.a*vec4(g,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+void main(){}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 128, stage: .Both }
+        ]
+        inputs: [
+            stain.Lane { name: "at", location: 0, kind: .Float, width: 4 }
+            stain.Lane { name: "normal", location: 1, kind: .Float, width: 4 }
+            stain.Lane { name: "uv", location: 2, kind: .Float, width: 2 }
+            stain.Lane { name: "tone", location: 3, kind: .Float, width: 2 }
+            stain.Lane { name: "foot", location: 4, kind: .Float, width: 4 }
+            stain.Lane { name: "turn", location: 5, kind: .Float, width: 4 }
+            stain.Lane { name: "sheet", location: 6, kind: .Float, width: 4 }
+            stain.Lane { name: "before", location: 7, kind: .Float, width: 4 }
+            stain.Lane { name: "corner", location: 8, kind: .Float, width: 4 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}
+
+priv fn pour_blades() -> stain.Stain {
+    stain.Stain {
+        name: "cast.blades"
+        wgsl: r#"struct F{a:mat4x4f,b:vec3f,c:f32,d:vec3f,e:f32,g:vec4f,h:vec3f,j:f32,}@group(0) @binding(0) var<uniform> f:F;
+fn b(g:vec3f,h:vec3f)->vec3f{let j=sqrt(max(1.-dot(g,g),.0));return h+cross(g,cross(g,h)+h*j)*2.;}
+fn c(g:vec3f,h:f32)->vec3f{return g+g*vec3f(.21,-1.,.21)*h;}
+fn e(g:vec3f,h:f32,j:f32,k:bool,l:vec3f,n:f32,p:f32)->vec3f{let s=dot(g.xz,l.xz)*.36;let t=(sin(s-p*1.93)*.53+.7)*(n+.46);let u=sin(dot(g.xz,vec2f(.24,.13))-p*.78)*.38+.62;let w=sin(dot(g,vec3f(.91,.35,.64))-p*2.48);let x=sin(dot(g,vec3f(6.7,3.2,5.1))+p*9.6);let y=h*.003*(u+n*.44)+j*w*.015;let z=min(h,1.)*t*.043;let aa=l.xz*(select(z,y,k)+j*x*.0036);return vec3f(aa.x,j*w*min(length(l),2.)*.011,aa.y);}
+fn d(g:vec3f,h:f32,j:vec3f,k:f32,l:f32)->vec3f{let n=h*h*2.2;return e(g,n,min(h*1.5,.7),false,j,k,l);}
+struct V{@builtin(position) p0:vec4f,}
+struct I{@location(0) a:vec4f,@location(1) b:vec4f,@location(2) c:vec2f,@location(3) d:vec2f,@location(4) e:vec4f,@location(5) g:vec4f,@location(6) h:vec4f,@location(7) j:vec4f,@location(8) k:vec4f,}
+@vertex fn vs(i:I)->V{var v:V;let g=b(i.g.xyz,i.k.xyz+i.a.xyz*i.g.w);var h=i.e.xyz+c(g,i.j.w);if(i.a.w>.0&&f.j<.5){h+=d(h,i.a.w,f.d,f.e,f.c);}v.p0=f.a*vec4f(h,1.);return v;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;}f;
+layout(location=0) in vec4 i0;layout(location=1) in vec4 i1;layout(location=2) in vec2 i2;layout(location=3) in vec2 i3;layout(location=4) in vec4 i4;layout(location=5) in vec4 i5;layout(location=6) in vec4 i6;layout(location=7) in vec4 i7;layout(location=8) in vec4 i8;
+vec3 b(vec3 g,vec3 h){float j=sqrt(max(1.-dot(g,g),.0));return h+cross(g,cross(g,h)+h*j)*2.;}
+vec3 c(vec3 g,float h){return g+g*vec3(.21,-1.,.21)*h;}
+vec3 e(vec3 g,float h,float j,bool k,vec3 l,float n,float p){float s=dot(g.xz,l.xz)*.36;float t=(sin(s-p*1.93)*.53+.7)*(n+.46);float u=sin(dot(g.xz,vec2(.24,.13))-p*.78)*.38+.62;float w=sin(dot(g,vec3(.91,.35,.64))-p*2.48);float x=sin(dot(g,vec3(6.7,3.2,5.1))+p*9.6);float y=h*.003*(u+n*.44)+j*w*.015;float z=min(h,1.)*t*.043;vec2 aa=l.xz*((k?y:z)+j*x*.0036);return vec3(aa.x,j*w*min(length(l),2.)*.011,aa.y);}
+vec3 d(vec3 g,float h,vec3 j,float k,float l){float n=h*h*2.2;return e(g,n,min(h*1.5,.7),false,j,k,l);}
+void main(){vec3 g=b(i5.xyz,i8.xyz+i0.xyz*i5.w);vec3 h=i4.xyz+c(g,i7.w);if(i0.w>.0&&f.j<.5){h+=d(h,i0.w,f.d,f.e,f.c);}gl_Position=f.a*vec4(h,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+void main(){}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 128, stage: .Both }
+        ]
+        inputs: [
+            stain.Lane { name: "at", location: 0, kind: .Float, width: 4 }
+            stain.Lane { name: "normal", location: 1, kind: .Float, width: 4 }
+            stain.Lane { name: "uv", location: 2, kind: .Float, width: 2 }
+            stain.Lane { name: "tone", location: 3, kind: .Float, width: 2 }
+            stain.Lane { name: "foot", location: 4, kind: .Float, width: 4 }
+            stain.Lane { name: "turn", location: 5, kind: .Float, width: 4 }
+            stain.Lane { name: "sheet", location: 6, kind: .Float, width: 4 }
+            stain.Lane { name: "before", location: 7, kind: .Float, width: 4 }
+            stain.Lane { name: "corner", location: 8, kind: .Float, width: 4 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}

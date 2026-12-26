@@ -1,0 +1,263 @@
+/// One visit: a friend plays Bun from the first step to Rahn, through the very step the game takes, and it is all written down.
+namespace friends
+
+/// Seconds without getting any further before somebody picks "Back to the checkpoint" from the pause menu.
+priv const GIVE_UP: f64 = 20.0
+/// Meters of path in one stretch of the diary.
+pub const STRETCH: f64 = 10.0
+
+/// Who comes along and how.
+@derive(Copy)
+pub struct Guest {
+    pub skill: Skill = .Perfect
+    pub seed: u32 = 0
+    /// Goes a little out of the way for berries, or a lot for a golden one.
+    pub berries: bool = false
+    pub golden: bool = false
+    /// Jumps on the run, before anything has stopped him.
+    pub hurries: bool = false
+    /// Knows what the jump after a whirl is good for.
+    pub whirls: bool = false
+    /// Whirls all the way, and stops every so often to do nothing else.
+    pub merry: bool = false
+    pub plans: Plans = Plans {}
+    /// Seconds he stands at the start, and the longest the outing may take.
+    pub rests: f64 = 0.0
+    pub most: f64 = 600.0
+}
+
+@derive(Copy)
+pub struct Fall { pub clock: f32, pub along: f64, pub at: math.Vec3 }
+
+/// One stretch of the path in one outing.
+@derive(Copy)
+pub struct Stretch { pub time: f64 = 0.0, pub falls: u32 = 0, pub stuck: u32 = 0, pub near_misses: u32 = 0, pub reached: bool = false }
+
+/// What he did in one of the world's places.
+@derive(Copy)
+pub struct Doings {
+    pub jump: u32 = 0
+    pub hop: u32 = 0
+    pub dash: u32 = 0
+    pub ledge: u32 = 0
+    pub bounce: u32 = 0
+    pub falls: u32 = 0
+    pub waited: f64 = 0.0
+}
+
+pub struct Visit {
+    pub guest: Guest
+    pub finished: bool = false
+    /// The game's own clock, in seconds, and every step there was, the delivery too.
+    pub clock: f32 = 0.0
+    pub steps: u64 = 0
+    pub falls: Vec<Fall> = []
+    /// Times he gave up and went back to the checkpoint.
+    pub stuck: u32 = 0
+    pub berries: u32 = 0
+    pub golden: u32 = 0
+    /// Mounds dug up, and rides on a spout.
+    pub dug: u32 = 0
+    pub rides: u32 = 0
+    /// Times he whirled, and times that gave him a jump.
+    pub whirls: u32 = 0
+    pub extras: u32 = 0
+    /// The longest he got no further, in seconds.
+    pub stalled: f64 = 0.0
+    pub places: Vec<Doings> = []
+    pub stretches: Vec<Stretch> = []
+    /// All his wishes boiled down to one number. The same number is the same outing.
+    pub digest: u64 = 14695981039346656037
+}
+
+/// A walker, and by the sea somebody who knows about that too.
+pub struct Friend { walker: Player, beach: Vec<Beach> = [], merry: Vec<Merry> = [] }
+
+pub fn befriend(land: Land, guest: Guest) -> Friend {
+    let bones = land.world()
+    let friend = Friend { walker: Player.new(land, guest.skill, guest.seed, Cares { berries: guest.berries, golden: guest.golden, hurries: guest.hurries, whirls: guest.whirls }) }
+    if guest.merry { friend.merry.push(Merry.new(guest.seed)) }
+    if bones.mound_count + bones.spout_count > 0 { friend.beach.push(Beach.new(land, guest.skill, guest.seed, guest.golden, guest.plans)) }
+    friend
+}
+
+pub fn Friend.next(mut f: Friend, land: Land, bun: paws.Paws, logs: [marrow.Solid], rules: pulse.Pulse, step: u32) -> marrow.Intent {
+    if f.merry.is_empty() { return f.travel(land, bun, logs, rules, step) }
+    match f.merry[0].mood(bun.stance) {
+        .Romps => return f.merry[0].next(bun.stance, land.pace(bun.stance))
+        .Remembers => f.wake(land, bun.stance)
+        .Travels => ()
+    }
+    let wish = f.travel(land, bun, logs, rules, step)
+    wish.spin = f.merry[0].twirl()
+    wish
+}
+
+/// Goes on from wherever he is now.
+pub fn Friend.wake(mut f: Friend, land: Land, stance: marrow.Stance) {
+    for beach in mut f.beach { beach.wake() }
+    f.walker.wake(land, stance.at, std.f64.atan2(stance.facing.x.to_f64(), stance.facing.y.to_f64()))
+}
+
+pub fn Friend.travel(mut f: Friend, land: Land, bun: paws.Paws, logs: [marrow.Solid], rules: pulse.Pulse, step: u32) -> marrow.Intent {
+    if f.beach.is_empty() { return f.walker.next(Seen { land, bun, taken: rules.run.taken, logs, step }) }
+    f.beach[0].learn(rules.run)
+    let known = f.beach[0].known
+    let seen = Seen { land, bun, taken: known, logs, step }
+    if f.beach[0].is_walking() && !f.walker.waiting { f.beach[0].look_around(seen, rules.dig, rules.run.taken) }
+    if f.beach[0].is_walking() { return f.walker.next(seen) }
+    let wish = f.beach[0].next(seen, rules.dig, rules.run.taken)
+    if f.beach[0].is_walking() { f.walker.wake(land, bun.stance.at, std.f64.atan2(bun.stance.facing.x.to_f64(), bun.stance.facing.y.to_f64())) }
+    wish
+}
+
+pub fn Friend.set_down(mut f: Friend, land: Land, at: math.Vec3, heading: f64) {
+    for beach in mut f.beach { beach.wake() }
+    f.walker.wake_after_fall(land, at, heading)
+}
+
+pub fn Friend.is_waiting(f: Friend) -> bool {
+    if f.beach.is_empty() || f.beach[0].is_walking() { f.walker.waiting } else { f.beach[0].is_waiting() }
+}
+
+@overflow(wrap)
+pub fn Visit.stir(mut o: Visit, word: u32) { o.digest = (o.digest ^ word.to_u64()) * 1099511628211 }
+
+/// The place he is in, and the stretch.
+priv fn place_at(bones: marrow.Bones, s: f64) -> u64 {
+    let last = bones.zone_count.to_u64() - 1
+    for i in 0..last { if s < bones.zones[i].to.to_f64() { return i } }
+    last
+}
+
+pub fn Visit.stretch_at(o: Visit, s: f64) -> u64 { std.num.min(o.stretches.len() - 1, std.f64.floor(s / STRETCH).to_u64()) }
+
+pub fn Visit.tally(mut o: Visit, place: u64, deeds: [marrow.Deed]) {
+    for deed in deeds {
+        match deed.what {
+            .Jump => o.places[place].jump += 1
+            .Hop => o.places[place].hop += 1
+            .Dash => o.places[place].dash += 1
+            .Ledge => o.places[place].ledge += 1
+            .Bounce => o.places[place].bounce += 1
+            .Whirl => o.whirls += 1
+            .Extra => o.extras += 1
+            _ => ()
+        }
+    }
+}
+
+/// Meters from where he landed to the nearest edge of it.
+priv fn to_edge(land: Land, stance: marrow.Stance, logs: [marrow.Solid]) -> f64 {
+    let at = Spot.of(stance.at)
+    if stance.support < 0 {
+        for k in 0..8 {
+            let turn = (k.to_f64() * PI) / 4.0
+            if at.y - land.height(at.x + std.f64.cos(turn) * 0.15, at.z + std.f64.sin(turn) * 0.15) > 0.35 { return 0.0 }
+        }
+        return 1.0
+    }
+    let solid = if logs.find_index({ log => log.id == stance.support }) is .Some(i) { logs[i] } else { land.world().solids[stance.support.to_u64()] }
+    let d = Spot { x: at.x - solid.center.x.to_f64(), y: at.y - solid.center.y.to_f64(), z: at.z - solid.center.z.to_f64() }
+    let x = Spot.of(solid.axis_x)
+    let z = Spot.of(solid.axis_z)
+    let wide = solid.half.x.to_f64() + solid.radius.to_f64() - std.f64.abs(d.x * x.x + d.y * x.y + d.z * x.z)
+    let long = solid.half.z.to_f64() + solid.radius.to_f64() - std.f64.abs(d.x * z.x + d.y * z.y + d.z * z.z)
+    std.f64.min(wide, long)
+}
+
+/// How far he has come, and since when he has not.
+@derive(Copy)
+priv struct Headway { best: f64, best_at: f64 = 0.0, since_fall: f64, since_fall_at: f64 = 0.0, time: f64 = 0.0 }
+
+/// Lets one friend play the whole world. He holds the stick as the game knows it, with the camera looking along +z.
+pub fn go_out(land: Land, guest: Guest) -> Visit {
+    let bones = land.world()
+    let o = Visit { guest }
+    for _ in 0..bones.zone_count { o.places.push(Doings {}) }
+    for _ in 0..std.f64.ceil(land.miles[land.points() - 1] / STRETCH).to_u64() { o.stretches.push(Stretch {}) }
+    let yard: Vec<paws.Yard> = [paws.Yard.new()]
+    let game = pulse.Outing.new()
+    game.open(bones, land.floor, mut yard[0])
+    game.start(bones, land.floor)
+    game.set_down = false
+    let friend = befriend(land, guest)
+    let begin = land.along(bones.spawn.at.x.to_f64(), bones.spawn.at.z.to_f64()).s
+    let way = Headway { best: begin, since_fall: begin }
+    let most = std.f64.ceil(guest.most / STEP).to_u64()
+    while o.steps < most && game.rules.run.phase != .Done {
+        o.steps += 1
+        let step = o.steps.to_u32()
+        let phase = game.rules.run.phase
+        let plays = phase == .Playing && o.steps.to_f64() * STEP > guest.rests
+        let want = if plays { friend.next(land, game.bun, game.drifters(), game.rules, step) } else { marrow.Intent {} }
+        o.stir(want.x.to_bits())
+        o.stir(want.z.to_bits())
+        o.stir((if want.jump { 1u32 } else { 0u32 }) | (if want.dash { 2u32 } else { 0u32 }) | (if want.spin && !guest.merry { 4u32 } else { 0u32 }))
+        game.wish(marrow.Wish { stick: math.Vec2 { x: -want.x, y: want.z }, jump: want.jump, dash: want.dash, spin: want.spin }, 0.0)
+        game.step(bones, land.floor, yard[0])
+        let at = game.bun.stance.at
+        let s = land.along(at.x.to_f64(), at.z.to_f64()).s
+        if phase == .Playing || phase == .Returning { o.note(land, game.bun, game.drifters(), friend.is_waiting(), phase == .Playing, s, mut way) }
+        o.hear(land, game.rules)
+        game.rules.deed_count = 0
+        if game.set_down {
+            game.set_down = false
+            let place = if game.rules.run.haven > 0 { bones.havens[(game.rules.run.haven - 1).to_u64()] } else { bones.spawn }
+            friend.set_down(land, place.at, place.heading.to_f64())
+            way.since_fall = s
+            way.since_fall_at = way.time
+        }
+        // Somebody who never makes a mistake never needs this, so his visit proves the path on its own.
+        if guest.skill != .Perfect && game.rules.run.phase == .Playing && way.time - way.since_fall_at > GIVE_UP {
+            o.stuck += 1
+            let k = o.stretch_at(s)
+            o.stretches[k].stuck += 1
+            game.rules.to_haven()
+        }
+    }
+    o.stalled = std.f64.max(o.stalled, way.time - way.best_at)
+    o.finished = game.rules.run.phase == .Done
+    o.clock = game.rules.run.clock
+    o.berries = game.rules.run.berries
+    o.golden = game.rules.run.golden
+    o
+}
+
+pub fn Visit.note(mut o: Visit, land: Land, bun: paws.Paws, logs: [marrow.Solid], waits: bool, plays: bool, s: f64, mut way: Headway) {
+    let k = o.stretch_at(s)
+    o.stretches[k].time += STEP
+    if plays {
+        o.stretches[k].reached = true
+        let place = place_at(land.bones[0], s)
+        if waits { o.places[place].waited += STEP }
+        let deeds = bun.deeds[0..bun.deed_count.to_u64()]
+        o.tally(place, deeds)
+        for deed in deeds { if deed.what == .Land && to_edge(land, bun.stance, logs) <= 0.15 { o.stretches[k].near_misses += 1 } }
+    }
+    way.time += STEP
+    if s > way.best + 0.01 {
+        way.best = s
+        o.stalled = std.f64.max(o.stalled, way.time - way.best_at)
+        way.best_at = way.time
+    }
+    if s > way.since_fall + 0.01 {
+        way.since_fall = s
+        way.since_fall_at = way.time
+    }
+}
+
+/// Writes down what the rules said about the step.
+pub fn Visit.hear(mut o: Visit, land: Land, rules: pulse.Pulse) {
+    for i in 0..rules.deed_count.to_u64() {
+        let deed = rules.deeds[i]
+        if deed.what == .Dug { o.dug += 1 }
+        if deed.what == .Ride { o.rides += 1 }
+        if deed.what != .Fell { continue }
+        let along = land.along(deed.at.x.to_f64(), deed.at.z.to_f64()).s
+        o.falls.push(Fall { clock: rules.run.clock, along, at: deed.at })
+        o.places[place_at(land.bones[0], along)].falls += 1
+        let k = o.stretch_at(along)
+        o.stretches[k].falls += 1
+    }
+}

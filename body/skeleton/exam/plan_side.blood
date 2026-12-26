@@ -1,0 +1,73 @@
+/// The lower half of the drawing: how high everything is, along the path.
+namespace skeleton
+
+pub fn Exam.draw_aside(exam: Exam, mut sheet: Sheet, path: [Point]) {
+    let bones = exam.bones.view()
+    sheet.draw("<g id=\"side-view\" transform=\"translate(0 ${short(FROM_ABOVE + BETWEEN)})\">")
+    sheet.draw("<rect width=\"${short(SHEET)}\" height=\"${short(FROM_SIDE)}\" fill=\"#faf8f2\"/>")
+    sheet.draw("<text x=\"10\" y=\"15\" font-size=\"11\" fill=\"#333\">side: distance along path vs height (m)</text>")
+    let land: Vec<Point> = [Point { x: p.x, y: exam.soil.height(p.x, p.z), z: p.z } for p in path]
+    let profile: Vec<(f64, f64)> = [(m.side_x, m.side_y) for m in sheet.marks(land)]
+    sheet.draw("<polyline fill=\"none\" stroke=\"#89816c\" stroke-width=\"1.2\" stroke-dasharray=\"3 3\" points=\"${corners(profile)}\"/>")
+
+    sheet.draw("<g id=\"side-water\">")
+    for water in bones.waters[0..bones.water_count.to_u64()] {
+        let (points, _) = bends_shown(sheet, water)
+        if points.len() == 0 { continue }
+        let line: Vec<(f64, f64)> = [(m.side_x, m.side_y) for m in sheet.marks(points)]
+        // As thick as 70 cm of water.
+        let thick = std.f64.max(2.0, std.f64.abs(sheet.up(points[0].y - 0.5) - sheet.up(points[0].y)) * 1.4)
+        sheet.draw("<path class=\"water\" d=\"${trace(line)}\" fill=\"none\" stroke=\"#4b93c4\" stroke-width=\"${short(thick)}\" opacity=\"0.55\" stroke-linecap=\"round\"/>")
+    }
+    sheet.draw("</g>")
+
+    sheet.draw("<g id=\"side-solids\">")
+    for r in exam.chest.ribs {
+        let m = sheet.mark(r.w.middle)
+        if !sheet.shows(m.s) { continue }
+        let wide = std.f64.max(1.5, (r.high.x - r.low.x) * (SHEET - MARGIN * 2.0) / std.f64.max(1.0, sheet.to - sheet.from))
+        let tall = std.f64.max(1.5, (r.high.y - r.low.y) * (FROM_SIDE - MARGIN * 2.0) / std.f64.max(1.0, sheet.high.y - sheet.low.y))
+        let place = "x=\"${short(m.side_x - wide / 2.0)}\" y=\"${short(m.side_y - tall / 2.0)}\" width=\"${short(wide)}\" height=\"${short(tall)}\""
+        sheet.draw("<rect $place rx=\"1\" fill=\"${color_of(r.footing)}\" fill-opacity=\"0.35\" stroke=\"#555\" stroke-width=\"0.5\"/>")
+    }
+    sheet.draw("</g>")
+    let line: Vec<(f64, f64)> = [(m.side_x, m.side_y) for m in sheet.marks(path)]
+    sheet.draw("<polyline id=\"side-path\" fill=\"none\" stroke=\"#c67b3c\" stroke-width=\"2\" points=\"${corners(line)}\"/>")
+    exam.draw_leaps(mut sheet)
+
+    sheet.draw("<g id=\"side-points\">")
+    for berry in bones.berries[0..bones.berry_count.to_u64()] {
+        let m = sheet.mark(Point.of(berry.at))
+        if sheet.shows(m.s) { sheet.draw(berry_dot(berry, m.side_x, m.side_y, if berry.golden { "2.8" } else { "1.8" })) }
+    }
+    for haven in bones.havens[0..bones.haven_count.to_u64()] {
+        let m = sheet.mark(Point.of(haven.at))
+        if !sheet.shows(m.s) { continue }
+        sheet.draw("<circle class=\"checkpoint\" cx=\"${short(m.side_x)}\" cy=\"${short(m.side_y)}\" r=\"4\" fill=\"none\" stroke=\"#2c7a42\" stroke-width=\"1.8\"/>")
+    }
+    let nap = sheet.mark(Point.of(bones.goal.at))
+    if sheet.shows(nap.s) {
+        sheet.draw("<circle id=\"side-goal\" cx=\"${short(nap.side_x)}\" cy=\"${short(nap.side_y)}\" r=\"5\" fill=\"none\" stroke=\"#b98a16\" stroke-width=\"2\"/>")
+    }
+}
+
+/// Berries that hang in the air close behind each other are along one jump, so a line joins them.
+priv fn Exam.draw_leaps(exam: Exam, mut sheet: Sheet) {
+    let bones = exam.bones.view()
+    sheet.draw("<g id=\"arcs\" fill=\"none\" stroke=\"#4d71c9\" stroke-width=\"1.2\" opacity=\"0.65\">")
+    let line: Vec<(f64, f64)> = []
+    let last: (u64, f64) = (0, 0.0)
+    for i in 0..bones.berry_count.to_u64() {
+        let p = Point.of(bones.berries[i].at)
+        let m = sheet.mark(p)
+        if !sheet.shows(m.s) || p.y <= std.f64.max(exam.soil.height(p.x, p.z), 0.0) + 0.9 { continue }
+        if line.len() > 0 && (i - last.0 > 2 || std.f64.abs(m.s - last.1) > 4.0) {
+            if line.len() > 1 { sheet.draw("<path class=\"arc\" d=\"${trace(line)}\"/>") }
+            line = []
+        }
+        line.push((m.side_x, m.side_y))
+        last = (i, m.s)
+    }
+    if line.len() > 1 { sheet.draw("<path class=\"arc\" d=\"${trace(line)}\"/>") }
+    sheet.draw("</g>")
+}

@@ -1,0 +1,310 @@
+/// One frame, from what the player's hands did to where the lens ends up. The order matters: cut before you sew.
+namespace gaze
+
+priv const LOOK_EPS: f64 = 0.00001
+priv const PITCH_MIN: f64 = -35.0 * DEG
+priv const PITCH_MAX: f64 = 60.0 * DEG
+priv const RECENTER_TIME: f64 = 0.25
+
+/// Seconds without a turn before the camera drifts behind Bun, and only when he runs away from it at some speed.
+priv const AUTO_DELAY: f64 = 1.2
+priv const AUTO_MIN_SPEED: f64 = 1.5
+priv const AUTO_MIN_DOT: f64 = 0.35
+priv const AUTO_MAX_DOT: f64 = 0.8
+priv const AUTO_RATE: f64 = 1.4
+priv const AUTO_MAX_RATE: f64 = 1.1
+/// Added to those two in a slide, so the view comes round with a long bend.
+priv const ICE_TURN: f64 = 1.2
+priv const ICE_TURN_MAX: f64 = 0.6
+/// Meters more ahead along a slide. At the speed a slope gives, meters farther back and degrees wider.
+priv const ICE_LEAD: f64 = 1.3
+priv const ICE_BACK: f64 = 0.45
+priv const ICE_FOV: f64 = 7.0
+
+/// Seconds ahead of Bun a tunnel is noticed, and at least this many meters.
+priv const TUNNEL_AHEAD: f64 = 0.5
+priv const TUNNEL_REACH: f64 = 1.8
+/// Meters ahead to hold the gaze while leaving a tunnel, and degrees wider inside one.
+priv const TUNNEL_LOOK_AHEAD: f64 = 3.8
+priv const TUNNEL_FOV: f64 = 8.0
+
+/// Degrees wider and meters farther back at full speed and dash.
+priv const FOV_BOOST: f64 = 5.0
+priv const PULL_BACK: f64 = 0.45
+priv const BOOST_RATE: f64 = 3.5
+
+/// Meters over Bun's feet the camera looks at, a little over his forelock.
+priv const LOOK_Y: f64 = 0.7
+priv const LEAD_DIST: f64 = 0.38
+priv const LEAD_RATE: f64 = 4.0
+priv const LEAD_SPEED_LOW: f64 = 0.6
+priv const LEAD_SPEED_HIGH: f64 = 6.5
+priv const GLANCE_WEIGHT: f64 = 0.3
+priv const GLANCE_MAX: f64 = 0.7
+priv const GLANCE_RATE: f64 = 3.5
+
+/// Big arcs pull the camera back between these heights, by this much.
+priv const AIR_DOWN_LOW: f64 = 0.9
+priv const AIR_DOWN_HIGH: f64 = 2.8
+priv const AIR_PULL: f64 = 1.8
+priv const AIR_PULL_RATE: f64 = 9.0
+/// An edge is felt for this far ahead and from this high, and the look goes down by this much over a drop between these depths.
+priv const EDGE_AHEAD: f64 = 1.0
+priv const EDGE_PROBE_Y: f64 = 0.25
+priv const EDGE_FLAT: f64 = 0.45
+priv const EDGE_DROP_LOW: f64 = 0.15
+priv const EDGE_DROP_HIGH: f64 = 0.85
+priv const EDGE_DOWN: f64 = 0.4
+priv const DOWN_RATE: f64 = 6.0
+
+/// Two whiskers beside the line to Bun tell which shoulder has room, and the camera sidesteps to it.
+priv const WHISKER_SIDE: f64 = 0.55
+priv const SHOULDER_MAX: f64 = 0.85
+priv const SHOULDER_RATE: f64 = 3.0
+priv const STEER_MARGIN: f64 = 0.35
+
+/// Seconds ahead of a falling and of a rising Bun the picture tips.
+priv const TIP_AHEAD: f64 = 0.1
+priv const TIP_AHEAD_UP: f64 = 0.07
+
+/// Moves the camera on after Bun and answers the picture it would show. While a shot has the picture the player cannot turn it.
+priv fn step<F: Feeler>(mut g: Gaze, s: Sense<F>, beat: marrow.Beat, him: Him, dt: f64, live: bool, aspect: f64) -> Pose {
+    let taken = g.shot.mode != .Follow
+    let free = live && !taken
+    if taken { g.recenter = -1.0 }
+    let yaw_in = beat.wish.yaw.to_f64()
+    let pitch_in = beat.wish.pitch.to_f64()
+    let turned = std.f64.abs(yaw_in) + std.f64.abs(pitch_in) > LOOK_EPS
+    let drove = false
+    if free { drove = look_round(mut g, dt, beat.wish, him, turned) } else { g.look_idle = 0.0 }
+
+    if him.grounded { g.base_y = him.at.y }
+    let land = landing_of(s, him)
+    slide_step(mut g.ice, dt, him)
+    let eye = g.placer.at
+    tunnel_step(mut g.tunnel, s, dt, him.at, ahead_of(s, dt, him, land), eye)
+    let tb = g.tunnel.blend
+    let line = g.arc.height.value
+    vista_step(mut g.vista, s, dt, beat, him, line, g.yaw, turned || beat.wish.recenter, tb)
+    if free && dt > 0.0 && g.look_idle >= AUTO_DELAY { drift(mut g, dt, him) }
+
+    // Height follows slowly. Jumps and small drops hold the horizon; a long drop rides down to its landing.
+    // The camera follows over the ground Bun has left, so it stays above that until it is past.
+    let least = std.f64.NEG_INFINITY
+    if dt > 0.0 && g.pitch > 0.0 && tb <= 0.0 && g.vista.pose <= 0.0 {
+        least = line - room_to_sink(s, eye, him.at)
+        // Sinking now would only hide him more.
+        if g.rise.stuck && least < line { least = line }
+    }
+    arc_step(mut g.arc, dt, him, land.y, least)
+    look_ahead(mut g, s, dt, beat, him, land)
+
+    // Speed and dash pull back a little and widen the view.
+    let push = clamp(std.f64.max(him.speed, 0.0) / 6.5, 0.0, 1.0) * 0.7 + (if him.dashing { 0.45 } else { 0.0 })
+    if beat.calm { push = 0.0 }
+    trail_step(mut g.boost, Spot { x: std.f64.min(push, 1.2) }, BOOST_RATE, dt, 12.0)
+
+    let arm = choose_arm(mut g, s, beat, dt, him, land)
+    let high = g.vista.high
+    let wanted = Wanted {
+        body: above(him.at, PIVOT_Y)
+        arm: arm.arm
+        len: arm.len
+        free: arm.free
+        limited: !drove || tb > 0.001 || g.vista.limit
+        jumped: if tb > 0.0 || high { -1.0 } else { g.rise.jumped }
+        blend: std.f64.max(g.vista.pose, tb)
+    }
+    place(mut g.placer, surely(s, high), dt, wanted)
+    aim_picture(mut g, s.bones, beat.calm, dt, him, land, aspect)
+}
+
+/// The player's own turn wins at once. Recenter eases over a moment, and a turn cancels it. True when the player moved the camera.
+priv fn look_round(mut g: Gaze, dt: f64, wish: marrow.Wish, him: Him, turned: bool) -> bool {
+    if turned {
+        // Positive yaw looks right, so the heading falls. Positive pitch looks up, so the camera goes down.
+        g.yaw -= wish.yaw.to_f64()
+        g.pitch = clamp(g.pitch - wish.pitch.to_f64(), PITCH_MIN, PITCH_MAX)
+        g.look_idle = 0.0
+        g.recenter = -1.0
+    } else if dt > 0.0 {
+        g.look_idle += dt
+    }
+    if !turned && wish.recenter && g.recenter < 0.0 {
+        g.recenter = 0.0
+        g.recenter_yaw = g.yaw
+        g.recenter_pitch = g.pitch
+    }
+    if g.recenter < 0.0 { return turned }
+    if dt > 0.0 { g.recenter += dt }
+    let k = smooth(0.0, 1.0, clamp(g.recenter / RECENTER_TIME, 0.0, 1.0))
+    g.yaw = g.recenter_yaw + turn_to(g.recenter_yaw, him.heading) * k
+    g.pitch = g.recenter_pitch + (BASE_PITCH - g.recenter_pitch) * k
+    g.look_idle = 0.0
+    if g.recenter >= RECENTER_TIME {
+        g.yaw = him.heading
+        g.pitch = BASE_PITCH
+        g.recenter = -1.0
+    }
+    true
+}
+
+/// Where Bun is about to be: down on the ground, or a moment further along if the way is free.
+priv fn ahead_of<F: Feeler>(s: Sense<F>, dt: f64, him: Him, land: Spot) -> Spot {
+    let running = him.speed > AUTO_MIN_SPEED
+    if !him.grounded || !(running || dt <= 0.0) { return land }
+    let go = if running {
+        Spot { x: him.velocity.x / him.speed, z: him.velocity.z / him.speed }
+    } else {
+        Spot { x: std.f64.sin(him.heading), z: std.f64.cos(him.heading) }
+    }
+    let far = std.f64.max(TUNNEL_REACH, him.speed * TUNNEL_AHEAD)
+    if trace(s, above(him.at, TUNNEL_BODY_UP), go, far, TRACE_R, true) >= far { along(land, go, far) } else { land }
+}
+
+/// Drifts gently behind Bun when he runs away from the camera, never toward it.
+priv fn drift(mut g: Gaze, dt: f64, him: Him) {
+    let tb = g.tunnel.blend
+    if tb > 0.001 && g.tunnel.inside {
+        let off = turn_to(g.yaw, along_line(g.tunnel, g.yaw))
+        let most = AUTO_MAX_RATE * tb * dt
+        g.yaw += clamp(off * (1.0 - std.f64.exp(-AUTO_RATE * tb * dt)), -most, most)
+        return
+    }
+    let fast = std.f64.sqrt(him.velocity.x * him.velocity.x + him.velocity.z * him.velocity.z)
+    if him.speed < AUTO_MIN_SPEED || fast <= 0.0001 { return }
+    let dx = him.velocity.x / fast
+    let dz = him.velocity.z / fast
+    let dot = dx * std.f64.sin(g.yaw) + dz * std.f64.cos(g.yaw)
+    if dot <= AUTO_MIN_DOT { return }
+    let off = turn_to(g.yaw, std.f64.atan2(dx, dz))
+    let weight = smooth(AUTO_MIN_DOT, AUTO_MAX_DOT, dot)
+    let ice = g.ice.amount.value
+    let most = (AUTO_MAX_RATE + ICE_TURN_MAX * ice) * weight * dt
+    g.yaw += clamp(off * (1.0 - std.f64.exp(-(AUTO_RATE + ICE_TURN * ice) * weight * dt)), -most, most)
+}
+
+/// Looks ahead along his way, down at an edge, and a little toward whatever he looks at.
+priv fn look_ahead<F: Feeler>(mut g: Gaze, s: Sense<F>, dt: f64, beat: marrow.Beat, him: Him, land: Spot) {
+    let anchor = g.arc.height.value
+    let v = him.velocity
+    let fast = std.f64.sqrt(v.x * v.x + v.z * v.z)
+    let speed = std.f64.max(him.speed, 0.0)
+    let way = if fast > 0.0001 { Spot { x: v.x / fast, z: v.z / fast } } else { Spot {} }
+    let lead = smooth(LEAD_SPEED_LOW, LEAD_SPEED_HIGH, speed) * (LEAD_DIST + ICE_LEAD * g.ice.amount.value)
+    trail_step(mut g.lead, times(way, lead), LEAD_RATE, dt, 25.0)
+
+    let far = if him.grounded { 0.0 } else { smooth(AIR_DOWN_LOW, AIR_DOWN_HIGH, him.at.y - std.f64.max(g.base_y, land.y)) * AIR_PULL }
+    // Over the edge the look down stays until he lands.
+    if him.grounded { g.edge = 0.0 }
+    if him.grounded && speed > 0.8 && fast > 0.0001 {
+        let drop = room(s, along(Spot { y: anchor + EDGE_PROBE_Y, ..him.at }, way, EDGE_AHEAD)) - EDGE_FLAT
+        if drop > 0.0 { g.edge = smooth(EDGE_DROP_LOW, EDGE_DROP_HIGH, drop) * EDGE_DOWN }
+    }
+    let edge = g.edge
+    let _ = pull(mut g.down_look, edge, DOWN_RATE, dt, 0.0)
+    let _ = pull(mut g.air_pull, far, AIR_PULL_RATE, dt, 0.0)
+
+    let glance = Spot {}
+    if beat.bun.glances {
+        let d = minus(spot_of(beat.bun.glance), Spot { y: anchor + LOOK_Y, ..him.at })
+        let len = size(d)
+        if len > 0.0001 { glance = times(d, GLANCE_WEIGHT * std.f64.min(1.0, GLANCE_MAX / len)) }
+    }
+    trail_step(mut g.glance, glance, GLANCE_RATE, dt, 20.0)
+}
+
+/// How far aside the camera wants to step: -1 left, 1 right.
+priv fn feel_sides<F: Feeler>(g: Gaze, s: Sense<F>, him: Him, a: Ask) -> f64 {
+    let body = above(him.at, PIVOT_Y)
+    let cp = std.f64.cos(a.pitch)
+    let x = him.at.x - a.face.s * cp * a.dist
+    let z = him.at.z - a.face.c * cp * a.dist
+    let arm = minus(Spot { x, y: over_water(s, x, a.pivot + std.f64.sin(a.pitch) * a.dist, z), z }, body)
+    let len = size(arm)
+    let way = times(arm, if len > 0.00001 { 1.0 / len } else { 0.0 })
+    let right = Spot { x: -a.face.c * WHISKER_SIDE, z: a.face.s * WHISKER_SIDE }
+    let on_left = trace(s, minus(body, right), way, len, TRACE_R, false)
+    let on_right = trace(s, plus(body, right), way, len, TRACE_R, false)
+    let clear = len - 0.001
+    if on_left < clear && on_right >= clear { return 1.0 }
+    if on_right < clear && on_left >= clear { return -1.0 }
+    if on_left < clear && on_right < clear {
+        if on_right > on_left + STEER_MARGIN { return 1.0 }
+        return if on_left > on_right + STEER_MARGIN { -1.0 } else { 0.0 }
+    }
+    if trace(s, body, way, len, TRACE_R, true) >= clear { return 0.0 }
+    if g.shoulder.now.x < -0.03 { -1.0 } else { 1.0 }
+}
+
+/// The arm the lens should hang on, from the middle of Bun's body.
+priv fn choose_arm<F: Feeler>(mut g: Gaze, s: Sense<F>, beat: marrow.Beat, dt: f64, him: Him, land: Spot) -> Arm {
+    let tb = g.tunnel.blend
+    let wide = if beat.calm { 0.0 } else { g.ice.rush.value }
+    let ask = Ask {
+        bun: him.at
+        dist: BASE_DIST + g.boost.now.x * PULL_BACK + g.air_pull.value + wide * ICE_BACK
+        shoulder: if tb > 0.0 { g.shoulder.now.x * (1.0 - tb) } else { g.shoulder.now.x }
+        pivot: g.arc.height.value + PIVOT_Y
+        pitch: g.pitch
+        face: Face { s: std.f64.sin(g.yaw), c: std.f64.cos(g.yaw) }
+    }
+    // At the pace of a slide a sidestep round every bank he passes is a jerk, so there is none.
+    let side = feel_sides(g, s, him, ask) * SHOULDER_MAX * (1.0 - tb) * (1.0 - clamp(g.ice.amount.value, 0.0, 1.0))
+    trail_step(mut g.shoulder, Spot { x: side }, SHOULDER_RATE, dt, 12.0)
+
+    let speed = if him.grounded || him.velocity.y <= 0.0 { him.speed } else { std.f64.INFINITY }
+    rise_choose(mut g.rise, s, dt, ask, speed, tb > 0.0)
+    let arm = Arm { arm: g.rise.arm, len: g.rise.len, free: g.rise.free }
+    if tb > 0.001 {
+        arm = burrow_aim(mut g.burrow, s, g.tunnel, dt, him.at, land.y, g.yaw, arm)
+    } else {
+        g.burrow.held = false
+    }
+    if g.vista.pose <= 0.0 { return arm }
+
+    let high = surely(s, g.vista.high)
+    let body = above(him.at, PIVOT_Y)
+    let both = mix(arm.arm, g.vista.arm, g.vista.pose)
+    let len = size(both)
+    let free = trace_arm(high, body, both, len, TRACE_R)
+    // His paws may dip behind the lip he left. While his head shows, that is no reason to come nearer.
+    if g.vista.high && free < len {
+        let from_head = above(both, -BUN_TOP)
+        let over = size(from_head)
+        if over > 0.00001 {
+            let way = Spot { x: from_head.x / over, y: from_head.y / over, z: from_head.z / over }
+            if trace(high, above(body, BUN_TOP), way, over, TRACE_R, true) >= over { free = len }
+        }
+    }
+    Arm { arm: both, len, free }
+}
+
+/// What to look at and how wide to open, once the lens is where it is.
+priv fn aim_picture(mut g: Gaze, bones: marrow.Bones, calm: bool, dt: f64, him: Him, land: Spot, aspect: f64) -> Pose {
+    let tb = g.tunnel.blend
+    let out = 1.0 - tb
+    let eye = g.placer.at
+    let sy = std.f64.sin(g.yaw)
+    let cy = std.f64.cos(g.yaw)
+    let anchor = g.arc.height.value
+    let look = Spot { x: him.at.x + (g.lead.now.x + g.glance.now.x) * out, z: him.at.z + (g.lead.now.z + g.glance.now.z) * out }
+    if tb > 0.0 {
+        look.x = look.x * out + (eye.x + sy * TUNNEL_LOOK_AHEAD) * tb
+        look.z = look.z * out + (eye.z + cy * TUNNEL_LOOK_AHEAD) * tb
+    }
+    look.y = (anchor + LOOK_Y - g.down_look.value + g.glance.now.y * out) * out + (anchor + PIVOT_Y - 0.1) * tb
+    let wide = if calm { 0.0 } else { g.ice.rush.value }
+    let fov = fov_for(aspect) + g.boost.now.x * FOV_BOOST + wide * ICE_FOV + (if calm { 0.0 } else { tb * TUNNEL_FOV })
+    let vy = him.velocity.y
+    let soon = if him.grounded { 0.0 } else { vy * (if vy > 0.0 { TIP_AHEAD_UP } else { TIP_AHEAD }) }
+    let bun = Mark { y: him.at.y + soon, flat: (him.at.x - eye.x) * sy + (him.at.z - eye.z) * cy }
+    let spot = Mark {
+        y: land.y - std.f64.max(0.0, g.arc.height.speed) * TIP_AHEAD
+        flat: (land.x - eye.x) * sy + (land.z - eye.z) * cy
+    }
+    let level = Mark { y: look.y, flat: std.f64.hypot(look.x - eye.x, look.z - eye.z) }
+    let deep = g.arc.deep
+    look.y = tip_look(mut g.tip, dt, eye.y, level, bun, spot, fov, deep)
+    Pose { eye, look: vista_aim(g.vista, bones, eye, fov, him, g.yaw, look), fov }
+}

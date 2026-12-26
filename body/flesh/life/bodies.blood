@@ -1,0 +1,217 @@
+/// Bodies built from cross sections, wings from two skins and tails from feathers, all in millimeters.
+namespace flesh.life
+
+/// Whose colors a body wears.
+@derive(Copy, Eq)
+priv enum Hide { Gull, GullBill, Piper, PiperBill, Wrasse, Dolphin, Hare, HareHead, Ptarmigan, PtarmiganBill, Bunting, BuntingBill, Owl, Deer, DeerNeck, DeerHead }
+
+priv const PIPER_BACK: [u32; 4] = [0xa7a49b, 0x8f8b82, 0xc2beb3, 0x6f6b64]
+priv const HARE_BACK: [u32; 3] = [0x7d5f45, 0x8d6d50, 0x6d5340]
+priv const PTARMIGAN_BACK: [u32; 4] = [0x7a4f33, 0x8f6240, 0x5e4231, 0xe9e4da]
+priv const BUNTING_BACK: [u32; 4] = [0xb58a5e, 0xd9c3a4, 0xf2ece2, 0x8a6844]
+priv const SNOW: u32 = 0xf7f7f5
+priv const HARE_WHITE: u32 = 0xf3f3f1
+priv const DEER_COAT: u32 = 0x5f4c3d
+priv const DEER_PALE: u32 = 0x9c8a76
+priv const WHITE: u32 = 0xf4f3ee
+priv const WHITE_OWL: u32 = 0xf4f3ef
+priv const MANTLE: u32 = 0x9ba7b3
+
+priv fn one_of(colors: [u32], mut dice: marrow.Seed) -> u32 { colors[std.f64.floor(dice.next() * colors.len().to_f64()).to_u64()] }
+
+/// The color of a point on a body.
+priv fn hide_at(h: Hide, x: f64, y: f64, z: f64, mut dice: marrow.Seed) -> u32 {
+    match h {
+        .Gull => if y > 16.0 + std.f64.abs(x) * 0.25 && z < 78.0 && z > -118.0 { MANTLE } else if y < -30.0 { 0xe4e5e6 } else { WHITE }
+        // The red spot is what chicks peck at.
+        .GullBill => if z > 264.0 && z < 277.0 && y < 20.0 { 0xc23a22 } else { 0xe9b63a }
+        .Piper => if y > 84.0 + (if z > 45.0 { 20.0 } else { 0.0 }) - std.f64.max(0.0, z - 10.0) * 0.12 && z < 82.0 { one_of(PIPER_BACK, mut dice) } else { 0xf6f4ee }
+        .PiperBill => 0x17150f
+        .Wrasse => if y > 5.5 { 0xc2481a } else if y > -2.5 { if z > 18.0 { 0xf08a3c } else { 0xee7428 } } else { 0xf8e2c0 }
+        .Dolphin => if y > 30.0 + z * 0.02 { 0x4b5864 } else if y > -70.0 - z * 0.03 { 0x77848f } else { 0xc9ced0 }
+        .Hare => if y < 90.0 { 0xd8dbe0 } else if y > 112.0 + dice.next() * 12.0 && z < 150.0 { one_of(HARE_BACK, mut dice) } else { HARE_WHITE }
+        .HareHead => if z > 246.0 { 0x5a4d4a } else if y < 178.0 { HARE_WHITE } else { one_of(HARE_BACK, mut dice) }
+        .Ptarmigan => if y > 88.0 && z < 78.0 { one_of(PTARMIGAN_BACK, mut dice) } else { SNOW }
+        .PtarmiganBill => 0x1c1916
+        .Bunting => if y > 88.0 && z < 78.0 { one_of(BUNTING_BACK, mut dice) } else { SNOW }
+        .BuntingBill => 0xc99a3e
+        .Owl => if y > 0.0 && z < 130.0 && std.f64.sin(z * 0.13) > 0.72 && dice.next() < 0.55 { 0x8d8579 } else { WHITE_OWL }
+        .Deer => if y < 690.0 { DEER_PALE } else { DEER_COAT }
+        .DeerNeck => if y < 1000.0 + (z - 540.0) * 0.35 { DEER_PALE } else { DEER_COAT }
+        .DeerHead => if z > 1185.0 { 0x3a2e26 } else { DEER_COAT }
+    }
+}
+
+/// A cross section: where along the body, its middle, half its width and half its height. Smooth between them, so few make a round body.
+priv fn section(all: [[f64; 4]], t: f64) -> [f64; 4] {
+    let f = held(t, 0.0, 1.0) * (all.len() - 1).to_f64()
+    let i = std.num.min(all.len() - 2, std.f64.floor(f).to_u64())
+    let u = f - i.to_f64()
+    let a = all[if i > 0 { i - 1 } else { 0u64 }]
+    let b = all[i]
+    let c = all[i + 1]
+    let d = all[std.num.min(all.len() - 1, i + 2)]
+    let out = [0.0f64; 4]
+    for k in 0u64..4 {
+        out[k] = b[k] + 0.5 * u * (c[k] - a[k] + u * (2.0 * a[k] - 5.0 * b[k] + 4.0 * c[k] - d[k] + u * (3.0 * (b[k] - c[k]) + d[k] - a[k])))
+    }
+    out[2] = std.f64.max(0.5, out[2])
+    out[3] = std.f64.max(0.5, out[3])
+    out
+}
+
+/// Beyond `head_from` along the body a point turns with the head, over `neck` millimeters.
+priv struct Loft { hide: Hide, rings: u32, sides: u32, head_from: f64 = 1000000.0, neck: f64 = 1.0 }
+
+/// A closed body along z.
+priv fn loft(mut f: Form, all: [[f64; 4]], l: Loft, mut dice: marrow.Seed) {
+    let grain = marrow.Seed.new(l.rings * 97 + l.sides)
+    let first: u32 = 0
+    for j in 0u32..=l.rings {
+        let s = section(all, j.to_f64() / l.rings.to_f64())
+        for i in 0u32..l.sides {
+            let a = i.to_f64() / l.sides.to_f64() * std.f64.PI * 2.0
+            let dx = s[2] * std.f64.sin(a)
+            let dy = s[3] * std.f64.cos(a)
+            let color = hide_at(l.hide, dx, s[1] + dy, s[0], mut dice)
+            let head = if l.head_from > 100000.0 { 0.0 } else { soft(l.head_from - l.neck, l.head_from, s[0]) }
+            let v = dot_at(mut f, dx, s[1] + dy, s[0], Mark { rgb: shaded(color, 0.95 + grain.next() * 0.1), head })
+            if i == 0 { first = v }
+        }
+        if j == 0 { continue }
+        for i in 0u32..l.sides {
+            let v = first + i
+            let n = first + (i + 1) % l.sides
+            join(mut f, [v - l.sides, v, n, v - l.sides, n, n - l.sides])
+        }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Pinion { Gull, Piper, Ptarmigan, Bunting, Owl }
+
+/// Half the span from the body's side, where that is, how high, and the share at its end that is cut into feathers.
+@derive(Copy)
+priv struct Cloth { root: f64, span: f64, height: f64, fingers: f64 }
+
+priv fn Pinion.cloth(p: Pinion) -> Cloth {
+    match p {
+        .Gull => Cloth { root: 40.0, span: 640.0, height: 16.0, fingers: 0.42 }
+        .Piper => Cloth { root: 20.0, span: 168.0, height: 90.0, fingers: 0.4 }
+        .Ptarmigan | .Bunting => Cloth { root: 20.0, span: 128.0, height: 88.0, fingers: 0.4 }
+        .Owl => Cloth { root: 56.0, span: 690.0, height: 12.0, fingers: 0.36 }
+    }
+}
+
+/// Front edge and depth of a wing, from the body (0) to the tip (1).
+priv fn Pinion.edge(p: Pinion, u: f64) -> (f64, f64) {
+    match p {
+        .Gull => {
+            let lead = 74.0 + 46.0 * std.f64.sin(std.f64.min(1.0, u / 0.42) * std.f64.PI / 2.0) - 205.0 * std.f64.pow(std.f64.max(0.0, u - 0.42), 1.35) / std.f64.pow(0.58, 1.35)
+            (lead, if u < 0.42 { mixed(178.0, 160.0, u / 0.42) } else { 160.0 * (1.0 - std.f64.pow((u - 0.42) / 0.58, 2.3)) + 7.0 })
+        }
+        .Piper => {
+            let lead = 34.0 + 12.0 * std.f64.sin(std.f64.min(1.0, u / 0.36) * std.f64.PI / 2.0) - 62.0 * std.f64.pow(std.f64.max(0.0, u - 0.36), 1.3)
+            (lead, if u < 0.36 { 50.0 } else { 50.0 * (1.0 - (u - 0.36) / 0.64 * ((u - 0.36) / 0.64)) + 4.0 })
+        }
+        .Ptarmigan | .Bunting => {
+            let lead = 34.0 + 10.0 * std.f64.sin(std.f64.min(1.0, u / 0.4) * std.f64.PI / 2.0) - 42.0 * std.f64.pow(std.f64.max(0.0, u - 0.4), 1.3)
+            (lead, if u < 0.4 { 56.0 } else { 56.0 * (1.0 - std.f64.pow((u - 0.4) / 0.6, 2.4)) + 5.0 })
+        }
+        .Owl => {
+            // Broad to the end, unlike a gull's.
+            let lead = 96.0 + 40.0 * std.f64.sin(std.f64.min(1.0, u / 0.45) * std.f64.PI / 2.0) - 130.0 * std.f64.pow(std.f64.max(0.0, u - 0.45), 1.5) / std.f64.pow(0.55, 1.5)
+            (lead, if u < 0.5 { mixed(238.0, 232.0, u * 2.0) } else { 232.0 * (1.0 - std.f64.pow((u - 0.5) / 0.5, 3.4)) + 12.0 })
+        }
+    }
+}
+
+priv fn Pinion.color(p: Pinion, u: f64, v: f64, upper: bool, mut dice: marrow.Seed) -> u32 {
+    match p {
+        .Gull => {
+            // Black toward the tip, more along the front, with a white mirror and white feather ends.
+            let dark = u + 0.16 * (1.0 - v)
+            if dark > 0.9 { return if u > 0.93 && v < 0.72 && v > 0.2 { WHITE } else { 0x1b1d20 } }
+            if dark > 0.8 && !upper { return 0x8d9298 }
+            if v > 0.84 { return WHITE }
+            if upper { MANTLE } else { 0xe9ebec }
+        }
+        .Piper => {
+            if !upper { return 0xf1efe9 }
+            // The white bar that flashes when they fly.
+            if v > 0.42 && v < 0.66 && u > 0.2 && u < 0.88 { return 0xfbfaf6 }
+            if u > 0.4 { 0x3b3833 } else { one_of(PIPER_BACK, mut dice) }
+        }
+        .Ptarmigan | .Bunting => {
+            if upper && u > 0.62 { return if p == .Ptarmigan { 0xf4f5f5 } else { 0x1f1c1a } }
+            if v > 0.7 || !upper { return SNOW }
+            if p == .Ptarmigan { one_of(PTARMIGAN_BACK, mut dice) } else { one_of(BUNTING_BACK, mut dice) }
+        }
+        .Owl => if upper && std.f64.sin(v * 21.0 + u * 4.0) > 0.55 && u > 0.12 { 0xa39b8d } else { WHITE_OWL }
+    }
+}
+
+/// Where a point of the wing lies when it is folded. The big gliders never land here.
+priv fn Pinion.folded(p: Pinion, u: f64, v: f64) -> Option<(f64, f64)> {
+    match p {
+        .Piper => .Some((27.0 - v * 9.0 - u * 11.0, 30.0 - u * 92.0 - v * 14.0))
+        .Ptarmigan => .Some((28.0 * 1.16 - v * 8.0 - u * 11.0, 28.0 - u * 84.0 - v * 14.0))
+        .Bunting => .Some((28.0 * 0.94 - v * 8.0 - u * 11.0, 28.0 - u * 84.0 - v * 14.0))
+        .Gull | .Owl => .None
+    }
+}
+
+/// Two skins with a little air between them, so a wing has a light side and a dark one.
+priv fn pinion(mut f: Form, side: f64, p: Pinion, spans: u32, chords: u32, mut dice: marrow.Seed) {
+    let c = p.cloth()
+    let seed = marrow.Seed.new((c.span * 3.0 + 1.0).to_u32())
+    let grain: Vec<f64> = [0.94 + seed.next() * 0.12 for _ in 0u32..=spans]
+    for upper in [true, false] {
+        for i in 0u32..=spans {
+            let u = i.to_f64() / spans.to_f64()
+            // Every other row of the outer wing is a gap between two feathers.
+            let cut = if u > 1.0 - c.fingers && i < spans && i % 2 == 1 { 0.8 } else { 1.0 }
+            let (lead, chord) = p.edge(u)
+            for j in 0u32..=chords {
+                let v = j.to_f64() / chords.to_f64()
+                let thick = std.f64.sin(std.f64.PI * std.f64.sqrt(v)) * (1.0 - 0.75 * u)
+                let x = side * (c.root + c.span * u)
+                let z = lead - chord * (1.0 - (1.0 - cut) * v) * v
+                let y = c.height + thick * (if upper { 9.0 } else { 2.0 }) * c.span / 640.0 + if upper { 0.4 } else { -0.4 }
+                let mark = Mark { rgb: shaded(p.color(u, v, upper, mut dice), grain[i.to_u64()]), wing: 1.0 }
+                if p.folded(u, v) is .Some((fx, fz)) {
+                    mark.folds = true
+                    mark.x = side * std.f64.abs(fx)
+                    mark.z = fz
+                }
+                let k = dot_at(mut f, x, y, z, mark)
+                if i == 0 || j == 0 { continue }
+                let a = k - chords - 2
+                let b = k - chords - 1
+                if (side > 0.0) == upper { join(mut f, [a, k - 1, k, a, k, b]) } else { join(mut f, [a, k, k - 1, a, b, k]) }
+            }
+        }
+    }
+}
+
+priv struct Fanned { z: f64, y: f64, from: f64, to: f64, long: f64, count: u32, rgb: u32, middle: u32, ends: Option<u32> = .None }
+
+/// A flat fan of tail feathers. The middle one may be darker, and the ends of all another color.
+priv fn tail_fan(mut f: Form, t: Fanned) {
+    for i in 0u32..t.count {
+        let a = (i.to_f64() / (t.count - 1).to_f64() - 0.5) * 2.0
+        let lift = -std.f64.abs(a) * 4.0
+        let w = t.to / t.count.to_f64() * 1.5
+        let x0 = a * t.from
+        let x1 = a * t.to
+        let end = t.z - t.long * (1.0 - 0.1 * a * a)
+        let near = Mark { rgb: if i == 2 { t.middle } else { t.rgb }, folds: true, x: x0, z: t.z, tail: 1.0 }
+        let far = Mark { x: x1 * 0.4, z: end, rgb: t.ends ?? near.rgb, ..near }
+        let base = dot_at(mut f, x0 - w * 0.4, t.y + lift, t.z, near)
+        let _ = dot_at(mut f, x0 + w * 0.4, t.y + lift, t.z, near)
+        let _ = dot_at(mut f, x1 + w, t.y + lift - 2.0, end + 8.0, far)
+        let _ = dot_at(mut f, x1, t.y + lift - 2.0, end, far)
+        let _ = dot_at(mut f, x1 - w, t.y + lift - 2.0, end + 8.0, far)
+        join(mut f, [base, base + 1, base + 2, base, base + 2, base + 3, base, base + 3, base + 4])
+    }
+}

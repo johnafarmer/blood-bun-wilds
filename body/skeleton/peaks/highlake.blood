@@ -1,0 +1,38 @@
+/// High lake, 380 to 490 m. The long slide off the brow, straight out under the northern lights, then lines between islands and ridges, and
+/// one leap over open water.
+namespace skeleton
+
+priv fn build_highlake(mut b: Scaffold, lake: Lake) {
+    fill_lake(mut b, lake)
+    // On the open middle the camera draws back and looks up at the northern lights, which hang ahead. It ends well before the bend, so the
+    // picture is steady again when there is something to steer for.
+    let lights = lake.on(80.0, 4.0).at(LAKE_Y + 30.0)
+    b.views.push(marrow.View { from: 425.5, to: 438.0, look: lights.to_vec3(), distance: 4.8 })
+
+    // Down the middle, leaning into the sweep.
+    berry_line(mut b, 394.0, 424.0, 6.0) { s => -0.9 * sin((s - 392.0) / 32.0 * std.f64.PI) }
+    // Straight on where the path turns away: berries that point at the island.
+    for ahead in [23.5f64, 27.5, 31.5] { b.berry(lake.on(ahead, -0.6).at(LAKE_Y + PEAKS_BERRY)) }
+    b.place("island-a", lake.island.at(LAKE_Y), Pose { yaw: 0.4 })
+    b.golden(lake.island.at(LAKE_Y + 1.05))
+    b.snow_haven(454.0, 3.0, 3.4)
+
+    // Things to steer between. The open middle and the run up to the leap are left clear.
+    let ice: [(str, f64, f64, f64); 6] = [
+        ("island-b", 446.0, 8.5, 0.3), ("ice-ridge-a", 434.0, -8.5, 1.1), ("ice-ridge-b", 452.0, -5.0, 0.5), ("island-b", 476.0, -5.6, 1.2)
+        ("ice-ridge-a", 473.5, 4.6, 2.2), ("ice-ridge-b", 482.0, -3.2, 0.9)
+    ]
+    for (piece, s, side, yaw) in ice { b.set(piece, s, side, LAKE_Y, Pose { yaw }) }
+
+    berry_line(mut b, 431.0, 459.0, 9.3) { _ => 0.0 }
+    b.berry_glide(LEAD_S - LEAD_HALF - 0.5, LAKE_Y, 8.5, 3)
+    b.level(LEAD_S - LEAD_HALF - 0.5, LAKE_Y, LEAD_S + LEAD_HALF + 0.5)
+    berry_line(mut b, 474.0, 483.0, 9.0) { s => 1.2 * sin((s - 470.0) / 4.0) }
+
+    // The shore path keeps to the snow on the left.
+    for s in [438.0f64, 455.0, 474.0] {
+        let side: f64 = 9.0
+        while lake.off_ice(b.beside(s, side).x, b.beside(s, side).z) < 1.6 { side += 0.25 }
+        b.snow_berry(s, side)
+    }
+}

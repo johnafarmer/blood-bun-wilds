@@ -1,0 +1,115 @@
+namespace pulse
+
+priv const DASH: marrow.Intent = marrow.Intent { dash: true }
+priv const IDLE: marrow.Intent = marrow.Intent {}
+
+/// A mound with four berries under it, the third one golden, and Bun on top.
+priv fn sandy() -> Table {
+    let t = Table.new()
+    for golden in [false, false, true, false] { t.berry(0.0, 0.1, 0.0, golden) }
+    t.mound(0.9, [0, 1, 2, 3])
+    t.start()
+    t
+}
+
+priv fn hold(mut t: Table, intent: marrow.Intent, steps: u64) -> Vec<marrow.Deed> {
+    let out: Vec<marrow.Deed> = []
+    for _ in 0..steps {
+        let _ = t.press(intent)
+        for deed in t.told() { out.push(deed) }
+    }
+    out
+}
+
+priv fn eaten(deeds: Vec<marrow.Deed>) -> Vec<u32> { [deed.id for deed in deeds if deed.what == .Berry || deed.what == .Golden] }
+
+priv fn dug(t: Table) -> f32 { t.pulse[0].dig.dug[0] }
+
+test "the berries of a mound are under the sand on the title too" {
+    let t = sandy()
+    t.pulse[0].to_title(t.bones[0], .Sand)
+    for id in 0..4 { assert t.run().hidden[id] }
+}
+
+test "one press digs up the whole mound, and every berry comes to him, the golden one last" {
+    let t = sandy()
+    let deeds = hold(mut t, DASH, 1)
+    for deed in hold(mut t, IDLE, 113) { deeds.push(deed) }
+    assert dug(t) == 1.0 && has(deeds, .Dug) && only(deeds, .Dug)[0].flag
+    assert eaten(deeds).is_empty() && t.pulse[0].dig.flying_count == 4
+    let paws = only(deeds, .Scoop)
+    assert paws.len() == 7
+    for i in 1..paws.len() { assert paws[i].flag != paws[i - 1].flag }
+
+    let homecoming = hold(mut t, IDLE, 300)
+    assert eaten(homecoming) == [0, 1, 3, 2]
+    assert chains(only(homecoming, .Berry)) == [1, 2, 3]
+    assert t.run().berries == 3 && t.run().golden == 1 && t.pulse[0].best.golden[2]
+    assert t.pulse[0].dig.flying_count == 0 && !t.run().hidden[2]
+}
+
+test "standing on a mound takes nothing, and says it can be dug" {
+    let t = sandy()
+    assert hold(mut t, IDLE, 60).is_empty()
+    assert t.pulse[0].dig.ready == 0
+    t.stride.stance.at.x = 1.0
+    let _ = hold(mut t, IDLE, 1)
+    assert t.pulse[0].dig.ready == -1
+}
+
+test "dash stays a dash at speed, beside a mound, in the air and on a mound already dug" {
+    for i in 0..4 {
+        let t = sandy()
+        if i == 0 { t.stride.stance.velocity.z = 1.6 }
+        if i == 1 { t.stride.stance.at.x = 1.0 }
+        if i == 2 { t.fly(0.1) }
+        if i == 3 {
+            let _ = hold(mut t, DASH, 1)
+            let _ = hold(mut t, IDLE, 400)
+        }
+        assert t.press(DASH).dash
+        assert t.pulse[0].dig.digging == -1
+    }
+}
+
+test "he stands still while he digs, and the press never reaches his paws, however long or often" {
+    let t = sandy()
+    for i in 0..108 {
+        let intent = t.press(marrow.Intent { x: 0.3, dash: i % 14 < 7 })
+        assert !intent.dash && intent.x == 0.0
+    }
+    assert dug(t) == 1.0
+    // One more happy press right after the last scoop is swallowed as well.
+    let _ = t.press(IDLE)
+    assert !t.press(DASH).dash
+}
+
+test "a jump or a held stick leaves at once, and the next press goes on from there" {
+    for away in [marrow.Intent { jump: true }, marrow.Intent { x: 1.0 }] {
+        let t = sandy()
+        let _ = hold(mut t, DASH, 1)
+        let _ = hold(mut t, IDLE, 53)
+        let _ = hold(mut t, away, 14)
+        let kept = dug(t)
+        assert t.pulse[0].dig.digging == -1 && kept > 0.4 && kept < 0.7
+        let _ = hold(mut t, IDLE, 100)
+        assert dug(t) == kept
+        let _ = hold(mut t, DASH, 1)
+        let deeds = hold(mut t, IDLE, 400)
+        assert dug(t) == 1.0 && eaten(deeds).len() == 4
+    }
+}
+
+test "berries in the air are his even when he turns back or comes home, and a new run hides them again" {
+    for home in [false, true] {
+        let t = sandy()
+        let _ = hold(mut t, DASH, 1)
+        let _ = hold(mut t, IDLE, 115)
+        assert t.pulse[0].dig.flying_count == 4
+        if home { t.stride.stance.at.x = 50.0 } else { t.pulse[0].to_haven() }
+        let deeds = hold(mut t, IDLE, 1)
+        assert eaten(deeds) == [0, 1, 3, 2] && dug(t) == 1.0
+        t.start()
+        assert dug(t) == 0.0 && t.run().hidden[0] && t.pulse[0].dig.flying_count == 0
+    }
+}

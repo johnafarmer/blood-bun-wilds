@@ -1,0 +1,31 @@
+// Whole numbers: dice that fall the same way on every card, shifts, masks, and what is left over below zero.
+material { seed: u32, row: ivec4, bits: uvec2, turn: i32 }
+
+input { corner: vec2, id: u32, kinds: ivec2 }
+
+varying { id: u32, kinds: ivec2, at: vec2 }
+
+output { color: vec4 }
+
+fn vertex() -> vec4 {
+    varying.id = input.id ^ vertex.instance
+    varying.kinds = input.kinds + material.row.xy
+    varying.at = input.corner
+    vec4(input.corner, 0.5, 1)
+}
+
+fn dice(seed: u32) -> f32 {
+    let state = seed * 747796405 + 2891336453
+    let word = ((state >> ((state >> 28) + 4)) ^ state) * 277803737
+    f32((word >> 22) ^ word) * (1.0 / 4294967296.0)
+}
+
+fn fragment() {
+    let cell = ivec2(floor(varying.at * 8))
+    let n = u32(cell.x + 8) + u32(cell.y + 8) * 16 + varying.id + material.seed
+    let left = (cell.x * 7 + varying.kinds.x) % 5
+    let many = (n % 7) + ((n & 12) | 1) + (material.bits.y << 2)
+    let below = u32(varying.at.x * 4)
+    let mask = if (material.bits.x & (1 << (n % 16))) != 0 { 1.0 } else { 0.25 }
+    output.color = vec4(dice(n), f32(left + 5) / 10, f32(many + below) / 40 * mask, f32(cell.y / 3 + material.turn) * 0.1 + 0.5)
+}

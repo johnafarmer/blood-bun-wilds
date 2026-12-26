@@ -1,0 +1,110 @@
+/// The joints both dogs are built on, and one dog's own measure of them. The two models name their joints alike, so one table does for
+/// both. Bun ends in a small round nub and Rahn in a plume of seven.
+namespace dogs
+
+/// Room for every joint of either dog. An array wants its size as a plain number, so it is written out where it is used.
+pub const JOINTS: u64 = 56
+
+// A joint's place in the table. A parent always comes before its children, so one walk down the table poses the whole dog.
+const ROOT: u64 = 0
+const PELVIS: u64 = 1
+const SPINE: u64 = 2
+const CHEST: u64 = 3
+const NECK: u64 = 4
+const HEAD: u64 = 5
+const JAW: u64 = 6
+const TONGUE: u64 = 7
+const TONGUE_TIP: u64 = 8
+const FORELOCK: u64 = 9
+// These eighteen come twice, his left and then his right.
+const BLADE: u64 = 10
+const ARM: u64 = 11
+const FOREARM: u64 = 12
+const WRIST: u64 = 13
+const FRONT_PAW: u64 = 14
+const FRONT_TOES: u64 = 15
+const THIGH: u64 = 16
+const SHIN: u64 = 17
+const HOCK: u64 = 18
+const BACK_PAW: u64 = 19
+const BACK_TOES: u64 = 20
+const EAR: u64 = 21
+const EAR_FOLD: u64 = 22
+const EAR_TIP: u64 = 23
+const EYE: u64 = 24
+const UPPER_LID: u64 = 25
+const LOWER_LID: u64 = 26
+const BROW: u64 = 27
+const PAIRED: u64 = 18
+// Bun's nub, or the first of the seven in Rahn's plume.
+const NUB: u64 = 46
+const PLUME: u64 = 47
+const PLUME_JOINTS: u64 = 7
+
+const NAMES: [str; 54] = [
+    "Root", "Pelvis", "Spine", "Chest", "Neck", "Head", "Jaw", "Tongue1", "Tongue2", "Forelock"
+    "BladeL", "ArmL", "ForearmL", "WristL", "FrontPawL", "FrontToesL", "ThighL", "ShinL", "HockL", "BackPawL", "BackToesL"
+    "Ear1L", "Ear2L", "Ear3L", "EyeL", "UpperLidL", "LowerLidL", "BrowL"
+    "BladeR", "ArmR", "ForearmR", "WristR", "FrontPawR", "FrontToesR", "ThighR", "ShinR", "HockR", "BackPawR", "BackToesR"
+    "Ear1R", "Ear2R", "Ear3R", "EyeR", "UpperLidR", "LowerLidR", "BrowR"
+    "Nub", "Tail1", "Tail2", "Tail3", "Tail4", "Tail5", "Tail6", "Tail7"
+]
+
+const PARENTS: [u64; 54] = [
+    0, 0, 1, 2, 3, 4, 5, 6, 7, 5
+    3, 10, 11, 12, 13, 14, 1, 16, 17, 18, 19, 5, 21, 22, 5, 5, 5, 5
+    3, 28, 29, 30, 31, 32, 1, 34, 35, 36, 37, 5, 39, 40, 5, 5, 5, 5
+    1, 1, 47, 48, 49, 50, 51, 52
+]
+
+/// One of the paired joints, on his left for a positive side and on his right for a negative one.
+@inline fn paired(joint: u64, side: f64) -> u64 { if side > 0.0 { joint } else { joint + PAIRED } }
+
+/// One joint as the artist left it, measured from its parent.
+@repr(C) @derive(Copy)
+pub struct Hinge {
+    pub at: math.Vec3 = math.Vec3 {}
+    pub turn: math.Quat = math.Quat {}
+    /// From the model at rest into this joint's own frame, for the coat and skin that hang on it.
+    pub inward: math.Mat4 = math.Mat4 {}
+    /// Its number in the model, which the skin's joint indices count by.
+    pub number: u32 = 0
+    pub there: bool = false
+}
+
+/// A dog at rest, standing square. Read from his model once, when it is loaded.
+@repr(C)
+pub struct Skeleton {
+    pub count: u32 = 0
+    pub hinges: [Hinge; 56] = [Hinge {}; 56]
+}
+
+/// Adds the model's next joint by its name. Joints are added in the order the model counts them. False when neither dog has such a joint.
+pub fn Skeleton.add(mut s: Skeleton, name: str, at: math.Vec3, turn: math.Quat, inward: math.Mat4) -> bool {
+    for joint in 0..NAMES.len() {
+        if NAMES[joint] == name {
+            s.hinges[joint] = Hinge { at, turn, inward, number: s.count, there: true }
+            s.count += 1
+            return true
+        }
+    }
+    false
+}
+
+/// Everything Bun moves by is there: all the paired joints, the spine and his nub.
+pub fn Skeleton.is_bun(s: Skeleton) -> bool { s.stands() && s.hinges[NUB].there }
+
+/// Everything Rahn moves by is there, to the end of his plume.
+pub fn Skeleton.is_rahn(s: Skeleton) -> bool {
+    for i in 0..PLUME_JOINTS {
+        if !s.hinges[PLUME + i].there { return false }
+    }
+    s.stands()
+}
+
+fn Skeleton.stands(s: Skeleton) -> bool {
+    for joint in 0..NUB {
+        if !s.hinges[joint].there { return false }
+    }
+    true
+}

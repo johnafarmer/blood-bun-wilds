@@ -1,0 +1,63 @@
+/// How far and how high Bun leaps, so berries hang where he will be. He is good at it.
+namespace skeleton
+
+priv const RUN: f64 = 6.5
+priv const JUMP_HEIGHT: f64 = 1.4
+priv const JUMP_RISE: f64 = 0.38
+/// Pull while he rises, and while he comes down again.
+priv const GRAVITY_UP: f64 = 2.0 * JUMP_HEIGHT / (JUMP_RISE * JUMP_RISE)
+priv const GRAVITY_DOWN: f64 = GRAVITY_UP * 1.35
+priv const JUMP_SPEED: f64 = 2.0 * JUMP_HEIGHT / JUMP_RISE
+
+/// Points this far above his feet are at the middle of his body.
+priv const BODY: f64 = 0.24
+
+priv const TICK: f64 = 1.0 / 240.0
+
+/// What a hop in the air gives, and what a dash is: this fast for this long, and then the air takes this long to slow him to a run.
+priv const HOP_HEIGHT: f64 = 0.7
+priv const DASH: f64 = 13.0
+priv const DASH_TIME: f64 = 0.16
+priv const DASH_FADE: f64 = 0.3
+
+/// What he does with a jump: nothing more, a hop at the top of it, or that and a dash off the ground.
+@derive(Copy)
+priv enum Air { Jump, Hop, DashAndHop }
+
+/// A held jump at a run from `from` along `heading`, until it comes down to `end` meters of height. One point every `spacing` meters.
+priv fn leap(from: Point, heading: f64, end: f64, spacing: f64, speed: f64 = JUMP_SPEED, air: Air = .Jump) -> Vec<Point> {
+    let points: Vec<Point> = []
+    let (sin, cos) = sin_cos(heading)
+    let at = from
+    let rise = speed
+    let gone = 0.0
+    let since = 0.0
+    let to_hop = !(air is .Jump)
+    let dashing = if air is .DashAndHop { DASH_TIME } else { 0.0 }
+    let fading = 0.0
+    for tick in 0..2400 {
+        if rise <= 0.0 && to_hop {
+            rise = std.f64.sqrt(2.0 * GRAVITY_UP * HOP_HEIGHT)
+            to_hop = false
+        }
+        let run = RUN
+        if dashing > 0.0 {
+            run = DASH
+            dashing -= TICK
+            if dashing <= 0.0 { fading = DASH_FADE }
+        } else if fading > 0.0 {
+            run += (DASH - RUN) * (fading / DASH_FADE)
+            fading -= TICK
+        }
+        rise -= if rise > 0.0 { GRAVITY_UP * TICK } else { GRAVITY_DOWN * TICK }
+        at = Point { x: at.x + sin * run * TICK, y: at.y + rise * TICK, z: at.z + cos * run * TICK }
+        gone += run * TICK
+        since += run * TICK
+        if tick > 4 && rise < 0.0 && at.y <= end { break }
+        if gone > 0.45 && since >= spacing {
+            points.push(at.up(BODY))
+            since = 0.0
+        }
+    }
+    points
+}

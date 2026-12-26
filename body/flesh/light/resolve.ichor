@@ -1,0 +1,110 @@
+use screen
+
+material {
+    picture: texture
+    motion: texture
+    depth: texture<depth>
+    history: texture
+    lighting: texture
+}
+varying { uv: vec2 }
+output { color: vec4 }
+
+fn vertex() -> vec4 {
+    varying.uv = corner() * vec2(0.5, -0.5) + 0.5
+    vec4(corner(), 0.5, 1)
+}
+
+const CROSS = [vec2(1, 0), vec2(0, 1), vec2(-1, 0), vec2(0, -1)]
+
+@both fn history_weight(speed: f32, z: f32, old: f32, farthest: f32, nearest: f32) -> f32 {
+    let changed = smoothstep(0.014, 0.12, abs(old - z) / max(z, 1))
+    let reject = changed * smoothstep(0.08, 1.8, speed)
+    if old < z * 0.5 && nearest > z * 0.5 {
+        reject = max(reject, 1 - smoothstep(0.25, 0.5, farthest / z))
+    }
+    mix(0.88, 0.39, smoothstep(0, 12, speed)) * (1 - reject)
+}
+
+fn blocker(at: vec2, z: f32) -> f32 {
+    let delta = z - meters(material.depth.sample(at))
+    clamp(delta * 16, -1, 1) * (1 - smoothstep(0.09, 0.37, abs(delta)))
+}
+
+// Opposing taps cancel the slope of a flat surface.
+fn pair(axis: vec2, z: f32) -> f32 {
+    max(0, blocker(varying.uv + axis, z) + blocker(varying.uv - axis, z))
+}
+
+fn occlusion(z: f32, paw: vec3, at: vec2) -> f32 {
+    let under = (1 - smoothstep(0.09, 0.42, length(paw.xz))) * (1 - smoothstep(0.03, 0.21, abs(paw.y)))
+    let ground = 1 - under * 0.54
+    // The eight taps have faded to zero here. Bun still shades the ground.
+    if z >= 24 { return ground }
+    let angle = grain(at + frame.phase * 5.588) * (PI * 0.5)
+    let dir = vec2(cos(angle), sin(angle))
+    let radius = clamp(0.095 / z, 0.002, 0.035) * vec2(frame.size.y / frame.size.x, 1)
+    let x = dir * radius
+    let y = vec2(-dir.y, dir.x) * radius
+    let sum = pair(x * 0.23, z) + pair(x, z) + pair(y * 0.23, z) + pair(y, z)
+    let ambient = 1 - min(0.5, sum * 0.1) * (1 - smoothstep(8, 24, z))
+    ambient * ground
+}
+
+fn fragment() {
+    let uv = varying.uv
+    let pixel_size = 1 / frame.size
+    let depth = material.depth.sample(uv)
+    let z = meters(depth)
+    let shift = material.motion.sample(uv).xy * vec2(0.5, -0.5)
+    let at = uv - shift
+    let old = material.history.sample(at)
+    let center = material.picture.sample(uv).rgb
+    let low = center
+    let high = center
+    let sum = vec3(0)
+    for i in 0..4 {
+        let c = material.picture.sample(uv + pixel_size * CROSS[i]).rgb
+        low = min(low, c)
+        high = max(high, c)
+        sum += c
+    }
+    // Keep the contact taps on the full depth picture, even though the shafts are half size.
+    let shade = 1.0
+    if frame.cascades > 2 {
+        let p = frame.unclip * vec4(uv * vec2(2, -2) + vec2(-1, 1), depth, 1)
+        shade = occlusion(z, p.xyz / p.w - frame.bun.xyz, floor(uv * frame.size) + 0.5)
+    }
+    let a = pixel_size * 1.4
+    let b = vec2(a.x, -a.y)
+    let l0 = material.lighting.sample(uv + a).r
+    let l1 = material.lighting.sample(uv - a).r
+    let l2 = material.lighting.sample(uv + b).r
+    let l3 = material.lighting.sample(uv - b).r
+    let haze = frame.sun_color * ((l0 + l1 + l2 + l3) * 0.25)
+    let fresh = clamp(center + (center - sum * 0.25) * 0.095, low, high) * shade + haze
+    let dim = min(min(l0, l1), min(l2, l3))
+    let bright = max(max(l0, l1), max(l2, l3))
+    let margin = center * 0.09 + 0.008
+    let clipped = clamp(old.rgb, low * shade + frame.sun_color * dim - margin, high * shade + frame.sun_color * bright + margin)
+
+    // A moving ear can leave still sky behind it. Look for a broad, close
+    // patch in the old picture and only distant neighbors in the new one.
+    // A thin blade crossing the same pixel with the jitter keeps its share.
+    let farthest = old.a
+    let nearest = z
+    if old.a < z * 0.5 {
+        let left = material.history.sample_level(at - pixel_size * 0.5, 0).a
+        let right = material.history.sample_level(at + pixel_size * 0.5, 0).a
+        farthest = max(left, right)
+        let cell = floor(uv * frame.size)
+        for i in 0..4 {
+            let texel = ivec2(clamp(cell + CROSS[i], vec2(0), frame.size - 1))
+            nearest = min(nearest, meters(material.depth.load(texel, 0)))
+        }
+    }
+    let edge = abs(at - 0.5)
+    let valid = if max(edge.x, edge.y) < 0.5 { frame.valid } else { 0 }
+    let weight = history_weight(length(shift * frame.size), z, old.a, farthest, nearest) * valid
+    output.color = vec4(mix(fresh, clipped, weight), z)
+}

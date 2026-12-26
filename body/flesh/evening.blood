@@ -1,0 +1,86 @@
+/// How the evening comes over the mountains: low gold sun, pink over the ledges, then a clear night. The sky itself, the ice under it and
+/// whatever else holds its light read the same few colors here.
+namespace flesh
+
+/// A moment of it.
+@repr(C) @derive(Copy)
+pub struct Dusk {
+    /// Meters along the path where it is reached.
+    pub at: f32 = 0.0
+    pub zenith: math.Vec3 = math.Vec3 {}
+    pub horizon: math.Vec3 = math.Vec3 {}
+    /// The color low in the sky on the sun's side.
+    pub glow: math.Vec3 = math.Vec3 {}
+    /// How much of the night's stars and northern lights is out, 0 to 1.
+    pub stars: f32 = 0.0
+    pub lights: f32 = 0.0
+}
+
+/// A place by its number, how far through it, the three colors, how strongly the sky shines, and its stars and lights. Night falls between
+/// the last ledges and the first ice of the lake.
+priv const MOMENTS: [(u32, f32, [u32; 3], f32, f32, f32); 8] = [
+    (0, 0.0, [0x2f78e0, 0xa9cff5, 0xffc878], 1.0, 0.0, 0.0)
+    (1, 0.5, [0x3a78da, 0xbfd0ee, 0xffbe72], 1.0, 0.0, 0.0)
+    (2, 0.6, [0x5a7ccc, 0xeac9cf, 0xffaa66], 0.96, 0.0, 0.0)
+    (3, 0.2, [0x6a86e8, 0xf0b9d2, 0xff9a62], 0.96, 0.0, 0.0)
+    (3, 0.72, [0x5a6cd2, 0xdea6d0, 0xff8f74], 0.84, 0.15, 0.2)
+    (4, 0.12, [0x0a1b45, 0x24508c, 0x2c5690], 0.72, 1.0, 1.0)
+    (4, 0.95, [0x091940, 0x214a84, 0x29508a], 0.72, 1.0, 1.0)
+    (5, 0.4, [0x0a1a48, 0x1f427e, 0x274a86], 0.72, 1.0, 0.24)
+]
+
+/// Keep it in the lent memory, once for each part that reads it.
+@repr(C) @derive(Copy)
+pub struct Evening {
+    moments: [Dusk; 8] = [Dusk {}; 8]
+    pub now: Dusk = Dusk {}
+    clock: f32 = 0.0
+    ready: bool = false
+}
+
+/// `zones` are the mountains' own.
+pub fn Evening.over(zones: [marrow.Zone]) -> Evening {
+    let e = Evening {}
+    for i in 0u64..8 {
+        let (place, through, colors, bright, stars, lights) = MOMENTS[i]
+        for z in zones {
+            if z.name != place { continue }
+            e.moments[i] = Dusk {
+                at: marrow.lerp(z.from, z.to, through), stars, lights
+                zenith: light.color(colors[0]).scale(bright), horizon: light.color(colors[1]).scale(bright), glow: light.color(colors[2]).scale(bright)
+            }
+        }
+    }
+    e
+}
+
+fn Dusk.toward(a: Dusk, b: Dusk, t: f32) -> Dusk {
+    Dusk {
+        at: marrow.lerp(a.at, b.at, t), stars: marrow.lerp(a.stars, b.stars, t), lights: marrow.lerp(a.lights, b.lights, t)
+        zenith: a.zenith.lerp(b.zenith, t), horizon: a.horizon.lerp(b.horizon, t), glow: a.glow.lerp(b.glow, t)
+    }
+}
+
+/// What the plan says for a point of the path.
+pub fn Evening.at(e: Evening, along: f32) -> Dusk {
+    let i: u64 = 1
+    while i < 7 && e.moments[i].at < along { i += 1 }
+    let a = e.moments[i - 1]
+    let b = e.moments[i]
+    a.toward(b, marrow.smoothstep(a.at, b.at, along))
+}
+
+/// Call once a beat. After a fall Bun may be back in another light, and the sky follows over a second or two. A new run begins in the
+/// morning at once.
+pub fn Evening.follow(mut e: Evening, beat: marrow.Beat) {
+    let next = e.at(beat.along)
+    let fresh = !e.ready || beat.run.clock < e.clock
+    e.now = if fresh { next } else { e.now.toward(next, 1.0 - std.f32.exp(-1.4 * beat.dt)) }
+    e.clock = beat.run.clock
+    e.ready = true
+}
+
+/// The colors as `evening` in `alpine.ichor` wants them, twelve numbers: zenith and stars, horizon and lights, glow.
+pub fn Dusk.words(d: Dusk) -> [f32; 12] {
+    [d.zenith.x, d.zenith.y, d.zenith.z, d.stars, d.horizon.x, d.horizon.y, d.horizon.z, d.lights, d.glow.x, d.glow.y, d.glow.z, 0.0]
+}

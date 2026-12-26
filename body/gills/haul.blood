@@ -1,0 +1,245 @@
+/// Everything there is to see, made a little at a time so that the page never stands still: the shore is worked out, the pictures are
+/// opened, and all of it is recorded for the card. The shore and the bags stay, because another device wants everything again.
+namespace gills
+
+/// Milliseconds in one go.
+priv const PATIENCE: f64 = 4.0
+/// Pixels along a side of each cover of the land.
+priv const COVER_SIDE: u32 = 768
+/// The first two pictures are of the dogs' coats, then the leaves with their relief, then the covers in pairs.
+const LEAVES: u64 = 2
+const RELIEF: u64 = 3
+priv const COVER: u64 = 4
+
+/// What is in the making, and what is made once and kept.
+struct Hold {
+    wading: flesh.instep.Wading
+    glass: flesh.light.Glass = flesh.light.Glass {}
+    sketch: flesh.swell.Sketch
+    shore: Option<flesh.instep.Shoreline> = .None
+    /// A picture whose veil is being lifted, and which one, counted from 1.
+    sheet: bank.Sheet
+    photo: u64 = 0
+    combing: flesh.coat.Combing
+    guest: flesh.coat.Combing
+    masonry: flesh.stone.Masonry = flesh.stone.Masonry {}
+    gardening: flesh.instep.Gardening
+    /// The tray that is being filled.
+    tray: Vec<flesh.Tray> = []
+}
+
+fn places() -> flesh.instep.Places { flesh.instep.Places { arch: rush.ARCH_FOOT, half: rush.ARCH_HALF, high: rush.ARCH_HIGH, rest: rush.REST, quilt: rush.QUILT } }
+
+fn Hold.new(tier: flesh.Tier) -> Hold {
+    let cut = flesh.instep.CUTS[match tier { .Low => 0u64, .Medium => 1, .High => 2, .Ultra => 3 }]
+    Hold { sketch: flesh.swell.Sketch.new(), gardening: flesh.instep.Gardening.new(), wading: flesh.instep.Wading.new(places(), cut), sheet: bank.Sheet.new(), combing: flesh.coat.Combing.new(), guest: flesh.coat.Combing.new() }
+}
+
+/// How far the work has come when the time is up.
+@derive(Copy, Eq)
+enum Heat { Spoiled, Cramped, Warm, Steeping, Done }
+
+/// Something is left to make, and nothing it waits for. Once the page has said that it cannot go on, nobody tries again.
+fn has_work(g: Gills) -> bool {
+    if g.net.torn || !g.net.is_full() || g.lids.skin.has_failed() { return false }
+    !g.here || !has_shore(g) || (g.wet && (g.album.wants_more() || (wants_paint(g) && !paints_by_frames(g))))
+}
+
+/// The first picture, or another one for a new setting.
+priv fn wants_paint(g: Gills) -> bool { g.wet && g.album.has_all() && (!live(g).shown || wants_change(g)) && !(g.steeping && g.surface.device != 0) }
+
+/// One more piece of a recording beside the picture is made after a frame. A hidden page has no frames.
+fn paints_by_frames(g: Gills) -> bool { live(g).shown && wants_paint(g) && !g.hidden }
+
+priv fn has_shore(g: Gills) -> bool { std.hot.with_box<Hold, bool>(g.hold) { h => h.shore.is_some() } }
+
+/// One go of whatever comes next. The browser opens pictures off to the side, so they go before the shore.
+fn work(mut g: Gills) needs { veins.Page } {
+    let until = veins.now() + PATIENCE
+    if !g.here { return unpack(mut g) }
+    let hold = g.hold
+    if g.wet && g.album.wants_more() {
+        let from = g.net.bags[if g.album.asked < 2 { BUN } else { SHORE }].key
+        let good = std.hot.with_box<Vec<u8>, bool>(from) { bytes => std.hot.with_box_mut<Hold, bool>(hold) { h => h.develop(bytes, until, mut g.album) catch { e => turn_away(e) } } }
+        if !good { give_up(mut g) }
+        return
+    }
+    if !has_shore(g) {
+        let bones: view marrow.Bones = g.bones
+        let good = std.hot.with_box<Vec<u8>, bool>(g.net.bags[SHORE].key) { bytes =>
+            std.hot.with_box_mut<Hold, bool>(hold) { h =>
+                try {
+                    let _ = h.wade(bones, bytes, until)?
+                    true
+                } catch { e => turn_away(e) }
+            }
+        }
+        if !good { give_up(mut g) }
+        return
+    }
+    if wants_paint(g) && !paints_by_frames(g) { paint(mut g) }
+}
+
+/// Records what there is to see, until the time is up. What is in the picture goes on beside it when the card can hold both.
+fn paint(mut g: Gills) needs { veins.Page } {
+    // Word of the loss is on its way.
+    if g.surface.is_lost() { return }
+    let until = veins.now() + PATIENCE
+    if live(g).shown && g.pair.alone { start_over(mut g) }
+    let aside = live(g).shown
+    let other = g.pair.flipped != aside
+    if (if other { g.other.piece } else { g.one.piece }) == 0 { begin_recording(mut g, other) }
+    g.steeping = false
+    match weave(mut g, other, until) {
+        .Spoiled => give_up(mut g)
+        .Warm => {}
+        .Steeping => { g.steeping = true }
+        // On a lost card nothing is whole, and word of the loss is on its way.
+        .Cramped => if g.surface.is_lost() {} else if aside { refuse_beside(mut g) } else { g.lids.skin.fail(.Picture) }
+        .Done => {
+            let fresh = std.hot.with_box_mut<Hold, Vec<flesh.Tray>>(g.hold) { h => std.mem.take(mut h.tray) }
+            if other { g.other.keep(move fresh) } else { g.one.keep(move fresh) }
+            if aside { finish_beside(mut g) } else { show_alone(mut g) }
+        }
+    }
+    show_part(mut g)
+}
+
+/// The bags, the shore and the pictures, and then the recording. Most of the wait is over by the last of them.
+fn show_part(mut g: Gills) needs { veins.Page } {
+    let opened = g.album.come.to_f64() / PHOTOS.to_f64()
+    let made = std.f64.min(1.0, live(g).piece.to_f64() / (SEALED + 1).to_f64())
+    lids_wait(mut g, 0.4 * g.net.part() + 0.3 * opened + 0.3 * made)
+}
+
+fn give_up(mut g: Gills) needs { veins.Page } {
+    g.net.torn = true
+    g.lids.skin.fail(.Missing)
+}
+
+/// Both dogs' joints lie in their baskets.
+priv fn unpack(mut g: Gills) needs { veins.Page } {
+    let keys = g.net.bags
+    let good = std.hot.with_box<Vec<u8>, bool>(keys[BUN].key) { bun =>
+        std.hot.with_box<Vec<u8>, bool>(keys[RAHN].key) { rahn =>
+            try {
+                flesh.coat.fit(bank.open(bun)?, mut g.joints)?
+                flesh.coat.fit(bank.open(rahn)?, mut g.rahn_joints)?
+                true
+            } catch { e => turn_away(e) }
+        }
+    }
+    if !good { return give_up(mut g) }
+    // The last headland is three kilometers away.
+    g.lens = marrow.Lens { far: 3200.0 }
+    lay_way(mut g.bones)
+    if g.sand == 0 { g.sand = std.hot.box_new(warm_sand()) }
+    begin(mut g)
+    g.rahn.start(g.rahn_joints, g.bones.goal, rush.QUILT.z, visit.moments())
+    g.here = true
+}
+
+/// Says what is wrong with a bag, and that it will not do.
+fn turn_away(e: bank.Spoiled) -> bool needs { veins.Page } {
+    veins.send(veins.get(veins.WINDOW, "console"), "error", [veins.text("Bad blood in a bag: $e")])
+    false
+}
+
+/// One of the pictures, as its bag names it. A layer is a place in one of the two stacks: colors, or reliefs.
+struct Photo { name: str, color: bool = false, repeat: bool = true, layer: Option<u32> = .None }
+
+fn photos() -> Vec<Photo> {
+    let all: Vec<Photo> = [
+        Photo { name: "dogs/locks", color: true }, Photo { name: "dogs/pile" }
+        Photo { name: "coast-plants/leaves", color: true, repeat: false }, Photo { name: "coast-plants/relief", repeat: false }
+    ]
+    for i in 0..flesh.instep.COVERS.len() {
+        let name = flesh.instep.COVERS[i]
+        all.push(Photo { name: name.clone(), color: true, layer: .Some(i.to_u32()) })
+        all.push(Photo { name: "$name-n", layer: .Some(i.to_u32()) })
+    }
+    for daub in flesh.instep.PAINT { all.push(Photo { name: daub.name.clone(), color: daub.color }) }
+    all
+}
+
+/// After those come the six of rock and wood.
+const ROCK: u64 = COVER + 10
+const PHOTOS: u64 = ROCK + 6
+
+/// Gets the next picture ready for the browser, until the time is up. False when the bag is no good.
+fn Hold.develop(mut h: Hold, bytes: [u8], until: f64, mut album: arteries.Album) -> bool needs { veins.Page } fails { bank.Spoiled } {
+    let i = album.asked.to_u64()
+    let bag = bank.open(bytes)?
+    let .Some(k) = bag.picture_named(photos()[i].name) else { fail .Label }
+    let p = bag.picture(k)
+    if !p.veiled() {
+        arteries.webp(bag.film(p), album.ask(), false)
+        return true
+    }
+    if h.photo != i + 1 {
+        h.sheet = bank.Sheet.new()
+        h.photo = i + 1
+    }
+    while !bag.develop_some(p, mut h.sheet)? { if veins.now() > until { return true } }
+    arteries.webp(h.sheet.film, album.ask(), false)
+    h.photo = 0
+    true
+}
+
+/// One picture is open. It goes to the card, and its bytes go home. All covers are as large as the first.
+fn hang(mut g: Gills, i: u64) needs { veins.Page } {
+    let photo = photos()[i]
+    if photo.layer is .Some(layer) {
+        let k: u64 = if photo.color { 0 } else { 1 }
+        if g.stacks[k].sampler == 0 {
+            g.stacks[k] = g.surface.stack(COVER_SIDE, COVER_SIDE, flesh.instep.COVERS.len().to_u32(), arteries.Photo { color: photo.color, repeat: true })
+        }
+        g.surface.bitmap_into(g.stacks[k], layer)
+    } else {
+        g.pictures[i] = if i == 0 { flesh.coat.locks_picture(mut g.surface) }
+            else if i == 1 { flesh.coat.pile_picture(mut g.surface) }
+            else { g.surface.bitmap(arteries.Photo { color: photo.color, repeat: photo.repeat }) }
+    }
+}
+
+/// A little more of the shore. True once it is whole.
+fn Hold.wade(mut h: Hold, bones: marrow.Bones, shapes: [u8], until: f64) -> bool needs { veins.Page } fails { bank.Spoiled } {
+    let bag = bank.open(shapes)?
+    while !h.glass.step() || !h.sketch.step() { if veins.now() > until { return false } }
+    while !h.wading.step(bones, bag, { x, along => rush.beach(x, along) })? { if veins.now() > until { return false } }
+    h.shore = .Some(h.wading.take())
+    true
+}
+
+/// Records one of the two until the time is up.
+priv fn weave(mut g: Gills, other: bool, until: f64) -> Heat needs { veins.Page } {
+    let keys = g.net.bags
+    let hold = g.hold
+    // He lies there already, and nothing about him changes. When it is not the first time only his quilt is laid out again.
+    let rahn = g.rahn.clone()
+    let paint = Paint { photos: g.pictures[..], stacks: g.stacks, surface: g.fresh }
+    let bones: view marrow.Bones = g.bones
+    let heat = std.hot.with_box_mut<Hold, Heat>(hold) { h =>
+        std.hot.with_box<Vec<u8>, Heat>(keys[BUN].key) { bun =>
+            std.hot.with_box<Vec<u8>, Heat>(keys[RAHN].key) { his =>
+                std.hot.with_box<Vec<u8>, Heat>(keys[SHORE].key) { shapes =>
+                    let heat = Heat.Warm
+                    // One piece at least, however long it took to begin.
+                    loop {
+                        let from = Baskets { bun, rahn: his, shapes }
+                        heat = try { if other { g.other.weave(mut h, mut rahn, paint, bones, from)? } else { g.one.weave(mut h, mut rahn, paint, bones, from)? } } catch {
+                            e => {
+                                let _ = turn_away(e)
+                                Heat.Spoiled
+                            }
+                        }
+                        if heat != .Warm || veins.now() > until { break }
+                    }
+                    heat
+                }
+            }
+        }
+    }
+    if g.swim.stage == .Waiting { g.rahn = rahn }
+    heat
+}

@@ -1,0 +1,253 @@
+/// Turns one shape of a GLB into whole numbers, as fine as anybody can see and no finer.
+namespace bank
+
+/// A shape ready to be squeezed, with what its row in the bag says about it.
+pub struct Portion {
+    pub name: str
+    pub raw: Raw
+    pub from: [f32; 3]
+    pub span: f32
+    pub uv_from: [f32; 2]
+    pub uv_span: [f32; 2]
+    /// Steps from 0 to 1 in each of the two tones and in the extra number.
+    pub steps: [u32; 3]
+    pub ball: [f32; 4]
+}
+
+/// Places in a world lie on a grid of about half a millimeter that every shape shares, so two that meet still meet.
+priv const GRID: f64 = 0.00048828125
+/// Places on a picture that repeats: an eighth of a texel on a picture 1024 wide.
+priv const UV_GRID: f64 = 0.0001220703125
+/// Steps in a painted shade. One of them is a sixteenth of what a screen shows.
+priv const SHADES: u32 = 4095
+
+pub fn Glb.wanted(g: Glb, p: GltfPrimitive, name: str) -> Numbers fails { Refused } {
+    let .Some(at) = p.attributes.lookup(name) else { fail g.refuse("has a shape without $name") }
+    g.numbers(at)?
+}
+
+/// Cuts the shape a node holds. Everything it carries has to be known here: nothing is dropped in silence.
+pub fn Glb.portion(g: Glb, node: GltfNode, fluffy: bool) -> Portion fails { Refused } {
+    let .Some(number) = node.mesh else { fail g.refuse("has no shape at ${node.name}") }
+    let .Some(mesh) = g.json.meshes.get_view(number) else { fail g.refuse("lost the shape of ${node.name}") }
+    if mesh.primitives.len() != 1 { fail g.refuse("has ${node.name} in several parts; join them before saving") }
+    let p = mesh.primitives[0]
+    if p.mode != 4 || p.targets.len() > 0 { fail g.refuse("has ${node.name} as something other than plain triangles") }
+    if node.matrix.is_some() || node.rotation[0] != 0.0 || node.rotation[1] != 0.0 || node.rotation[2] != 0.0 {
+        fail g.refuse("turns ${node.name}; apply its turn before saving")
+    }
+    let .Some(list) = p.indices else { fail g.refuse("has ${node.name} without a list of triangles") }
+    let places = g.wanted(p, "POSITION")?
+    let points = places.rows()
+    let corners = [v.to_u32() for v in g.numbers(list)?.values]
+    for c in corners { if c.to_u64() >= points { fail g.refuse("has a triangle in ${node.name} with a corner that is not there") } }
+    let known: [str] = if fluffy {
+        ["POSITION", "NORMAL", "TEXCOORD_0", "_STRAND", "COLOR_0", "JOINTS_0", "WEIGHTS_0"]
+    } else { ["POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1", "TEXCOORD_2", "_SNOW", "_CLOSED"] }
+    for name in p.attributes.keys_view() { if !known.any({ k => k == name }) { fail g.refuse("has $name on ${node.name}, which the bank does not carry") } }
+    let portion = Portion {
+        name: node.name.clone()
+        raw: Raw { make: if fluffy { .Fluff } else { .Scab }, corners, groups: [] }
+        from: [0.0; 3], span: 1.0, uv_from: [0.0; 2], uv_span: [1.0; 2], steps: [1; 3], ball: ball_of(node, places)
+    }
+    if fluffy { g.comb_fluff(p, places, mut portion)? } else { g.portion_scab(node, p, places, mut portion)? }
+    for group in portion.raw.groups { if group.len() != points { fail g.refuse("has lists of different lengths on ${node.name}") } }
+    portion
+}
+
+/// Where a point really is, once its node has moved and stretched it.
+@inline
+pub fn placed(node: GltfNode, n: Numbers, row: u64, k: u64) -> f64 { n.at(row, k) * node.scale[k] + node.translation[k] }
+
+/// The middle of the box around the points, and how far the farthest is from it.
+priv fn ball_of(node: GltfNode, places: Numbers) -> [f32; 4] {
+    let mid: [f64; 3] = [0.0; 3]
+    for k in 0u64..3 {
+        let (low, high) = reach(places.rows()) { i => placed(node, places, i, k) }
+        mid[k] = (low + high) / 2.0
+    }
+    let most: f64 = 0.0
+    for i in 0..places.rows() {
+        let far: f64 = 0.0
+        for k in 0u64..3 {
+            let d = placed(node, places, i, k) - mid[k]
+            far += d * d
+        }
+        most = std.f64.max(most, far.sqrt())
+    }
+    [mid[0].to_f32(), mid[1].to_f32(), mid[2].to_f32(), most.to_f32()]
+}
+
+/// The smallest and largest of some numbers.
+priv fn reach(count: u64, value: u64 -> f64) -> (f64, f64) {
+    let low = std.f64.INFINITY
+    let high = -std.f64.INFINITY
+    for i in 0..count {
+        let v = value(i)
+        low = std.f64.min(low, v)
+        high = std.f64.max(high, v)
+    }
+    (low, high)
+}
+
+priv fn columns(count: u64, row: u64 -> [i32; 4]) -> Vec<[i32; 4]> { [row(i) for i in 0..count] }
+
+/// Directions folded onto a square of 127 steps each way.
+priv fn directions(n: Numbers) -> Vec<[i32; 4]> { columns(n.rows()) { i => fold([n.at(i, 0), n.at(i, 1), n.at(i, 2)]) } }
+
+/// Of the four squares a direction falls between, the one that comes back closest.
+pub fn fold(way: [f64; 3]) -> [i32; 4] {
+    let sum = way[0].abs() + way[1].abs() + way[2].abs()
+    if !(sum > 0.0) { return [0, 0, 0, 0] }
+    let u = way[0] / sum
+    let v = way[1] / sum
+    if way[2] < 0.0 {
+        let over = (1.0 - v.abs()) * if u >= 0.0 { 1.0 } else { -1.0 }
+        v = (1.0 - u.abs()) * if v >= 0.0 { 1.0 } else { -1.0 }
+        u = over
+    }
+    let best: [i32; 4] = [0; 4]
+    let most: f64 = -2.0
+    for corner in 0u64..4 {
+        let a = std.num.clamp((u * 127.0).floor().to_i32() + (corner % 2).to_i32(), -127, 127)
+        let b = std.num.clamp((v * 127.0).floor().to_i32() + (corner / 2).to_i32(), -127, 127)
+        let back = unfold(a, b)
+        let (x, y, z) = (back[0].to_f64(), back[1].to_f64(), back[2].to_f64())
+        let alike = (x * way[0] + y * way[1] + z * way[2]) / (x * x + y * y + z * z).sqrt()
+        if alike > most + 0.0000001 {
+            most = alike
+            best = [a, b, 0, 0]
+        }
+    }
+    best
+}
+
+/// How many steps a column from 0 to 1 needs. Thirds are stored as thirds and bytes as bytes: the fewest steps that
+/// hold every value. A few flat values say which material it is and stay exact. Anything else is a shade.
+priv fn steps_of(n: Numbers, column: u64) -> u32 {
+    let seen: Set<u64> = []
+    let values: Vec<f64> = []
+    for i in 0..n.rows() {
+        let v = n.at(i, column)
+        if seen.insert(v.to_bits()) { values.push(v) }
+        if values.len() > 256 { return SHADES }
+    }
+    for steps in 1u32..=SHADES {
+        let whole = steps.to_f64()
+        if values.all({ v => (v * whole - (v * whole).round()).abs() <= 0.000008 * whole }) { return steps }
+    }
+    if values.len() <= 32 { 65535 } else { SHADES }
+}
+
+priv fn stepped(v: f64, steps: u32) -> i32 { (std.num.clamp(v, 0.0, 1.0) * steps.to_f64() + 0.5).to_i32() }
+
+/// Which line of the grid a point falls on.
+@inline
+priv fn on_grid(node: GltfNode, n: Numbers, row: u64, grid: f64, mid: [f64; 3]) -> [i32; 4] {
+    let out: [i32; 4] = [0; 4]
+    for k in 0u64..3 { out[k] = ((placed(node, n, row, k) / grid).round() - mid[k]).to_i32() }
+    out
+}
+
+priv fn Glb.portion_scab(g: Glb, node: GltfNode, p: GltfPrimitive, places: Numbers, mut portion: Portion) fails { Refused } {
+    let points = places.rows()
+    let shut: Option<Numbers> = if p.attributes.lookup("_CLOSED") is .Some(at) { .Some(g.numbers(at)?) } else { .None }
+    let grid = GRID
+    let mid: [f64; 3] = [0.0; 3]
+    let ends: [(f64, f64); 3] = [(0.0, 0.0); 3]
+    for k in 0u64..3 {
+        ends[k] = reach(points) { i => placed(node, places, i, k) }
+        // Where it folds to counts as well, so one spread holds both.
+        if shut is .Some(n) {
+            let folded = reach(n.rows()) { i => placed(node, n, i, k) }
+            ends[k] = (std.f64.min(ends[k].0, folded.0), std.f64.max(ends[k].1, folded.1))
+        }
+        while (ends[k].1 - ends[k].0) / grid > 65530.0 { grid = grid * 2.0 }
+    }
+    for k in 0u64..3 {
+        mid[k] = ((ends[k].0 + ends[k].1) / 2.0 / grid).round()
+        portion.from[k] = (mid[k] * grid).to_f32()
+    }
+    portion.span = (grid * 32767.0).to_f32()
+    portion.raw.groups.push(columns(points) { i => on_grid(node, places, i, grid, mid) })
+    portion.raw.groups.push(directions(g.wanted(p, "NORMAL")?))
+    portion.lay_uv(g.wanted(p, "TEXCOORD_0")?)
+    let tone = g.wanted(p, "TEXCOORD_1")?
+    if tone.full == 0.0 { fail g.refuse("has tones on ${node.name} that are not shares") }
+    let (u, v) = (steps_of(tone, 0), steps_of(tone, 1))
+    portion.raw.groups.push(columns(tone.rows()) { i => [stepped(tone.at(i, 0), u), stepped(tone.at(i, 1), v), 0, 0] })
+    portion.steps = [u, v, 1]
+    let snow = p.attributes.lookup("_SNOW")
+    if (if snow.is_some() { snow } else { p.attributes.lookup("TEXCOORD_2") }) is .Some(at) {
+        if snow.is_some() && p.attributes.lookup("TEXCOORD_2").is_some() { fail g.refuse("has snow and slack on ${node.name}; there is room for one") }
+        let n = g.numbers(at)?
+        for i in 0..n.rows() {
+            if n.at(i, 0) < 0.0 || n.at(i, 0) > 1.0 || (n.wide == 2 && n.at(i, 1) != 0.0) { fail g.refuse("has a weight on ${node.name} that is not one number from 0 to 1") }
+        }
+        portion.steps[2] = steps_of(n, 0)
+        portion.raw.groups.push(columns(n.rows()) { i => [stepped(n.at(i, 0), portion.steps[2]), 0, 0, 0] })
+    } else { portion.raw.groups.push(columns(points) { _ => [0, 0, 0, 0] }) }
+    if shut is .Some(n) {
+        portion.raw.make = .Folding
+        portion.raw.groups.push(columns(n.rows()) { i => on_grid(node, n, i, grid, mid) })
+    }
+}
+
+/// Places on a picture. Whole ones pass as they are. Others get a grid of their own, laid over what they cover.
+priv fn Portion.lay_uv(mut portion: Portion, uv: Numbers) {
+    if uv.full == 65535.0 {
+        portion.raw.groups.push(columns(uv.rows()) { i => [uv.values[2 * i].to_i32(), uv.values[2 * i + 1].to_i32(), 0, 0] })
+        return
+    }
+    let low: [f64; 2] = [0.0; 2]
+    let grid: [f64; 2] = [UV_GRID; 2]
+    for k in 0u64..2 {
+        let (a, b) = reach(uv.rows()) { i => uv.at(i, k) }
+        while (b - a) / grid[k] > 65530.0 { grid[k] = grid[k] * 2.0 }
+        low[k] = (a / grid[k]).floor()
+        portion.uv_from[k] = (low[k] * grid[k]).to_f32()
+        portion.uv_span[k] = (grid[k] * 65535.0).to_f32()
+    }
+    portion.raw.groups.push(columns(uv.rows()) { i =>
+        [((uv.at(i, 0) / grid[0]).round() - low[0]).to_i32(), ((uv.at(i, 1) / grid[1]).round() - low[1]).to_i32(), 0, 0]
+    })
+}
+
+/// Bun's and Rahn's coats go into the basket exactly as they were combed: places, colors, joints and weights keep
+/// every bit.
+priv fn Glb.comb_fluff(g: Glb, p: GltfPrimitive, places: Numbers, mut portion: Portion) fails { Refused } {
+    let points = places.rows()
+    let uv = g.wanted(p, "TEXCOORD_0")?
+    let color = g.wanted(p, "COLOR_0")?
+    let joints = g.wanted(p, "JOINTS_0")?
+    let weights = g.wanted(p, "WEIGHTS_0")?
+    if places.full != 32767.0 || uv.full != 255.0 || color.full != 255.0 || weights.full != 255.0 { fail g.refuse("has ${portion.name} in other kinds of numbers than the basket is woven for") }
+    for i in 0..color.rows() { if color.values[4 * i + 3] != 255.0 { fail g.refuse("has a see-through point on ${portion.name}") } }
+    for i in 0..weights.rows() {
+        let w = weights.values[4 * i..4 * i + 4]
+        if w[0] + w[1] + w[2] + w[3] != 255.0 { fail g.refuse("has a point on ${portion.name} whose weights do not add up") }
+    }
+    portion.raw.groups.push(columns(points) { i => whole_row(places, i) })
+    portion.raw.groups.push(directions(g.wanted(p, "NORMAL")?))
+    portion.raw.groups.push(columns(uv.rows()) { i => whole_row(uv, i) })
+    if p.attributes.lookup("_STRAND") is .Some(at) {
+        let along = g.numbers(at)?
+        portion.steps[2] = steps_of(along, 0)
+        portion.raw.groups.push(columns(along.rows()) { i => [stepped(along.at(i, 0), portion.steps[2]), 0, 0, 0] })
+    } else { portion.raw.groups.push(columns(points) { _ => [0, 0, 0, 0] }) }
+    portion.raw.groups.push(columns(color.rows()) { i =>
+        let c = whole_row(color, i)
+        [c[1], c[0] - c[1], c[2] - c[1], 0]
+    })
+    portion.raw.groups.push(columns(joints.rows()) { i => whole_row(joints, i) })
+    portion.raw.groups.push(columns(weights.rows()) { i =>
+        let w = whole_row(weights, i)
+        [w[0], w[1], w[2], 0]
+    })
+}
+
+priv fn whole_row(n: Numbers, row: u64) -> [i32; 4] {
+    let out: [i32; 4] = [0; 4]
+    for k in 0..n.wide { out[k] = n.values[row * n.wide + k].to_i32() }
+    out
+}

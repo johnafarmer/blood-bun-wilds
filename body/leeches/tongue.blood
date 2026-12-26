@@ -1,0 +1,83 @@
+/// The few words the game's page has to understand when it is opened with `?tools=1`. The first version of the game does. Any other that
+/// answers to the same words can be fed on in the same way.
+///
+///   game.ready         true once the title can be left
+///   game.warp(meters)  sets Bun down on the path that far along, the camera behind him
+///   game.state()       where he is and how the page is doing. `tier` is the picture setting in use
+namespace leeches
+
+priv const READY: str = "globalThis.game?.ready"
+
+priv fn address(url: str, world: str) -> str { "$url?tools=1&world=$world" }
+
+/// The picture setting goes in as part of a save, which is where a player's own choice is kept.
+priv fn settled(tier: str) -> str {
+    "localStorage.setItem('bun-wilds.save.v1', JSON.stringify({ version: 1, settings: { quality: ${quoted(tier)} } }));\n"
+}
+
+/// What the page says of a run that is being played, once a frame. The first version tells how Bun stands word for word, the other by name.
+/// Lists stay empty, and numbers below zero, where a page does not say.
+@derive(std.Json)
+priv struct Told {
+    /// The browser's clock, in milliseconds.
+    now: f64
+    phase: str
+    paused: bool
+    steps: u32
+    yaw: f64
+    clock: f64
+    berries: u32
+    golden: u32
+    at: Vec<f64>
+    speed: Vec<f64>
+    grounded: bool
+    taken: Vec<u32>
+    dug: Vec<f64>
+    flying: u32
+    hand: Vec<f64>
+}
+
+priv const TELL: str = r#"new Promise(done => requestAnimationFrame(now => {
+  const s = game.state(), h = s.hand;
+  done({
+    now,    phase: s.phase, paused: !!s.paused, steps: s.steps, yaw: s.yaw, clock: s.clock, berries: s.berries, golden: s.golden,
+    at: [s.position.x, s.position.y, s.position.z], speed: [s.velocity.x, s.velocity.y, s.velocity.z],
+    grounded: !!(s.grounded ?? s.body[6]), taken: s.taken ?? [], dug: s.dug ?? [], flying: s.flying ?? 0,
+    hand: h ? [h.x, h.y, +h.jump, +h.dash] : [],
+  });
+}))"#
+
+/// What there is to know of a page that has stopped: its state, whatever words can be read on it, and its canvases.
+priv const LAST_WORDS: str = r#"(() => {
+  const { phase, paused, steps, tier } = game.state();
+  const words = [...document.querySelectorAll('[role=dialog], section, [role=alert]')].filter(e => e.checkVisibility({ visibilityProperty: true })).map(e => e.innerText.trim().replace(/\s+/g, ' ').slice(0, 200));
+  return { phase, paused, steps, tier, hidden: document.hidden, focus: document.hasFocus(), words, canvases: [...document.querySelectorAll('canvas')].map(c => `${c.width}x${c.height}`) };
+})()"#
+
+/// Finds a button that can be seen by the name it goes by, and gives its middle, or nothing.
+priv const BUTTON: str = r#"(name => {
+  const found = [...document.querySelectorAll('button')].find(b => (b.querySelector('.warm-world-name')?.textContent ?? b.getAttribute('aria-label') ?? b.textContent).trim() === name && b.checkVisibility({ visibilityProperty: true }));
+  if (!found) return [];
+  found.focus();
+  const { x, y, width, height } = found.getBoundingClientRect();
+  return [x + width / 2, y + height / 2];
+})"#
+
+/// Which way it is from the button that has the focus to the one called so, in pixels. Nothing when there is none by that name, and [0, 0]
+/// on it. A page where nothing has the focus is entered from above.
+priv const WAY_TO: str = r#"(name => {
+  const called = b => (b.querySelector('.warm-world-name')?.textContent ?? b.getAttribute('aria-label') ?? b.textContent).trim();
+  const found = [...document.querySelectorAll('button')].find(b => called(b) === name && b.checkVisibility({ visibilityProperty: true }));
+  if (!found) return [];
+  const now = document.activeElement;
+  if (now === found) return [0, 0];
+  if (!now || now === document.body) return [0, 1];
+  const a = now.getBoundingClientRect(), b = found.getBoundingClientRect();
+  return [b.x + b.width / 2 - a.x - a.width / 2, b.y + b.height / 2 - a.y - a.height / 2];
+})"#
+
+/// Where a thumb finds the stick and the buttons on a touch screen. The first version has no spin.
+priv const THUMBS: str = r#"['.bw-stick-rest, #warm-stick-rest', '.bw-jump, #warm-jump', '.bw-dash, #warm-dash', '#warm-spin'].map(name => document.querySelector(name)).filter(Boolean).map(found => {
+  const { x, y, width, height } = found.getBoundingClientRect();
+  return [x + width / 2, y + height / 2];
+})"#

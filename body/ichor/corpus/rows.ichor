@@ -1,0 +1,48 @@
+// Rows and matrices: constant ones, ones that change, and ones that come from outside.
+const TAPS = 4
+const OFFSETS = [vec2(-1, 0), vec2(1, 0), vec2(0, -1), vec2(0, 1)]
+const WEIGHTS: [f32; TAPS] = [0.1, 0.2, 0.3, 0.4]
+const WARM = vec3(1.0, 0.86, 0.66) * 0.5
+const STEP = 1.0 / TAPS
+
+frame { turn: mat3, lights: [vec4; 3], ways: [vec3; 2], after: f32, poses: [mat4; 2], picks: [ivec4; 2] }
+
+varying { at: vec2 }
+
+output { color: vec4 }
+
+fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 4 - 1
+    varying.at = corner
+    let both = frame.poses[0] * frame.poses[1]
+    vec4(corner, 0.5, 1) * transpose(both)
+}
+
+// How far a value lies between light on both sides, which needs all of them at hand.
+fn between(row: [f32; TAPS], total: f32) -> f32 {
+    let before = 0.0
+    let held = 0.0
+    for i in 0..TAPS {
+        held += (1 - row[i]) * min(before, total - before - row[i])
+        before += row[i]
+    }
+    held
+}
+
+fn fragment() {
+    let row = [0.0; TAPS]
+    let total = 0.0
+    for i in 0..TAPS {
+        row[i] = saturate(sin(dot(varying.at + OFFSETS[i], vec2(3, 5)) + STEP * f32(i))) * WEIGHTS[i]
+        total += row[i]
+    }
+    let p = frame.turn * vec3(varying.at, 1) + frame.ways[1] * frame.after
+    let light = vec3(0)
+    for lamp in 0..=2 {
+        let l = frame.lights[lamp]
+        light[lamp] += l.w / (1 + dot(p - l.xyz, p - l.xyz))
+    }
+    p.x *= 0.5
+    let frame_x = mat3(vec3(1, 0, 0), vec3(0, 1, 0), p)
+    output.color = vec4(light * WARM + frame_x[2] * 0.1, between(row, total) + f32(frame.picks[1].y))
+}

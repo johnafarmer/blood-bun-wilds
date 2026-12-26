@@ -1,0 +1,230 @@
+/// One outing: Bun, the rules, and all that has to happen in one order, 120 times a second. Drifters first, then the hands, then
+/// his paws, then the rules. Whoever draws gets the state between the last two steps, so it is smooth at any frame rate.
+///
+///     let floor = world.floor()
+///     outing.open(bones, floor, mut yard)
+///     outing.start(bones, floor)
+///     each frame: outing.wish(wish, yaw)
+///                 outing.step(bones, floor, yard) as often as time allows
+///                 outing.show(bones, floor, dt, left, mut beat)
+///
+/// The floor owns its lists, so it cannot lie in the page's memory. `std.hot.box_new` keeps it from one event to the next.
+namespace pulse
+
+/// How fast the drawn heading follows the real one.
+priv const HEADING_RATE: f64 = 16.0
+
+/// What a picture needs of one step.
+@repr(C) @derive(Copy)
+priv struct Still {
+    stance: marrow.Stance = marrow.Stance {}
+    /// Every lift since he was last set down, added up, so it blends like a place.
+    lifted: f64 = 0.0
+}
+
+@repr(C)
+pub struct Outing {
+    pub rules: Pulse = Pulse {}
+    pub bun: paws.Paws = paws.Paws.new()
+    pub paused: bool = false
+    /// He was put somewhere at once: at the start, or back after a fall. The camera jumps along. Whoever moved it clears this.
+    pub set_down: bool = false
+    priv shake: Shake = Shake {}
+    priv drift: Drift = Drift {}
+    priv hands: Hands = Hands {}
+    /// Spin was pressed when he had no paws free for it. It does nothing until it has been up.
+    priv no_spin: bool = false
+    /// Steps since the world began, on the title too.
+    pub steps: u32 = 0
+    priv lie: Lie = Lie {}
+    priv before: Still = Still {}
+    priv now: Still = Still {}
+    priv shown_lift: f64 = 0.0
+    priv heading: f64 = 0.0
+    /// He has not been shown since he was set down.
+    priv fresh: bool = false
+}
+
+/// One that has not begun. Zeroed memory is the same.
+pub fn Outing.new() -> Outing { Outing {} }
+
+/// The solids that drift, where they are after the last step.
+pub fn Outing.drifters(o: Outing) -> [marrow.Solid] from { o } { adrift(o.drift) }
+
+/// Gets to know a world. Once, before the first title or start.
+pub fn Outing.open(mut o: Outing, bones: marrow.Bones, floor: skeleton.Floor, mut yard: paws.Yard) {
+    yard.learn(bones.solids[0..bones.solid_count.to_u64()])
+    o.bun.wake(paws.Tuning.of(paws.Feel {}))
+    o.to_title(bones, floor)
+}
+
+/// Begins a run. Everything is where it was the first time.
+pub fn Outing.start(mut o: Outing, bones: marrow.Bones, floor: skeleton.Floor) {
+    rewind(mut o, bones, floor)
+    o.rules.start(bones, o.lie.footing)
+}
+
+/// Begins the run right from the title, with everything where it is. Nothing jumps, and the logs drift on.
+pub fn Outing.set_off(mut o: Outing, bones: marrow.Bones) { o.rules.start(bones, o.lie.footing) }
+
+pub fn Outing.to_title(mut o: Outing, bones: marrow.Bones, floor: skeleton.Floor) {
+    rewind(mut o, bones, floor)
+    o.rules.to_title(bones, o.lie.footing)
+}
+
+priv fn rewind(mut o: Outing, bones: marrow.Bones, floor: skeleton.Floor) {
+    o.shake = Shake {}
+    o.steps = 0
+    rewind_drift(mut o.drift, bones)
+    o.paused = false
+    forget(mut o.hands)
+    put(mut o, floor, bones.spawn)
+}
+
+/// Stands him somewhere at rest, with nothing left of where he was.
+priv fn put(mut o: Outing, floor: skeleton.Floor, place: marrow.Haven) {
+    o.bun.place(place.at, place.heading)
+    o.now = Still { stance: o.bun.stance }
+    o.before = o.now
+    o.shown_lift = 0.0
+    o.heading = place.heading.to_f64()
+    o.lie = lie_at(floor, place.at)
+    o.set_down = true
+    o.fresh = true
+}
+
+/// Leads him somewhere after a step, when it is not his own paws that take him there. The picture follows smoothly.
+pub fn Outing.lead(mut o: Outing, at: math.Vec3, heading: f32) {
+    o.bun.place(at, heading)
+    o.now = Still { stance: o.bun.stance, lifted: o.before.lifted }
+}
+
+/// Stands him somewhere at once, and the run goes on as it was.
+pub fn Outing.set_him_down(mut o: Outing, floor: skeleton.Floor, at: math.Vec3, heading: f32) {
+    forget(mut o.hands)
+    o.rules.deed_count = 0
+    put(mut o, floor, marrow.Haven { at, heading })
+}
+
+/// Freezes everything, or lets it go on as if there had been nothing.
+pub fn Outing.set_paused(mut o: Outing, paused: bool) {
+    if o.paused == paused { return }
+    o.paused = paused
+    forget(mut o.hands)
+}
+
+/// While this holds, the mouse and the touch screen belong to the game. A fall is still play: he is only being brought back.
+pub fn Outing.is_playing(o: Outing) -> bool { !o.paused && (o.rules.run.phase == .Playing || o.rules.run.phase == .Returning) }
+
+/// Once a frame, before its steps. `yaw` is the heading the camera looks along, for turning the stick into the world.
+pub fn Outing.wish(mut o: Outing, wish: marrow.Wish, yaw: f64) {
+    if wish.pause { o.set_paused(!o.paused) }
+    let playing = runs(o)
+    let pressed = take_wish(mut o.hands, wish, yaw, playing)
+    if pressed && !o.paused { let _ = o.rules.skip() }
+}
+
+priv fn runs(o: Outing) -> bool { !o.paused && o.rules.run.phase == .Playing }
+
+/// One fixed step of 1/120 s. While `paused` there are none.
+pub fn Outing.step(mut o: Outing, bones: marrow.Bones, floor: skeleton.Floor, yard: paws.Yard) {
+    o.steps += 1
+    move_drift(mut o.drift, bones, o.steps)
+
+    let playing = runs(o)
+    let intent = next_intent(mut o.hands, playing)
+    let water = water_at(bones, o.bun.stance.at)
+    if playing { intent.pace = pace_at(o.bun.stance, water.pace, o.lie.powder) }
+    let stance = o.bun.stance
+    if o.rules.before(bones, stance, mut intent) is .Some(speed) { o.bun.raise(speed.to_f64()) }
+    mind_spin(mut o, mut intent)
+    o.bun.step(yard, paws.Place.of(bones, adrift(o.drift)), o.lie.footing, intent)
+
+    o.lie = lie_at(floor, o.bun.stance.at)
+    let stride = stride_of(o.bun, o.lie)
+    let placed = o.rules.step(bones, stride)
+    let door: Option<math.Vec3> = if bones.has_door { .Some(bones.door) } else { .None }
+    o.shake.step(stride, o.rules.run.phase == .Playing, o.lie.powder, bones.goal, door)
+    let on = runs(o)
+    follow(mut o.hands, on)
+    if placed is .Some(place) { return put(mut o, floor, place) }
+    o.before = o.now
+    o.now = Still { stance: o.bun.stance, lifted: o.now.lifted + o.bun.stance.lift.to_f64() }
+}
+
+/// Digging and shaking the snow off come first.
+priv fn mind_spin(mut o: Outing, mut intent: marrow.Intent) {
+    let busy = o.rules.dig.digging >= 0 || o.shake.through() > 0.0
+    o.no_spin = intent.spin && (busy || o.no_spin)
+    if o.no_spin { intent.spin = false }
+}
+
+/// The world as his paws find it now, for whoever else has to feel its way through it.
+pub fn Outing.place(o: Outing, bones: marrow.Bones) -> paws.Place { paws.Place.of(bones, adrift(o.drift)) }
+
+priv fn stride_of(bun: paws.Paws, lie: Lie) -> Stride {
+    let stride = Stride { stance: bun.stance, footing: bun.underfoot() ?? lie.footing, landing: bun.landing, did_count: bun.deed_count }
+    for i in 0..bun.deed_count.to_u64() { stride.did[i] = bun.deeds[i].what }
+    stride
+}
+
+/// Writes what everybody else may know into the beat. `left` is the part of a step the frame is past the last one, 0 to 1, and `dt`
+/// the seconds since the last frame, 0 while paused. What happened since is handed over and forgotten here.
+pub fn Outing.show(mut o: Outing, bones: marrow.Bones, floor: skeleton.Floor, dt: f32, left: f32, mut beat: marrow.Beat) {
+    beat.paused = o.paused
+    beat.run = o.rules.run
+    beat.dig = o.rules.dig
+    beat.gushes = o.rules.gushes
+    beat.deed_count = o.rules.deed_count
+    for i in 0..o.rules.deed_count.to_u64() { beat.deeds[i] = o.rules.deeds[i] }
+    o.rules.deed_count = 0
+    show_drift(o.drift, bones, left, mut beat)
+    show_bun(mut o, bones, floor, dt.to_f64(), left, mut beat.bun)
+    glance(bones, o.rules, mut beat.bun)
+    show_place(bones, floor.along(beat.bun.at.x.to_f64(), beat.bun.at.z.to_f64()).to_f32(), mut beat)
+}
+
+priv fn show_bun(mut o: Outing, bones: marrow.Bones, floor: skeleton.Floor, dt: f64, left: f32, mut bun: marrow.Bun) {
+    let a = o.before.stance
+    let b = o.now.stance
+    bun.at = a.at.lerp(b.at, left)
+    bun.velocity = a.velocity.lerp(b.velocity, left)
+    bun.normal = b.normal
+    bun.speed = std.f64.hypot(bun.velocity.x.to_f64(), bun.velocity.z.to_f64()).to_f32()
+    bun.air_time = b.air_time
+    bun.grounded = b.grounded
+    bun.dashing = b.dashing
+    bun.dash_ready = b.dash_ready
+    bun.sliding = b.sliding
+    bun.support = b.support
+    // The end of one is all the way round, not the beginning again.
+    bun.spin = std.f32.lerp(a.spin, if b.spin < a.spin { 1.0 } else { b.spin }, left)
+    let lie = lie_at(floor, bun.at)
+    bun.footing = o.bun.underfoot() ?? lie.footing
+    bun.wade = water_at(bones, bun.at).wade.to_f32()
+    bun.snow = snow_round(b, lie.powder)
+    bun.powder = lie.powder
+    bun.shake = o.shake.through()
+    let lifted = std.f64.lerp(o.before.lifted, o.now.lifted, left.to_f64())
+    bun.lift = (lifted - o.shown_lift).to_f32()
+    o.shown_lift = lifted
+    turn_head(mut o, b, dt, mut bun)
+}
+
+/// The drawn heading comes after the real one softly. Set down somewhere, he looks the right way at once.
+priv fn turn_head(mut o: Outing, stance: marrow.Stance, dt: f64, mut bun: marrow.Bun) {
+    bun.turn_rate = 0.0
+    if dt > 0.0 && !o.fresh {
+        let to = std.f64.atan2(stance.facing.x.to_f64(), stance.facing.y.to_f64())
+        let turn = nearest_turn(o.heading, to) * (1.0 - std.f64.exp(-HEADING_RATE * dt))
+        o.heading += turn
+        bun.turn_rate = (turn / dt).to_f32()
+    }
+    o.fresh = false
+    bun.heading = o.heading.to_f32()
+}
+
+priv fn nearest_turn(from: f64, to: f64) -> f64 {
+    let d = (to - from) % std.f64.TAU
+    if d > std.f64.PI { d - std.f64.TAU } else if d < -std.f64.PI { d + std.f64.TAU } else { d }
+}

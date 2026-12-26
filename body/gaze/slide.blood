@@ -1,0 +1,33 @@
+/// How much of a slide on ice the camera is in. Off the ice this rests at exactly 0, so every number it is added to stays what it was.
+/// Cold drips slowly.
+namespace gaze
+
+/// How fast a slide is noticed and let go, and between which speeds in m/s.
+priv const SLIDE_RATE: f64 = 3.5
+priv const SLIDE_SLOW: f64 = 2.5
+priv const SLIDE_FULL: f64 = 6.5
+priv const SLIDE_FAST: f64 = 11.0
+
+@repr(C) @derive(Copy)
+priv struct Slide {
+    on: bool = false
+    /// 0 off the ice to 1 in a full slide, and the same for the speed a slope adds.
+    amount: Spring = Spring {}
+    rush: Spring = Spring {}
+}
+
+priv fn slide_reset(mut i: Slide) {
+    i.on = false
+    rest(mut i.amount, 0.0)
+    rest(mut i.rush, 0.0)
+}
+
+priv fn slide_step(mut i: Slide, dt: f64, him: Him) {
+    // A jump out of a slide is still part of it. Landing says what comes next.
+    if him.grounded { i.on = him.sliding }
+    let _ = pull(mut i.amount, if i.on { smooth(SLIDE_SLOW, SLIDE_FULL, him.speed) } else { 0.0 }, SLIDE_RATE, dt, 0.0)
+    let _ = pull(mut i.rush, if i.on { smooth(SLIDE_FULL, SLIDE_FAST, him.speed) } else { 0.0 }, SLIDE_RATE, dt, 0.0)
+    // Close enough to nothing is nothing, so the last of a slide does not linger.
+    if !i.on && i.amount.value < 0.0001 && i.amount.speed > -0.001 { rest(mut i.amount, 0.0) }
+    if !i.on && i.rush.value < 0.0001 && i.rush.speed > -0.001 { rest(mut i.rush, 0.0) }
+}

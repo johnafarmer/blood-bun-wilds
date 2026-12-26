@@ -1,0 +1,55 @@
+use light
+use motion
+use scrub
+
+input { corner: vec2, foot: vec4, side: vec4, shape: vec4, patch: vec4 }
+material { leaves: texture }
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+varying {
+    uv: vec2, light: vec3, air: vec3, facing: f32
+    now: vec4 if MOTION, before: vec4 if MOTION
+}
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let p = position(frame.wind, frame.gust, frame.time)
+    let pine = if input.shape.w > 0 { 1.0 } else { 0.0 }
+    let spread = input.side.xy * (across() - input.shape.z)
+    let rise = input.side.z * (input.corner.y + mix(0.35, 0.7, pine))
+    let n = normalize(vec3(spread.x, rise, spread.y))
+    let open = mix(0.45, 1, max(pine, input.corner.y))
+    let tint = mix(vec3(0.55, 0.62, 0.46), vec3(1.12, 1.12, 0.7), input.foot.w) * open
+    if MOTION {
+        let tip = input.corner.y
+        let side = dot(frame.sun.xz, input.side.xy) * (input.corner.x * 2 - 1)
+        let rim = saturate(0.42 + side * 0.8 + (input.foot.w - 0.5) * 0.45)
+        let cool = mix(vec3(0.39, 0.52, 0.69), vec3(0.34, 0.55, 0.73), pine)
+        let warm = mix(vec3(1.63, 1.46, 1.23), vec3(2.7, 2.15, 1.42), pine)
+        tint = mix(cool, warm, rim * tip) * (0.38 + tip * 0.69)
+    }
+    let ray = p - frame.eye
+    let haze = air_opacity(length(ray), (frame.eye.y + p.y) * 0.5)
+    let sun = frame.sun_color * (max(dot(n, frame.sun), 0) / PI)
+    varying.light = tint * (sun + sky_light(n)) * (1 - haze)
+    varying.air = air_light(normalize(ray)) * haze
+    varying.uv = uv()
+    varying.facing = dot(normalize(ray), face())
+    if MOTION {
+        varying.now = frame.steady * vec4(p, 1)
+        let old = position(frame.wind_before, frame.gust_before, frame.time_before)
+        varying.before = frame.clip_before * vec4(old, 1)
+    }
+    frame.clip * vec4(p, 1)
+}
+
+fn fragment() {
+    let ink = material.leaves.sample(varying.uv)
+    if ink.a <= cutoff(varying.facing) { discard }
+    output.color = vec4(ink.rgb * varying.light + varying.air, 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

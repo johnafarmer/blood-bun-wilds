@@ -1,0 +1,144 @@
+/// What is made a little at a time has to come out the same to the last bit as when it was made in one go.
+namespace heart
+
+/// One number for a whole list of numbers. Any change of any bit changes it.
+@overflow(wrap)
+priv fn seal(h: u64, x: u64) -> u64 { (h ^ x) * 1099511628211 }
+
+priv const EMPTY: u64 = 14695981039346656037
+
+priv fn seal_bytes(bytes: [u8]) -> u64 {
+    let h = EMPTY
+    for b in bytes { h = seal(h, b.to_u64()) }
+    h
+}
+
+priv fn seal_crust(c: flesh.ground.Crust) -> u64 {
+    let h = EMPTY
+    for i in 0..c.clods.len() {
+        for k in 0..4 {
+            h = seal(h, c.clods[i].at[k].to_u64())
+            h = seal(h, c.clods[i].layers[k].to_u64())
+        }
+        h = seal(h, std.f32.to_bits(c.clods[i].height).to_u64())
+        for k in 0..2 { h = seal(h, (c.clods[i].lean[k].to_i64() + 32768).to_u64()) }
+    }
+    for corner in c.corners { h = seal(h, corner.to_u64()) }
+    for i in 0..c.patches.len() {
+        let p = c.patches[i]
+        for x in [p.center.x, p.center.y, p.center.z, p.radius] { h = seal(h, std.f32.to_bits(x).to_u64()) }
+        for k in 0..4 { h = seal(seal(h, p.first[k].to_u64()), p.count[k].to_u64()) }
+        h = seal(h, if p.steep { 1 } else { 0 })
+    }
+    h
+}
+
+@tag("native")
+test "the forest's ground, point by point and patch by patch" {
+    provide { std.sys.Host } {
+        let lives = Vec.with_capacity<Life>(1)
+        raise(.Forest, mut lives)?
+        let bones: view marrow.Bones = lives[0].bones
+        let floor = skeleton.World.floor(.Forest)
+        let soil = skeleton.Soil.from_ground(bones.ground)
+        let shade = soil.shade(bones.solids[0..bones.solid_count.to_u64()])
+        if floor is .Plain { spine, .. } {
+            let sum = seal_crust(flesh.ground.crust(bones, soil, shade, spine, flesh.ground.FOREST_COVER))
+            assert sum == 16948223525230120660
+        }
+    }
+}
+
+@tag("native")
+test "the tables of light, row by row" {
+    let glass = flesh.light.Glass.whole()
+    assert seal_bytes(glass.gloss) == 13155821084838123448
+    assert seal_bytes(glass.blur) == 12616960418931827216
+}
+
+priv fn seal_floats(from: u64, list: [f32]) -> u64 {
+    let h = from
+    for x in list { h = seal(h, std.f32.to_bits(x).to_u64()) }
+    h
+}
+
+priv fn seal_pile(pile: flesh.stone.Pile) -> u64 {
+    let h = EMPTY
+    for i in 0..pile.scabs.len() {
+        let s = pile.scabs[i]
+        for k in 0..4 { h = seal(h, (s.at[k].to_i64() + 32768).to_u64()) }
+        for k in 0..2 { h = seal(seal(h, s.uv[k].to_u64()), s.tone[k].to_u64()) }
+    }
+    for c in pile.corners { h = seal(h, c.to_u64()) }
+    for i in 0..pile.items.len() {
+        let it = pile.items[i]
+        h = seal_floats(seal(h, it.breed.to_u64()), [it.foot.x, it.foot.y, it.foot.z, it.scale, it.turn.x, it.turn.w])
+    }
+    h
+}
+
+@tag("native")
+test "the mountains' snow and their crags, from the loose powder to the last lip" {
+    provide { std.sys.Host } {
+        let lives = Vec.with_capacity<Life>(1)
+        raise(.Peaks, mut lives)?
+        let bones: view marrow.Bones = lives[0].bones
+        let floor = skeleton.World.floor(.Peaks)
+        let soil = skeleton.Soil.from_ground(bones.ground)
+        for order in bank.orders() {
+            if order.name != "peaks" { continue }
+            let (bytes, _) = bank.pack(order, "assets")?
+            let bag = bank.open(bytes)?
+            let snow = flesh.ground.peaks_snow(bones, bag, soil, floor)
+            let lies = seal_floats(EMPTY, snow.blanket.soil.heights)
+            for list in [snow.blanket.loose.view_of(), snow.blanket.frozen.view_of(), snow.blanket.away.view_of(), snow.blanket.water.view_of()] { lies = seal_floats(lies, list) }
+            assert lies == 1409540253821856163
+            assert seal_crust(snow.crust) == 4507548958532370523
+            assert seal_floats(EMPTY, snow.cornice.points) == 17537808103593520374
+            assert seal_pile(flesh.stone.peaks_pile(bones, bag, soil, floor)?) == 14006307864698118381
+        }
+    }
+}
+
+@tag("native")
+test "the coast's beach, its stone and the chart of its bay" {
+    provide { std.sys.Host } {
+        let lives = Vec.with_capacity<Life>(1)
+        raise(.Coast, mut lives)?
+        let bones: view marrow.Bones = lives[0].bones
+        let floor = skeleton.World.floor(.Coast)
+        let soil = skeleton.Soil.from_ground(bones.ground)
+        let shade = soil.shade(bones.solids[0..bones.solid_count.to_u64()])
+        let bay = flesh.soundings(bones)
+        assert seal_floats(EMPTY, bay.arrival) == 14447549452929949783
+        assert seal_floats(EMPTY, bay.open) == 15892890004507708836
+        assert seal_floats(EMPTY, bay.rock) == 4068337734094115968
+        for order in bank.orders() {
+            if order.name != "coast" { continue }
+            let (bytes, _) = bank.pack(order, "assets")?
+            let bag = bank.open(bytes)?
+            if floor is .Plain { spine, .. } {
+                let beach = flesh.ground.beach(bones, bag, soil, shade, spine)
+                assert seal_crust(beach.crust) == 1338967949118573064
+                let far = seal_floats(EMPTY, beach.far.points)
+                for corner in beach.far.corners { far = seal(far, corner.to_u64()) }
+                assert far == 11800546322768194197
+                let stone = flesh.stone.strand(bones, bag, soil, spine)?
+                assert seal_pile(stone.pile) == 358993589252212730
+                assert seal_floats(EMPTY, stone.cave) == 15953995923858922919
+            }
+        }
+    }
+}
+
+@tag("native")
+test "the pictures the coast is painted with, ball by ball and bubble by bubble" {
+    provide { std.sys.Host } {
+        let lives = Vec.with_capacity<Life>(1)
+        raise(.Coast, mut lives)?
+        let seed = lives[0].bones.seed
+        assert seal_bytes(flesh.water.foam(seed)) == 12407490606410861400
+        assert seal_bytes(flesh.water.ripples(1220)) == 16861559295794952590
+        assert seal_bytes(flesh.sky.heaps(seed ^ 5309)) == 9256341238233112263
+    }
+}

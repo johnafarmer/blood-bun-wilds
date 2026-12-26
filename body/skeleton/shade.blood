@@ -1,0 +1,32 @@
+/// How much of the sky each spot of ground still sees. It is darkest where a solid touches it, and a bridge overhead takes nothing.
+namespace skeleton
+
+/// One value for every height of the soil, 1 in the open and 0.23 against a rock. It is read the way heights are. Drifters shade nothing.
+pub fn Soil.shade(soil: Soil, solids: [marrow.Solid]) -> Soil {
+    let open = Soil {
+        heights: [1.0f32 for _ in 0..soil.heights.len()], origin: soil.origin, cell: soil.cell, count_x: soil.count_x, count_z: soil.count_z
+    }
+    soil.shade_more(mut open, solids)
+    open
+}
+
+/// The same for a few more of the solids. Begin with an `open` that is 1 everywhere.
+pub fn Soil.shade_more(soil: Soil, mut open: Soil, solids: [marrow.Solid]) { for solid in solids { soil.lean(mut open, Weight.of(solid)) } }
+
+/// What a solid leaves of the sky at a place on the ground.
+pub fn Weight.leaves(w: Weight, x: f64, h: f64, z: f64) -> f64 {
+    let crown = w.middle.y + std.f64.abs(w.x.y) * w.half.x + std.f64.abs(w.y.y) * w.half.y + std.f64.abs(w.z.y) * w.half.z + w.radius
+    let gap = w.gap(Point { x: x - w.middle.x, y: h - w.middle.y, z: z - w.middle.z }) - w.radius
+    // A crown under the earth cannot shade the ground above it. Without this every flush rock would have a dark outline.
+    let exposed = smoothstep(0.0, std.f64.max(0.001, w.radius), crown - h)
+    1.0 - 0.77 * exposed * (1.0 - smoothstep(-0.04, 0.68, gap))
+}
+
+/// Meters from its middle to the last place it shades.
+pub fn Weight.reach(w: Weight) -> f64 { w.half.to(Point {}) + w.radius + 0.74 }
+
+/// Shades the ground round one solid.
+priv fn Soil.lean(soil: Soil, mut open: Soil, w: Weight) {
+    // The work goes one grid line past its reach on each side.
+    open.work(w.middle.spot(), w.middle.spot(), w.reach() + soil.cell) { x, z, seen => std.f64.min(seen, w.leaves(x, soil.height(x, z), z)) }
+}

@@ -1,0 +1,74 @@
+// The falling sheet, torn into threads as it goes, and the thin run of water down the rock behind it.
+use behind
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// `curtain` is meters across, seconds since the lip, share of the way down and how near to the edge. `axis` is the way out from the
+// rock, and 1 for the water that clings to it.
+input { at: vec3, curtain: vec4, axis: vec3 }
+varying { world: vec3, curtain: vec4, axis: vec3, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn falling(c: vec4, cling: f32) -> vec2 { vec2(c.x, c.y - frame.time * (1 - cling * 0.49)) }
+
+fn vertex() -> vec4 {
+    let c = input.curtain
+    let axis = input.axis
+    let irregular = material.ripples.sample_level(falling(c, axis.z) * vec2(0.33, 0.26), 0)
+    let flutter = (irregular.bg - 0.5) * (c.z * 0.32 * (1 - axis.z))
+    let shift = axis.xy * flutter.x + vec2(axis.y, -axis.x) * flutter.y
+    let world = input.at + vec3(shift.x, 0, shift.y)
+    varying.world = world
+    varying.curtain = c
+    varying.axis = axis
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(world, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let c = varying.curtain
+    let cling = varying.axis.z
+    let flow = falling(c, cling)
+    let irregular = material.ripples.sample(flow * vec2(0.33, 0.26))
+    let eye = normalize(frame.eye - varying.world)
+    let scatter = max(dot(-eye, frame.sun), 0)
+    let inside = smoothstep(-0.13, 0.37, -dot(eye.xz, varying.axis.xy)) * (1 - cling)
+    let aeration = smoothstep(0.016, 0.29, c.z)
+    let lane = material.ripples.sample(vec2(c.x * 0.78 + irregular.g * c.z * 0.1, flow.y * 0.14))
+    // Half way down it already goes ten meters a second. A short pulse buckles the threads together as it runs down them.
+    let pulse = material.ripples.sample(flow * vec2(1.37, 7.3) + irregular.rg * 0.06)
+    let across = irregular.b * (c.z * 0.54 + 0.044) + (pulse.g - 0.5) * c.z * 0.034
+    let strands = material.ripples.sample(flow * vec2(1.05, 0.97) + vec2(across, 0))
+    let streak = material.ripples.sample(flow * vec2(3.57, 5.2) + vec2(across * 2, strands.r * 0.047))
+    let thread = lane.b * 0.38 + strands.b * 0.26 + streak.b * 0.18 + irregular.b * 0.18
+    let edge = smoothstep(0.74, 1, c.w + (irregular.b - 0.5) * 0.15)
+    // Thin lanes open as the curtain falls. The lip stays whole.
+    let split = (1 - smoothstep(0.2, 0.49, lane.b)) * c.z * 0.28
+    let lace = smoothstep(0.28, 0.67, strands.b * 0.55 + streak.b * 0.45)
+    let torn = ((lace - 0.5) * 0.13 + (pulse.b - 0.5) * 0.19) * c.z
+    let thinning = (inside * 0.083 + 0.174) * c.z
+    let density = smoothstep(0.22, 0.46, thread + torn - thinning - edge * 0.21 - split)
+    let white = smoothstep(0.41, 0.89, thread * 0.77 + streak.g * 0.16 + c.z * 0.24 + streak.a * 0.12)
+    let bend = (streak.rg + strands.rg - 1) * vec2(0.052, 0.021) * smoothstep(0, 0.12, c.z)
+    let through = color_behind(pixel.at / frame.size + bend)
+    let back = through * mix(vec3(0.55, 0.84, 0.85), vec3(0.92, 1.17, 1.11), inside)
+    let beam = frame.sun_color * (pow(scatter, 3) * 0.16 + 0.03)
+    let froth = mix(vec3(0.13, 0.25, 0.29), vec3(0.74, 0.88, 0.93), white) + beam * streak.b
+    let glint = smoothstep(0.44, 0.72, strands.r * streak.g) * 0.23
+    let share = (white * 0.56 + 0.36) * (1 - inside * 0.61) * (1 - cling * 0.74)
+    let light = frame.sun_color * (glint + inside * lace * 0.035)
+    let lip = mix(through, vec3(0.13, 0.21, 0.2), irregular.b * 0.37)
+    let color = mix(lip, mix(back, froth, share) + light, aeration)
+    let film = (lace * 0.45 + 0.13) * smoothstep(0, 0.13, c.z)
+    let opacity = mix(density * 0.96, film, cling) * (1 - edge * 0.74) * water_fade(varying.world)
+    output.color = vec4(color, opacity)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, opacity) }
+}

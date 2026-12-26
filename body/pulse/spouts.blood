@@ -1,0 +1,181 @@
+/// Sea spouts: a steady beat, the same for everybody, and water that carries whoever is over the hole. The healthiest arteries on
+/// the whole coast, and all they ever pump is sea.
+namespace pulse
+
+priv const WARNING: f64 = 1.0
+priv const OPEN: f64 = 1.2
+/// Meters a well-timed jump adds to the ride.
+priv const BOOST: f64 = 1.0
+/// Share of the climb in which the water gathers speed. The rest is spent slowing down to hang at the top.
+priv const GATHER: f64 = 0.36
+/// Seconds to climb one meter. Higher ones take longer by the square root, as anything thrown up does.
+priv const CLIMB: f64 = 0.5
+priv const CLIMB_LONGEST: f64 = 1.0
+priv const SINK: f64 = 0.45
+priv const BOB: f64 = 0.05
+priv const BOB_RATE: f64 = 15.0
+/// A jump up to this long before the water reaches him still counts as well timed, if the spout is this fresh.
+priv const JUMP_SECONDS: f64 = 0.5
+priv const FRESH: f64 = 0.45
+priv const SWELL: f64 = 0.25
+/// His middle may be this far outside the ring and still be over the water.
+priv const EDGE: f64 = 0.2
+/// Water never changes his speed by more than this, m/s². It takes hold of a fall softly too.
+priv const PULL: f64 = 90.0
+/// m/s at which water he pressed down comes up again once he is off it.
+priv const RISE_AGAIN: f64 = 4.0
+/// Twice a little less than the pull of the earth on something rising, so what leaves the water never flies over its top.
+priv const THROW: f64 = 36.0
+priv const LONG_AGO: f64 = 1000.0
+
+@repr(C) @derive(Copy)
+priv struct Pump {
+    /// Steps since the world began, on the title too.
+    ticks: u32 = 0
+    /// The spout whose water reaches him, counted from 1. 0 for none.
+    over: u32 = 0
+    boosted: bool = false
+    on_top: bool = false
+    caught: bool = false
+    told: bool = false
+    since_jump: f64 = 0.0
+    water: [f64; 16] = [0.0; 16]
+    /// Meters each one stands higher in this beat. The water swells into a boost and sinks from it.
+    extra: [f64; 16] = [0.0; 16]
+    /// Meters it stands lower because it has just taken his weight. It carries him on top, never inside.
+    pressed: [f64; 16] = [0.0; 16]
+    told_stage: [marrow.Stage; 16] = [.Calm; 16]
+}
+
+/// Seconds since a spout last opened, or up to a second below zero while it warns.
+priv fn since_open(spout: marrow.Spout, time: f64) -> f64 {
+    let cycle = time / spout.period.to_f64() + spout.phase.to_f64()
+    (cycle - std.f64.floor(cycle)) * spout.period.to_f64() - WARNING
+}
+
+/// Ground covered while speed goes from nothing to full as a smoothstep, up to `v`.
+priv fn area(v: f64) -> f64 { v * v * v - v * v * v * v / 2.0 }
+
+/// Meters of water over the ring, some seconds after it opened. Eases in, runs, hangs, and drops away.
+pub fn water_height(height: f64, open: f64) -> f64 {
+    if open <= 0.0 { return 0.0 }
+    let sink = (open - OPEN) / SINK
+    if sink >= 1.0 { return 0.0 }
+    let climb = std.f64.min(CLIMB_LONGEST, CLIMB * std.f64.sqrt(height))
+    let u = std.f64.min(1.0, open / climb)
+    // Speed goes up as one smoothstep and down as another, so neither end has a jolt in it.
+    let share = if u < GATHER { 2.0 * GATHER * area(u / GATHER) } else { 1.0 - 2.0 * (1.0 - GATHER) * area((1.0 - u) / (1.0 - GATHER)) }
+    let top = height * share + BOB * std.f64.sin(BOB_RATE * (open - climb * 0.85)) * std.f64.smoothstep(climb * 0.85, climb * 1.1, open)
+    if sink <= 0.0 { top } else { top * (1.0 - sink * sink) }
+}
+
+/// Where the beat of a spout is, some seconds into the world.
+pub fn gush_at(spout: marrow.Spout, time: f64) -> marrow.Gush {
+    let open = since_open(spout, time)
+    let water = water_height(spout.height.to_f64(), open).to_f32()
+    if open < 0.0 { return marrow.Gush { stage: .Warning, through: (1.0 + open / WARNING).to_f32() } }
+    if open < OPEN { return marrow.Gush { stage: .Open, through: (open / OPEN).to_f32(), water } }
+    let calm = std.f64.max(STEP, spout.period.to_f64() - WARNING - OPEN)
+    marrow.Gush { stage: .Calm, through: ((open - OPEN) / calm).to_f32(), water }
+}
+
+priv fn prime(mut p: Pulse, bones: marrow.Bones) {
+    p.pump = Pump { since_jump: LONG_AGO }
+    p.gushes = marrow.Gushes {}
+    for i in 0..bones.spout_count.to_u64() {
+        p.gushes.each[i] = gush_at(bones.spouts[i], 0.0)
+        p.pump.told_stage[i] = p.gushes.each[i].stage
+    }
+}
+
+/// Before his movement. The water may give him an upward speed for the step to come.
+priv fn surge(mut p: Pulse, bones: marrow.Bones, stance: marrow.Stance, playing: bool) -> Option<f32> {
+    p.pump.ticks += 1
+    let time = p.pump.ticks.to_f64() * STEP
+    let count = bones.spout_count.to_u64()
+    for i in 0..count {
+        let spout = bones.spouts[i]
+        p.gushes.each[i] = gush_at(spout, time)
+        if p.gushes.each[i].stage == .Warning {
+            p.pump.extra[i] = 0.0
+            p.pump.pressed[i] = 0.0
+        }
+        p.pump.water[i] = water_height(spout.height.to_f64() + p.pump.extra[i], since_open(spout, time))
+        p.pump.pressed[i] = std.f64.max(0.0, p.pump.pressed[i] - RISE_AGAIN * STEP)
+    }
+    p.pump.since_jump += STEP
+    let over = if playing { spout_under(p, bones, stance.at) } else { 0 }
+    if over != p.pump.over {
+        p.pump.over = over
+        p.pump.boosted = false
+        p.pump.on_top = false
+        p.pump.caught = false
+        p.pump.told = false
+    }
+    let lift = if over > 0 { carry(mut p, bones, stance, (over - 1).to_u64(), time) } else { Option<f32>.None }
+    if over == 0 { p.gushes.riding = -1 }
+    for i in 0..count {
+        p.pump.water[i] = std.f64.max(0.0, p.pump.water[i] - p.pump.pressed[i])
+        p.gushes.each[i].water = p.pump.water[i].to_f32()
+    }
+    lift
+}
+
+/// The spout with water at his feet or over them, counted from 1.
+priv fn spout_under(p: Pulse, bones: marrow.Bones, at: math.Vec3) -> u32 {
+    for i in 0..bones.spout_count {
+        let spout = bones.spouts[i.to_u64()]
+        if p.gushes.each[i.to_u64()].stage != .Open { continue }
+        let dx = at.x.to_f64() - spout.at.x.to_f64()
+        let dz = at.z.to_f64() - spout.at.z.to_f64()
+        let reach = spout.radius.to_f64() + EDGE
+        let up = at.y.to_f64() - spout.at.y.to_f64()
+        if dx * dx + dz * dz <= reach * reach && up > -0.4 && up < p.pump.water[i.to_u64()] + BOOST + 0.5 { return i + 1 }
+    }
+    0
+}
+
+priv fn carry(mut p: Pulse, bones: marrow.Bones, stance: marrow.Stance, i: u64, time: f64) -> Option<f32> {
+    let spout = bones.spouts[i]
+    let height = spout.height.to_f64()
+    let open = since_open(spout, time)
+    if !p.pump.boosted && p.pump.since_jump <= JUMP_SECONDS && open <= FRESH { p.pump.boosted = true }
+    let was = water_height(height + p.pump.extra[i], open - STEP)
+    if p.pump.boosted { p.pump.extra[i] = std.f64.min(BOOST, p.pump.extra[i] + BOOST * STEP / SWELL) }
+    let water = water_height(height + p.pump.extra[i], open)
+    p.pump.water[i] = water
+    // A dash out of the water stays level, as anywhere.
+    if stance.dashing { return .None }
+    let up = stance.at.y.to_f64() - spout.at.y.to_f64()
+    let pace = (water - was) / STEP
+    let deep = was - up
+    if deep <= 0.0 { p.pump.on_top = true } else if p.pump.on_top { p.pump.pressed[i] = std.f64.max(0.0, water - up - 0.05) }
+    if deep < -0.06 || water < 0.004 { return .None }
+    // On top he goes as the water goes. Under it he comes up, slowing so that he arrives without a leap.
+    let catch_up = if deep > 0.0 { std.f64.min(8.0 * deep, std.f64.sqrt(32.0 * deep)) } else { 8.0 * deep }
+    let left = height + if p.pump.boosted { BOOST } else { 0.0 } + BOB - up
+    let wanted = std.f64.min(pace + catch_up, std.f64.sqrt(THROW * std.f64.max(0.0, left)))
+    let rising = stance.velocity.y.to_f64()
+    if rising >= wanted { return .None }
+    p.pump.caught = true
+    .Some(std.f64.min(wanted, rising + PULL * STEP).to_f32())
+}
+
+/// After his movement: who opened, who calmed down, and whether he is on his way up.
+priv fn spurt(mut p: Pulse, bones: marrow.Bones, stride: Stride) {
+    if stride.has(.Jump) { p.pump.since_jump = 0.0 }
+    for i in 0..bones.spout_count {
+        let stage = p.gushes.each[i.to_u64()].stage
+        if stage == p.pump.told_stage[i.to_u64()] { continue }
+        p.pump.told_stage[i.to_u64()] = stage
+        let what: marrow.What = match stage { .Warning => .SpoutWarns, .Open => .SpoutOpens, .Calm => .SpoutCalms }
+        spill(mut p, marrow.Deed { what, id: i, at: bones.spouts[i.to_u64()].at })
+    }
+    let riding = if p.pump.over > 0 && p.pump.caught { p.pump.over.to_i32() - 1 } else { -1 }
+    if riding >= 0 && (p.gushes.riding != riding || (p.pump.boosted && !p.pump.told)) {
+        let boosted = p.pump.boosted
+        spill(mut p, marrow.Deed { what: .Ride, id: riding.to_u32(), at: stride.stance.at, flag: boosted })
+        p.pump.told = boosted
+    }
+    p.gushes.riding = riding
+}

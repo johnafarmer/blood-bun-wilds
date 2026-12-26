@@ -1,0 +1,109 @@
+use spray
+use foliage
+use motion
+use branch
+use facet
+
+choice MOTION = false
+choice OUTLINE = false
+choice PAIRED = false
+choice CUT = true
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+    depth: OUTLINE = true, PAIRED = true
+    front: MOTION = true, PAIRED = true, CUT = false
+    frost: SNOW = true
+    moving_frost: MOTION = true, SNOW = true
+    needles_depth: SNOW = true, OUTLINE = true, PAIRED = true
+    needles: SNOW = true, MOTION = true, PAIRED = true
+}
+
+input {
+    point: vec4, normal: vec4, uv: vec2, tone: vec2
+    root: vec4, turn: vec4, press: vec4, spray: vec3
+}
+material { leaves: texture, relief: texture if !OUTLINE, shoots: texture if !SNOW, veins: texture if !SNOW && !OUTLINE }
+varying { shoot: f32 if !SNOW,
+    sweep: vec2 if !SNOW && CUT
+    world: vec3, normal: vec3 if !OUTLINE || SNOW, uv: vec2, pigment: vec3 if !OUTLINE || SNOW, veil: vec2
+    load: vec4 if SNOW
+    now: vec4 if MOTION, before: vec4 if MOTION
+}
+output { color: vec4 if !OUTLINE, velocity: vec2 if MOTION }
+
+@invariant(PAIRED) fn vertex() -> vec4 {
+    let p = limb(frame.bun.xyz, frame.wind, frame.gust, frame.time, frame.eye)
+    let n = turn(input.normal.xyz)
+    varying.world = p
+    varying.uv = atlas()
+    if !SNOW { varying.shoot = input.point.w }
+    if !SNOW && CUT { varying.sweep = interval() }
+    if !OUTLINE || SNOW {
+        varying.normal = n
+        varying.pigment = mix(vec3(0.63, 0.83, 0.96), vec3(1.32, 1.13, 0.89), input.press.z) * input.tone.x
+        if !SNOW && soft_tip() { varying.pigment *= skylight(p) }
+        if !SNOW && object.needles > 0 { varying.pigment *= 1 + pine_light(p) * 13 }
+    }
+    varying.veil = vec2(if CUT { part(p, n) } else { 1.0 }, if soft_tip() { 1.0 } else { 0.0 })
+    if SNOW {
+        let opened = parting(passage(p - frame.eye, frame.bun.xyz + vec3(0, 0.34, 0) - frame.eye))
+        varying.load = vec4(release(input.point.w, 0.5), input.tone.x, if input.tone.y > 0.001 || input.point.w > 0 { opened } else { -1.0 })
+        varying.veil.x = outline()
+        if object.needles > 0 {
+            varying.load.z *= frost_light()
+            varying.pigment *= frost_light()
+        }
+    }
+    if MOTION {
+        let old = limb(frame.bun_before.xyz, frame.wind_before, frame.gust_before, frame.time_before, frame.eye)
+        varying.now = frame.steady * vec4(p, 1)
+        varying.before = frame.clip_before * vec4(old, 1)
+    }
+    frame.clip * vec4(p, 1)
+}
+
+fn fragment() {
+    let world = varying.world
+    let ink = sprig()
+    let s = slopes()
+    let leaf = varying.veil.y
+    if CUT {
+        let depth = (frame.steady * vec4(world, 1)).w
+        let alpha = (ink.a + object.thicken) * varying.veil.x * mix(1, smoothstep(0.33, 0.65, depth), leaf)
+        if SNOW {
+            if varying.load.w >= 0 {
+                let mask = if varying.load.x > 0.5 { whole(varying.load.y) } else { ink.a + object.thicken }
+                alpha = mask * smoothstep(0.33, 0.65, depth) * varying.load.w * varying.veil.x
+            }
+        }
+        if MOTION || OUTLINE {
+            if !dissolve(pixel.at, 0, (alpha - 0.35) / 0.045 + 0.5) { discard }
+        } else {
+            if alpha <= 0.35 { discard }
+        }
+        if !SNOW { if !dissolve(pixel.at, varying.sweep.x, varying.sweep.y) { discard } }
+    }
+    if !OUTLINE {
+        output.color = vec4(crown_light(world, ink, s, leaf), 1)
+        if MOTION { output.velocity = motion(varying.now, varying.before) }
+    }
+}
+
+fn crown_light(world: vec3, ink: vec4, s: Slopes, leaf: f32) -> vec3 {
+    let detail = relief_of(s)
+    let n = facet(s, detail.rg)
+    let pigment = ink.rgb * varying.pigment
+    let tint = leaves_in_sun(pigment, leaf)
+    let rough = clamp(detail.a, mix(0.37, 0.86, leaf), 0.97)
+    let through = detail.b
+    if SNOW {
+        if varying.load.x > 0.5 {
+            tint = ink.rgb * varying.load.z
+            rough = 0.84
+            through = 0.0
+        }
+    }
+    let color = plant_light(world, n, tint, through, rough, !SNOW && leaf > 0.5)
+    fog(color, world)
+}

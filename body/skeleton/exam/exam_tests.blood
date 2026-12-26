@@ -1,0 +1,154 @@
+/// Holds the checkup against what the first version of the checker said about every level, whole and broken on purpose:
+/// `fixtures/checkup.verdicts`.
+namespace skeleton
+
+/// One level of the list: what is broken in it, and what was said about it.
+struct Verdict { level: str, rules: Rules, breaks: Vec<Vec<f64>> = [], kinds: Vec<str> = [], said: Vec<str> = [] }
+
+priv fn read_verdicts() -> Vec<Verdict> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let all: Vec<Verdict> = []
+    for line in std.sys.Fs.read_text("body/skeleton/fixtures/checkup.verdicts")?.lines() {
+        let words = line.split(" ")
+        if words[0] == "level" {
+            all.push(Verdict { level: words[1].clone(), rules: Rules { may_dash: words[2] == "1", dressed: words[3] == "1" } })
+        } else if words[0] == "break" {
+            let last = all.len() - 1
+            all[last].kinds.push(words[1].clone())
+            all[last].breaks.push(numbers(words, 2)?)
+        } else if words[0] == "said" {
+            let last = all.len() - 1
+            all[last].said.push(line[5..line.len()].clone())
+        }
+    }
+    all
+}
+
+priv fn pushed(at: math.Vec3, by: [f64]) -> math.Vec3 {
+    let p = Point.of(at)
+    Point { x: p.x + by[0], y: p.y + by[1], z: p.z + by[2] }.to_vec3()
+}
+
+/// Breaks one thing: everything of a kind from one number to another moves, or a place gets new ends.
+priv fn break_it(mut bones: marrow.Bones, kit: Kit, kind: str, n: [f64]) {
+    let from = n[0].to_u64()
+    let to = n[1].to_u64() + 1
+    let by = n[2..5]
+    if kind == "goal" { bones.goal.at = pushed(bones.goal.at, by) }
+    else if kind == "spawn" { bones.spawn.at = pushed(bones.spawn.at, by) }
+    else if kind == "berry" { for i in from..std.num.min(to, bones.berry_count.to_u64()) { bones.berries[i].at = pushed(bones.berries[i].at, by) } }
+    else if kind == "haven" { for i in from..std.num.min(to, bones.haven_count.to_u64()) { bones.havens[i].at = pushed(bones.havens[i].at, by) } }
+    else if kind == "path" { for i in from..std.num.min(to, bones.path_count.to_u64()) { bones.path[i] = pushed(bones.path[i], by) } }
+    else if kind == "zone" {
+        for i in from..to {
+            bones.zones[i].from = by[0].to_f32()
+            bones.zones[i].to = by[1].to_f32()
+        }
+    } else {
+        let solid: u64 = 0
+        for i in 0..std.num.min(to, bones.placed_count.to_u64()) {
+            let lumps = kit.pieces[bones.placed[i].piece.to_u64()].lumps.len()
+            if i >= from {
+                bones.placed[i].at = pushed(bones.placed[i].at, by)
+                for k in solid..solid + lumps { bones.solids[k].center = pushed(bones.solids[k].center, by) }
+            }
+            solid += lumps
+        }
+    }
+}
+
+/// Raises a world or a course by its name. It gives back the kit it was raised from.
+priv fn raise_level(level: str, mut bones: marrow.Bones) -> Kit
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, UnknownFooting, Fracture } {
+    let kit = Kit {}
+    let worlds: [World; 3] = [.Forest, .Coast, .Peaks]
+    let courses: [Course; 2] = [.Grey, .Ice]
+    for world in worlds {
+        if world.id() != level { continue }
+        kit = read_kit(world)?
+        world.raise(kit, mut bones)?
+    }
+    for course in courses {
+        if course.id() != level { continue }
+        kit = course.kit()
+        course.raise(kit, mut bones)?
+    }
+    kit
+}
+
+/// Raises a level, breaks it, and says what is wrong with it now.
+priv fn say(verdict: Verdict) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, UnknownFooting, Fracture } {
+    let bones = Box.new(marrow.Bones {})
+    let room = bones.view_of_mut()
+    let kit = raise_level(verdict.level, mut room[0])?
+    for i in 0..verdict.breaks.len() { break_it(mut room[0], kit, verdict.kinds[i], verdict.breaks[i]) }
+    let exam = Exam.new(move bones)
+    if verdict.level == "forest" { exam.whirls = WHIRL_BERRIES.to_u32() }
+    exam.troubles(kit, verdict.rules)
+}
+
+/// Holds a checkup of these levels, whole and broken, against what it always said about them. Says how many cases that were.
+priv fn check_up(levels: [str]) -> u64
+    needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.json.Bad, UnknownFooting, Fracture } {
+    let wrong: Vec<str> = []
+    let cases: u64 = 0
+    for verdict in read_verdicts()? {
+        if !is_one_of(verdict.level, levels) { continue }
+        cases += 1
+        let said = say(verdict)?
+        let after = "${verdict.level} after ${verdict.breaks.len()} breaks"
+        for line in said { if !verdict.said.contains(line) { wrong.push("$after, only now: $line") } }
+        for line in verdict.said { if !said.contains(line) { wrong.push("$after, only before: $line") } }
+        if said != verdict.said { wrong.push("$after, ${said.len()} troubles, and there were ${verdict.said.len()} in their own order") }
+    }
+    if wrong.len() > 0 { std.test.fail_msg(std.text.join(wrong, "\n")) }
+    cases
+}
+
+// One world a test, because a checkup takes seconds and a busy machine many of them.
+
+@tag("native")
+test "a checkup says what it always said about the forest" {
+    provide { std.sys.Host } { assert check_up(["forest"])? > 0 }
+}
+
+@tag("native")
+test "a checkup says what it always said about the coast" {
+    provide { std.sys.Host } { assert check_up(["coast"])? > 0 }
+}
+
+@tag("native")
+test "a checkup says what it always said about the peaks" {
+    provide { std.sys.Host } { assert check_up(["peaks"])? > 0 }
+}
+
+@tag("native")
+test "a checkup says what it always said about the test courses" {
+    provide { std.sys.Host } {
+        assert check_up(["grey", "ice"])? > 0
+        // Nothing in the list went unasked.
+        let verdicts = read_verdicts()?
+        assert verdicts.len() == 20
+        for verdict in verdicts { assert is_one_of(verdict.level, ["forest", "coast", "peaks", "grey", "ice"]) }
+    }
+}
+
+@tag("native")
+test "one more hop never loses a foothold, and gives new ones" {
+    provide { std.sys.Host } {
+        let bones = Box.new(marrow.Bones {})
+        let room = bones.view_of_mut()
+        let _ = raise_level("grey", mut room[0])?
+        let exam = Exam.new(move bones)
+        let holds = exam.holds()
+        exam.hops = 0.0
+        let usual = exam.reach(holds)
+        exam.hops = 1.0
+        let more = exam.reach(holds)
+        let gained: u64 = 0
+        for i in 0..usual.len() {
+            assert more[i] || !usual[i]
+            if more[i] && !usual[i] { gained += 1 }
+        }
+        assert gained > 0
+    }
+}

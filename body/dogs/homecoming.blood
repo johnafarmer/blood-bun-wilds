@@ -1,0 +1,58 @@
+/// The way home: how Bun comes up to Rahn, where he stands while they touch noses, and where he curls up beside him. He walks round him
+/// in a bow and never steps across. Paws and picture both go by this while the delivery runs, so whoever moves Bun asks here.
+namespace dogs
+
+/// Where Bun stands to watch Rahn wake, and where he curls up, in Rahn's frame.
+const WATCHES: Spot = Spot { x: -0.416, y: 0.006, z: 1.111 }
+const WATCHES_HEADING: f64 = 2.698
+const RESTS: Spot = Spot { x: -0.348, y: 0.006, z: 0.109 }
+const RESTS_HEADING: f64 = -3.09
+/// Seconds into the last moment before the end at which he has settled.
+const SETTLED: f64 = 0.3
+
+/// Where Bun is at one moment of the delivery. His speed is what this covers from frame to frame, at most 7 m/s, and once both sleep
+/// it is 0. His turn rate is 0 all the while.
+@repr(C) @derive(Copy)
+pub struct Homecoming {
+    pub at: math.Vec3 = math.Vec3 {}
+    pub heading: f32 = 0.0
+    /// The end of Rahn's nose, which he looks at from the berries to the sigh.
+    pub glance: math.Vec3 = math.Vec3 {}
+    pub glances: bool = false
+}
+
+/// `from` and `facing` are where Bun was as the delivery began. `t` is seconds since then, and anything past the last moment is the
+/// two of them asleep.
+pub fn Homecoming.at(goal: marrow.Haven, from: math.Vec3, facing: f32, t: f32, score: [f32; 9]) -> Homecoming {
+    let now = t.to_f64()
+    let way = goal.heading.to_f64()
+    let origin = ON_QUILT.turned(Turn.heading(way)).plus(Spot.of(goal.at))
+    let heading = way + ON_QUILT_HEADING
+    let frame = Turn.heading(heading)
+    let pour = score[POUR].to_f64()
+    let sigh = score[SIGH].to_f64()
+    let at = WATCHES
+    let turned = WATCHES_HEADING
+    if now <= pour {
+        let u = soft(0.0, pour, now)
+        let start = Spot.of(from).minus(origin).turned(frame.back())
+        let begins = std.f64.atan2(start.z, start.x)
+        let angle = begins + way_round(begins, std.f64.atan2(WATCHES.z, WATCHES.x)) * u
+        let away = mix(far(start.x, start.z), far(WATCHES.x, WATCHES.z), u)
+        at = Spot { x: std.f64.cos(angle) * away, y: mix(start.y, WATCHES.y, u), z: std.f64.sin(angle) * away }
+        let faced = facing.to_f64() - heading
+        turned = faced + way_round(faced, WATCHES_HEADING) * u
+    } else if now >= sigh {
+        // Once around himself on the way down, as dogs do.
+        let u = soft(sigh, score[CURL].to_f64() + SETTLED, now)
+        at = WATCHES.toward(RESTS, u)
+        at.x -= 0.262 * std.f64.sin(std.f64.PI * u)
+        turned = mix(WATCHES_HEADING, RESTS_HEADING + ROUND, u)
+    }
+    Homecoming {
+        at: at.turned(frame).plus(origin).to_vec3()
+        heading: (heading + turned).to_f32()
+        glance: NOSES_MEET.turned(frame).plus(origin).to_vec3()
+        glances: now >= pour && now < sigh
+    }
+}

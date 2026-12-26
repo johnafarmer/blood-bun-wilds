@@ -1,0 +1,191 @@
+/// The twin: a function marked `@both`, once more, in Blood. What floats on the water asks this one, and what draws the water asks the
+/// card, and both give the same answer.
+///
+/// Blood has no arithmetic on vectors, so everything is taken apart into lanes. What more than one lane needs is worked out once, first.
+namespace ichor
+
+priv struct Twin {
+    /// Lines go here, this deep.
+    out: str = ""
+    depth: u64 = 1
+    /// Finished structs and constants, and finished functions.
+    head: str = ""
+    fns: str = ""
+    fn_done: Vec<bool>
+    record_done: Vec<bool>
+    constant_done: Vec<bool>
+    locals: Vec<str>
+    /// The names this function has used up.
+    taken: Vec<str> = []
+    /// By node: the local that already holds its value.
+    held: Vec<str>
+    /// By node: the local that holds how long it is.
+    long: Vec<str>
+}
+
+priv const LANES: [str; 4] = ["x", "y", "z", "w"]
+/// Words Blood keeps for itself, and shaders like to use.
+priv const KEPT: [str; 64] = [
+    "namespace", "pub", "priv", "fn", "struct", "enum", "const", "type", "where", "test", "let", "loop", "while", "if", "else", "match"
+    "continue", "break", "return", "requires", "ensures", "view", "mut", "move", "self", "Self", "true", "false", "for", "in", "is", "as"
+    "linear", "trait", "impl", "service", "layer", "extern", "needs", "fails", "fail", "try", "catch", "provide", "assert", "quote", "suspends"
+    "defer", "errdefer", "scope", "fork", "all", "race", "bundle", "default", "shareable", "from", "dyn", "region", "recur", "copy", "opaque", "math", "std"
+]
+
+/// Everything in this file that is for both sides, as Blood. Empty when there is nothing.
+priv fn pour_twins(v: Vat) -> str fails { Wound } {
+    let t = Twin {
+        fn_done: [false for _ in v.fns], record_done: [false for _ in v.records], constant_done: [false for _ in v.constants]
+        locals: ["" for _ in v.locals], held: ["" for _ in v.nodes], long: ["" for _ in v.nodes]
+    }
+    for f in 0..v.fns.len() { if v.fns[f].both && v.toks[v.fns[f].at.to_u64()].from < end_of_first(v) { twin_fn(mut t, v, f)? } }
+    "${t.head}${t.fns}"
+}
+
+/// Where the first file ends in the long source.
+priv fn end_of_first(v: Vat) -> u64 { if v.pages.len() > 1 { v.pages[1].from } else { v.source.len() } }
+
+priv fn twin_name(word: str) -> str { if one_of(word, KEPT) { "${word}_" } else { word.clone() } }
+
+/// A name nobody in this function has yet.
+priv fn twin_fresh(mut t: Twin, word: str) -> str {
+    let base = twin_name(word)
+    let name = base.clone()
+    let i: u64 = 2
+    while one_of(name, t.taken) {
+        name = "${base}_$i"
+        i += 1
+    }
+    t.taken.push(name.clone())
+    name
+}
+
+priv fn twin_line(mut t: Twin, line: str) {
+    for _ in 0..t.depth { t.out.push("    ") }
+    t.out.push(line)
+    t.out.push("\n")
+}
+
+priv fn twin_type(mut t: Twin, v: Vat, k: Kind, at: u32) -> str fails { Wound } {
+    if k.count > 0 { return "[${twin_type(mut t, v, k.one(), at)?}; ${k.count}]" }
+    if k.base == .Record {
+        twin_record(mut t, v, k.record.to_u64())?
+        return word_at(v, v.records[k.record.to_u64()].at)
+    }
+    if k.base is .Matrix | .Texture || (k.width > 1 && k.base != .Float) {
+        fail wound(v, at, "A function for both sides works on numbers, vectors of floats, rows and structs, and this is ${a_kind(v, k)}.", "")
+    }
+    if k.width > 1 { "math.Vec${k.width}" } else { kind_words(v, k) }
+}
+
+priv fn twin_record(mut t: Twin, v: Vat, r: u64) fails { Wound } {
+    if t.record_done[r] { return }
+    t.record_done[r] = true
+    let at = v.records[r].at
+    let name = word_at(v, at)
+    if one_of(name, ["Frame", "Material", "Object", "Cut"]) { fail wound(v, at, "The poured file already has a `$name`.", "Call it something else.") }
+    let fields = ""
+    for f in v.records[r].fields { fields.push("    pub ${twin_name(word_at(v, f.at))}: ${twin_type(mut t, v, f.kind, f.at)?}\n") }
+    t.head.push("\n@repr(C) @derive(Copy)\npub struct $name {\n$fields}\n")
+}
+
+priv fn twin_constant(mut t: Twin, v: Vat, c: u64) fails { Wound } {
+    if t.constant_done[c] { return }
+    t.constant_done[c] = true
+    let k = v.constants[c]
+    let outer = std.mem.replace(mut t.out, "")
+    let value = twin_value(mut t, v, k.value)?
+    if !std.mem.replace(mut t.out, outer).is_empty() { fail wound(v, k.at, "`${word_at(v, k.at)}` takes more than one step, and a function for both sides needs it in one.", "Write its numbers out.") }
+    let kind = twin_type(mut t, v, at_node(v, k.value).kind, k.at)?
+    t.head.push("\npriv const ${twin_name(word_at(v, k.at))}: $kind = $value\n")
+}
+
+/// A function and, before it, all it calls. Those stay private unless they are for both sides themselves.
+priv fn twin_fn(mut t: Twin, v: Vat, f: u64) fails { Wound } {
+    if t.fn_done[f] { return }
+    t.fn_done[f] = true
+    for c in v.fns[f].calls { twin_fn(mut t, v, c.to_u64())? }
+    let at = v.fns[f].at
+    let name = word_at(v, at)
+    if name == "pour" { fail wound(v, at, "The poured file already has a `pour`.", "Call it something else.") }
+    t.taken = []
+    let params: Vec<str> = []
+    for l in v.fns[f].locals {
+        let local = v.locals[l.to_u64()]
+        let word = twin_fresh(mut t, word_at(v, local.at))
+        params.push("$word: ${twin_type(mut t, v, local.kind, local.at)?}")
+        t.locals[l.to_u64()] = word
+    }
+    let gives = v.fns[f].kind
+    if gives == NOTHING { fail wound(v, at, "A function for both sides gives something back.", "") }
+    let kind = twin_type(mut t, v, gives, at)?
+    t.out = ""
+    twin_block(mut t, v, v.fns[f].body)?
+    let own = v.fns[f].both && v.toks[at.to_u64()].from < end_of_first(v)
+    // Whole numbers run over and start again on a card, so they do here.
+    t.fns.push("\n${if own { "/// `$name`, as the card works it out.\n@overflow(wrap)\npub" } else { "@overflow(wrap)\npriv" }} fn ${twin_name(name)}(${std.text.join(params, ", ")}) -> $kind {\n${t.out}}\n")
+}
+
+/// The lines of a block, then its value on a line of its own.
+priv fn twin_block(mut t: Twin, v: Vat, block: u32) fails { Wound } {
+    let b = v.blocks[block.to_u64()]
+    for i in 0..b.count { twin_step(mut t, v, v.lines[v.list[(b.from + i).to_u64()].to_u64()])? }
+    if b.tail != NONE {
+        let x = at_node(v, b.tail)
+        if x.op == .Block && x.a == NONE { return }
+        let value = twin_value(mut t, v, b.tail)?
+        if !value.is_empty() { twin_line(mut t, value) }
+    }
+}
+
+priv fn twin_step(mut t: Twin, v: Vat, x: Line) fails { Wound } {
+    match x.act {
+        .Let => {
+            let kind = twin_type(mut t, v, at_node(v, x.b).kind, x.at)?
+            let value = twin_value(mut t, v, x.b)?
+            let name = twin_fresh(mut t, word_at(v, x.at))
+            twin_line(mut t, "let $name: $kind = $value")
+            t.locals[x.a.to_u64()] = name
+        },
+        .Set => {
+            let kind = at_node(v, x.a).kind
+            let place = twin_value(mut t, v, x.a)?
+            if !x.joins || kind.width == 1 {
+                let sign = if !x.joins { "" } else { match x.join { .Add => "+", .Sub => "-", .Mul => "*", _ => "/" } }
+                let value = twin_value(mut t, v, x.b)?
+                twin_line(mut t, "$place $sign= $value")
+            } else {
+                let sign = match x.join { .Add => "+", .Sub => "-", .Mul => "*", _ => "/" }
+                let parts: Vec<str> = []
+                for k in 0..kind.width {
+                    let lane = LANES[k.to_u64()]
+                    parts.push("$lane: $place.$lane $sign ${twin_share(mut t, v, x.b, k)?}")
+                }
+                twin_line(mut t, "$place = math.Vec${kind.width} { ${std.text.join(parts, ", ")} }")
+            }
+        },
+        .For => {
+            let kind = kind_words(v, at_node(v, x.b).kind)
+            let from = twin_value(mut t, v, x.b)?
+            let to = twin_value(mut t, v, x.c)?
+            let name = twin_fresh(mut t, word_at(v, x.at))
+            t.locals[x.a.to_u64()] = name.clone()
+            twin_line(mut t, "let ${name}_end: $kind = $to")
+            twin_line(mut t, "for $name in $from$kind${if x.closed { "..=" } else { ".." }}${name}_end {")
+            t.depth += 1
+            twin_block(mut t, v, x.d)?
+            t.depth -= 1
+            twin_line(mut t, "}")
+        },
+        .Return => {
+            let value = twin_value(mut t, v, x.a)?
+            twin_line(mut t, "return $value")
+        },
+        .Just => {
+            let value = twin_value(mut t, v, x.a)?
+            if !value.is_empty() { twin_line(mut t, value) }
+        },
+        // Nobody throws a pixel away on the bench. The checker sees to that.
+        .Discard => {},
+    }
+}

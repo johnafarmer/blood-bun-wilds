@@ -1,0 +1,46 @@
+/// Holds the light of every world against what it was: `fixtures/light.xray`.
+namespace skeleton
+
+/// Holds one of the lines that begin with a world's name, and says whether it was a place or a lift.
+priv fn check_light(world: World) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let plan = marrow.LightPlan {}
+    world.light(mut plan)
+    let places = world.places()
+    let place: u64 = 0
+    let lift: u64 = 0
+    for line in std.sys.Fs.read_text("body/skeleton/fixtures/light.xray")?.lines() {
+        let words = line.split(" ")
+        if words[1] != world.id() { continue }
+        if words[0] == "place" {
+            let p = plan.places[place]
+            let got: [f64; 15] = [
+                p.azimuth.to_f64(), p.elevation.to_f64(), p.sun.to_f64(), p.strength.to_f64(), p.zenith.to_f64(), p.horizon.to_f64()
+                p.bounce.to_f64(), p.sky_light.to_f64(), p.haze.to_f64(), p.density.to_f64(), p.haze_most.to_f64(), p.mist_level.to_f64()
+                p.exposure.to_f64(), p.coat.to_f64(), p.motes.to_f64()
+            ]
+            std.test.assert_eq("place", places[place], words[2])
+            let want = numbers(words, 3)?
+            for i in 0..got.len() { std.test.assert_msg(got[i].to_f32() == want[i].to_f32(), "number $i of ${words[2]} was ${words[3 + i]}") }
+            place += 1
+        } else if words[0] == "lift" {
+            let n = numbers(words, 2)?
+            let l = plan.lifts[lift]
+            assert l.in_from == n[0].to_f32() && l.in_to == n[1].to_f32() && l.out_from == n[2].to_f32() && l.out_to == n[3].to_f32()
+            assert l.amount == n[4].to_f32()
+            lift += 1
+        } else {
+            assert plan.open_air == (words[2] == "1") && plan.far.to_f64() == numbers(words, 3)?[0]
+        }
+    }
+    assert place == plan.place_count.to_u64() && place == places.len()
+    assert lift == plan.lift_count.to_u64()
+}
+
+@tag("native")
+test "every place gets the light it always had" {
+    provide { std.sys.Host } {
+        check_light(.Forest)?
+        check_light(.Coast)?
+        check_light(.Peaks)?
+    }
+}

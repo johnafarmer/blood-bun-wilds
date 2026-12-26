@@ -1,0 +1,499 @@
+/// Every shape keeps its patch of the stream and its own place on the
+/// leaves and relief pictures.
+namespace flesh.growth
+
+@derive(Copy)
+pub struct Leaves {
+    pub color: arteries.Picture
+    pub relief: arteries.Picture
+}
+
+@derive(Copy)
+priv struct Slice {
+    shape: u64
+    bush: bool
+    shore: Shore
+    needles: bool
+    grass: Marram
+    leaf: Leaf = .Bare
+    middle: bool = false
+    portrait: bool = false
+    profile: bool = false
+    floor: u32 = 0
+}
+
+priv fn plant_for(piece: bank.Piece, first: u32, bush: bool) -> Plant {
+    let ball = piece.ball
+    let size = ball[3]
+    Plant {
+        first, looks: piece.looks, center: ball[1], bush
+        radius: size + (ball[0] * ball[0] + ball[2] * ball[2]).sqrt()
+        range: if size < 0.43 { 0.43 } else if size < 0.69 { 0.74 } else { 0.86 }
+    }
+}
+
+/// A root can be in sight only while the eye lies between z - reach
+/// and z + reach. Sweep those intervals to size each stream once.
+fn fit(mut g: Growth, sprigs: [marrow.Sprig]) -> u32 {
+    let lo = 0.0f32
+    let hi = 0.0f32
+    for s in sprigs {
+        lo = std.num.min(lo, s.at.z)
+        hi = std.num.max(hi, s.at.z)
+    }
+    let width = (hi - lo + 2.0 * g.budget.reach).to_u64() + 2
+    let changes: Vec<i32> = [0i32 for _ in 0..width * g.batch_count.to_u64()]
+    let scale = detail(g.budget)
+    for s in sprigs {
+        if s.density > g.budget.density { continue }
+        let plant = g.plants[s.piece.to_u64()]
+        let z = s.at.z - lo + g.budget.reach
+        let reach = range(plant, s, g.budget)
+        for lod in 0u32..plant.looks {
+            let id = (plant.first + lod).to_u64()
+            // A middle crown can still cast during its handover.
+            let end = if plant.tree && lod + 3 == plant.looks { g.batches[id + 1].until }
+                else { g.batches[id].until * (if plant.tree { 1.0 } else { scale }) }
+            let d = if lod + 1 == plant.looks { reach } else { std.num.min(reach, end) }
+            changes[id * width + (z - d).to_u64()] += 1
+            changes[id * width + (z + d).to_u64() + 1] -= 1
+        }
+    }
+    let room = 0u32
+    let candidates = 0u64
+    for i in 0..g.batch_count.to_u64() {
+        let n = 0i32
+        let most = 0i32
+        for delta in changes[i * width..(i + 1) * width] {
+            n += delta
+            most = std.num.max(most, n)
+        }
+        let b = g.batches[i]
+        // The last shape spans the full reach, even where a nearer one
+        // is chosen. Its uncapped sweep also bounds the waiting line.
+        if b.last { candidates += most.to_u64() }
+        g.batches[i].from = room
+        g.batches[i].room = std.num.min(b.room, most.to_u32())
+        room += g.batches[i].room
+    }
+    if candidates > g.line.len() { 0 } else { room }
+}
+
+priv fn survey(mut g: Growth, bag: bank.Bag, sprigs: [marrow.Sprig], world: skeleton.World) -> Vec<Slice> fails { bank.Spoiled } {
+    for patch in mut g.patches { patch.first = 0 }
+    for slot in mut g.turns { slot.owner = 0 }
+    g.mountain = world == .Peaks
+    if g.mountain && sprigs.len() > g.shaken.len() { fail .Torn }
+    let slices: Vec<Slice> = []
+    let present = [false; 128]
+    if bag.count(.Pieces) > present.len() || sprigs.len() > g.springs.len() { fail .Torn }
+    for s in sprigs {
+        if s.piece.to_u64() >= bag.count(.Pieces) { fail .Torn }
+        if s.density <= g.budget.density { present[s.piece.to_u64()] = true }
+    }
+    g.plants = [Plant {}; 128]
+    for i in 0..bag.count(.Pieces) {
+        if !present[i] { continue }
+        let name = std.text.from_utf8_slice(bag.piece_name(i)) ?? fail bank.Spoiled.Label
+        let tree = match world { .Coast => name == "pine-wind", .Peaks => fir(name), .Forest => tree_in_wood(name) }
+        let herb = if g.mountain { frosted(name) } else { herb_in_wood(name) }
+        let kind: Option<Shore> = if world == .Coast { shore(name) } else if tree || herb { .Some(Shore.Ordinary) } else { .None }
+        let .Some(habit) = kind else { continue }
+        let bush = name == "berry-bush"
+        let casts = bush || name == "foxglove" || name == "grass-tall" || name == "fern-a" || name == "marram-tall" || name == "sea-holly"
+            || name == "willow-shoots" || name == "seedhead-frosted" || name == "juniper" || name == "bracken-dry"
+        let piece = bag.piece(i)
+        if piece.first_look.to_u64() + piece.looks.to_u64() > bag.count(.Looks) { fail .Torn }
+        if tree && piece.looks != 2 && piece.looks != 3 { fail .Torn }
+        let plant = plant_for(piece, slices.len().to_u32(), bush)
+        plant.shore = habit
+        let grass = marram(mut plant, name, g.budget.motion)
+        if name == "sea-pink" { plant.range = 0.85 }
+        if tree {
+            plant.range = 1.0
+            plant.tree = true
+            plant.young = name == "sapling-a" || name == "sapling-b" || name == "fir-small"
+            plant.landmark = name == "oak-old"
+            plant.portrait = g.budget.cascades >= 3 && full_tree(on_branch(name))
+            plant.looks += 1
+        }
+        if g.mountain { load_bough(mut plant, name) }
+        if slices.len() + plant.looks.to_u64() > g.batches.len() { fail .Torn }
+        g.plants[i] = plant
+        for lod in 0u32..plant.looks {
+            // The middle shape feeds two draws. Only the nearer casts.
+            let far = tree && lod + 2 >= plant.looks
+            let source = if far { lod - 1 } else { lod }
+            let look = bag.look((piece.first_look + source).to_u64())
+            let shape = look.shape.to_u64()
+            if shape >= bag.count(.Shapes) { fail .Torn }
+            let triangles = bag.shape(shape).corners / 3
+            let ball = bag.shape(shape).ball
+            // The lighter branches carry the close tree's wider sprays.
+            if plant.portrait && source > 0 { ball[3] += OVERHANG }
+            let band = bands(g)
+            let end = if !tree { look.until }
+                else if far { band.middle + 3.0 }
+                else if lod + 3 == plant.looks { band.shade }
+                else if plant.landmark { 27.0 } else { band.full }
+            g.batches[slices.len()] = Batch {
+                ball: if bush { math.Vec4 {} } else { math.Vec4.new(ball[0], ball[1], ball[2], ball[3]) }
+                until: end, triangles, tree, casts: if tree { !far } else { casts && lod == 0 }, last: lod + 1 == plant.looks
+                layered: !far && layered(name, plant, lod, g.budget.cascades >= 3)
+                room: if lod == 0 { 1536 } else { 16384 }
+            }
+            let needles = name == "juniper" || name == "pine-far"
+                || name == "fir-small" || name == "fir-far" || name == "fir-snow-a" || name == "fir-snow-b"
+            let profile = plant.portrait && source + 1 == piece.looks
+            let leaf = if !g.mountain && (triangles > 4 || profile) { on_branch(name) } else { Leaf.Bare }
+            let floor = if world == .Forest && g.budget.cascades >= 3 && lod == 0 { understory(name) } else { 0u32 }
+            if floor > 0 { leaf = .Floor }
+            slices.push(Slice { shape, bush, shore: habit, needles, grass, leaf, middle: source > 0, portrait: plant.portrait, profile, floor })
+        }
+    }
+    g.batch_count = slices.len().to_u32()
+    slices
+}
+
+priv fn herb_in_wood(name: str) -> bool {
+    for kind in [
+        "grass-tall", "grass-short", "seedhead", "clover", "daisy", "buttercup", "foxglove", "fern-a", "fern-b", "bracken",
+        "ivy", "moss-tuft", "reeds", "leaf-litter", "reeds-b", "reeds-c", "wet-roots", "berry-bush"
+    ] {
+        if name == kind { return true }
+    }
+    false
+}
+
+priv fn layout() -> Vec<arteries.Layout> {
+    [
+        arteries.Layout { stride: 20, lanes: [
+            arteries.Attribute { location: 0, packing: .Snorm16 }
+            arteries.Attribute { location: 1, packing: .Snorm8, offset: 8 }
+            arteries.Attribute { location: 2, packing: .Unorm16, offset: 12 }
+            arteries.Attribute { location: 3, packing: .Unorm16, offset: 16 }
+        ] }
+        arteries.Layout { stride: 48, instance: true, lanes: [
+            arteries.Attribute { location: 4 }
+            arteries.Attribute { location: 5, offset: 16 }
+            arteries.Attribute { location: 6, offset: 32 }
+        ] }
+    ]
+}
+
+priv fn shape_words(mut words: [f32], shape: bank.Shape, slice: Slice, motion: bool, world: skeleton.World) {
+    for i in 0..3 { words[i] = shape.from[i] }
+    words[3] = shape.span
+    for i in 0..2 {
+        words[i + 4] = shape.uv_from[i]
+        words[i + 6] = shape.uv_span[i]
+    }
+    words[8] = if slice.bush { 1.0 } else { 0.0 }
+    words[9] = if motion { 0.0 } else { 0.082 }
+    words[10] = if shape.corners <= 12 { 1.0 } else { 0.0 }
+    words[11] = match slice.shore { .Ordinary => 0.0, .Blade => 1.0, .Still => -1.0 }
+    words[12] = if world == .Forest { 10.0 } else { 8.0 }
+    words[13] = if slice.needles { 1.0 } else { 0.0 }
+    words[14] = if slice.floor > 0 { 1.0 } else if slice.portrait { -1.0 } else { 0.0 }
+    if slice.profile {
+        words[4] = 0.0
+        words[5] = 0.0
+        words[6] = 1.0
+        words[7] = 1.0
+        words[10] = 2.0
+    }
+}
+
+struct Cut {
+    layer: Layer
+    bark: Leaves
+    pipe: arteries.Pipeline
+    groups: Vec<arteries.Group>
+    drops: Vec<flesh.Drop> = []
+}
+
+@derive(Copy, Eq)
+priv enum Layer { Herb, Blades, Boughs, Covered, Shore, Pool, Silhouette, Crown, Front, Gaps, Hill }
+
+priv fn Layer.pass(layer: Layer) -> flesh.Pass { match layer { .Silhouette | .Gaps => .Shadow, .Blades | .Boughs => .Depth, _ => .Solid } }
+
+priv fn cut(t: flesh.Tray, layer: Layer, leaves: Leaves, shapes: arteries.Buffer, world: skeleton.World) -> Cut needs { veins.Page } {
+    let snow = world == .Peaks
+    let ink = match layer {
+        .Blades => if world == .Coast { herb.pour(.MarramDepth) } else { blades.pour() }
+        .Boughs => crown.pour(if snow { .NeedlesDepth } else { .Depth })
+        .Covered => herb.pour(if world == .Coast { .Marram } else { .Covered })
+        .Herb => if snow { herb.pour(if t.budget.motion { .MovingFrost } else { .Frost }) } else { herb.pour(if t.budget.motion { .Moving } else { .Still }) }
+        .Shore => herb.pour(if t.budget.motion { .MovingOpen } else { .Open })
+        .Pool => herb.pour(if t.budget.motion { .MovingPool } else { .Pool })
+        .Silhouette => silhouette.pour(if snow { .Frost } else { .Plain })
+        .Front => crown.pour(if snow { .Needles } else { .Front })
+        .Crown => if snow { crown.pour(if t.budget.motion { .MovingFrost } else { .Frost }) }
+            else { crown.pour(if t.budget.motion { .Moving } else { .Still }) }
+        .Gaps => gaps.pour(if snow { .Frost } else { .Plain })
+        .Hill => if snow { hillside.pour(if t.budget.motion { .MovingFrost } else { .Frost }) } else { hillside.pour(if t.budget.motion { .Moving } else { .Still }) }
+    }
+    let pass = layer.pass()
+    let style = arteries.Style { depth: if layer is .Covered | .Front { .Equal } else { .Write } }
+    if pass == .Solid { style.colors = t.colors() }
+    let lanes = layout()
+    if layer == .Pool {
+        lanes.push(arteries.Layout { stride: 8, lanes: [arteries.Attribute { location: 7, packing: .Snorm16 }] })
+    } else if layer is .Crown | .Front | .Boughs | .Gaps | .Hill {
+        lanes.push(arteries.Layout { stride: 12, lanes: [arteries.Attribute { location: 7 }] })
+    }
+    let pipe = t.surface.pipeline(ink, move style, move lanes)
+    let frame = t.group(pipe, pass)
+    let images = pipe.group(1, move material(layer, leaves, if snow { .None } else { .Some(leaves) }))
+    let block = pipe.group(2, move arteries.Paint { blocks: [shapes] })
+    Cut { layer, bark: leaves, pipe, groups: [frame, images, block] }
+}
+
+priv fn material(layer: Layer, bark: Leaves, sheet: Option<Leaves>) -> arteries.Paint {
+    let detail = layer.pass() == .Solid && layer != .Hill
+    let paint = arteries.Paint { images: [bark.color] }
+    if detail { paint.images.push(bark.relief) }
+    if sheet is .Some(fine) {
+        paint.images.push(fine.color)
+        if detail { paint.images.push(fine.relief) }
+    }
+    paint
+}
+
+priv fn pour(mut c: Cut, mesh: arteries.Mesh, b: Batch, i: u64, sheet: Option<Leaves>) needs { veins.Page } {
+    let groups = c.groups.clone()
+    if sheet is .Some(_) { groups[1] = c.pipe.group(1, move material(c.layer, c.bark, sheet)) }
+    let batch = arteries.Batch { mesh: mesh.clone(), groups }
+    let draw = arteries.Draw { count: b.triangles * 3, instances: 0, uniform_offset: i.to_u32() * 256 }
+    c.drops.push(flesh.Drop { batch, draw, chunk: flesh.Chunk { flow: b.flow } })
+}
+
+priv fn shadows(mut g: Growth, mut t: flesh.Tray, mut tape: veins.Tape) needs { veins.Page } {
+    let corners = t.surface.floats(.Vertex, [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0])
+    let indices = t.surface.indices([0, 2, 1, 1, 2, 3])
+    let spots = t.surface.buffer(.Vertex, g.spots.len().to_u32() * 4)
+    t.surface.stream(mut tape, spots, g.spots)
+    g.shade_upload = if t.surface.device == 0 { 0 } else { (tape.used - 1).to_u32() }
+    let style = arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }
+    let ink = shade.pour(if t.budget.motion { .Moving } else { .Still })
+    let p = t.surface.pipeline(ink, move style, move [
+        arteries.Layout { stride: 8, lanes: [arteries.Attribute { location: 0 }] }
+        arteries.Layout { stride: 36, instance: true, lanes: [
+            arteries.Attribute { location: 1 }, arteries.Attribute { location: 2, offset: 16 }, arteries.Attribute { location: 3, offset: 32 }
+        ] }
+    ])
+    let mesh = p.mesh(move [arteries.Stream { buffer: corners }, arteries.Stream { buffer: spots }], .Some(indices))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Clear)] }
+    g.shade_flow = t.flow()
+    let chunk = flesh.Chunk { flow: g.shade_flow }
+    t.add(.Clear, move p, move [flesh.Drop { batch, chunk, draw: arteries.Draw { count: 6, instances: 0 } }])
+}
+
+/// The plants halfway into a tray, shape after shape.
+pub struct Planting {
+    tray: bank.Tray
+    begun: bool = false
+    slices: Vec<Slice> = []
+    /// WebGL2 has one buffer for the rows of every shape.
+    shared: Option<arteries.Buffer> = .None
+    early: bool = false
+    boughs: bool = false
+    cuts: Vec<Cut> = []
+    at: u64 = 0
+    painting: Twigs = Twigs {}
+    sheets: Vec<(Leaf, Leaves)> = []
+    current: Option<Leaves> = .None
+    crown: Spread = Spread {}
+    close: Option<arteries.Stream> = .None
+    pigments: Vec<(Leaf, Vec<u8>)> = []
+    views: Profiles = Profiles {}
+}
+
+pub fn Planting.new() -> Planting { Planting { tray: bank.Tray.new() } }
+
+/// Triangles or points that are let out of the bag in one step.
+priv const HANDFUL: u64 = 4096
+
+pub fn Growth.add(mut g: Growth, mut t: flesh.Tray, mut tape: veins.Tape, bag: bank.Bag, leaves: Leaves, sprigs: [marrow.Sprig], world: skeleton.World = .Forest)
+    needs { veins.Page } fails { bank.Spoiled } {
+    let k = Planting.new()
+    while !g.step(mut t, mut tape, bag, leaves, sprigs, mut k, world)? {}
+}
+
+/// The same, a little at a time. True once all of it is there.
+pub fn Growth.step(mut g: Growth, mut t: flesh.Tray, mut tape: veins.Tape, bag: bank.Bag, leaves: Leaves, sprigs: [marrow.Sprig], mut k: Planting, world: skeleton.World = .Forest) -> bool
+    needs { veins.Page } fails { bank.Spoiled } {
+    if !k.begun {
+        g.budget = t.budget
+        k.slices = survey(mut g, bag, sprigs, world)?
+        let room = fit(mut g, sprigs)
+        if room.to_u64() * 12 > g.poses.len() || room == 0 { fail .Torn }
+        // WebGL2 shares one buffer. WebGPU sends just the occupied rows of each shape.
+        if t.surface.device == 0 {
+            let poses = t.surface.buffer(.Vertex, room * 48)
+            t.surface.stream(mut tape, poses, g.poses[0..room.to_u64() * 12])
+            k.shared = .Some(poses)
+        }
+        k.begun = true
+        return false
+    }
+    if k.cuts.is_empty() {
+        let words: Vec<f32> = [0.0f32 for _ in 0..k.slices.len() * 64]
+        for i in 0..k.slices.len() {
+            shape_words(mut words[i * 64..(i + 1) * 64], bag.shape(k.slices[i].shape), k.slices[i], t.budget.motion, world)
+        }
+        let shapes = t.surface.floats(.Uniform, words)
+        k.early = t.budget.motion && t.surface.device != 0
+        k.boughs = k.early && (g.mountain || (world == .Forest && t.budget.cascades >= 3))
+        for layer in [Layer.Gaps, .Silhouette, .Blades, .Boughs, .Covered, .Pool, .Shore, .Herb, .Front, .Crown, .Hill] {
+            let wanted = match layer {
+                .Blades | .Covered => k.early && !g.mountain
+                .Boughs | .Front => k.boughs
+                .Crown => !k.boughs || !g.mountain
+                .Pool | .Shore => world == .Coast
+                .Herb => world != .Coast
+                _ => true
+            }
+            if wanted { k.cuts.push(cut(t, layer, leaves, shapes, world)) }
+        }
+        return false
+    }
+    if k.at < k.slices.len() {
+        let slice = k.slices[k.at]
+        if !k.ready(slice.leaf, t.surface, leaves) { return false }
+        if slice.profile {
+            if k.views.side < 8 {
+                for (kind, paint) in k.pigments {
+                    if kind != slice.leaf { continue }
+                    k.views.turn(k.tray, bag.shape(k.slices[k.at-1].shape), kind, paint)
+                    return false
+                }
+                fail .Torn
+            }
+            k.views.card(mut k.tray, bag.shape(slice.shape))
+            let color = sheet(t.surface, mut k.views.pixels, 512, .Srgb, leaves.color.sampler)
+            k.current = .Some(Leaves { color, relief: leaves.relief })
+            k.views = Profiles {}
+        } else if !bag.thaw_some(slice.shape, mut k.tray, HANDFUL)? { return false }
+        k.plant(mut g, mut t, mut tape, bag, world)?
+        return false
+    }
+    for c in move std.mem.take(mut k.cuts) { t.add(c.layer.pass(), move c.pipe, move c.drops) }
+    shadows(mut g, mut t, mut tape)
+    true
+}
+
+priv fn Planting.ready(mut k: Planting, kind: Leaf, surface: arteries.Surface, original: Leaves) -> bool needs { veins.Page } {
+    k.current = .None
+    if kind == .Bare { return true }
+    for (species, leaves) in k.sheets {
+        if species == kind { k.current = .Some(leaves); return true }
+    }
+    if k.painting.kind != kind { k.painting = Twigs.new(kind) }
+    if k.painting.count < 4 {
+        k.painting.paint()
+        return false
+    }
+    let n = k.painting.side.to_u32() * 2
+    if k.slices[k.at].portrait { k.pigments.push((kind, k.painting.color.clone())) }
+    let color = sheet(surface, mut k.painting.color, n, .Srgb, original.color.sampler)
+    let relief = sheet(surface, mut k.painting.relief, n, .Color, original.relief.sampler)
+    k.sheets.push((kind, Leaves { color, relief }))
+    k.painting = Twigs {}
+    false
+}
+
+priv fn Planting.pour(mut k: Planting, layer: Layer, mesh: arteries.Mesh, b: Batch, i: u64) needs { veins.Page } {
+    for c in mut k.cuts { if c.layer == layer { pour(mut c, mesh, b, i, k.current) } }
+}
+
+priv fn Planting.mesh(k: Planting, layer: Layer, move streams: Vec<arteries.Stream>, index: arteries.Buffer) -> arteries.Mesh needs { veins.Page } fails { bank.Spoiled } {
+    for c in k.cuts { if c.layer == layer { return c.pipe.mesh(move streams, .Some(index)) } }
+    fail .Torn
+}
+
+/// Puts the shape that lies in the tray on the card, for every draw that uses it.
+priv fn Planting.plant(mut k: Planting, mut g: Growth, mut t: flesh.Tray, mut tape: veins.Tape, bag: bank.Bag, world: skeleton.World) needs { veins.Page } fails { bank.Spoiled } {
+    if k.tray.scabs.is_empty() { fail .Torn }
+    if k.tray.wide_corners.is_empty() { k.tray.wide_corners = [index.to_u32() for index in k.tray.corners] }
+    let slice = k.slices[k.at]
+    if slice.grass != .None { comb(mut k.tray.scabs, k.tray.wide_corners, slice.grass, bag.shape(slice.shape).span) }
+    if slice.floor > 0 {
+        fringe(mut k.tray, bag.shape(slice.shape), slice.floor, t.budget.cascades == 4)
+    } else if slice.leaf != .Bare && !slice.profile {
+        let roots = stems_of(k.tray.scabs.len(), k.tray.wide_corners)
+        if world == .Forest && (slice.leaf is .Oak | .Beech | .Birch) {
+            let trunk = bag.shape(slice.shape)
+            flares(mut k.tray.scabs, roots, trunk.from, trunk.span, slice.leaf)
+        }
+        dress(mut k.tray.scabs, roots, slice.leaf, slice.middle, world)
+        if slice.portrait {
+            let size = bag.shape(slice.shape)
+            taper(mut k.tray, roots, slice.middle)
+            if slice.middle {
+                spread(mut k.tray, size, mut k.crown)
+            } else {
+                k.crown = Spread { shoots: gather_tips(k.tray.scabs, roots), center: size.from, scale: size.span }
+                second_flush(mut k.tray, k.crown, t.budget.cascades == 4)
+            }
+        }
+    }
+    let v = t.surface.records(k.tray.scabs.view_of(), veins.Page.signed(k.tray.scabs[0].at))
+    let index = t.surface.indices(k.tray.wide_corners)
+    let tree = g.batches[k.at].tree
+    let stems = if tree { t.surface.floats(.Vertex, sprays(k.tray.scabs, k.tray.wide_corners, bag.shape(slice.shape).span)) } else { v }
+    while k.at < k.slices.len() && k.slices[k.at].shape == slice.shape {
+        let i = k.at
+        g.batches[i].flow = t.flow()
+        g.batches[i].triangles = (k.tray.wide_corners.len() / 3).to_u32()
+        let b = g.batches[i]
+        let rows = match k.shared {
+            .Some(poses) => arteries.Stream { buffer: poses, offset: b.from * 48 }
+            .None => {
+                if b.room == 0 { fail .Torn }
+                let buffer = t.surface.buffer(.Vertex, b.room * 48)
+                let at = b.from.to_u64() * 12
+                t.surface.stream(mut tape, buffer, g.poses[at..at + b.room.to_u64() * 12])
+                g.batches[i].upload = (tape.used - 1).to_u32()
+                arteries.Stream { buffer }
+            }
+        }
+        let streams: Vec<arteries.Stream> = [arteries.Stream { buffer: v }, rows]
+        if tree {
+            streams.push(arteries.Stream { buffer: stems })
+            let early = k.boughs && b.casts && (g.mountain || b.layered)
+            let layer: Layer = if early { .Front } else if b.casts { .Crown } else { .Hill }
+            let mesh = k.mesh(layer, move streams, index)?
+            k.pour(layer, mesh, b, i)
+            if b.casts {
+                if early { k.pour(.Boughs, mesh, b, i) }
+                // Cast the near shadow with the lighter branches and the near tree's own rows.
+                if slice.portrait && !slice.middle { k.close = .Some(rows) }
+                else {
+                    if k.close is .Some(near) {
+                        let light = k.mesh(.Gaps, move [arteries.Stream { buffer: v }, near, arteries.Stream { buffer: stems }], index)?
+                        let caster = b
+                        caster.flow = g.batches[i-1].flow
+                        k.pour(.Gaps, light, caster, i)
+                        k.close = .None
+                    }
+                    k.pour(.Gaps, mesh, b, i)
+                }
+            }
+        } else {
+            let crowded = k.early && b.layered && !g.mountain
+            let layer: Layer = if crowded { .Covered } else if world == .Coast { .Shore } else { .Herb }
+            if bag.shape(slice.shape).make == .Folding {
+                if world != .Coast || k.tray.folds.len() != k.tray.scabs.len() { fail .Torn }
+                let shut = t.surface.records(k.tray.folds.view_of(), veins.Page.signed(k.tray.folds[0]))
+                streams.push(arteries.Stream { buffer: shut })
+                layer = .Pool
+            }
+            let mesh = k.mesh(layer, move streams, index)?
+            k.pour(layer, mesh, b, i)
+            if crowded { k.pour(.Blades, mesh, b, i) }
+            if b.casts { k.pour(.Silhouette, mesh, b, i) }
+        }
+        k.at += 1
+    }
+}

@@ -1,0 +1,77 @@
+/// The living title: Bun waits at the start while a slow camera frames him, beside the menu on a wide screen and above it on a tall one.
+namespace gaze
+
+/// How far a tall picture moves up to make room for the menu, in shares of its height.
+priv const TITLE_LIFT: f64 = 0.21
+/// Seconds into the title and out of it.
+priv const TITLE_BLEND: f64 = 0.75
+
+@repr(u8) @derive(Copy, Eq)
+priv enum Scene { Off, In, Hold, Out }
+
+@repr(C)
+priv struct Title {
+    scene: Scene = .Off
+    /// The title was shown before, so the next one blends in.
+    seen: bool = false
+    t: f64 = 0.0
+    from: Pose = Pose {}
+    shown: Pose = Pose {}
+}
+
+priv fn title_pose(shot: TitleShot, beat: marrow.Beat, him: Him) -> Pose {
+    let t = if beat.calm { 0.0 } else { beat.time }
+    // The camera waits in front of Bun so he can look back at the player.
+    let angle = him.heading + shot.angle + std.f64.sin(t * 0.16) * 0.055
+    let far = shot.distance + std.f64.sin(t * 0.13) * 0.12
+    let up = shot.height + std.f64.sin(t * 0.11 + 0.5) * 0.045
+    let eye = plus(him.at, Spot { x: std.f64.sin(angle) * far, y: up, z: std.f64.cos(angle) * far })
+    // On a wide screen the menu sits on the left, so look left of Bun and let him stand on the open right side.
+    let fx = him.at.x - eye.x
+    let fz = him.at.z - eye.z
+    let flat = std.f64.hypot(fx, fz)
+    let shift = if shot.side == 0.0 { 0.0 } else { shot.side + std.f64.sin(t * 0.09) * 0.04 }
+    Pose { eye, look: Spot { x: him.at.x + fz / flat * shift, y: him.at.y + shot.look, z: him.at.z - fx / flat * shift }, fov: shot.fov }
+}
+
+/// The picture's pose with the title taken into account, given the one it would have without.
+priv fn title_step(mut t: Title, stage: Staging, beat: marrow.Beat, him: Him, tall: bool, dt: f64, own: Pose) -> Pose {
+    if beat.run.phase == .Title {
+        let pose = title_pose(if tall { stage.title_tall } else { stage.title }, beat, him)
+        if t.scene == .Off {
+            t.from = at_reach(own, him)
+            t.scene = if t.seen { .In } else { .Hold }
+            t.t = 0.0
+        }
+        if t.scene == .In {
+            t.t += dt
+            pose = blend(t.from, pose, smooth(0.0, 1.0, clamp(t.t / TITLE_BLEND, 0.0, 1.0)))
+            if t.t >= TITLE_BLEND { t.scene = .Hold }
+        } else {
+            t.scene = .Hold
+        }
+        t.shown = pose
+        t.seen = true
+        return pose
+    }
+    if t.scene == .Off { return own }
+    if t.scene != .Out {
+        t.from = t.shown
+        t.scene = .Out
+        t.t = 0.0
+    }
+    t.t += dt
+    let k = smooth(0.0, 1.0, clamp(t.t / TITLE_BLEND, 0.0, 1.0))
+    if k >= 1.0 {
+        t.scene = .Off
+        return own
+    }
+    blend(t.from, at_reach(own, him), k)
+}
+
+/// The same picture, looking at a point as far off as Bun is.
+priv fn at_reach(p: Pose, him: Him) -> Pose {
+    let way = minus(p.look, p.eye)
+    let reach = std.f64.max(1.0, size(minus(p.eye, him.at)))
+    Pose { look: along(p.eye, times(way, 1.0 / size(way)), reach), ..p }
+}

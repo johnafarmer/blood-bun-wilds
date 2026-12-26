@@ -1,0 +1,405 @@
+/// The crust of the world: the very grid Bun stands on, cut into patches 16 m wide. Each patch has four meshes, and all four keep every
+/// point of the rim, so a coarse patch closes tightly against a fine one.
+namespace flesh.ground
+
+/// A point of the crust, 20 bytes.
+@repr(C) @derive(Copy)
+pub struct Clod {
+    /// unorm16x4. Half steps of the grid east and south, meters from the path as a share of `AWAY`, and one to spare.
+    pub at: [u16; 4] = [0; 4]
+    /// The very height Bun stands on.
+    pub height: f32 = 0.0
+    /// snorm16x2. How the land leans east and south. It always looks up, so the third part follows from these.
+    pub lean: [i16; 2] = [0; 2]
+    /// unorm8x4. The two covers of this place, how damp it is, and its share of the sky.
+    pub layers: [u8; 4] = [0; 4]
+}
+
+/// Farther than this from the path, all land is equally wild.
+pub const AWAY: f32 = 5.0
+/// Meshes of a patch, each with half the detail of the one before.
+pub const LOOKS: u64 = 4
+/// Room for the patches of the widest world.
+pub const PATCHES: u64 = 832
+
+@repr(C) @derive(Copy)
+pub struct Patch {
+    pub center: math.Vec3 = math.Vec3 {}
+    pub radius: f32 = 0.0
+    /// A narrow bank can fit entirely between two far samples, so a steep patch keeps its lip and foot.
+    pub steep: bool = false
+    pub first: [u32; 4] = [0; 4]
+    pub count: [u32; 4] = [0; 4]
+}
+
+pub struct Crust {
+    /// The grid's first corner, and half a step of it.
+    pub from: math.Vec2 = math.Vec2 {}
+    pub half: f32 = 0.5
+    pub clods: Vec<Clod> = []
+    pub corners: Vec<u32> = []
+    pub patches: Vec<Patch> = []
+}
+
+/// What one place of a world lets grow into its soil: moss or its like, and meadow grass or its like. 0 for none.
+@derive(Copy)
+pub struct Cover { pub first: f32 = 0.0, pub second: f32 = 0.0 }
+
+priv fn share(x: f32) -> f32 { marrow.clamp(x, 0.0, 1.0) }
+
+fn unorm16(x: f32) -> u16 { (share(x) * 65535.0 + 0.5).to_u16() }
+
+fn unorm8(x: f32) -> u8 { (share(x) * 255.0 + 0.5).to_u8() }
+
+fn snorm16(x: f32) -> i16 { std.f32.round(marrow.clamp(x, -1.0, 1.0) * 32767.0).to_i16() }
+
+/// A water and how far its damp can reach. Most of the land is nowhere near it, and one look at this says so.
+pub struct Basin { water: marrow.Water, low: math.Vec2, high: math.Vec2 }
+
+pub fn basins(bones: marrow.Bones) -> Vec<Basin> {
+    let out: Vec<Basin> = []
+    for water in bones.waters[0..bones.water_count.to_u64()] {
+        let low = math.Vec2.new(std.f32.INFINITY, std.f32.INFINITY)
+        let high = low.neg()
+        for bend in water.line[0..water.bends.to_u64()] {
+            let reach = bend.w + 4.0
+            low = low.min(math.Vec2.new(bend.x - reach, bend.z - reach))
+            high = high.max(math.Vec2.new(bend.x + reach, bend.z + reach))
+        }
+        out.push(Basin { water, low, high })
+    }
+    out
+}
+
+/// How damp the ground is here: soaked in a stream, and fading up its banks. A waterfall throws its spray farther.
+pub fn damp(basins: [Basin], p: math.Vec3) -> f32 {
+    let wet: f32 = 0.0
+    for basin in basins {
+        if p.x < basin.low.x || p.z < basin.low.y || p.x > basin.high.x || p.z > basin.high.y { continue }
+        let spray = basin.water.flow == .Fall
+        let bends = basin.water.bends.to_u64()
+        for i in 0..bends {
+            let a = basin.water.line[i]
+            let b = basin.water.line[std.num.min(i + 1, bends - 1)]
+            let dx = b.x - a.x
+            let dz = b.z - a.z
+            let long = dx * dx + dz * dz
+            let t = if long > 0.0 { share(((p.x - a.x) * dx + (p.z - a.z) * dz) / long) } else { 0.0 }
+            let x = p.x - a.x - dx * t
+            let z = p.z - a.z - dz * t
+            let gap = std.f32.sqrt(x * x + z * z) - marrow.lerp(a.w, b.w, t)
+            let above = p.y - marrow.lerp(a.y, b.y, t)
+            let near = 1.0 - marrow.smoothstep(-0.1, if spray { 4.0 } else { 1.65 }, gap)
+            wet = std.num.max(wet, near * (1.0 - marrow.smoothstep(0.05, if spray { 2.0 } else { 0.93 }, above)))
+        }
+    }
+    wet
+}
+
+/// The covers here, each place washing into the next over 12 m.
+priv fn cover_at(zones: [marrow.Zone], covers: [Cover], s: f32) -> Cover {
+    let sum = Cover {}
+    for zone in zones {
+        let part = marrow.smoothstep(zone.from - 6.0, zone.from + 6.0, s) * (1.0 - marrow.smoothstep(zone.to - 6.0, zone.to + 6.0, s))
+        let cover = covers[zone.name.to_u64()]
+        sum.first += part * cover.first
+        sum.second += part * cover.second
+    }
+    sum
+}
+
+/// Slopes are read over a meter and a half at least, so the light rolls over the grid instead of tripping on it.
+fn lean(soil: skeleton.Soil, x: f64, z: f64) -> math.Vec3 {
+    let span = std.f64.max(soil.cell, 1.5)
+    let dx = soil.height(x - span, z) - soil.height(x + span, z)
+    let dz = soil.height(x, z - span) - soil.height(x, z + span)
+    math.Vec3.new(dx.to_f32(), (2.0 * span).to_f32(), dz.to_f32()).normalize_or_zero()
+}
+
+/// Points this many grid lines apart share one look for the stretch of path that can be nearest to them.
+const NEIGHBORS: u64 = 16
+
+/// `pieces_near` answers for a place and the meters round it. Adds one more row of them, and says whether there is none left to add.
+fn near_path(mut near: Vec<(u64, u64)>, soil: skeleton.Soil, pieces_near: (skeleton.Spot, f64) -> (u64, u64)) -> bool {
+    let across = (soil.count_x + NEIGHBORS - 1) / NEIGHBORS
+    let down = (soil.count_z + NEIGHBORS - 1) / NEIGHBORS
+    let z = near.len() / across
+    if z == down { return true }
+    let side = NEIGHBORS.to_f64() * soil.cell
+    for x in 0..across {
+        let middle = skeleton.Spot { x: soil.origin.x + (x.to_f64() + 0.5) * side, z: soil.origin.z + (z.to_f64() + 0.5) * side }
+        near.push(pieces_near(middle, side * 0.7072))
+    }
+    false
+}
+
+/// The land alone on its way, before anything is said about what covers it: the points row by row, then the hearts, then patch after
+/// patch.
+struct Baring {
+    crust: Crust = Crust {}
+    hearts: Vec<u32> = []
+    steep: Vec<bool> = []
+    /// The next point, and once all of them stand, the corner of the next patch.
+    at: u64 = 0
+    grid: Grid = Grid {}
+    x: u64 = 0
+    z: u64 = 0
+}
+
+fn bare_crust(soil: skeleton.Soil) -> Crust {
+    let b = Baring {}
+    while !b.step(soil) {}
+    std.mem.replace(mut b.crust, Crust {})
+}
+
+/// Points laid in one step.
+const ARMFUL: u64 = 256
+
+/// An armful of points or one patch. True once the land is whole.
+fn Baring.step(mut b: Baring, soil: skeleton.Soil) -> bool {
+    let count = soil.count_x * soil.count_z
+    if b.steep.is_empty() {
+        b.crust = Crust { from: math.Vec2.new(soil.origin.x.to_f32(), soil.origin.z.to_f32()), half: soil.cell.to_f32() * 0.5 }
+        b.hearts = hearts(soil)
+        b.crust.clods = Vec.with_capacity(count + b.hearts.len())
+        b.steep = Vec.with_capacity<bool>(count)
+    }
+    let all = count + b.hearts.len()
+    if b.at == all { return b.cut(soil) }
+    let to = std.num.min(all, b.at + ARMFUL)
+    for i in b.at..to { b.lay(soil, i) }
+    b.at = to
+    if to == all { b.grid = Grid.over(soil, b.hearts) }
+    false
+}
+
+priv fn Baring.lay(mut b: Baring, soil: skeleton.Soil, i: u64) {
+    let wide = soil.count_x
+    let count = wide * soil.count_z
+    // A heart stands in the middle of its square, half a step from the corner it is counted by.
+    let heart = i >= count
+    let at = if heart { b.hearts[i - count].to_u64() } else { i }
+    let half = if heart { 1u64 } else { 0 }
+    let east = at % wide * 2 + half
+    let south = at / wide * 2 + half
+    let (x, z) = (soil.origin.x + east.to_f64() * soil.cell * 0.5, soil.origin.z + south.to_f64() * soil.cell * 0.5)
+    let n = lean(soil, x, z)
+    if !heart { b.steep.push(n.y < 0.6) }
+    b.crust.clods.push(Clod { at: [east.to_u16(), south.to_u16(), 0, 0], height: soil.height(x, z).to_f32(), lean: [snorm16(n.x), snorm16(n.z)] })
+}
+
+/// A crust on its way: first the land, then what covers each point of it.
+pub struct Crusting {
+    land: Baring = Baring {}
+    laid: bool = false
+    basins: Vec<Basin> = []
+    /// The stretch of path nearest to each block of points.
+    near: Vec<(u64, u64)> = []
+    beside: skeleton.Beside = skeleton.Beside {}
+    at: u64 = 0
+    /// Solids that have shaded the hearts so far.
+    solid: u64 = 0
+}
+
+/// `shade` is the soil's share of the sky, and `spine` the main path. `covers` has one for each place of the world.
+pub fn crust(bones: marrow.Bones, soil: skeleton.Soil, shade: skeleton.Soil, spine: skeleton.Spine, covers: [Cover]) -> Crust {
+    let c = Crusting {}
+    while !c.step(bones, soil, shade, spine, covers) {}
+    c.take()
+}
+
+/// The finished crust. After this it can begin another one.
+pub fn Crusting.take(mut c: Crusting) -> Crust { std.mem.replace(mut c, Crusting {}).land.crust }
+
+/// A little more of it. True once the crust is whole.
+pub fn Crusting.step(mut c: Crusting, bones: marrow.Bones, soil: skeleton.Soil, shade: skeleton.Soil, spine: skeleton.Spine, covers: [Cover]) -> bool {
+    if !c.laid {
+        if !c.land.step(soil) { return false }
+        c.laid = true
+        c.basins = basins(bones)
+        return false
+    }
+    if !near_path(mut c.near, soil, { p, round => spine.pieces_near(p, round) }) { return false }
+    let zones = bones.zones[0..bones.zone_count.to_u64()]
+    let across = (soil.count_x + NEIGHBORS - 1) / NEIGHBORS
+    let grid = soil.count_x * soil.count_z
+    if c.at == c.land.crust.clods.len() { return c.shade_hearts(bones, soil) }
+    let to = std.num.min(c.land.crust.clods.len(), c.at + ARMFUL)
+    for i in c.at..to {
+        if i >= grid {
+            c.land.crust.even_heart(i, soil.count_x)
+            continue
+        }
+        let clod = c.land.crust.clods[i]
+        let x = soil.origin.x + clod.at[0].to_f64() * soil.cell * 0.5
+        let z = soil.origin.z + clod.at[1].to_f64() * soil.cell * 0.5
+        let p = math.Vec3.new(x.to_f32(), clod.height, z.to_f32())
+        let (from, end) = c.near[clod.at[1].to_u64() / 2 / NEIGHBORS * across + clod.at[0].to_u64() / 2 / NEIGHBORS]
+        c.beside = spine.along_within(x, z, spine.guess(x, z, std.num.clamp(c.beside.piece, from, end - 1)), from, end)
+        let cover = cover_at(zones, covers, c.beside.s.to_f32())
+        clod.at[2] = unorm16(c.beside.away.to_f32() / AWAY)
+        clod.layers = [unorm8(cover.first), unorm8(cover.second), unorm8(damp(c.basins, p)), unorm8(shade.height(x, z).to_f32())]
+        c.land.crust.clods[i] = clod
+    }
+    c.at = to
+    false
+}
+
+/// A heart lies as wet and as grown over as the corners round it do on the whole. On a steep bank it would stand out as a dark tooth.
+priv fn Crust.even_heart(mut c: Crust, i: u64, wide: u64) {
+    let at = c.clods[i].at
+    let k = at[1].to_u64() / 2 * wide + at[0].to_u64() / 2
+    let around = [c.clods[k], c.clods[k + 1], c.clods[k + wide], c.clods[k + wide + 1]]
+    let away: u32 = 2
+    for a in around { away += a.at[2].to_u32() }
+    c.clods[i].at[2] = (away / 4).to_u16()
+    for lane in 0u64..3 {
+        let sum: u32 = 2
+        for a in around { sum += a.layers[lane].to_u32() }
+        c.clods[i].layers[lane] = (sum / 4).to_u8()
+    }
+    c.clods[i].layers[3] = 255
+}
+
+/// Solids that shade the hearts in one step.
+priv const STONES: u64 = 32
+
+/// How much of the sky each heart sees. Beside a stump on a steep bank that is not what the corners round it see. True after the last solid.
+priv fn Crusting.shade_hearts(mut c: Crusting, bones: marrow.Bones, soil: skeleton.Soil) -> bool {
+    let count = bones.solid_count.to_u64()
+    let to = std.num.min(count, c.solid + STONES)
+    for n in c.solid..to {
+        let w = skeleton.Weight.of(bones.solids[n])
+        let (x0, x1) = reached(w.middle.x - w.reach(), w.middle.x + w.reach(), soil.origin.x, soil.cell, soil.count_x)
+        let (z0, z1) = reached(w.middle.z - w.reach(), w.middle.z + w.reach(), soil.origin.z, soil.cell, soil.count_z)
+        for v in z0..=z1 {
+            for u in x0..=x1 {
+                let i = c.land.grid.hearts[v * soil.count_x + u].to_u64()
+                if i == 0 { continue }
+                let clod = c.land.crust.clods[i]
+                let x = soil.origin.x + (u.to_f64() + 0.5) * soil.cell
+                let z = soil.origin.z + (v.to_f64() + 0.5) * soil.cell
+                clod.layers[3] = std.num.min(clod.layers[3], unorm8(w.leaves(x, clod.height.to_f64(), z).to_f32()))
+                c.land.crust.clods[i] = clod
+            }
+        }
+    }
+    c.solid = to
+    to == count
+}
+
+/// A saddle bows away from either diagonal of its square. Wherever that would be off by more than a centimeter from what Bun feels, the
+/// square gets a heart: a point in its middle.
+priv fn hearts(soil: skeleton.Soil) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let h = soil.heights.view_of()
+    let wide = soil.count_x
+    for z in 0..soil.count_z - 1 {
+        for x in 0..wide - 1 {
+            let i = z * wide + x
+            if std.f32.abs(h[i] + h[i + wide + 1] - h[i + 1] - h[i + wide]) > 0.04 { out.push(i.to_u32()) }
+        }
+    }
+    out
+}
+
+/// One patch at all its looks. True after the last.
+priv fn Baring.cut(mut c: Baring, soil: skeleton.Soil) -> bool {
+    if c.z + 1 >= soil.count_z || soil.count_x < 2 { return true }
+    let cells = std.num.max(4u64, std.f64.round(4.0 / soil.cell).to_u64() * 4)
+    let (x, z) = (c.x, c.z)
+    let q = Square { x, z, right: std.num.min(x + cells, soil.count_x - 1), bottom: std.num.min(z + cells, soil.count_z - 1) }
+    let low = std.f32.INFINITY
+    let high = std.f32.NEG_INFINITY
+    let patch = Patch {}
+    for j in q.z..=q.bottom {
+        for k in q.x..=q.right {
+            let i = j * soil.count_x + k
+            low = std.num.min(low, soil.heights[i])
+            high = std.num.max(high, soil.heights[i])
+            if c.steep[i] { patch.steep = true }
+        }
+    }
+    let side = soil.cell.to_f32()
+    let size = math.Vec3.new((q.right - x).to_f32() * side, high - low, (q.bottom - z).to_f32() * side)
+    let corner = math.Vec3.new(soil.origin.x.to_f32() + x.to_f32() * side, low, soil.origin.z.to_f32() + z.to_f32() * side)
+    patch.center = corner.add(size.scale(0.5))
+    patch.radius = size.length() * 0.5
+    for look in 0..LOOKS {
+        patch.first[look] = c.crust.corners.len().to_u32()
+        c.grid.weave(q, 1u64 << look.to_u32(), mut c.crust.corners)
+        patch.count[look] = c.crust.corners.len().to_u32() - patch.first[look]
+    }
+    c.crust.patches.push(patch)
+    c.x += cells
+    if c.x + 1 >= soil.count_x {
+        c.x = 0
+        c.z += cells
+    }
+    false
+}
+
+/// Grid lines from one corner of a patch to the other.
+@derive(Copy)
+priv struct Square { x: u64, z: u64, right: u64, bottom: u64 }
+
+/// How many points stand in a row, and for each square the point in its middle, if it has one.
+priv struct Grid { wide: u64 = 0, hearts: Vec<u32> = [] }
+
+priv fn Grid.over(soil: skeleton.Soil, hearts: [u32]) -> Grid {
+    let g = Grid { wide: soil.count_x, hearts: [0u32 for _ in 0..soil.heights.len()] }
+    for i in 0..hearts.len() { g.hearts[hearts[i].to_u64()] = (soil.heights.len() + i).to_u32() }
+    g
+}
+
+/// The triangles of a patch with one square for every `stride` grid lines. Every point on the rim stays.
+priv fn Grid.weave(g: Grid, q: Square, stride: u64, mut out: Vec<u32>) {
+    let z = q.z
+    while z < q.bottom {
+        let x = q.x
+        let far = std.num.min(z + stride, q.bottom)
+        while x < q.right {
+            let end = std.num.min(x + stride, q.right)
+            let a = z * g.wide + x
+            let b = z * g.wide + end
+            let c = far * g.wide + x
+            let d = far * g.wide + end
+            let heart = g.hearts[a].to_u64()
+            let rim = x == q.x || z == q.z || end == q.right || far == q.bottom
+            if stride == 1 && heart > 0 {
+                for i in [a, c, heart, c, d, heart, d, b, heart, b, a, heart] { out.push(i.to_u32()) }
+            } else if stride == 1 || !rim {
+                for i in [a, c, b, b, c, d] { out.push(i.to_u32()) }
+            } else {
+                let middle = (z + far) / 2 * g.wide + (x + end) / 2
+                let fan = Fan { middle, wide: g.wide }
+                fan.side(a, far - z, x == q.x, .Down, mut out)
+                fan.side(c, end - x, far == q.bottom, .Right, mut out)
+                fan.side(d, far - z, end == q.right, .Up, mut out)
+                fan.side(b, end - x, z == q.z, .Left, mut out)
+            }
+            x = end
+        }
+        z = far
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Way { Down, Right, Up, Left }
+
+/// Triangles round one middle point, for a square on the rim of its patch.
+@derive(Copy)
+priv struct Fan { middle: u64, wide: u64 }
+
+priv fn Fan.side(f: Fan, from: u64, long: u64, rim: bool, way: Way, mut out: Vec<u32>) {
+    let line = if way is .Down | .Up { f.wide } else { 1 }
+    let step = if rim { 1u64 } else { long }
+    let at = from
+    let left = long
+    while left > 0 {
+        let next = if way is .Down | .Right { at + line * step } else { at - line * step }
+        if f.middle != at && f.middle != next { for i in [f.middle, at, next] { out.push(i.to_u32()) } }
+        at = next
+        left -= step
+    }
+}

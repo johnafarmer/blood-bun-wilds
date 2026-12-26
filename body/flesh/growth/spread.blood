@@ -1,0 +1,91 @@
+/// Between the nearest branches and the skyline keep every spray on
+/// the same twig. Its four corners carry its color, bend and wind phase.
+namespace flesh.growth
+
+struct Spread {
+    shoots: Vec<[bank.Scab; 4]> = []
+    center: [f32; 3] = [0.0; 3]
+    scale: f32 = 0.0
+}
+
+fn full_tree(leaf: Leaf) -> bool { leaf is .Beech | .Birch | .Oak }
+
+priv fn end_of(p: u16) -> i32 {
+    let v = p.to_i32() % 32768
+    if v < 8192 { 0 } else if v > 24576 { 1 } else { -1 }
+}
+
+fn gather_tips(points: [bank.Scab], roots: [u32]) -> Vec<[bank.Scab; 4]> {
+    let list: Vec<[bank.Scab; 4]> = []
+    let slots = [0u32 for _ in 0..points.len()]
+    for i in 0..points.len() {
+        let p = points[i]
+        if p.at[3] <= 0 { continue }
+        let x = end_of(p.uv[0])
+        let y = end_of(p.uv[1])
+        if x < 0 || y < 0 { continue }
+        let root = roots[i].to_u64()
+        if slots[root] == 0 {
+            list.push([bank.Scab {}; 4])
+            slots[root] = list.len().to_u32()
+        }
+        list[slots[root].to_u64()-1][(x + y*2).to_u64()] = p
+    }
+    list
+}
+
+priv fn point(p: bank.Scab) -> math.Vec3 {
+    math.Vec3.new(p.at[0].to_f32(), p.at[1].to_f32(), p.at[2].to_f32())
+}
+
+fn spread(mut tray: bank.Tray, shape: bank.Shape, mut crown: Spread) {
+    // The branch skeleton comes from the lighter tree. Remove its
+    // sprays before putting the close tree's tips on it.
+    let n = 0u64
+    for i in 0..tray.wide_corners.len()/3 {
+        if tray.scabs[tray.wide_corners[i*3].to_u64()].at[3] > 0 { continue }
+        for j in 0..3 { tray.wide_corners[n+j] = tray.wide_corners[i*3+j] }
+        n += 3
+    }
+    tray.wide_corners.truncate(n)
+    // Let the sun see the highest sprays first. Their shadows can
+    // cover the lower leaves before those pixels need a painting.
+    crown.shoots.sort_by { a, b => b[0].at[1].cmp(a[0].at[1]) }
+    for fan in crown.shoots {
+        let a = tray.scabs.len().to_u32()
+        for p in fan {
+            let at = p
+            for j in 0..3 {
+                let v = (crown.center[j] - shape.from[j]) * 32767.0 + p.at[j].to_f32() * crown.scale
+                at.at[j] = std.f32.round(std.num.clamp(v / shape.span, -32767.0, 32767.0)).to_i16()
+            }
+            tray.scabs.push(at)
+        }
+        // The picture can be mirrored. Keep the face turned the way
+        // the normals point, whichever corner was first.
+        let normal = fan[0].normal
+        let up = math.Vec3.new(normal[0].to_f32(), normal[1].to_f32(), normal[2].to_f32())
+        let face = point(fan[1]).sub(point(fan[0])).cross(point(fan[2]).sub(point(fan[0])))
+        let b = if face.dot(up) > 0.0 { 1u32 } else { 2u32 }
+        for i in [0u32, b, 3-b, 3-b, b, 3] { tray.wide_corners.push(a+i) }
+    }
+}
+
+test "the middle tree keeps the four outer tips together in their own wind" {
+    let points: Vec<bank.Scab> = [bank.Scab {}]
+    for v in [32700u16, 16384, 64] {
+        for u in [49152u16, 65500, 32800] {
+            points.push(bank.Scab { uv: [u, v], at: [0, 0, 0, 120] })
+            points.push(bank.Scab { uv: [v, u], at: [0, 0, 0, 80] })
+        }
+    }
+    let roots = [if i == 0 { 0u32 } else { 1 + (i.to_u32()%2) } for i in 0..points.len()]
+    let tips = gather_tips(points, roots)
+    assert tips.len() == 2
+    for fan in tips {
+        for p in fan { assert p.at[3] == fan[0].at[3] && p.at[3] > 0 }
+        assert fan[0].uv[0] < fan[1].uv[0] && fan[0].uv[1] < fan[2].uv[1]
+        assert fan[3].uv == [fan[1].uv[0], fan[2].uv[1]]
+    }
+    assert tips[0][0].at[3] != tips[1][0].at[3]
+}

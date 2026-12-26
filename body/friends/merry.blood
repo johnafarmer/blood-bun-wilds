@@ -1,0 +1,79 @@
+/// A friend who has just found the button for a whirl and never lets it be. He whirls all the time and wherever he is, runs this way and
+/// that, jumps, hops, takes the jump a whirl gives him as well, and dashes, all for the joy of it. He gets nowhere in particular.
+namespace friends
+
+/// Steps between two presses of the button. Pressed again in the middle of a whirl, the next one follows at once.
+priv const TWIRL: u32 = 10
+/// How often a second he jumps from the ground, takes one more jump in the air, and dashes.
+priv const LEAPS: f64 = 1.6
+priv const MORE: f64 = 4.0
+priv const DASHES: f64 = 0.5
+
+@derive(Copy)
+pub struct Merry {
+    priv seed: marrow.Seed
+    /// Where he runs, how fast, how that bends, and for how many steps.
+    priv heading: f64 = 0.0
+    priv push: f64 = 1.0
+    priv bend: f64 = 0.0
+    priv left: u32 = 0
+    /// Steps he goes on holding jump, or keeps his finger off it when it was just up.
+    priv holds: u32 = 0
+    priv rests: u32 = 0
+    priv beat: u32 = 0
+    /// Knows the button. Without it he does everything else, to hold the two against each other.
+    pub whirls: bool = true
+    /// Steps until his mood changes, on the way and in a romp.
+    priv travels: u32 = 0
+    priv romps: u32 = 0
+}
+
+/// On a way somewhere he is a traveller who whirls, then has a romp, and then remembers where he was going.
+@derive(Copy, Eq)
+priv enum Mood { Travels, Romps, Remembers }
+
+pub fn Merry.new(seed: u32) -> Merry { Merry { seed: marrow.Seed.new(seed * 7919 + 101) } }
+
+priv fn Merry.feels_like(mut m: Merry, a_second: f64) -> bool { m.seed.next() < a_second * STEP }
+
+/// The button goes down and up again all the time, whatever the rest of him does.
+pub fn Merry.twirl(mut m: Merry) -> bool {
+    m.beat += 1
+    m.whirls && m.beat % TWIRL < TWIRL / 2
+}
+
+/// A romp ends with his paws on the ground.
+pub fn Merry.mood(mut m: Merry, stance: marrow.Stance) -> Mood {
+    if m.romps > 0 {
+        if m.romps > 1 { m.romps -= 1 }
+        if m.romps > 1 || !stance.grounded { return .Romps }
+        m.romps = 0
+        return .Remembers
+    }
+    if m.travels == 0 { m.travels = 360 + (m.seed.next() * 720.0).to_u32() }
+    m.travels -= 1
+    if m.travels > 0 { return .Travels }
+    m.romps = 120 + (m.seed.next() * 240.0).to_u32()
+    .Romps
+}
+
+/// What he wants in the next step.
+pub fn Merry.next(mut m: Merry, stance: marrow.Stance, pace: f32) -> marrow.Intent {
+    if m.left == 0 {
+        m.left = 20 + (m.seed.next() * 130.0).to_u32()
+        m.heading = m.seed.next() * PI * 2.0
+        m.bend = (m.seed.next() - 0.5) * 5.0
+        m.push = if m.seed.next() < 0.15 { 0.0 } else { 0.4 + m.seed.next() * 0.6 }
+    }
+    m.left -= 1
+    m.heading += m.bend * STEP
+    let more = if stance.grounded { LEAPS } else if stance.hops_left > 0 { MORE } else { 0.0 }
+    if m.holds > 0 {
+        m.holds -= 1
+        m.rests = 2
+    } else if m.rests > 0 { m.rests -= 1 } else if m.feels_like(more) { m.holds = 2 + (m.seed.next() * 40.0).to_u32() }
+    marrow.Intent {
+        x: (std.f64.sin(m.heading) * m.push).to_f32(), z: (std.f64.cos(m.heading) * m.push).to_f32()
+        jump: m.holds > 0, dash: m.feels_like(DASHES), spin: m.twirl(), pace
+    }
+}

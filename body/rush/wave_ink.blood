@@ -1,0 +1,205 @@
+/// Poured by ichor from `wave.ichor`. Change the source, never this file: it heals over.
+namespace rush.wave
+
+@repr(C) @derive(Copy)
+pub struct Tide {
+    pub time: f32
+    pub front: f32
+    pub foam: f32
+    pub seed: f32
+    pub surge: f32
+    pub parts: f32
+    pub opens: f32
+}
+
+@repr(C) @derive(Copy)
+pub struct Slice {
+    pub long: f32
+    pub roll: f32
+    pub early: f32
+    pub lift: f32
+    pub aside: f32
+    pub wall: f32
+    pub curl: f32
+}
+
+priv const LOOKS: [math.Vec2; 6] = [math.Vec2 { x: 0.03376524, y: 0.085662246 }, math.Vec2 { x: 0.16939531, y: 0.18038079 }, math.Vec2 { x: 0.3806904, y: 0.23395696 }, math.Vec2 { x: 0.6193096, y: 0.23395696 }, math.Vec2 { x: 0.8306047, y: 0.18038079 }, math.Vec2 { x: 0.96623474, y: 0.085662246 }]
+
+/// `slice`, as the card works it out.
+@overflow(wrap)
+pub fn slice(along: f32, tide: Tide) -> Slice {
+    let part: f32 = tide.seed
+    let s: f32 = (along + (part * 37.0))
+    let high: f32 = ((7.4 + (0.45 * std.f32.sin((s * 0.029)))) + (0.25 * std.f32.sin(((s * 0.071) + 1.7))))
+    let open: f32 = ((1.22 + (0.09 * std.f32.sin(((s * 0.043) + 0.6)))) + (0.05 * std.f32.sin((s * 0.097))))
+    let part_2: f32 = tide.front
+    let over: f32 = std.f32.smoothstep(0.0, 1.0, ((part_2 - along) / 17.0))
+    let part_3: f32 = tide.foam
+    let broken: f32 = std.f32.smoothstep(0.0, 1.0, ((part_3 - along) / 14.0))
+    let sinks: f32 = std.f32.smoothstep(0.0, 0.6, broken)
+    let spreads: f32 = std.f32.smoothstep(0.35, 1.0, broken)
+    let awake: f32 = (std.f32.smoothstep((-20.0), 45.0, along) * (1.0 - std.f32.smoothstep(1985.0, 2065.0, along)))
+    let part_4: f32 = tide.time
+    let part_5: f32 = tide.time
+    let lift: f32 = ((0.13 * std.f32.sin(((s * 0.16) - (part_4 * 0.7)))) + (0.07 * std.f32.sin(((s * 0.37) + (part_5 * 0.5)))))
+    let aside: f32 = ((2.6 * std.f32.sin(((s * 0.0125) + 0.4))) + (0.9 * std.f32.sin((s * 0.034))))
+    let part_6: f32 = tide.time
+    let part_7: f32 = tide.time
+    let throws: f32 = ((0.5 + (0.3 * std.f32.sin(((s * 0.105) - (part_6 * 0.42))))) + (0.2 * std.f32.sin((((s * 0.23) + (part_7 * 0.31)) + 2.0))))
+    let part_8: f32 = tide.time
+    let falls: f32 = (std.f32.smoothstep(0.72, 1.0, (0.5 + (0.5 * std.f32.sin((((s * 0.047) - (part_8 * 0.23)) + 1.0))))) * throws)
+    let part_9: f32 = tide.parts
+    let off: f32 = ((along - part_9) / 6.5)
+    let part_10: f32 = tide.opens
+    let lip: f32 = (((awake * (1.0 - over)) * (1.0 - broken)) * (1.0 - (part_10 * std.f32.exp(((((-off) * off) * off) * off)))))
+    let part_11: f32 = tide.surge
+    let part_12: f32 = tide.front
+    let far: f32 = (1.0 + ((0.5 * part_11) * (1.0 - std.f32.smoothstep(4.0, 46.0, (along - part_12)))))
+    let part_13: f32 = tide.time
+    let part_14: f32 = tide.time
+    let heaps: f32 = ((0.5 * std.f32.sin(((s * 0.83) - (part_13 * 2.3)))) + (0.3 * std.f32.sin(((s * 1.7) + (part_14 * 1.9)))))
+    let part_15: f32 = spreads
+    let part_16: f32 = sinks
+    let wall: f32 = (((high + (4.4 * over)) * (1.0 - part_16) + 6.5 * part_16) * (1.0 - part_15) + ((high - 1.1) + heaps) * part_15)
+    let hang: f32 = (((1.8 * ((0.45 + (0.75 * throws)) + (0.5 * falls))) * far) * lip)
+    let part_17: f32 = spreads
+    let part_18: f32 = over
+    Slice { long: (wall + hang), roll: (((open * (1.0 - part_18) + 4.75 * part_18) * (1.0 - part_17) + 1.0 * part_17) * awake), early: ((0.23 * over) * (1.0 - spreads)), lift: (lift * (0.35 + (0.65 * awake))), aside: aside, wall: wall, curl: (((1.95 * ((0.55 + (0.55 * throws)) + (0.5 * falls))) * (0.6 + (0.4 * far))) * lip) }
+}
+
+/// `steepness`, as the card works it out.
+@overflow(wrap)
+pub fn steepness(up: f32, slice: Slice) -> f32 {
+    let part: f32 = slice.wall
+    if (up > part) {
+        let part_2: f32 = slice.long
+        let part_3: f32 = slice.wall
+        let hang: f32 = (part_2 - part_3)
+        let part_4: f32 = slice.wall
+        let t: f32 = std.f32.min(((up - part_4) / std.f32.max(hang, 0.0001)), 1.0)
+        let part_5: f32 = slice.roll
+        let part_6: f32 = slice.roll
+        let part_7: f32 = slice.wall
+        let part_8: f32 = slice.curl
+        return (part_5 + (((((1.25 * part_6) / part_7) * hang) + (part_8 * t)) * t))
+    }
+    let part_9: f32 = slice.wall
+    let q: f32 = std.f32.clamp((up / part_9), 0.0, 1.0)
+    let left: f32 = (1.0 - q)
+    let two: f32 = (left * left)
+    let part_10: f32 = slice.roll
+    let part_11: f32 = slice.early
+    (part_10 * (((q - ((1.0 - ((two * two) * left)) * 0.2)) * 1.25) + ((((part_11 * 16.0) * q) * q) * two)))
+}
+
+@overflow(wrap)
+priv fn between(from_: f32, to: f32, slice: Slice) -> math.Vec2 {
+    let at: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    let i_end: i32 = 6
+    for i in 0i32..i_end {
+        let look: math.Vec2 = LOOKS[i.to_u64()]
+        let part: f32 = look.x
+        let part_2: f32 = part
+        let steep: f32 = steepness((from_ * (1.0 - part_2) + to * part_2), slice)
+        let part_3: f32 = look.y
+        at = math.Vec2 { x: at.x + (std.f32.cos(steep) * part_3), y: at.y + (std.f32.sin(steep) * part_3) }
+    }
+    let part_4: f32 = (to - from_)
+    math.Vec2 { x: (at.x * part_4), y: (at.y * part_4) }
+}
+
+/// `face`, as the card works it out.
+@overflow(wrap)
+pub fn face(up: f32, slice: Slice) -> math.Vec2 {
+    if (up <= 0.0) {
+        return math.Vec2 { x: up, y: 0.0 }
+    }
+    let part: f32 = slice.wall
+    if (up <= part) {
+        return between(0.0, up, slice)
+    }
+    let part_2: math.Vec2 = between(0.0, slice.wall, slice)
+    let part_3: f32 = slice.long
+    let part_4: math.Vec2 = between(slice.wall, std.f32.min(up, part_3), slice)
+    math.Vec2 { x: (part_2.x + part_4.x), y: (part_2.y + part_4.y) }
+}
+
+@overflow(wrap)
+priv fn highest(slice: Slice) -> f32 {
+    let part: f32 = slice.long
+    let part_2: f32 = slice.wall
+    let hang: f32 = (part - part_2)
+    let part_3: f32 = slice.roll
+    if (part_3 >= 3.1415927) {
+        let part_4: f32 = slice.wall
+        let part_5: f32 = slice.early
+        let part_6: f32 = slice.roll
+        return (hang + ((part_4 * (0.8 + (2.36 * part_5))) * (1.0 - (3.1415927 / part_6))))
+    }
+    let part_7: f32 = slice.roll
+    let part_8: f32 = slice.wall
+    let bends: f32 = (((1.25 * part_7) / part_8) * hang)
+    let part_9: f32 = slice.roll
+    let left: f32 = (3.1415927 - part_9)
+    let part_10: f32 = slice.curl
+    if ((bends + part_10) <= left) {
+        return 0.0
+    }
+    let part_11: f32 = slice.curl
+    (hang * (1.0 - ((2.0 * left) / (bends + std.f32.sqrt(((bends * bends) + ((4.0 * part_11) * left)))))))
+}
+
+/// `back`, as the card works it out.
+@overflow(wrap)
+pub fn back(past: f32, slice: Slice) -> math.Vec2 {
+    let part: f32 = slice.long
+    let under: f32 = std.f32.max((part - past), 0.0)
+    let steep: f32 = steepness(under, slice)
+    let part_2: f32 = slice.roll
+    let body: f32 = std.f32.smoothstep(0.0, 0.9, part_2)
+    let thick: f32 = (((0.3 * (1.0 - std.f32.exp(((-past) * 2.5)))) + (0.1 * past)) * body)
+    let part_3: math.Vec2 = face(under, slice)
+    let skin: math.Vec2 = math.Vec2 { x: (part_3.x + (std.f32.sin(steep) * thick)), y: (part_3.y + ((-std.f32.cos(steep)) * thick)) }
+    let over: f32 = highest(slice)
+    let part_4: f32 = slice.long
+    let top: math.Vec2 = face((part_4 - over), slice)
+    let out: f32 = std.f32.max((past - over), 0.0)
+    let fall: f32 = (out / 8.0)
+    let sea: math.Vec2 = math.Vec2 { x: (top.x + out), y: ((top.y + ((0.3 * body) * (1.0 - std.f32.exp(((-out) * 2.5))))) * std.f32.exp(((-fall) * fall))) }
+    let go: f32 = std.f32.smoothstep(0.0, 3.0, out)
+    let part_5: f32 = std.f32.max(go, (1.0 - body))
+    let part_6: f32 = part_5
+    let part_7: f32 = part_5
+    math.Vec2 { x: (skin.x * (1.0 - part_6) + sea.x * part_6), y: (skin.y * (1.0 - part_7) + sea.y * part_7) }
+}
+
+/// `water`, as the card works it out.
+@overflow(wrap)
+pub fn water(along: f32, up: f32, tide: Tide) -> math.Vec3 {
+    let cut: Slice = slice(along, tide)
+    let part: f32 = cut.long
+    let at: math.Vec2 = (if (up <= part) {
+        face(up, cut)
+    } else {
+        let part_2: f32 = cut.long
+        back((up - part_2), cut)
+    })
+    let part_3: f32 = cut.aside
+    let part_4: f32 = cut.lift
+    math.Vec3 { x: (part_3 + at.x), y: (part_4 + at.y), z: along }
+}
+
+/// `sand`, as the card works it out.
+@overflow(wrap)
+pub fn sand(x: f32, along: f32) -> f32 {
+    let ahead: f32 = (along - 2092.0)
+    let beside: f32 = (((-x) - 62.0) + (9.0 * std.f32.sin((along * 0.011))))
+    let bend: f32 = std.f32.clamp((0.5 + ((ahead - beside) / 60.0)), 0.0, 1.0)
+    let part: f32 = bend
+    let inland: f32 = ((beside * (1.0 - part) + ahead * part) + ((30.0 * bend) * (1.0 - bend)))
+    (if (inland < 0.0) {
+        (inland * 0.07)
+    } else {
+        (1.6 * (1.0 - std.f32.exp(((-inland) * 0.045))))
+    })
+}

@@ -1,0 +1,75 @@
+/// What the forest sounds like: robins over the meadow, jays among the boulders, and a nightingale where Rahn naps.
+namespace throat
+
+priv fn forest_menu() -> Menu {
+    let s = shared_sounds(["grass", "soil", "moss", "rock", "wood", "leaf", "mushroom", "gravel", "water", "quilt"])
+    add_once(mut s, "mushroom-bounce")
+    for name in ["bed-meadow", "bed-creek-far", "bed-creek-near", "bed-canopy", "bed-waterfall-far", "bed-waterfall-near", "bed-clearing"] {
+        add_bed(mut s, name)
+    }
+    for name in ["robin", "blackbird", "nightingale", "blackcap", "owl", "jay"] { add_bird(mut s, name) }
+    let layers: Vec<str> = ["music-base", "music-meadow", "music-creek", "music-boulders", "music-canopy", "music-clearing"]
+    for name in layers { add_layer(mut s, name) }
+    add_once(mut s, "music-delivery")
+    Menu { sounds: move s, layers: move layers }
+}
+
+/// The places, by their numbers in the world's own list.
+priv const MEADOW: u64 = 0
+priv const CREEK: u64 = 1
+priv const BOULDERS: u64 = 2
+priv const CANOPY: u64 = 3
+priv const WATERFALL: u64 = 4
+priv const CLEARING: u64 = 5
+
+priv fn plan_forest(mut p: Plan) {
+    let s = forest_menu()
+    know(mut p, s)
+    lay(mut p, s, "music-delivery")
+    p.known.bounce = number_of(s.sounds, "mushroom-bounce")
+    p.stream = Gush { bed: bed_of(p, s, "bed-creek-near"), gain: 0.78 }
+    p.fall = Gush { bed: bed_of(p, s, "bed-waterfall-near"), gain: 0.86 }
+
+    let poured: [(u64, str, f64); 34] = [
+        (MEADOW, "bed-meadow", 0.86), (MEADOW, "bed-canopy", 0.1)
+        (MEADOW, "music-base", 0.52), (MEADOW, "music-meadow", 0.78), (MEADOW, "music-canopy", 0.08)
+        (CREEK, "bed-creek-far", 0.56), (CREEK, "bed-canopy", 0.1)
+        (CREEK, "music-base", 0.46), (CREEK, "music-meadow", 0.12), (CREEK, "music-creek", 0.76), (CREEK, "music-canopy", 0.12)
+        (BOULDERS, "bed-canopy", 0.52), (BOULDERS, "bed-creek-far", 0.26)
+        (BOULDERS, "music-base", 0.5), (BOULDERS, "music-creek", 0.12), (BOULDERS, "music-boulders", 0.78), (BOULDERS, "music-canopy", 0.22)
+        (CANOPY, "bed-canopy", 0.84), (CANOPY, "bed-meadow", 0.14)
+        (CANOPY, "music-base", 0.4), (CANOPY, "music-meadow", 0.18), (CANOPY, "music-boulders", 0.14), (CANOPY, "music-canopy", 0.78)
+        // Water covers almost everything here.
+        (WATERFALL, "bed-waterfall-far", 0.58), (WATERFALL, "bed-canopy", 0.2), (WATERFALL, "bed-creek-far", 0.08)
+        (WATERFALL, "music-base", 0.5), (WATERFALL, "music-creek", 0.3), (WATERFALL, "music-boulders", 0.46), (WATERFALL, "music-canopy", 0.5)
+        (CLEARING, "bed-clearing", 0.86), (CLEARING, "bed-meadow", 0.12)
+        (CLEARING, "music-base", 0.42), (CLEARING, "music-meadow", 0.22)
+    ]
+    for (place, name, gain) in poured { pour(mut p, s, place, name, gain) }
+    pour(mut p, s, CLEARING, "music-canopy", 0.08)
+    pour(mut p, s, CLEARING, "music-clearing", 0.8)
+
+    p.places[MEADOW].chorus = Chorus { min_gap: 5.0, max_gap: 10.0, answered: 0.35, answer_min: 0.9, answer_max: 2.2 }
+    seat(mut p, s, MEADOW, "robin", Singer { weight: 0.65, near: 8.0, far: 20.0 })
+    seat(mut p, s, MEADOW, "blackbird", Singer { weight: 0.35, near: 22.0, far: 34.0, gain: 0.9 })
+
+    p.places[CREEK].chorus = Chorus { min_gap: 6.5, max_gap: 12.5, answered: 0.3, answer_min: 1.0, answer_max: 2.4 }
+    seat(mut p, s, CREEK, "robin", Singer { near: 8.0, far: 24.0, gain: 0.95 })
+
+    // Now and then a jay, and once in a long while an owl far off.
+    p.places[BOULDERS].chorus = Chorus { min_gap: 14.0, max_gap: 26.0, answered: 0.22, answer_min: 1.2, answer_max: 2.8 }
+    seat(mut p, s, BOULDERS, "jay", Singer { weight: 0.93, near: 8.0, far: 26.0, gain: 0.95 })
+    seat(mut p, s, BOULDERS, "owl", Singer { weight: 0.07, near: 32.0, far: 46.0, gain: 0.85, alone: true })
+
+    p.places[CANOPY].chorus = Chorus { min_gap: 2.2, max_gap: 4.6, answered: 0.55, answer_min: 0.8, answer_max: 2.0 }
+    seat(mut p, s, CANOPY, "blackcap", Singer { weight: 0.58, near: 8.0, far: 22.0 })
+    seat(mut p, s, CANOPY, "blackbird", Singer { weight: 0.42, near: 10.0, far: 28.0 })
+
+    p.places[WATERFALL].chorus = Chorus { min_gap: 22.0, max_gap: 40.0, answered: 0.06, answer_min: 1.4, answer_max: 2.8 }
+    seat(mut p, s, WATERFALL, "robin", Singer { weight: 0.6, near: 16.0, far: 30.0, gain: 0.72 })
+    seat(mut p, s, WATERFALL, "blackcap", Singer { weight: 0.4, near: 16.0, far: 30.0, gain: 0.68 })
+
+    // One soft phrase now and then, so nobody wakes.
+    p.places[CLEARING].chorus = Chorus { min_gap: 22.0, max_gap: 40.0, answered: 0.18, answer_min: 1.5, answer_max: 3.0 }
+    seat(mut p, s, CLEARING, "nightingale", Singer { near: 10.0, far: 22.0, gain: 0.62 })
+}

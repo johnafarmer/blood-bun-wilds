@@ -1,0 +1,128 @@
+/// The corner of the beach where the quilt lies: an old log to lean on, a low dune with grass and flowers behind it, a few stones and
+/// shells. Everything is measured from the quilt, x to the sea and z on along the ride, and leaves the way from the board free.
+namespace flesh.instep
+
+/// The dune: its middle, how far it reaches, and how high it is. It rises from the sea's side to the land's.
+priv const DUNE: (f32, f32, f32, f32) = (-4.5, 3.7, 4.6, 1.75)
+/// Where another log lies: the piece, its place, how deep it sits, its yaw, and its size.
+priv const LYING: [(str, f32, f32, f32, f32, f32); 1] = [("drift-log-c", -4.5, -1.3, 0.05, 2.2, 0.55)]
+/// Shells, and tufts and flowers one by one, with their size.
+priv const BY_HAND: [(str, f32, f32, f32); 34] = [
+    ("scallop", -0.74, -1.33, 1.25), ("cockle", 2.9, 1.6, 0.9), ("whelk", -3.1, -2.3, 0.9), ("cockle", 2.4, 2.4, 0.8), ("scallop", 3.4, 2.7, 0.8)
+    ("marram-short", -3.6, -1.1, 0.9), ("marram-short", -3.9, -1.6, 1.0), ("marram-tall", -4.6, -1.8, 0.75), ("marram-short", 0.75, 3.1, 0.7)
+    ("marram-short", 1.0, 3.6, 0.9), ("marram-tall", 0.5, 3.9, 0.7), ("sandwort", -3.4, -0.8, 1.5), ("sandwort", -3.7, -0.5, 1.3)
+    ("sea-pink", -3.54, 1.24, 1.9), ("sea-pink", -3.51, 1.56, 2.1), ("sea-pink", -3.16, 1.57, 1.8), ("sea-pink", -3.80, 1.70, 1.9)
+    ("sea-pink", -3.20, 1.96, 2.0), ("sea-pink", -3.93, 1.13, 1.75), ("sea-pink", -3.77, 2.02, 1.7), ("sea-pink", -1.71, 2.95, 1.7)
+    ("sea-pink", -1.65, 3.31, 1.8), ("sea-pink", -1.97, 3.41, 1.6), ("sea-pink", -1.26, 3.35, 1.6), ("sea-pink", -2.54, 2.29, 1.6)
+    ("sea-holly", -4.06, 0.77, 1.2), ("sea-holly", -2.09, 2.77, 1.1), ("sea-lavender", -2.89, 2.14, 1.3), ("sea-lavender", -2.52, 2.83, 1.3)
+    ("sea-lavender", -1.34, 3.78, 1.2), ("sandwort", -3.57, 0.92, 2.6), ("sandwort", -2.71, 1.83, 2.8), ("sandwort", -1.74, 2.70, 2.4)
+    ("sandwort", -3.19, 1.25, 2.5)
+]
+/// Tufts of grass on the dune, at most.
+priv const TUFTS: u32 = 460
+
+/// How far the dune behind the quilt stands over the sand at a place.
+fn Places.dune(p: Places, x: f32, along: f32) -> f32 {
+    let (mx, mz, wide, high) = DUNE
+    let at = math.Vec2.new(x - p.quilt.x - mx, along - p.quilt.z - mz)
+    // Longer along the log than away from it.
+    let (u, v) = ((at.x + at.y) * 0.7071, (at.y - at.x) * 0.7071)
+    let out = std.f32.sqrt(u * u * 0.55 + v * v * 1.15) / wide
+    high * (1.0 - 0.62 * marrow.smoothstep(-2.4, 3.2, u)) * (1.0 - marrow.smoothstep(0.05, 1.0, out)) * (1.0 + 0.16 * grain(math.Vec3.new(x / 2.6, 3.5, along / 2.6)))
+}
+
+/// What is hard round the quilt, for the pile.
+fn Places.strew_nook(p: Places, mut out: Vec<Find>, sand: (f32, f32) -> f32) {
+    for (name, dx, dz, deep, yaw, scale) in LYING {
+        let (x, z) = (p.quilt.x + dx, p.quilt.z + dz)
+        out.push(Find { name: name.clone(), placed: marrow.Placed { at: math.Vec3.new(x, p.height(x, z, sand) - deep, z), yaw, scale } })
+    }
+}
+
+priv const SPRIGS: u64 = 640
+
+/// Keep it in the lent memory. It draws what grows round the quilt, and the bowl.
+@repr(C)
+pub struct Nook {
+    growth: flesh.growth.Growth
+    sprigs: [marrow.Sprig; 640]
+    count: u32
+    bed: [marrow.Bed; 1]
+    bowl: Bowl
+    log: math.Mat4
+    stones: [math.Vec3; 13]
+}
+
+/// The grass goes on swaying as it did in another recording.
+pub fn Nook.carry(mut n: Nook, old: Nook) { n.growth.carry(old.growth) }
+
+/// What is halfway onto the tray.
+pub struct Gardening { planting: flesh.growth.Planting, grown: bool = false }
+
+pub fn Gardening.new() -> Gardening { Gardening { planting: flesh.growth.Planting.new() } }
+
+/// Nothing has a place yet.
+pub fn Nook.is_bare(n: Nook) -> bool { n.count == 0 }
+
+/// Finds a place for everything. Once, while loading. `bag` is the shore's, and `sand` how high the beach lies.
+pub fn Nook.settle(mut n: Nook, p: Places, bag: bank.Bag, sand: (f32, f32) -> f32) {
+    n.count = 0
+    let dice = marrow.Seed.new(515)
+    let low = std.f32.INFINITY
+    let high = std.f32.NEG_INFINITY
+    let (mx, mz, wide, _) = DUNE
+    for i in 0..BY_HAND.len().to_u32() + TUFTS {
+        let (yaw, tint, lean) = (6.28 * dice.next().to_f32(), dice.next().to_f32(), 0.12 * (dice.next().to_f32() - 0.5))
+        let (name, dx, dz, size): (str, f32, f32, f32) = if i < BY_HAND.len().to_u32() { BY_HAND[i.to_u64()] } else {
+            // Thick on the back of the dune, thin toward its foot, and none on the log.
+            let (turn, far, tall) = (6.28 * dice.next().to_f32(), std.f32.sqrt(dice.next().to_f32()), dice.next().to_f32())
+            let (u, v) = (std.f32.sin(turn) * far * wide * 1.15, std.f32.cos(turn) * far * wide * 0.8)
+            ((if tall < 0.62 { "marram-tall" } else { "marram-short" }).clone(), mx + (u - v) * 0.7071, mz + (u + v) * 0.7071, 0.8 + 0.5 * tall)
+        }
+        let (x, z) = (p.quilt.x + dx, p.quilt.z + dz)
+        if i >= BY_HAND.len().to_u32() && (p.dune(x, z) < 0.12 || beside_log(dx, dz) < 0.3 || crowds_flowers(dx, dz)) { continue }
+        let .Some(piece) = bag.piece_named(name) else { continue }
+        if n.count.to_u64() == SPRIGS { break }
+        let at = math.Vec3.new(x, p.height(x, z, sand), z)
+        low = std.num.min(low, at.y)
+        high = std.num.max(high, at.y)
+        n.sprigs[n.count.to_u64()] = marrow.Sprig { at, yaw, pitch: lean, size, tint: if name.starts_with("marram") { tint * 0.25 } else { tint }, piece: piece.to_u32() }
+        n.count += 1
+    }
+    n.log = p.log_place(p.height(p.quilt.x + LEANS_AT.0, p.quilt.z + LEANS_AT.1, sand))
+    for i in 0u64..13 {
+        let (x, z) = (p.quilt.x + STONES[i].0, p.quilt.z + STONES[i].1)
+        n.stones[i] = math.Vec3.new(x, p.height(x, z, sand), z)
+    }
+    n.bed[0] = marrow.Bed { x: p.quilt.x + mx * 0.5, z: p.quilt.z + mz * 0.5, low, high, set: n.count }
+}
+
+/// Grass keeps back a little from the flowers.
+fn crowds_flowers(dx: f32, dz: f32) -> bool {
+    for (name, x, z, _) in BY_HAND {
+        if name.starts_with("sea-") && math.Vec2.new(dx - x, dz - z).length() < 0.3 { return true }
+    }
+    false
+}
+
+/// Offers a little more of it to the card. True once all is there. `rahn` is his place on the quilt, `dogs.Rahn.pose.place`: the bowl stands
+/// in front of him. `wood` is the silver wood and its relief, the third and fourth of `PAINT`. Add it after the shore.
+pub fn Nook.step(
+    mut n: Nook, mut g: Gardening, mut t: flesh.Tray, mut film: flesh.Film, bag: bank.Bag, leaves: flesh.growth.Leaves, wood: [arteries.Picture], noise: arteries.Picture, rahn: math.Mat4
+) -> bool needs { veins.Page } fails { bank.Spoiled } {
+    if !g.grown {
+        g.grown = n.growth.step(mut t, mut film.tape, bag, leaves, n.sprigs[0..n.count.to_u64()], mut g.planting, .Coast)?
+        return false
+    }
+    offer_log(mut t, n.log, n.stones, wood, noise)
+    n.bowl.add(mut t, mut film, bag, leaves, noise, rahn)?
+    true
+}
+
+/// Before `Film.update`, every beat. `berries` is how many he has brought, and `since` the seconds since Bun let them go, below zero as long
+/// as he has them. `sun` is the way to it.
+@budget(max_heap_allocs: 0)
+pub fn Nook.update(mut n: Nook, mut film: flesh.Film, beat: marrow.Beat, sun: math.Vec3, berries: u32, since: f32) {
+    n.growth.update(mut film, beat, n.bed, n.sprigs[0..n.count.to_u64()], sun)
+    n.bowl.update(mut film, berries, since)
+}

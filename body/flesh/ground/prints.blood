@@ -1,0 +1,216 @@
+/// What Bun does to the sand of the coast: the prints he leaves, and what flies when he digs.
+namespace flesh.ground
+
+/// Prints kept, by tier. The newest takes the place of the oldest.
+priv const PRINTS: [u32; 4] = [60, 120, 200, 260]
+/// Meters he runs between two prints, and half the width of his trail.
+priv const BETWEEN: f32 = 0.17
+priv const TRACK: f64 = 0.052
+
+/// Keep it in the lent memory. Zeros are a good beginning.
+@repr(C)
+pub struct Prints {
+    /// Where each lies and when it was made, then its turn.
+    rows: [f32; 2080] = [0.0; 2080]
+    next: u32 = 0
+    used: u32 = 0
+    limit: u32 = 0
+    right: bool = false
+    /// Where he was at the last print.
+    begun: bool = false
+    priv x: f32 = 0.0
+    priv z: f32 = 0.0
+    priv clock: f32 = 0.0
+    priv flow: u32 = 0
+}
+
+/// Offers the prints. Add them before the sea, which may cover them. `chart` and `water` are the coast's, as for `Land.add_coast`.
+pub fn Prints.add(mut p: Prints, mut t: flesh.Tray, mut film: flesh.Film, tier: flesh.Tier, chart: [f32; 8], water: flesh.Shallows) needs { veins.Page } {
+    p.limit = PRINTS[tier_at(tier)]
+    p.used = std.num.min(p.used, p.limit)
+    p.next %= p.limit
+    let s = t.surface
+    let rows = s.buffer(.Vertex, p.rows.len().to_u32() * 4)
+    s.stream(mut film.tape, rows, p.rows)
+    let block = s.floats(.Uniform, chart)
+    let ink = print.pour(if t.budget.motion { .Moving } else { .Still })
+    let layout = arteries.Layout { stride: 32, instance: true, lanes: [arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 16 }] }
+    let pipe = s.pipeline(ink, move arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }, move [layout])
+    let paint = arteries.Paint { blocks: [block], images: [water.chart] }
+    let batch = arteries.Batch { mesh: pipe.mesh(move [arteries.Stream { buffer: rows }], .None), groups: [t.group(pipe, .Clear), pipe.group(1, move paint)] }
+    p.flow = t.flow()
+    t.add(.Clear, move pipe, move [flesh.Drop { batch, draw: arteries.Draw { count: 6 }, chunk: flesh.Chunk { flow: p.flow } }])
+}
+
+/// Presses a paw into the ground, a little turned out, and tilted as the ground is.
+priv fn Prints.press(mut p: Prints, beat: marrow.Beat, bones: marrow.Bones) {
+    let heading = beat.bun.heading.to_f64()
+    let side = if p.right { -TRACK } else { TRACK }
+    let (s, c) = std.f64.sin_cos(heading)
+    let x = beat.bun.at.x.to_f64() + side * c
+    let z = beat.bun.at.z.to_f64() - side * s
+    let height = flesh.ground_height(bones.ground, x, z)
+    let dx = flesh.ground_height(bones.ground, x - 0.1, z) - flesh.ground_height(bones.ground, x + 0.1, z)
+    let dz = flesh.ground_height(bones.ground, x, z - 0.1) - flesh.ground_height(bones.ground, x, z + 0.1)
+    let up = math.Vec3.new(dx.to_f32(), 0.2, dz.to_f32()).normalize_or_zero()
+    // The shortest turn from straight up to the way the ground looks.
+    let lean = math.Quat { x: up.z, y: 0.0, z: -up.x, w: 1.0 + up.y }.normalize_or_identity()
+    let turn = lean.mul(math.Quat.from_rotation_y(beat.bun.heading + if p.right { -0.12 } else { 0.12 }))
+    let row = [x.to_f32(), height.to_f32() + 0.004, z.to_f32(), beat.time.to_f32(), turn.x, turn.y, turn.z, turn.w]
+    for k in 0u64..8 { p.rows[p.next.to_u64() * 8 + k] = row[k] }
+    p.next = (p.next + 1) % p.limit
+    p.used = std.num.min(p.limit, std.num.max(p.used, if p.next == 0 { p.limit } else { p.next }))
+    p.right = !p.right
+}
+
+/// Call each beat, before `film.update`.
+@budget(max_heap_allocs: 0)
+pub fn Prints.update(mut p: Prints, mut film: flesh.Film, beat: marrow.Beat, bones: marrow.Bones) {
+    let bun = beat.bun
+    // Prints carry the time they were made. From another run that would lie ahead, and they would never fade.
+    if beat.run.clock < p.clock {
+        p.next = 0
+        p.used = 0
+        p.right = false
+        p.begun = false
+    }
+    p.clock = beat.run.clock
+    let moved = math.Vec2.new(bun.at.x - p.x, bun.at.z - p.z).length()
+    if !p.begun || moved >= 1.5 {
+        p.x = bun.at.x
+        p.z = bun.at.z
+        p.begun = true
+    } else if moved >= BETWEEN {
+        p.x = bun.at.x
+        p.z = bun.at.z
+        if p.limit > 0 && bun.grounded && bun.support < 0 && bun.wade <= 0.0 && bun.footing is .Sand | .Soil { p.press(beat, bones) }
+    }
+    if p.flow > 0 { film.instances(p.flow, p.used) }
+}
+
+/// Lumps in the air at once, those of a stroke and those of the burst as the mound gives up its berries, and how fast they fall.
+const GRAINS: u64 = 640
+priv const STROKE: u32 = 70
+priv const BURST: u32 = 190
+priv const FALL: f64 = 7.0
+
+/// A lump: where it is and was a beat ago, how fast it goes, its size, and the ground it comes down on.
+@repr(C) @derive(Copy)
+priv struct Grain { at: [f64; 3] = [0.0; 3], was: [f64; 3] = [0.0; 3], speed: [f64; 3] = [0.0; 3], size: f64 = 0.0, ground: f64 = 0.0 }
+
+/// Keep it in the lent memory.
+@repr(C)
+pub struct Spray {
+    grains: [Grain; 640] = [Grain {}; 640]
+    /// Where each is, its size, and where it was. Without that, smoothing over time would wipe it out.
+    rows: [f32; 5120] = [0.0; 5120]
+    live: u64 = 0
+    priv dice: marrow.Seed = marrow.Seed.new(0)
+    priv flow: u32 = 0
+}
+
+/// The corners of a die of twelve faces, and its triangles, three to a face.
+priv const ROUND: f32 = 0.618034
+priv const LONG: f32 = 1.618034
+priv const DIE: [(f32, f32, f32); 20] = [
+    (-1.0, -1.0, -1.0), (-1.0, -1.0, 1.0), (-1.0, 1.0, -1.0), (-1.0, 1.0, 1.0), (1.0, -1.0, -1.0), (1.0, -1.0, 1.0), (1.0, 1.0, -1.0)
+    (1.0, 1.0, 1.0), (0.0, -ROUND, -LONG), (0.0, -ROUND, LONG), (0.0, ROUND, -LONG), (0.0, ROUND, LONG), (-ROUND, -LONG, 0.0), (-ROUND, LONG, 0.0)
+    (ROUND, -LONG, 0.0), (ROUND, LONG, 0.0), (-LONG, 0.0, -ROUND), (LONG, 0.0, -ROUND), (-LONG, 0.0, ROUND), (LONG, 0.0, ROUND)
+]
+priv const FACES: [u8; 108] = [
+    3, 11, 7, 3, 7, 15, 3, 15, 13, 7, 19, 17, 7, 17, 6, 7, 6, 15, 17, 4, 8, 17, 8, 10, 17, 10, 6, 8, 0, 16, 8, 16, 2, 8, 2, 10
+    0, 12, 1, 0, 1, 18, 0, 18, 16, 6, 10, 2, 6, 2, 13, 6, 13, 15, 2, 16, 18, 2, 18, 3, 2, 3, 13, 18, 1, 9, 18, 9, 11, 18, 11, 3
+    4, 14, 12, 4, 12, 0, 4, 0, 8, 11, 9, 5, 11, 5, 19, 11, 19, 7, 19, 5, 14, 19, 14, 4, 19, 4, 17, 1, 12, 14, 1, 14, 5, 1, 5, 9
+]
+
+/// Six numbers to a corner: where it is, one from the middle, and which way its face looks.
+fn die() -> Vec<f32> {
+    let out: Vec<f32> = []
+    for t in 0u64..36 {
+        let p = [{
+            let (x, y, z) = DIE[FACES[t * 3 + k].to_u64()]
+            math.Vec3.new(x, y, z).normalize_or_zero()
+        } for k in 0u64..3]
+        let n = p[1].sub(p[0]).cross(p[2].sub(p[0])).normalize_or_zero()
+        for c in p { for v in [c.x, c.y, c.z, n.x, n.y, n.z] { out.push(v) } }
+    }
+    out
+}
+
+/// Offers what flies, and its shadow. `noise` is the stone's.
+pub fn Spray.add(mut y: Spray, mut t: flesh.Tray, mut film: flesh.Film, seed: u32, noise: arteries.Picture) needs { veins.Page } {
+    y.live = 0
+    y.dice = marrow.Seed.new(seed ^ 0xd19)
+    let s = t.surface
+    let rows = s.buffer(.Vertex, y.rows.len().to_u32() * 4)
+    s.stream(mut film.tape, rows, y.rows)
+    let corners = s.floats(.Vertex, die())
+    y.flow = t.flow()
+    for pass in [flesh.Pass.Shadow, .Solid] {
+        let lit = pass == .Solid
+        let style = arteries.Style { depth: .Write, cull: true }
+        if lit { style.colors = t.colors() }
+        let ink = if lit { grain.pour(if t.budget.motion { .Moving } else { .Still }) } else { grain_shadow.pour() }
+        let p = s.pipeline(ink, move style, move [
+            arteries.Layout { stride: 24, lanes: [arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 12 }] }
+            arteries.Layout { stride: 32, instance: true, lanes: if lit { [arteries.Attribute { location: 2 }, arteries.Attribute { location: 3, offset: 16 }] } else { [arteries.Attribute { location: 2 }] } }
+        ])
+        let groups: Vec<arteries.Group> = [t.group(p, pass)]
+        if lit { groups.push(p.group(1, move arteries.Paint { images: [noise] })) }
+        let batch = arteries.Batch { mesh: p.mesh(move [arteries.Stream { buffer: corners }, arteries.Stream { buffer: rows }], .None), groups }
+        t.add(pass, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: 108 }, chunk: flesh.Chunk { flow: y.flow } }])
+    }
+}
+
+/// Throws one lump from a place. `spread` is how far to the sides it may go, `back` and `lift` how fast.
+priv fn Spray.throw(mut y: Spray, at: math.Vec3, heading: f64, spread: f64, back: f64, lift: f64) {
+    if y.live >= GRAINS { return }
+    let angle = heading + (y.dice.next() - 0.5) * spread
+    let speed = back * (0.45 + y.dice.next() * 0.8)
+    let g = Grain { ground: at.y.to_f64() }
+    g.at[0] = at.x.to_f64() + (y.dice.next() - 0.5) * 0.1
+    g.at[1] = at.y.to_f64() + 0.03
+    g.at[2] = at.z.to_f64() + (y.dice.next() - 0.5) * 0.1
+    g.was = g.at
+    g.speed = [std.f64.sin(angle) * speed, lift * (0.5 + y.dice.next() * 0.75), std.f64.cos(angle) * speed]
+    // Fine grains, and enough crumbs among them to read on a phone.
+    let coarse = y.dice.next()
+    g.size = 0.005 + coarse * coarse * 0.011
+    y.grains[y.live] = g
+    y.live += 1
+}
+
+/// Call each beat, before `film.update`. A handful flies back past him with every stroke, and a burst as the mound gives up its berries.
+@budget(max_heap_allocs: 0)
+pub fn Spray.update(mut y: Spray, mut film: flesh.Film, beat: marrow.Beat) {
+    for deed in beat.deeds[0..beat.deed_count.to_u64()] {
+        if deed.what == .Scoop { for _ in 0..STROKE { y.throw(deed.at, deed.heading.to_f64() + std.f64.PI, 0.9, 2.1, 1.9) } }
+        if deed.what == .Dug { for _ in 0..BURST { y.throw(deed.at, 0.0, std.f64.PI * 2.0, 0.9, 2.6) } }
+        // A whirl flicks a little of the beach up all round. Sand walks as soil there, as for the prints.
+        if deed.what == .Whirl && deed.footing is .Sand | .Soil && beat.bun.grounded && beat.bun.support < 0 && beat.bun.wade <= 0.0 && !beat.calm {
+            for _ in 0..STROKE { y.throw(deed.at, 0.0, std.f64.PI * 2.0, 1.5, 1.7) }
+        }
+    }
+    let step = if beat.paused { 0.0 } else { beat.dt.to_f64() }
+    let i: u64 = 0
+    while i < y.live {
+        let g = y.grains[i]
+        g.was = g.at
+        g.speed[1] -= FALL * step
+        for k in 0u64..3 { g.at[k] += g.speed[k] * step }
+        if g.at[1] < g.ground - 0.02 {
+            // The last one takes the place of the one that landed.
+            y.live -= 1
+            y.grains[i] = y.grains[y.live]
+            continue
+        }
+        y.grains[i] = g
+        for k in 0u64..3 {
+            y.rows[i * 8 + k] = g.at[k].to_f32()
+            y.rows[i * 8 + 4 + k] = g.was[k].to_f32()
+        }
+        y.rows[i * 8 + 3] = g.size.to_f32()
+        i += 1
+    }
+    if y.flow > 0 { film.instances(y.flow, y.live.to_u32()) }
+}

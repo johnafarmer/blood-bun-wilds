@@ -1,0 +1,74 @@
+/// Fine bright drops thrown up and falling, where a dolphin breaks the water.
+namespace flesh.life
+
+priv const DROPS: u64 = 420
+/// Meters across at first, how much a drop spreads as it thins, and seconds it lasts.
+priv const DROP_SIZE: f64 = 0.05
+priv const DROP_GROWS: f64 = 0.13
+priv const DROP_LIVES: f64 = 1.3
+
+@repr(C) @derive(Copy)
+priv struct Bead { at: [f64; 3] = [0.0; 3], v: [f64; 3] = [0.0; 3], age: f64 = 99.0 }
+
+@repr(C)
+pub struct Splash {
+    priv beads: [Bead; 420] = [Bead {}; 420]
+    /// Where each is and its size, and where it was a beat ago.
+    priv rows: [f32; 3360] = [0.0; 3360]
+    priv next: u32 = 0
+    priv there: u32 = 0
+    priv flow: u32 = 0
+    priv dice: marrow.Seed = marrow.Seed.new(0)
+}
+
+/// Sixty-four drops, out and up by this strength on top of the way the dolphin goes.
+priv fn throw_up(mut s: Splash, at: [f64; 3], strong: f64, way: [f64; 2]) {
+    for _ in 0..64 {
+        let a = s.dice.next() * 6.28
+        let r = s.dice.next()
+        let x = std.f64.sin(a)
+        let z = std.f64.cos(a)
+        let out = (0.2 + 1.1 * r) * strong
+        let up = (0.2 + 0.8 * std.f64.pow(s.dice.next(), 1.4)) * 4.0 * strong
+        s.beads[s.next.to_u64() % DROPS] = Bead {
+            at: [at[0] + x * 0.25 * r, at[1], at[2] + z * 0.25 * r], v: [x * out + way[0] * 0.9, up, z * out + way[1] * 0.9], age: 0.0
+        }
+        s.next += 1
+    }
+}
+
+priv fn update_splash(mut s: Splash, mut film: flesh.Film, beat: marrow.Beat) {
+    let dt = beat.dt.to_f64()
+    s.there = 0
+    for i in 0..DROPS {
+        if s.beads[i].age > DROP_LIVES { continue }
+        let last = s.beads[i].at
+        if !beat.paused {
+            s.beads[i].age += dt
+            s.beads[i].v[1] -= 9.8 * dt
+            for k in 0u64..3 { s.beads[i].at[k] += s.beads[i].v[k] * dt }
+        }
+        let one = s.beads[i]
+        let left = 1.0 - soft(DROP_LIVES * 0.6, DROP_LIVES, one.age)
+        if left <= 0.0 { continue }
+        let row = [one.at[0], one.at[1], one.at[2], (DROP_SIZE + DROP_GROWS * soft(0.0, 0.7, one.age)) * left, last[0], last[1], last[2], 0.0]
+        for k in 0u64..8 { s.rows[s.there.to_u64() * 8 + k] = row[k].to_f32() }
+        s.there += 1
+    }
+    if s.flow > 0 { film.instances(s.flow, s.there) }
+}
+
+priv fn add_splash(mut s: Splash, mut t: flesh.Tray, mut tape: veins.Tape, seed: u32) needs { veins.Page } {
+    for i in 0..DROPS { s.beads[i].age = 99.0 }
+    s.dice = marrow.Seed.new(seed ^ 0x59a7)
+    let card = t.surface
+    let rows = card.buffer(.Vertex, s.rows.len().to_u32() * 4)
+    card.stream(mut tape, rows, s.rows)
+    let p = card.pipeline(splash.pour(if t.budget.motion { .Moving } else { .Still }), move arteries.Style { depth: .Read, blend: .Add, colors: t.colors() }, move [
+        arteries.Layout { stride: 32, instance: true, lanes: [arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 16 }] }
+    ])
+    s.flow = t.flow()
+    let mesh = p.mesh(move [arteries.Stream { buffer: rows }], .Some(card.indices([0, 1, 2, 2, 1, 3])))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Clear)] }
+    t.add(.Clear, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: 6 }, chunk: flesh.Chunk { flow: s.flow } }])
+}

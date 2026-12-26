@@ -1,0 +1,150 @@
+/// A real browser on a small page that paints a square, redder with every frame. Any machine will do whose browser can draw,
+/// with a card or with a Vulkan driver that does without one.
+namespace leeches
+
+const PAINTING: str = r#"data:text/html,<canvas width=64 height=48></canvas><script>
+const gl = document.querySelector('canvas').getContext('webgl2');
+let beats = 0, last = 0, slept = 0;
+const beat = now => {
+  requestAnimationFrame(beat);
+  beats++; slept = now - last; last = now;
+  gl.clearColor(Math.min(1, beats / 10), 0, 0, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+};
+requestAnimationFrame(beat);
+</script>"#
+
+priv fn here() -> bool needs { std.sys.Fs } { (try find_host("")) is .Ok(_) }
+
+priv fn open_painting() -> Leech needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Clot } {
+    let grip = Grip { artery: .WebGl2, width: 320, height: 240 }
+    let leech = latch(grip)?
+    leech.open(PAINTING, grip) catch {
+        e => {
+            leech.let_go()
+            fail e
+        }
+    }
+    leech
+}
+
+@tag("native")
+test "a held page moves only when it is pumped, by exactly what it is given" {
+    provide { std.sys.Host } {
+        if !here() { return }
+        let leech = open_painting()?
+        defer leech.let_go()
+        leech.wait_for("beats > 2")?
+        leech.ask("cuff.hold()")?
+        leech.pump(1, 0.0, false)?
+        let before = std.num.parse_u64(leech.ask("beats")?)?
+        assert leech.ask("new Promise(done => setTimeout(() => done(beats), 200))")? == "$before"
+        let took = leech.pump(5, 10.0, true)?
+        assert took.len() == 5
+        assert leech.ask("beats")? == "${before + 5}"
+        assert leech.ask("Math.round(slept)")? == "10"
+        for pulse in took { assert pulse.all >= pulse.script }
+        leech.ask("cuff.release()")?
+        leech.wait_for("beats > ${before + 8}")?
+    }
+}
+
+@tag("native")
+test "the picture comes from the canvas, at its own size" {
+    provide { std.sys.Host } {
+        if !here() { return }
+        let leech = open_painting()?
+        defer leech.let_go()
+        leech.wait_for("beats > 2")?
+        let sight = leech.sight()?
+        assert sight.kind == "webgl2" && sight.width == 64 && sight.height == 48
+        leech.ask("cuff.hold()")?
+        let png = leech.picture()?
+        // The size stands right behind the name of a PNG's first part.
+        assert png[1] == 80 && png[19] == 64 && png[23] == 48
+    }
+}
+
+@tag("native")
+test "what the page throws is heard, and ends the wait at once" {
+    provide { std.sys.Host } {
+        if !here() { return }
+        let leech = open_painting()?
+        defer leech.let_go()
+        leech.wait_for("beats > 2")?
+        assert (try leech.ask("nobody.home()")) is .Err(_)
+        leech.ask("void setTimeout(() => { throw new Error('a splinter') })")?
+        let waited = try leech.wait_for("false", 20)
+        assert waited is .Err(_)
+        assert leech.news.clots.len() == 1 && leech.news.clots[0].contains("a splinter")
+    }
+}
+
+/// Starts a browser, and makes sure that nothing of it stays behind.
+priv fn start_and_sweep(temp: str) needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process, std.test.Asserts } fails { Clot, std.sys.IoError } {
+    let leech = open_painting()?
+    let nest = leech.nest.clone()
+    let ran = try leech.wait_for("beats > 2")
+    leech.let_go()
+    ran?
+    assert !std.sys.Fs.exists(nest)?
+    assert std.sys.Fs.list(temp)?.is_empty()
+}
+
+@tag("native")
+test "a temp folder with a name as long as a leash does not keep the browser from starting" {
+    provide { std.sys.Host } {
+        if !here() { return }
+        let leash = "${std.sys.temp_dir()}/leash-${std.enc.hex_str(std.sys.Random.bytes(6)?)}"
+        let long = leash.clone()
+        for _ in 0..12 { long.push("/twelve-letters") }
+        std.sys.Fs.make_dir_all(long)?
+        defer std.sys.Fs.remove_tree(leash) ?? ()
+        let patch = std.sys.EnvPatch.new().set("TMPDIR", long)?
+        provide { std.sys.Env.Overlay(move patch) } { start_and_sweep(long)? }
+    }
+}
+
+/// Writes down everything that is done to it.
+const LEDGER: str = r#"data:text/html,<button style="position:fixed;left:20px;top:20px;width:80px;height:40px" onclick="heard.push('clicked')">x</button><script>
+const heard = [];
+for (const what of ['keydown', 'keyup']) addEventListener(what, e => heard.push(`${what} ${e.code} ${e.key.length}`));
+for (const what of ['touchstart', 'touchmove', 'touchend']) addEventListener(what, e => heard.push(`${what} ${e.changedTouches.length} of ${e.touches.length}`));
+</script>"#
+
+/// Waits until the page has heard so many things, and says what it did hear when they never come.
+priv fn wait_heard(mut l: Leech, count: u64) -> str needs { Wet } fails { Clot } {
+    let waited = try l.wait_for("heard.length >= $count", 20)
+    let heard = l.ask("heard.splice(0).join()")?
+    if waited is .Err(e) { fail Clot { why: "${e.why}. The page heard $heard" } }
+    heard
+}
+
+@tag("native")
+test "keys, clicks and fingers reach the page as the real thing" {
+    provide { std.sys.Host } {
+        if !here() { return }
+        let grip = Grip { artery: .WebGl2, width: 320, height: 240, touch: true }
+        let leech = latch(grip)?
+        defer leech.let_go()
+        leech.open(LEDGER, grip, PAD)?
+        leech.press("KeyW")?
+        leech.key_down("ShiftLeft")?
+        leech.key_up("ShiftLeft")?
+        leech.click(60.0, 40.0)?
+        // A press is sent off without a receipt, so the page itself has to say that it has arrived.
+        assert wait_heard(mut leech, 5)? == "\"keydown KeyW 1,keyup KeyW 1,keydown ShiftLeft 5,keyup ShiftLeft 5,clicked\""
+        let fingers = Fingers.new()
+        fingers.touch(mut leech, 1, 100.0, 200.0)?
+        fingers.touch(mut leech, 2, 200.0, 200.0)?
+        fingers.touch(mut leech, 1, 120.0, 180.0)?
+        fingers.lift(mut leech, 1)?
+        fingers.lift(mut leech, 2)?
+        assert wait_heard(mut leech, 5)? == "\"touchstart 1 of 1,touchstart 1 of 2,touchmove 1 of 2,touchend 1 of 1,touchend 1 of 0\""
+        leech.squeeze(Pad { x: 0.5, y: -1.0, buttons: 5 })?
+        assert leech.ask("navigator.getGamepads()[0].axes")? == "[0.5,-1,0,0]"
+        assert leech.ask("navigator.getGamepads()[0].buttons.map(b => +b.pressed).join('').slice(0, 4)")? == "\"1010\""
+    }
+}
+
+test "a key nobody has is named" { assert (try key_at("KeyboardCat")) is .Err(_) }

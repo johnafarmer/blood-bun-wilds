@@ -1,0 +1,65 @@
+/// The high lake: where its ice lies, the open water in it, and what stands on it.
+namespace skeleton
+
+/// Where Bun comes off the long slide, going straight out over the ice. The lake is laid out from here.
+const ONTO: f64 = 424.0
+/// The one line of open water the path leaps: where, half as wide as this, and how far it reaches to the left shore.
+const LEAD_S: f64 = 465.4
+const LEAD_HALF: f64 = 2.2
+const LEAD_LEFT: f64 = 13.0
+/// The island that takes a slide, a jump and a dash. It lies straight ahead of the long slide, in open water: meters from its middle to the
+/// middle of that ring of water, and half as wide as the ring is.
+const RING_OUT: f64 = (2.5 + 9.4) / 2.0 + 0.2
+const RING_HALF: f64 = 9.4 - RING_OUT
+
+pub struct Lake {
+    from: Spot
+    heading: f64
+    /// The ice is these circles together, and the shore runs round them.
+    ice: Vec<(Spot, f64)>
+    island: Spot
+    /// The open water the path leaps, from near the left shore to the island's own water.
+    lead: Vec<Spot>
+}
+
+pub fn Lake.new(spine: Spine) -> Lake {
+    let lake = Lake { from: spine.beside(ONTO), heading: spine.heading(ONTO + 8.0), ice: [], island: Spot {}, lead: [] }
+    // Meters ahead, meters to the left, and across from its middle.
+    for (ahead, left, r) in [(15.0f64, 0.0f64, 14.0f64), (24.0, -16.0, 21.0), (44.0, -10.0, 25.0), (30.0, 17.0, 18.0), (44.0, 18.0, 13.5)] {
+        lake.ice.push((lake.on(ahead, left), r))
+    }
+    lake.island = lake.on(45.0, -1.0)
+    let last = spine.beside(LEAD_S, -3.4)
+    let share = RING_OUT / last.to(lake.island)
+    let end = Spot { x: lake.island.x + (last.x - lake.island.x) * share, z: lake.island.z + (last.z - lake.island.z) * share }
+    lake.lead = [spine.beside(LEAD_S, LEAD_LEFT), spine.beside(LEAD_S), last, end]
+    lake
+}
+
+/// A place on the lake: meters ahead of where Bun comes onto it, and to his left.
+pub fn Lake.on(lake: Lake, ahead: f64, left: f64) -> Spot { lake.from.step(lake.heading, ahead, left) }
+
+/// Meters outside the ice of the lake. Below zero on it.
+pub fn Lake.off_ice(lake: Lake, x: f64, z: f64) -> f64 {
+    let best = std.f64.INFINITY
+    for (middle, r) in lake.ice { best = std.f64.min(best, length_2(x - middle.x, z - middle.z) - r) }
+    best
+}
+
+/// Meters outside the lake's open water. Below zero over it.
+pub fn Lake.off_water(lake: Lake, x: f64, z: f64) -> f64 {
+    let out = length_2(x - lake.island.x, z - lake.island.z)
+    // Under the island too: it stands on the bed.
+    let best = if out < RING_OUT { -1.0 } else { out - RING_OUT - RING_HALF }
+    std.f64.min(best, graze_line(Spot { x, z }, lake.lead) - LEAD_HALF)
+}
+
+priv fn fill_lake(mut b: Scaffold, lake: Lake) {
+    b.waters.push(Pour { flow: .Pool, deep: true, speed: 0.0, line: [(p.at(LAKE_WATER), LEAD_HALF) for p in lake.lead] })
+    let ring: Vec<(Point, f64)> = []
+    for i in 0..33 {
+        let turn = i.to_f64() / 32.0 * std.f64.PI * 2.0
+        ring.push((Point { x: lake.island.x + cos(turn) * RING_OUT, y: LAKE_WATER, z: lake.island.z + sin(turn) * RING_OUT }, RING_HALF))
+    }
+    b.waters.push(Pour { flow: .Pool, deep: true, speed: 0.0, line: ring })
+}

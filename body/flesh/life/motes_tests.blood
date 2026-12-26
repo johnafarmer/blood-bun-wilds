@@ -1,0 +1,117 @@
+/// What drifts round Bun while he plays.
+namespace flesh.life
+
+priv fn meadow() -> Vec<marrow.Bones> {
+    let world: Vec<marrow.Bones> = [marrow.Bones { seed: 6192 }]
+    world[0].ground.count_x = 2
+    world[0].ground.count_z = 2
+    world
+}
+
+priv fn swept(speed: f32) -> f32 {
+    let world = meadow()
+    let m = Motes { most: [490, 0] }
+    scatter(mut m, 6192)
+    let beat = marrow.Beat { dt: 0.016 }
+    beat.bun.speed = speed
+    beat.bun.velocity.z = speed
+    let film = flesh.Film.new()
+    for i in 0..30 {
+        beat.time = i.to_f64() * 0.016
+        m.update(mut film, beat, world[0], 0.0)
+    }
+    let pushed: f32 = 0.0
+    for e in m.each { pushed += e.push.length() }
+    pushed
+}
+
+@tag("native")
+test "fluff swirls when Bun runs through and hangs still while he naps" {
+    assert swept(0.0) == 0.0
+    assert swept(5.0) > 1.0
+}
+
+@tag("native")
+test "motes keep near Bun wherever he goes, and never cross the picture in one beat" {
+    let world = meadow()
+    let m = Motes { most: [780, 130] }
+    scatter(mut m, 6192)
+    let film = flesh.Film.new()
+    let beat = marrow.Beat { dt: 0.016, wind: marrow.Wind { speed: 1.4, gust: 1.0 } }
+    beat.lens.eye.z = 60.0
+    for i in 0..200 {
+        beat.time = i.to_f64() * 0.016
+        beat.bun.at.x = i.to_f32() * 0.1
+        m.update(mut film, beat, world[0], 1.0)
+        for j in 0..100 {
+            let r = m.rows[j * MOTE_ROW..(j + 1) * MOTE_ROW]
+            if m.each[j].shown { assert m.each[j].last.distance(beat.bun.at) < 8.0 }
+            assert math.Vec3.new(r[0], r[1], r[2]).distance(math.Vec3.new(r[8], r[9], r[10])) < 1.0
+        }
+    }
+}
+
+test "nothing small sits in front of the lens" {
+    let beat = marrow.Beat {}
+    beat.bun.at.z = -3.0
+    assert lens_share(beat, math.Vec3.new(0.0, 0.0, -0.8)) == 0.0
+    assert lens_share(beat, math.Vec3.new(0.0, 0.0, -1.1)) == 0.0
+    assert lens_share(beat, math.Vec3.new(1.1, 0.0, 0.0)) > 0.0
+    assert lens_share(beat, math.Vec3.new(0.0, 0.0, -2.0)) == 1.0
+}
+
+@tag("native")
+test "fluff goes round to his left and up while he whirls on the spot, and not in calm" {
+    for calm in [false, true] {
+        let world = meadow()
+        let m = Motes { most: [490, 0] }
+        scatter(mut m, 6192)
+        let beat = marrow.Beat { dt: 0.016, calm }
+        let film = flesh.Film.new()
+        for i in 0..14 {
+            beat.time = i.to_f64() * 0.016
+            beat.bun.spin = i.to_f32() / 28.0
+            m.update(mut film, beat, world[0], 0.0)
+        }
+        let round: f32 = 0.0
+        let up: f32 = 0.0
+        for e in m.each {
+            // Left of him is east when he looks south.
+            round += e.last.z * e.push.x - e.last.x * e.push.z
+            up += e.push.y
+        }
+        if calm { assert round == 0.0 && up == 0.0 } else { assert round > 0.1 && up > 0.1 }
+    }
+}
+
+@tag("native")
+test "a whirl on the ground lifts a few leaves round him, that are gone in a moment, and none in calm or in the air" {
+    for (calm, grounded) in [(false, true), (true, true), (false, false)] {
+        let world = meadow()
+        let m = Motes { most: [0, 130] }
+        scatter(mut m, 6192)
+        let film = flesh.Film.new()
+        let beat = marrow.Beat { dt: 0.016, calm }
+        beat.lens.eye.z = 60.0
+        beat.bun.grounded = grounded
+        m.update(mut film, beat, world[0], 0.2)
+        beat.deed_count = 1
+        beat.deeds[0] = marrow.Deed { what: .Whirl }
+        m.update(mut film, beat, world[0], 0.2)
+        beat.deed_count = 0
+        let close: u64 = 0
+        for e in m.each { if e.brief > 0.0 && e.last.length() < 1.0 { close += 1 } }
+        if calm || !grounded {
+            assert close == 0
+            continue
+        }
+        assert close > 2 && close <= LIFTED
+        let high: f32 = 0.0
+        for _ in 0..60 {
+            m.update(mut film, beat, world[0], 0.2)
+            for e in m.each { if e.shown && e.last.length() < 1.6 { high = std.f32.max(high, e.last.y) } }
+        }
+        assert high > 0.2
+        for e in m.each { assert e.brief == 0.0 && !(e.shown && e.last.length() < 1.0 && e.push.y > 0.2) }
+    }
+}

@@ -1,0 +1,89 @@
+namespace bank
+
+/// A veil with flat ground, a soft edge and some noise.
+priv fn leafy(seed: u32, width: u64, height: u64, kinds: u64) -> Vec<u8> {
+    let s = marrow.Seed.new(seed)
+    [{
+        let (x, y) = (i % width, i / width)
+        let edge = if x * 3 < width + y { 0u64 } else if x * 2 > width + y { kinds - 1 } else { (s.next() * kinds.to_f64()).to_u64() }
+        (edge * 255 / (kinds - 1)).to_u8()
+    } for i in 0..width * height]
+}
+
+priv fn hung(move veil: Veil, width: u64, height: u64, film: [u8]) -> Vec<u8> {
+    let f = Filling.new(false)
+    f.add_picture(Negative { name: "leaf", width: width.to_u32(), height: height.to_u32(), film: film.to_vec(), veil: .Some(move veil) })
+    f.close()
+}
+
+@tag("native")
+test "a veil comes back shade for shade, and the colors behind it byte for byte" (seed: u64) {
+    // Sides that do not divide by a patch, one of them odd.
+    let (width, height) = (61 + seed, 37 + seed * 3)
+    let bare = leafy(seed.to_u32(), width, height, 2 + seed * 2)
+    let .Some(veil) = squeeze_veil(bare, width, true) else { return std.test.fail_msg("too many shades") }
+    let film: [u8] = b"any colors at all"
+    let bytes = hung(move veil, width, height, film)
+    let bag = open(bytes)?
+    let .Some(at) = bag.picture_named("leaf") else { return std.test.fail_msg("no leaf") }
+    let sheet: Vec<u8> = []
+    bag.develop(bag.picture(at), mut sheet)?
+    for i in 0..bare.len() { assert sheet[VEIL_AT + i] == bare[i] }
+    assert std.bytes.load_u32_le(sheet, 4).to_u64() == sheet.len() - 8
+    // The colors end the file, but for the byte that makes their length even.
+    assert sheet[sheet.len() - 18..sheet.len() - 1] == film
+}
+
+@tag("native")
+test "a developed picture is one an ordinary reader opens" {
+    let ink = image.Image { w: 40, h: 24, pixels: [(i * 7 % 251).to_u8() for i in 0u64..40 * 24 * 4] }
+    // Blood writes only the kind that keeps its veil among its colors. That one has to pass through whole.
+    let webp = image.webp_encode(ink)?
+    let n = negative("ink", webp, false)?
+    assert n.veil.is_none() && n.film == webp
+    let f = Filling.new(false)
+    f.add_picture(n)
+    let bytes = f.close()
+    let bag = open(bytes)?
+    assert !bag.picture(0).veiled() && image.decode(bag.film(bag.picture(0)), image.Caps.default())?.pixels == ink.pixels
+}
+
+@tag("native")
+test "many shades are brought down to sixteen that keep enough, and refused where nothing may be lost" {
+    let s = marrow.Seed.new(5)
+    let bare = [100 + (s.next() * 60.0).to_u8() for _ in 0u64..64 * 64]
+    let .Some(veil) = squeeze_veil(bare, 64, false) else { return std.test.fail_msg("refused") }
+    assert veil.shades.len() <= 16 && veil.kept >= KEPT
+    assert squeeze_veil(bare, 64, true).is_none()
+}
+
+@tag("native")
+test "a torn veil never bursts anything" (seed: u64) {
+    let bare = leafy(seed.to_u32(), 48, 40, 9)
+    let .Some(veil) = squeeze_veil(bare, 48, true) else { return std.test.fail_msg("too many shades") }
+    let length = veil.words.len()
+    let bytes = hung(move veil, 48, 40, b"colors")
+    let sheet: Vec<u8> = []
+    let s = marrow.Seed.new(seed.to_u32() + 5)
+    for _ in 0u64..80 {
+        let bad = bytes.clone()
+        let at = bad.len() - 1 - (s.next() * length.to_f64()).to_u64()
+        bad[at] = bad[at] ^ 85
+        let bag = open(bad)?
+        let _ = try bag.develop(bag.picture(0), mut sheet)
+    }
+}
+
+@tag("native")
+test "every picture of the first download keeps its colors and enough of its veil" {
+    provide { std.sys.Host } {
+        for order in orders() {
+            if order.pictures.is_empty() { continue }
+            let only = Order { name: order.name.clone(), basket: order.basket, worlds: [], pictures: order.pictures.clone() }
+            // Packing develops each one and turns it away if a single color is another.
+            let (_, bill) = pack(only, "assets")?
+            assert bill.pictures == order.pictures.len()
+            assert bill.kept >= KEPT && (!order.basket || bill.kept == std.f64.INFINITY)
+        }
+    }
+}

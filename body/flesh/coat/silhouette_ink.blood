@@ -1,0 +1,46 @@
+/// Poured by ichor from `silhouette.ichor`. Change the source, never this file: it heals over.
+namespace flesh.coat.silhouette
+
+// `frame` is filled by the struct poured from `caster.ichor`.
+
+// `material` is filled by the struct poured from `pose.ichor`.
+
+pub fn pour() -> stain.Stain {
+    stain.Stain {
+        name: "silhouette"
+        wgsl: r#"struct F{a:mat4x4f,b:vec3f,c:f32,d:vec3f,e:f32,g:vec4f,h:vec3f,j:f32,}@group(0) @binding(0) var<uniform> f:F;
+struct M{a:array<mat4x4f,2>,b:array<vec4f,2>,c:array<vec4f,2>,d:vec4f,e:vec4f,g:array<mat4x4f,112>,}@group(1) @binding(0) var<uniform> m:M;
+fn b(e:vec4f,g:u32)->vec3f{let h=i.b;let j=i.c;let k=m.g[g+h.x]*e;let l=m.g[g+h.y]*e;let n=m.g[g+h.z]*e;let p=m.g[g+h.w]*e;return k.xyz*j.x+l.xyz*j.y+n.xyz*j.z+p.xyz*j.w;}
+fn c()->f32{return m.d.w;}
+fn d()->bool{return c()>1.;}
+struct V{@builtin(position) p0:vec4f,}
+struct I{@location(0) a:vec4f,@location(1) b:vec4u,@location(2) c:vec4f,}
+var<private> i:I;
+@vertex fn vs(i0:I)->V{i=i0;var v:V;var e=b(vec4f(i.a.xyz,1.),0u);if(d()){e=vec3f(e.x,max(e.y,-.007),e.z);}v.p0=f.a*(m.a[0]*vec4f(e,1.));return v;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;}f;
+layout(std140) uniform M{mat4[2] a;vec4[2] b;vec4[2] c;vec4 d;vec4 e;mat4[112] g;}m;
+layout(location=0) in vec4 i0;layout(location=1) in uvec4 i1;layout(location=2) in vec4 i2;
+vec3 b(vec4 e,uint g){uvec4 h=i1;vec4 j=i2;vec4 k=m.g[g+h.x]*e;vec4 l=m.g[g+h.y]*e;vec4 n=m.g[g+h.z]*e;vec4 p=m.g[g+h.w]*e;return k.xyz*j.x+l.xyz*j.y+n.xyz*j.z+p.xyz*j.w;}
+float c(){return m.d.w;}
+bool d(){return c()>1.;}
+void main(){vec3 e=b(vec4(i0.xyz,1.),0u);if(d()){e=vec3(e.x,max(e.y,-.007),e.z);}gl_Position=f.a*(m.a[0]*vec4(e,1.));gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+void main(){}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 128, stage: .Both }
+            stain.Block { name: "M", group: 1, binding: 0, size: 7392, stage: .Both }
+        ]
+        inputs: [
+            stain.Lane { name: "at", location: 0, kind: .Float, width: 4 }
+            stain.Lane { name: "joints", location: 1, kind: .Uint, width: 4 }
+            stain.Lane { name: "weights", location: 2, kind: .Float, width: 4 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}

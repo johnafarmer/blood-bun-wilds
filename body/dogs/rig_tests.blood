@@ -1,0 +1,59 @@
+namespace dogs
+
+fn same(a: Spot, b: Spot) -> bool { a.minus(b).length() < 0.000000001 }
+
+/// A dog drawn with a ruler: every joint a tenth of a meter up from its parent.
+fn ruler_dog(mut r: Rig) {
+    let s = Skeleton {}
+    for name in ["Root", "Pelvis", "Spine", "Chest", "Neck", "Head"] {
+        assert s.add(name, math.Vec3 { x: 0.0, y: 0.125, z: 0.0 }, math.Quat {}, math.Mat4 {})
+    }
+    r.start(s)
+}
+
+test "a joint neither dog has is turned away" {
+    let s = Skeleton {}
+    assert s.add("Pelvis", math.Vec3 {}, math.Quat {}, math.Mat4 {})
+    assert !s.add("Wing", math.Vec3 {}, math.Quat {}, math.Mat4 {})
+    assert s.count == 1 && !s.is_bun() && !s.is_rahn()
+}
+
+test "a joint points where it is told and its child goes there" {
+    let r = Rig {}
+    ruler_dog(mut r)
+    r.aim(PELVIS, SPINE, Spot.new(0.0, 0.25, 5.0))
+    assert same(r.joints[SPINE].at, Spot.new(0.0, 0.25, 0.125))
+}
+
+test "the bones handed out hang together as the motion placed them" {
+    let r = Rig {}
+    ruler_dog(mut r)
+    r.place(PELVIS, Spot.new(0.1, 0.3, -0.2))
+    r.hold(PELVIS, 0.4, 0.3, -0.2)
+    r.follow(SPINE)
+    r.hold(SPINE, -0.1, 0.0, 0.5)
+    r.follow(CHEST)
+    r.bend(CHEST, 0.2, 0.0, 0.0)
+    let at: [Spot; 56] = [Spot {}; 56]
+    let turn: [Turn; 56] = [Turn {}; 56]
+    r.shape(mut at, mut turn)
+    for joint in PELVIS..NECK { assert same(at[joint], r.joints[joint].at) }
+    assert same(UP.turned(turn[CHEST]), UP.turned(r.joints[CHEST].turn))
+}
+
+test "a turn between two directions is the shortest one, even straight back" {
+    let ahead = Spot.new(0.0, 0.0, 1.0)
+    assert same(ahead.turned(Turn.between(ahead, UP)), UP)
+    let back = ahead.times(-1.0)
+    assert same(ahead.turned(Turn.between(ahead, back)), back)
+}
+
+test "an ear settles where it belongs, and a slow frame lands beside many quick ones" {
+    let quick = Spring {}
+    let slow = Spring {}
+    for _ in 0..12 { quick.move_to(1.0, 30.0, 0.0083) }
+    slow.move_to(1.0, 30.0, 0.0996)
+    assert size(quick.value - slow.value) < 0.001
+    for _ in 0..100 { slow.move_to(1.0, 30.0, 0.1) }
+    assert size(slow.value - 1.0) < 0.000001
+}

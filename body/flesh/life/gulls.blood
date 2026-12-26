@@ -1,0 +1,213 @@
+/// Gulls. A few hang on the wind beside the cliff path, level with Bun, and keep him company. The rest wheel over the sea.
+namespace flesh.life
+
+/// Meters a second of wind a hanging gull leans on. More than blows, or it would have to run.
+priv const LEANS: f64 = 6.5
+priv const GULL_FASTEST: f64 = 11.0
+priv const GULL_SEEN: f64 = 130.0
+/// Meters from its place at which a gull has lost him.
+priv const GULL_LOST: f64 = 36.0
+/// A gull is a big bird beside a small dog. This near is company and not a fright.
+priv const ARM: f64 = 2.6
+
+@repr(C) @derive(Copy)
+priv struct Gull {
+    at: [f64; 3] = [0.0; 3]
+    v: [f64; 3] = [0.0; 3]
+    yaw: f64 = 0.0
+    roll: f64 = 0.0
+    pitch: f64 = 0.0
+    phase: f64 = 0.0
+    /// How hard it beats its wings now, 0 while it glides, and where in the beat it is.
+    effort: f64 = 0.0
+    beat: f64 = 0.0
+    /// Company: meters ahead of Bun, out from the cliff, and above him.
+    ahead: f64 = 0.0
+    out: f64 = 0.0
+    above: f64 = 0.0
+    /// Wheeling: the middle of the circle, its size and its way round.
+    middle: [f64; 3] = [0.0; 3]
+    wide: f64 = 0.0
+    way: f64 = 1.0
+    size: f64 = 1.0
+}
+
+@repr(C) @derive(Copy)
+priv struct Gulls {
+    each: [Gull; 64] = [Gull {}; 64]
+    count: u32 = 0
+    /// How many of them only wheel over the sea. The rest are company on the cliff.
+    wheeling: u32 = 0
+    /// The cliff, along the path. Nothing when both are 0.
+    from: f64 = 0.0
+    to: f64 = 0.0
+}
+
+priv fn hatch_gull(mut g: Gulls, mut dice: marrow.Seed, at: [f64; 3], place: [f64; 3]) {
+    if g.count == 64 { return }
+    let phase = dice.next() * 6.28
+    let wide = 8.0 + dice.next() * 9.0
+    let way = if dice.next() < 0.5 { 1.0 } else { -1.0 }
+    g.each[g.count.to_u64()] = Gull {
+        at, yaw: phase, phase, beat: phase, ahead: place[0], out: place[1], above: place[2], middle: at, wide, way, size: 0.94 + dice.next() * 0.12
+    }
+    g.count += 1
+}
+
+priv fn settle_gulls(mut g: Gulls, e: Edge, bones: marrow.Bones) {
+    g.count = 0
+    g.from = 0.0
+    g.to = 0.0
+    if stretch(bones, 3) is .Some((from, to)) {
+        g.from = from
+        g.to = to
+    }
+    let dice = marrow.Seed.new(bones.seed ^ 0x9011)
+    // Over the sea all along the way, thinner where the path runs inland.
+    let s: f64 = 6.0
+    while s < e.long {
+        if seaward(e, s) is .Some(sea) {
+            let p = on_path(e, s)
+            let out = e.away[look_near(e, s)].to_f64() + 10.0 + dice.next() * 16.0
+            // How many is asked again after each, so most places have one or two and a few have three.
+            let k: f64 = 0.0
+            while k < 1.0 + std.f64.floor(dice.next() * 2.4) {
+                let x = p.x + std.f64.sin(sea) * out + (dice.next() - 0.5) * 9.0
+                let y = p.y + 9.0 + dice.next() * 9.0
+                let z = p.z + std.f64.cos(sea) * out + (dice.next() - 0.5) * 9.0
+                hatch_gull(mut g, mut dice, [x, y, z], [0.0; 3])
+                k += 1.0
+            }
+        }
+        s += 26.0 + dice.next() * 12.0
+    }
+    g.wheeling = g.count
+    if g.to == 0.0 { return }
+    // One close and at his height, the others farther out and up and down the wind.
+    for place in [[6.2f64, 0.2, 0.3], [10.0, 2.6, 1.4], [3.4, 4.8, 2.5], [15.0, 6.5, -0.8]] {
+        let p = on_path(e, g.from + 14.0)
+        let sea = leftward(e, g.from + 14.0)
+        hatch_gull(mut g, mut dice, [p.x + std.f64.sin(sea) * 16.0, p.y + 3.0, p.z + std.f64.cos(sea) * 16.0], place)
+    }
+}
+
+/// Meters out from the path to where the land has dropped away. Never so near that a gull hangs over his way.
+priv fn brink(e: Edge, bones: marrow.Bones, s: f64, sea: f64) -> f64 {
+    let p = on_path(e, s)
+    let r: f64 = 3.4
+    while r < 20.0 {
+        if land_at(bones, p.x + std.f64.sin(sea) * r, p.z + std.f64.cos(sea) * r) < p.y - 1.6 { return r }
+        r += 0.8
+    }
+    20.0
+}
+
+/// Company waits at the end of the cliff he will come from. Left far behind, as when he starts again, it is there before he looks.
+priv fn await_him(mut g: Gull, e: Edge, from: f64, to: f64, s: f64) {
+    let at = held(s, from + 14.0, to - 8.0)
+    let sea = leftward(e, at)
+    let p = on_path(e, at)
+    let x = p.x + std.f64.sin(sea) * 16.0
+    let z = p.z + std.f64.cos(sea) * 16.0
+    if flat(g.at[0] - x, g.at[2] - z) < GULL_LOST { return }
+    g.middle = [x, p.y + 3.0, z]
+    g.wide = 7.0
+    g.at = [x + std.f64.sin(g.phase) * 7.0, p.y + 3.0, z + std.f64.cos(g.phase) * 7.0]
+    g.v = [0.0; 3]
+}
+
+/// Which way it wants to speed up: beside Bun, or round its circle.
+priv fn urge(g: Gull, e: Edge, bones: marrow.Bones, beat: marrow.Beat, from: f64, to: f64, company: bool, t: f64) -> [f64; 3] {
+    if !company {
+        // Round its circle at a gull's own pace, sinking a little and lifted again.
+        let dx = g.at[0] - g.middle[0]
+        let dz = g.at[2] - g.middle[2]
+        let gap = flat(dx, dz)
+        let r = if gap > 0.0 { gap } else { 1.0 }
+        let pull = held((g.wide * (1.0 + 0.25 * std.f64.sin(t * 0.09)) - r) * 0.5, -3.0, 3.0)
+        let wx = dz / r * 6.2 * g.way + dx / r * pull
+        let wz = -dx / r * 6.2 * g.way + dz / r * pull
+        return [(wx - g.v[0]) * 1.5, (g.middle[1] + 2.2 * std.f64.sin(t * 0.17) - g.at[1]) * 0.5 - g.v[1] * 1.3, (wz - g.v[2]) * 1.5]
+    }
+    // The faster he runs, the farther ahead it flies, or it would trail behind him.
+    let s = held(beat.along.to_f64() + g.ahead + std.f64.max(0.0, beat.bun.speed.to_f64() - 2.5) * 0.6, from - 2.0, to)
+    let sea = leftward(e, s)
+    let p = on_path(e, s)
+    let out = brink(e, bones, s, sea) + g.out
+    // Never still: the air lifts it, lets it sink, and slides it along the cliff.
+    let x = p.x + std.f64.sin(sea) * out + 0.9 * std.f64.sin(t * 0.43) + 0.35 * std.f64.sin(t * 1.13)
+    let z = p.z + std.f64.cos(sea) * out + 0.9 * std.f64.cos(t * 0.37) + 0.3 * std.f64.sin(t * 0.97)
+    let y = std.f64.max(p.y, beat.bun.at.y.to_f64()) + 0.45 + g.above + 0.38 * std.f64.sin(t * 0.61) + 0.16 * std.f64.sin(t * 1.7) + beat.wind.gust.to_f64() * 0.3
+    let slack = 1.0 - held(flat(x - g.at[0], z - g.at[2]) / 12.0, 0.0, 1.0)
+    [
+        (x - g.at[0]) * 1.5 - (g.v[0] - beat.bun.velocity.x.to_f64() * slack) * 2.1
+        (y - g.at[1]) * 1.5 * 1.4 - g.v[1] * 2.1
+        (z - g.at[2]) * 1.5 - (g.v[2] - beat.bun.velocity.z.to_f64() * slack) * 2.1
+    ]
+}
+
+priv fn long3(a: [f64; 3]) -> f64 { std.f64.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]) }
+
+priv fn soar(mut g: Gull, e: Edge, bones: marrow.Bones, beat: marrow.Beat, from: f64, to: f64, company: bool) {
+    let dt = beat.dt.to_f64()
+    let t = beat.time + g.phase * 7.0
+    let a = urge(g, e, bones, beat, from, to, company, t)
+    let strong = long3(a)
+    let limit = std.f64.min(1.0, 14.0 / (if strong > 0.0 { strong } else { 1.0 }))
+    for k in 0u64..3 { g.v[k] += a[k] * limit * dt }
+    let pace = long3(g.v)
+    if pace > GULL_FASTEST { for k in 0u64..3 { g.v[k] *= GULL_FASTEST / pace } }
+    for k in 0u64..3 { g.at[k] += g.v[k] * dt }
+    // However he runs, it keeps an arm's length.
+    let off = [g.at[0] - beat.bun.at.x.to_f64(), g.at[1] - beat.bun.at.y.to_f64() - 0.4, g.at[2] - beat.bun.at.z.to_f64()]
+    let gap = long3(off)
+    if gap < ARM && gap > 0.01 { for k in 0u64..3 { g.at[k] += off[k] / gap * (ARM - gap) } }
+    // It points into the air it feels, which on the cliff is mostly the wind.
+    let lean = if company { LEANS } else { 0.6 }
+    let toward = std.f64.atan2(g.v[0] - beat.wind.toward.x.to_f64() * lean, g.v[2] - beat.wind.toward.z.to_f64() * lean)
+    let before = g.yaw
+    g.yaw += round_to(g.yaw, toward) * (1.0 - std.f64.exp(-dt * 2.6))
+    let side = a[0] * std.f64.cos(g.yaw) - a[2] * std.f64.sin(g.yaw)
+    let swerve = if dt > 0.0 { round_to(before, g.yaw) / dt } else { 0.0 }
+    g.roll = easing(g.roll, held(side * 0.09 + swerve * 0.35, -0.75, 0.75) + (if company { 0.07 * std.f64.sin(t * 1.9) } else { 0.0 }), 3.2, dt)
+    g.pitch = easing(g.pitch, held(g.v[1] * 0.12, -0.35, 0.4) + (if company { 0.05 } else { 0.0 }), 3.0, dt)
+    // It beats its wings to climb or to catch up, and now and then for no reason a dog could name.
+    let idle = soft(0.86, 0.94, std.f64.sin(t * 0.31) * std.f64.sin(t * 0.173 + 1.0))
+    let work = held((a[1] - 1.2) * 0.4, 0.0, 1.0) + held((flat(g.v[0], g.v[2]) - 7.4) * 0.5, 0.0, 1.0) + idle * 0.7
+    g.effort = easing(g.effort, held(work, 0.0, 1.0), 3.4, dt)
+    g.beat += dt * (15.0 + 5.0 * g.effort)
+}
+
+/// Held out to glide: arms a little up, hands a little down, always trimming.
+priv fn gull_stance(g: Gull, who: u32, beat: marrow.Beat, size: f64, company: bool) -> Stance {
+    let t = beat.time + g.phase * 7.0
+    let arm = 0.17 + 0.05 * std.f64.sin(t * 1.3) + 0.04 * std.f64.sin(t * 3.1) * beat.wind.gust.to_f64() + g.effort * (std.f64.sin(g.beat) * 0.62 + 0.06)
+    let hand = -0.24 + 0.06 * std.f64.sin(t * 2.3 + 1.0) + g.effort * (std.f64.sin(g.beat - 1.1) * 0.55 + 0.1)
+    let look = if company {
+        let to_him = std.f64.atan2(beat.bun.at.x.to_f64() - g.at[0], beat.bun.at.z.to_f64() - g.at[2])
+        held(round_to(g.yaw, to_him), -1.1, 1.1) * soft(0.1, 0.6, std.f64.sin(t * 0.53))
+    } else { 0.3 * std.f64.sin(t * 0.4) }
+    Stance { who, at: g.at, size, yaw: g.yaw, pitch: g.pitch, roll: g.roll, own: [arm, hand, look, 0.0] }
+}
+
+priv fn update_gulls(mut g: Gulls, mut h: Herd, kind: u64, limit: u32, e: Edge, bones: marrow.Bones, beat: marrow.Beat) {
+    let s = beat.along.to_f64()
+    let on_cliff = g.to > 0.0 && s > g.from + 4.0 && s < g.to - 6.0
+    let shown: u32 = 0
+    for n in 0..g.count.to_u64() {
+        let i = g.count.to_u64() - 1 - n
+        let friend = i >= g.wheeling.to_u64()
+        let company = friend && on_cliff
+        if friend && !beat.paused { await_him(mut g.each[i], e, g.from, g.to, s) }
+        let away = flat(g.each[i].at[0] - beat.lens.eye.x.to_f64(), g.each[i].at[2] - beat.lens.eye.z.to_f64())
+        if away > GULL_SEEN + 25.0 && !company { continue }
+        if !beat.paused && beat.dt > 0.0 { soar(mut g.each[i], e, bones, beat, g.from, g.to, company) }
+        if shown >= limit { continue }
+        let one = g.each[i]
+        let at = math.Vec3.new(one.at[0].to_f32(), one.at[1].to_f32(), one.at[2].to_f32())
+        let size = one.size * std.f64.min(1.0, (GULL_SEEN - away) / 20.0) * lens_share(beat, at).to_f64()
+        if size <= 0.0 { continue }
+        stand(mut h, kind, gull_stance(one, i.to_u32(), beat, size, company))
+        shown += 1
+    }
+}

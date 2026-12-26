@@ -1,0 +1,108 @@
+/// Drawn marks for keys, pads and thumbs. Lines take the color of the text around them.
+namespace skin
+
+priv fn push_dot(mut out: str, x: f64, y: f64, r: f64) {
+    out.push("M")
+    push_point(mut out, x - r, y)
+    for way in ["", "-"] { out.push("a${tenth(r)} ${tenth(r)} 0 1 0 $way${tenth(r * 2.0)} 0") }
+    out.push("z")
+}
+
+priv fn tenth(value: f64) -> str {
+    let out = ""
+    push_tenth(mut out, value)
+    out
+}
+
+/// One mark in a 32 by 32 box: a ring around it or none, a path of lines, and a solid path.
+priv fn push_drawn(mut out: str, class: str, ring: bool, line: str, solid: str) {
+    out.push("<svg class=\"$class\" viewBox=\"0 0 32 32\" aria-hidden=\"true\">")
+    if ring { out.push("<circle class=\"bloody-line\" cx=\"16\" cy=\"16\" r=\"13.5\"/>") }
+    if !line.is_empty() { out.push("<path class=\"bloody-line\" d=\"$line\"/>") }
+    if !solid.is_empty() { out.push("<path class=\"bloody-fill\" d=\"$solid\"/>") }
+    out.push("</svg>")
+}
+
+priv const MARK: str = "bloody-mark"
+
+priv fn dot(x: f64, y: f64, r: f64) -> str {
+    let out = ""
+    push_dot(mut out, x, y, r)
+    out
+}
+
+/// A pad nobody has heard of: four buttons in a cross, and the one meant is solid.
+priv fn push_four(mut out: str, x: f64, y: f64) {
+    push_drawn(mut out, MARK, false, "${dot(16.0, 6.5, 4.0)}${dot(25.5, 16.0, 4.0)}${dot(16.0, 25.5, 4.0)}${dot(6.5, 16.0, 4.0)}", dot(x, y, 4.0))
+}
+
+priv fn push_jump_mark(mut out: str) { push_drawn(mut out, MARK, false, "M16 21.5V5.5M8.5 12.5 16 5l7.5 7.5M8 27.5h16", "") }
+
+priv fn push_dash_mark(mut out: str) {
+    push_drawn(mut out, MARK, false, "M14 8.5 22.5 16 14 23.5M4 12h6.5M2.5 16h11M4 20h6.5M21 8.5 29.5 16 21 23.5", "")
+}
+
+/// A curl that opens to the left, the way he turns.
+priv fn push_spin_mark(mut out: str) {
+    push_drawn(mut out, MARK, false, "M7 12.2A10.8 10.8 0 0 1 26 19 8 8 0 0 1 18 27 5.7 5.7 0 0 1 12.3 21.3 4.2 4.2 0 0 1 16.5 17.2M6.6 5.4v7.2h7.2", "")
+}
+
+/// A paw over two heaps of sand with a hole between them.
+priv fn push_dig_mark(mut out: str, class: str) {
+    let paw = "${dot(16.0, 16.0, 4.6)}${dot(9.0, 11.5, 2.3)}${dot(13.2, 6.6, 2.3)}${dot(18.8, 6.6, 2.3)}${dot(23.0, 11.5, 2.3)}"
+    push_drawn(mut out, class, false, "M3 28.5c4-.8 6-5 9.2-5 2 0 1.8 2.6 3.8 2.6s1.8-2.6 3.8-2.6c3.2 0 5.2 4.2 9.2 5", paw)
+}
+
+priv fn push_pause_mark(mut out: str) {
+    push_drawn(mut out, MARK, false, "M11.5 7.5c-.6 5.5-.6 11.5 0 17M20.5 7.5c.6 5.5.6 11.5 0 17", "")
+}
+
+priv fn push_key(mut out: str, class: str, text: str) { out.push("<span class=\"$class\" aria-hidden=\"true\">$text</span>") }
+
+/// The three things a button does. Digging is the dash button's, too.
+@derive(Copy, Eq)
+priv enum Press { Jump, Dash, Spin }
+
+priv fn press_for(lesson: Lesson) -> Press { match lesson { .Dash | .Dig | .Race | .Escape => .Dash, .Spin | .Twirl => .Spin, _ => .Jump } }
+
+/// By place on the pad: jump is the bottom button, dash the left one and spin the right one, whatever is printed there.
+priv fn push_pad_mark(mut out: str, maker: marrow.Maker, press: Press) {
+    match maker {
+        .Xbox => push_key(mut out, "bloody-button", match press { .Jump => "A", .Dash => "X", .Spin => "B" })
+        .Nintendo => push_key(mut out, "bloody-button", match press { .Jump => "B", .Dash => "Y", .Spin => "A" })
+        .PlayStation => push_drawn(mut out, MARK, true, match press {
+            .Jump => "M11 11 21 21M21 11 11 21"
+            .Dash => "M11.5 11.5h9v9h-9z"
+            .Spin => dot(16.0, 16.0, 5.4)
+        }, "")
+        .Other => match press { .Jump => push_four(mut out, 16.0, 25.5), .Dash => push_four(mut out, 6.5, 16.0), .Spin => push_four(mut out, 25.5, 16.0) }
+    }
+}
+
+/// What to press for a lesson, on the device in the player's hands.
+priv fn lesson_marks(lesson: Lesson, hand: marrow.Hand, maker: marrow.Maker) -> str {
+    let out = ""
+    let press = press_for(lesson)
+    match hand {
+        .Keys => {
+            if lesson == .Run { for key in ["W", "A", "S", "D"] { push_key(mut out, "bloody-key", key) } }
+            else if lesson == .Steer { for key in ["A", "D"] { push_key(mut out, "bloody-key", key) } }
+            else if lesson == .Look {
+                push_drawn(mut out, MARK, false, "M16 4.5c5 0 8 3.4 8 8.5v6c0 5.1-3 8.5-8 8.5S8 24.1 8 19v-6c0-5.1 3-8.5 8-8.5zM16 9.5v4.5", "")
+            } else { push_key(mut out, "bloody-key", match press { .Jump => "Space", .Dash => "Shift", .Spin => if lesson == .Twirl { "X" } else { "Q" } }) }
+        }
+        .Pad => {
+            if lesson == .Run || lesson == .Steer || lesson == .Look { push_key(mut out, "warm-stick-mark", if lesson == .Look { "R" } else { "L" }) }
+            else { push_pad_mark(mut out, maker, press) }
+        }
+        .Touch => {
+            if lesson == .Run || lesson == .Steer { push_drawn(mut out, MARK, true, "", dot(18.5, 13.5, 5.0)) }
+            else if lesson == .Look { push_drawn(mut out, MARK, false, "M7 10.5 2.5 16 7 21.5M25 10.5 29.5 16 25 21.5", dot(16.0, 16.0, 5.0)) }
+            else if press == .Dash && lesson != .Dig { push_dash_mark(mut out) }
+            else if press == .Spin { push_spin_mark(mut out) }
+            else if lesson == .Dig { push_dig_mark(mut out, MARK) }
+            else { push_jump_mark(mut out) }
+        }
+    }
+    out
+}

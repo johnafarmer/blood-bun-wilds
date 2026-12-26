@@ -1,0 +1,51 @@
+/// The small curves every movement is drawn with, in f64.
+namespace dogs
+
+/// Once around, for a stride, a wag or a turn on the spot.
+const ROUND: f64 = 6.283185307179586
+
+@inline fn limit(x: f64, low: f64, high: f64) -> f64 { if x < low { low } else if x > high { high } else { x } }
+
+@inline fn mix(a: f64, b: f64, share: f64) -> f64 { a + (b - a) * share }
+
+/// 0 up to `low`, 1 from `high`, and soft at both ends.
+@inline fn soft(low: f64, high: f64, x: f64) -> f64 {
+    let t = limit((x - low) / (high - low), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Comes nearer by the same share each second, at any frame rate.
+@inline fn near(from: f64, to: f64, rate: f64, dt: f64) -> f64 { to + (from - to) * std.f64.exp(-rate * dt) }
+
+@inline fn bigger(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+@inline fn smaller(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+
+@inline fn size(x: f64) -> f64 { std.f64.abs(x) }
+
+@inline fn as_one(yes: bool) -> f64 { if yes { 1.0 } else { 0.0 } }
+
+/// Up from `start` to `peak` and down again to `end`.
+@inline fn swell(t: f64, start: f64, peak: f64, end: f64) -> f64 { soft(start, peak, t) * (1.0 - soft(peak, end, t)) }
+
+/// The shortest way round from one heading to another.
+fn way_round(from: f64, to: f64) -> f64 {
+    let d = (to - from) % ROUND
+    if d > std.f64.PI { d - ROUND } else if d < -std.f64.PI { d + ROUND } else { d }
+}
+
+/// Something that hangs loose and catches up a little late: an ear, a lock, the nub. Each frame is one formula and no steps, so a slow
+/// frame cannot set it swinging wilder.
+@repr(C) @derive(Copy)
+struct Spring { value: f64 = 0.0, velocity: f64 = 0.0 }
+
+fn Spring.move_to(mut s: Spring, target: f64, rate: f64, dt: f64) -> f64 {
+    let x = s.value - target
+    let a = rate * dt
+    let decay = std.f64.exp(-a * 0.66)
+    let (sin, cos) = std.f64.sin_cos(a * 0.75)
+    let swing = sin / 0.75
+    s.value = target + decay * (x * cos + (0.66 * x + s.velocity / rate) * swing)
+    s.velocity = decay * (s.velocity * cos - (0.66 * s.velocity + rate * x) * swing)
+    s.value
+}

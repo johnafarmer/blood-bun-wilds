@@ -1,0 +1,67 @@
+// Rock in the pools and on the shore, with its barnacles, and the loose shingle.
+use strand
+use pose
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true, SIDE_LIGHT = true
+}
+
+input {
+    at: vec4, normal: vec4, uv: vec2, tone: vec2
+    foot: vec4, turn: vec4, sheet: vec4, before: vec4, corner: vec4
+}
+material {
+    shore_from: vec2, shore_size: vec2
+    shore: texture, noise: texture
+    banded: texture, chipped: texture
+}
+varying {
+    world: vec3, normal: vec3, uv: vec2, tone: vec2, tide: vec2
+    now: vec4 if MOTION, before: vec4 if MOTION
+}
+output { color: vec4, velocity: vec2 if MOTION }
+
+@invariant fn vertex() -> vec4 {
+    let p = turned(input.turn.xyz, input.corner.xyz + input.at.xyz * input.turn.w)
+    let world = input.foot.xyz + squash(p, input.before.w)
+    varying.world = world
+    varying.normal = turned(input.turn.xyz, input.normal.xyz)
+    varying.uv = input.sheet.xy + input.uv * input.sheet.zw
+    varying.tone = input.tone
+    // The waterline changes over meters, so the corners of the shape are enough.
+    varying.tide = material.shore.sample_level((world.xz - material.shore_from) * material.shore_size, 0).ga
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        let was = input.before.xyz + squash(p, input.corner.w)
+        varying.before = frame.clip_before * vec4(was, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let p = varying.world
+    let n = normalize(varying.normal)
+    let patches = cloudy(material.noise, p, 0.6, -0.7, 17).rg
+    let fine = cloudy(material.noise, p, -0.5, 0.8, 2.6)
+    let pick = if MOTION { by_chance(n, pixel.at) } else { by_side(n) }
+    let side = side_of(p, pick, (meander(p.xz) - p.xz) * 0.5, 1)
+    let rock = lay(sheet(material.banded, material.chipped, side.at, side.dx, side.dy, 9, 1), side)
+    // The first tone says what a part is made of.
+    let kind = varying.tone.x
+    let open = varying.tone.y
+    let seep = smoothstep(0.2, 0.8, varying.uv.y * 0.55 + (fine.y - 0.5) * 0.4) * max(varying.tide.y, 0.25)
+    let wet = max(tide_mark(p.y, varying.tide, fine.x), seep)
+    let tint = rock.tint * mix(vec3(0.92, 0.94, 0.98), vec3(1.1, 1.02, 0.9), patches.x) * (1 - wet * 0.52)
+    if abs(kind - 0.5) < 0.07 { tint = vec3(0.56, 0.5, 0.41) * (fine.z * 0.3 + 0.75) }
+    else if kind > 0.6 { tint = mix(vec3(0.15, 0.165, 0.19), vec3(0.5, 0.41, 0.32), saturate((kind - 0.64) / 0.32)) * (1 - wet * 0.4) }
+    let color = shade(Surface {
+        world: p, normal: normalize(n + rock.lean * (if kind < 0.12 { 1.25 } else { 0.19 }))
+        tint: tint * (open * 0.9 + 0.1) * (patches.y * 0.3 + 0.85)
+        rough: clamp(mix(rock.rough, 0.24, wet * 0.8), 0.12, 0.97) + curl(n), metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    if MOTION { color += tint * open * water_light(p.y, n.y, varying.tide) }
+    output.color = vec4(fog(color, p), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

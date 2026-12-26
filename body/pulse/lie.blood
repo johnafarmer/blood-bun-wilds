@@ -1,0 +1,62 @@
+/// The lie of the land round Bun: what the ground is like, which place he is in, and what is worth a look.
+namespace pulse
+
+/// Meters at which a berry, or somebody asleep in the sun, is worth a glance.
+priv const BERRY_NEAR: f64 = 5.0
+priv const GOAL_NEAR: f64 = 9.0
+
+@repr(C) @derive(Copy)
+priv struct Lie { footing: marrow.Footing = .Grass, powder: f32 = 0.0 }
+
+priv fn lie_at(floor: skeleton.Floor, at: math.Vec3) -> Lie {
+    let x = at.x.to_f64()
+    let z = at.z.to_f64()
+    Lie { footing: floor.footing(x, z), powder: floor.snow(x, z).to_f32() }
+}
+
+/// Which zone he is in and how far through it.
+priv fn show_place(bones: marrow.Bones, along: f32, mut beat: marrow.Beat) {
+    beat.along = along
+    beat.zone = 0
+    beat.through = 0.0
+    if bones.zone_count == 0 { return }
+    let zone: u64 = 0
+    for i in 1..bones.zone_count.to_u64() { if along > bones.zones[i - 1].to { zone = i } }
+    let here = bones.zones[zone]
+    let span = here.to - here.from
+    beat.zone = zone.to_u32()
+    beat.through = if span > 0.0 { marrow.clamp((along - here.from) / span, 0.0, 1.0) } else { 1.0 }
+}
+
+/// What he looks at: a berry on its way to him first, then the nearest one, then Rahn. Nothing under the sand gives itself away.
+priv fn glance(bones: marrow.Bones, rules: Pulse, mut bun: marrow.Bun) {
+    bun.glances = true
+    if rules.dig.flying_count > 0 {
+        bun.glance = rules.dig.flying[0].at
+        return
+    }
+    let best = BERRY_NEAR
+    let found = false
+    for i in 0..bones.berry_count.to_u64() {
+        if rules.run.taken[i] || rules.run.hidden[i] { continue }
+        let away = far_from(bun.at, bones.berries[i].at)
+        if away < best {
+            best = away
+            bun.glance = bones.berries[i].at
+            found = true
+        }
+    }
+    let home = far_from(bun.at, bones.goal.at)
+    if home < GOAL_NEAR && (!found || home < best) {
+        bun.glance = bones.goal.at
+        found = true
+    }
+    bun.glances = found
+}
+
+priv fn far_from(a: math.Vec3, b: math.Vec3) -> f64 {
+    let x = b.x.to_f64() - a.x.to_f64()
+    let y = b.y.to_f64() - a.y.to_f64()
+    let z = b.z.to_f64() - a.z.to_f64()
+    std.f64.sqrt(x * x + y * y + z * z)
+}

@@ -1,0 +1,43 @@
+// Glazed clay: a bare foot, warm cream with fine specks, and a teal band round the rim.
+use light
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// `clay` is the glaze, 0 none, 1 cream, 2 teal, and how open it lies to the sky.
+input { at: vec3, normal: vec3, clay: vec2 }
+material { noise: texture }
+varying { world: vec3, normal: vec3, clay: vec2, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    varying.world = input.at
+    varying.normal = input.normal
+    varying.clay = input.clay
+    if MOTION {
+        varying.now = frame.steady * vec4(input.at, 1)
+        varying.before = frame.clip_before * vec4(input.at, 1)
+    }
+    frame.clip * vec4(input.at, 1)
+}
+
+fn fragment() {
+    let p = varying.world
+    let n = normalize(varying.normal)
+    let speck = material.noise.sample((p.xz + p.y * vec2(0.7, -0.6)) * 9).r
+    let cloud = material.noise.sample((p.xz + p.y * vec2(-0.5, 0.8)) * 2.3).g
+    let cream = vec3(0.78, 0.66, 0.47) * (0.9 + 0.2 * cloud) * (1 - 0.32 * smoothstep(0.68, 0.78, speck))
+    let teal = mix(vec3(0.085, 0.32, 0.31), vec3(0.19, 0.46, 0.42), cloud)
+    let bare = vec3(0.42, 0.25, 0.14)
+    let tint = mix(mix(bare, cream, smoothstep(0.3, 0.9, varying.clay.x)), teal, smoothstep(1.35, 1.65, varying.clay.x + (cloud - 0.5) * 0.3))
+    let color = shade(Surface {
+        world: p, normal: n, tint: tint * varying.clay.y, rough: mix(0.8, 0.3, smoothstep(0.3, 0.9, varying.clay.x)), metal: 0, shade: varying.clay.y
+        through: 0, coat: 0, coat_rough: 0
+    })
+    output.color = vec4(fog(color, p), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

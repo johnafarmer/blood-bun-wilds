@@ -1,0 +1,68 @@
+use spray
+use caster
+use branch
+variants {
+    plain: SNOW = false
+    frost: SNOW = true
+}
+
+input {
+    point: vec4, normal: vec4, uv: vec2, tone: vec2
+    root: vec4, turn: vec4, press: vec4, spray: vec3
+}
+material { leaves: texture, shoots: texture if !SNOW }
+varying { sweep: vec2 if !SNOW, shoot: f32 if !SNOW, uv: vec2, veil: vec2, offset: vec4, tip: vec4, load: vec2 if SNOW }
+
+// Each shadow has its own eye. The three rows of its orthographic
+// projection are perpendicular. Find the center of the near plane,
+// then step half a meter back to the eye that made it.
+fn sun_eye() -> vec3 {
+    let rows = transpose(frame.clip)
+    let x = rows[0]
+    let y = rows[1]
+    let z = rows[2]
+    let center = x.xyz * (-x.w / dot(x.xyz, x.xyz)) + y.xyz * (-y.w / dot(y.xyz, y.xyz))
+    center - z.xyz * (z.w / dot(z.xyz, z.xyz)) - normalize(z.xyz) * 0.5
+}
+
+fn vertex() -> vec4 {
+    let eye = sun_eye()
+    let world = limb(frame.bun.xyz, frame.wind, frame.gust, frame.time, eye)
+    let ray = world - eye
+    varying.uv = atlas()
+    if !SNOW {
+        varying.shoot = input.point.w
+        varying.sweep = interval()
+    }
+    if SNOW { varying.load = release(input.point.w, 0.5) }
+    varying.veil = vec2(outline(), input.press.y)
+    varying.offset = passage(ray, frame.bun.xyz + vec3(0, 0.34, 0) - eye)
+    // One threshold per spray keeps tiny gaps open as the leaves blend.
+    let cut = 0.35
+    if !SNOW {
+        if object.garden < 0 && input.point.w > 0 { cut += 0.19 * smoothstep(0.13, 0.72, input.point.w) }
+    }
+    varying.tip = vec4(input.tone.y, local_point().y, dot(normalize(turn(input.normal.xyz)), normalize(ray)), cut)
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    // The opening for sunlight can fit entirely inside one broad spray.
+    // Its corners alone cannot tell whether it covers Bun.
+    let tip = varying.tip
+    let contour = (sprig().a + object.thicken) * varying.veil.x
+    let alpha = contour
+    if tip.x > 0.001 && tip.y > 2 {
+        alpha = alpha * smoothstep(0.085, 0.38, abs(tip.z)) * parting(varying.offset)
+    }
+    if SNOW {
+        let part = parting(varying.offset)
+        if varying.load.x > 0.5 { alpha = part * whole(varying.load.y) * varying.veil.x }
+        else { if tip.x > 0.001 { alpha = contour * part } }
+    }
+    if alpha <= tip.w { discard }
+    // Keep the pattern still in the sun's picture.
+    let grain = fract(52.9829189 * fract(dot(pixel.at, vec2(0.06711056, 0.00583715))))
+    if grain < varying.veil.y { discard }
+    if !SNOW { if grain < varying.sweep.x || grain >= varying.sweep.y { discard } }
+}

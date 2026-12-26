@@ -1,0 +1,190 @@
+/// Which prompt to show in the place a world teaches in. One at a time, and gone for good once done twice, or once out on the wave where
+/// the moment itself teaches.
+namespace skin
+
+/// In the order they are taught. Digging is taught wherever there is a mound, spinning at the one place that is made
+/// for it, and the last five out on the wave, where the same hands do other things.
+@repr(u8) @derive(Copy, Eq)
+pub enum Lesson { None, Run, Look, Jump, Hop, Dash, Dig, Spin, Steer, Race, Twirl, Escape, Leap }
+
+/// The name a prompt goes by in a save.
+pub fn Lesson.id(lesson: Lesson) -> str {
+    match lesson {
+        .None => "", .Run => "run", .Look => "look", .Jump => "jump", .Hop => "hop", .Dash => "dash", .Dig => "dig", .Spin => "spin"
+        .Steer => "steer", .Race => "wave-dash", .Twirl => "wave-spin", .Escape => "wave-escape", .Leap => "wave-jump"
+    }
+}
+
+priv const LESSONS: [Lesson; 12] = [.Run, .Look, .Jump, .Hop, .Dash, .Dig, .Spin, .Steer, .Race, .Twirl, .Escape, .Leap]
+
+priv fn place_of(lesson: Lesson) -> u64 {
+    match lesson { .None | .Run => 0, .Look => 1, .Jump => 2, .Hop => 3, .Dash => 4, .Dig => 5, .Spin => 6, .Steer => 7, .Race => 8, .Twirl => 9, .Escape => 10, .Leap => 11 }
+}
+
+priv const TIMES: u32 = 2
+
+/// How often one has to be done until it is learned.
+fn Lesson.takes(lesson: Lesson) -> u32 { match lesson { .Twirl | .Escape => 1, _ => TIMES } }
+
+/// Seconds of quiet before the next prompt.
+priv const QUIET: f64 = 1.2
+/// A finished prompt stays this long, so its second paw is seen.
+priv const LINGER: f64 = 0.9
+priv const RUN_SPEED: f32 = 3.0
+priv const RUN_SECONDS: f64 = 0.8
+priv const LOOK_RADIANS: f64 = 0.5
+/// How far over a stick has to be to count as steering, for as long as running takes.
+priv const STEERS: f32 = 0.3
+/// Later than anybody plays.
+priv const NEVER: f64 = 1.0e18
+
+@repr(C) @derive(Copy)
+pub struct Lessons {
+    /// How often each has been done, 0 to 2.
+    priv done: [u32; 12] = [0; 12]
+    priv current: Lesson = .None
+    priv quiet_until: f64 = -1.0
+    priv hide_at: f64 = 1.0e18
+    priv ran: f64 = 0.0
+    priv looked: f64 = 0.0
+    /// A spin has given him one more jump, and he is still in the air to use it.
+    priv lifted: bool = false
+    /// He came to the place of the spin while something else was being taught. That goes first, and the spin waits until he comes again.
+    priv passed: bool = false
+    /// One bit for each lesson just learned, until somebody writes it down.
+    priv learned: u32 = 0
+}
+
+/// A prompt the save says was learned long ago. A name from another version means nothing here.
+fn Lessons.know(mut l: Lessons, id: str) {
+    for lesson in LESSONS { if lesson.id() == id { l.done[place_of(lesson)] = lesson.takes() } }
+}
+
+/// How often the shown one has been done.
+fn Lessons.times(l: Lessons) -> u32 { if l.current == .None { 0 } else { l.done[place_of(l.current)] } }
+
+priv fn count_lesson(mut l: Lessons, lesson: Lesson, now: f64) {
+    let place = place_of(lesson)
+    if l.done[place] >= lesson.takes() { return }
+    l.done[place] += 1
+    if l.done[place] < lesson.takes() { return }
+    if lesson == l.current { l.hide_at = now + LINGER }
+    l.learned |= 1 << place.to_u32()
+}
+
+priv fn first_undone(l: Lessons, here: School) -> Lesson {
+    if here.wave {
+        for (lesson, now) in [(Lesson.Steer, true), (Lesson.Race, true), (Lesson.Leap, here.open), (Lesson.Twirl, here.calm)] {
+            if now && l.done[place_of(lesson)] < lesson.takes() { return lesson }
+        }
+        return .None
+    }
+    for i in 0..5 { if l.done[i] < TIMES { return LESSONS[i] } }
+    .None
+}
+
+/// What is taught where he is: the first things in the place the world begins with, and the spin in one of its own. On the wave the first
+/// things are others. The spin waits for a calm stretch, the jump off the top until the wave is open all the way, and the dash until the
+/// curl comes over him, wherever that is.
+@derive(Copy)
+priv struct School { first: bool = false, spin: bool = false, wave: bool = false, open: bool = false, calm: bool = false, curl: bool = false }
+
+/// `now` is real time in seconds.
+fn Lessons.update(mut l: Lessons, beat: marrow.Beat, here: School, now: f64) {
+    if beat.run.phase != .Playing {
+        l.current = .None
+        l.hide_at = NEVER
+        l.quiet_until = now + QUIET
+        return
+    }
+    if beat.paused { return }
+
+    if here.wave { if std.f32.abs(beat.wish.stick.x) > STEERS { l.ran += beat.dt.to_f64() } }
+    else if beat.bun.grounded && beat.bun.speed > RUN_SPEED { l.ran += beat.dt.to_f64() }
+    if l.ran >= RUN_SECONDS {
+        l.ran = 0.0
+        count_lesson(mut l, if here.wave { .Steer } else { .Run }, now)
+    }
+    l.looked += std.f32.abs(beat.wish.yaw).to_f64() + std.f32.abs(beat.wish.pitch).to_f64()
+    if l.looked >= LOOK_RADIANS && !here.wave {
+        l.looked = 0.0
+        count_lesson(mut l, .Look, now)
+    }
+    for i in 0..beat.deed_count.to_u64() {
+        match beat.deeds[i].what {
+            .Jump => count_lesson(mut l, if here.wave { .Leap } else { .Jump }, now)
+            .Hop => {
+                count_lesson(mut l, .Hop, now)
+                if l.lifted { count_lesson(mut l, .Spin, now) }
+            }
+            .Extra => {
+                l.lifted = true
+                if l.done[6] == 0 { l.done[6] = 1 }
+            }
+            .Dash => {
+                count_lesson(mut l, if here.wave { .Race } else { .Dash }, now)
+                // Out there it is one thing more when it is needed.
+                if here.wave && (here.curl || l.current == .Escape) { count_lesson(mut l, .Escape, now) }
+            }
+            .Whirl => if here.wave { count_lesson(mut l, .Twirl, now) }
+            .Dug => {
+                count_lesson(mut l, .Dig, now)
+                if l.current == .Dig { l.hide_at = now + LINGER }
+            }
+            _ => {}
+        }
+    }
+
+    // One paw for the spin and one for the jump after it, in one air. Without the jump it begins again.
+    if beat.bun.grounded {
+        l.lifted = false
+        if l.done[6] == 1 { l.done[6] = 0 }
+    }
+
+    // Digging is taught on the mound itself, wherever that is, before anything else.
+    let on_mound = is_on_mound(beat)
+    if l.current == .Dig {
+        if if l.hide_at == NEVER { on_mound } else { now < l.hide_at } { return }
+        l.current = .None
+        l.hide_at = NEVER
+        l.quiet_until = now + QUIET
+    } else if on_mound && l.done[5] < TIMES {
+        l.current = .Dig
+        l.hide_at = NEVER
+        return
+    }
+    // The curl waits for nobody, so its lesson goes before every other, and goes with it.
+    if l.current == .Escape {
+        if if l.hide_at == NEVER { here.curl } else { now < l.hide_at } { return }
+        l.current = .None
+        l.hide_at = NEVER
+        l.quiet_until = now + QUIET
+    } else if here.curl && l.done[10] == 0 {
+        l.current = .Escape
+        l.hide_at = NEVER
+        return
+    }
+    if l.current == .Spin {
+        if if l.hide_at == NEVER { here.spin } else { now < l.hide_at } { return }
+        l.current = .None
+        l.hide_at = NEVER
+        l.quiet_until = now + QUIET
+    } else if !here.spin { l.passed = false }
+    else if l.current != .None || here.first && first_undone(l, here) != .None { l.passed = true }
+    else if !l.passed && l.done[6] < TIMES {
+        l.current = .Spin
+        l.hide_at = NEVER
+        return
+    }
+
+    // When the water gets lively he has other things to do. The spin comes again with the next calm stretch.
+    let missed = l.current == .Twirl && !here.calm && l.hide_at == NEVER
+    if !here.first || missed || now >= l.hide_at {
+        if l.current != .None { l.quiet_until = now + QUIET }
+        l.current = .None
+        l.hide_at = NEVER
+    }
+    if l.current == .None && here.first && now >= l.quiet_until { l.current = first_undone(l, here) }
+}
+
+priv fn is_on_mound(beat: marrow.Beat) -> bool { beat.dig.ready >= 0 || beat.dig.digging >= 0 }

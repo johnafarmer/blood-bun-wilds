@@ -1,0 +1,82 @@
+/// Smears: a picture of one place after another, for one page or for several, and how long the frames there took.
+namespace leeches
+
+/// A place in a world, in meters along its path.
+pub struct Place { pub world: str, pub meters: f64, pub name: str }
+
+/// A page to look at: what to call it, and the folder or the address it is at.
+pub struct Page { pub name: str, pub where: str }
+
+/// How it is looked at: the picture setting, and the frames to let pass and to time in each place.
+pub struct Slide {
+    pub tier: str = "high"
+    pub settle: u64 = 120
+    pub frames: u64 = 60
+    /// Seconds to film from each place, where to, and the keys held meanwhile.
+    pub film: f64 = 0.0
+    pub reels: str = ""
+    pub keys: Vec<str> = []
+}
+
+/// One place on one page, once.
+pub struct Smear { pub page: str, pub place: Place, pub sight: Sight, pub tier: str, pub pulses: Vec<Pulse>, pub picture: Vec<u8> }
+
+priv const FRAME: f64 = 16.666666666666668
+
+/// Reads places, one a line: the world, the meters along its path, and a name.
+pub fn places(text: str) -> Vec<Place> fails { Clot } {
+    let out: Vec<Place> = []
+    for line in text.lines() {
+        let words = line.trim().split(" ")
+        if words[0].is_empty() || words[0].starts_with("#") { continue }
+        if words.len() != 3 { fail Clot { why: "A place is a world, meters and a name, and this is not: $line" } }
+        let meters = std.num.parse_f64(words[1]) catch { _ => fail Clot { why: "How far along is ${words[1]}?" } }
+        out.push(Place { world: words[0].clone(), meters, name: words[2].clone() })
+    }
+    if out.is_empty() { fail Clot { why: "No places to go" } }
+    out
+}
+
+/// Goes to every place of one page, with a browser for each world. The page's time is held, so two visits see the same pose.
+pub fn smear(page: str, url: str, places: [Place], slide: Slide, grip: Grip) -> Vec<Smear> needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Clot } {
+    let out: Vec<Smear> = []
+    let from = 0
+    while from < places.len() {
+        let to = from + 1
+        while to < places.len() && places[to].world == places[from].world { to += 1 }
+        smear_world(page, url, places[from..to], slide, grip, mut out)?
+        from = to
+    }
+    out
+}
+
+priv fn smear_world(page: str, url: str, places: [Place], slide: Slide, grip: Grip, mut out: Vec<Smear>) needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Clot } {
+    let leech = latch(grip)?
+    defer leech.let_go()
+    leech.open(address(url, places[0].world), grip, settled(slide.tier))?
+    leech.wait_for(READY)?
+    leech.ask("cuff.hold()")?
+    for place in places {
+        leech.ask("game.warp(${place.meters})")?
+        leech.wait_dry()?
+        let sight = leech.sight()?
+        if sight.kind != grip.artery.name() { fail Clot { why: "$page was asked for ${grip.artery.name()} and draws with ${sight.kind}" } }
+        if drawn_by_hand(sight) { fail Clot { why: "No card is drawing $page, only ${sight.card}" } }
+        leech.pump(slide.settle, FRAME, false)?
+        let picture = leech.picture()?
+        let pulses = leech.pump(slide.frames, FRAME, true)?
+        let tier = pick(leech.ask("({ tier: game.state().tier })")?, "tier")?
+        if slide.tier != "auto" && tier != slide.tier { fail Clot { why: "$page was asked for ${slide.tier} and shows $tier" } }
+        if slide.film > 0.0 { leech.film("${slide.reels}/${place.world}-${place.name}-$page.mp4", slide.film, slide.keys)? }
+        if !leech.news.clots.is_empty() { fail Clot { why: "$page has clots: ${std.text.join(leech.news.clots, "; ")}" } }
+        out.push(Smear { page: page.clone(), place: place.clone(), sight, tier, pulses, picture })
+    }
+}
+
+/// Whether the processor is painting instead of a card. Its times say nothing about the game.
+priv fn drawn_by_hand(sight: Sight) -> bool {
+    let name = std.text.lower(sight.card)
+    if sight.soft { return true }
+    for slow in ["swiftshader", "llvmpipe", "lavapipe", "softpipe", "basic render"] { if name.contains(slow) { return true } }
+    false
+}

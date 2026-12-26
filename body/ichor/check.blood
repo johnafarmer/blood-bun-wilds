@@ -1,0 +1,297 @@
+/// The triage. Finds out what every name and value is, and turns away whatever either target would turn away later.
+namespace ichor
+
+priv fn check_file(mut v: Vat) fails { Wound } {
+    refuse_twins(v)?
+    for c in 0..v.constants.len() { if v.constants[c].choice { check_constant(mut v, c, v.constants[c].at)? } }
+    for i in 0..v.records.len() { check_record(mut v, i)? }
+    for g in 0..3 { check_group(mut v, g)? }
+    check_twins(mut v)?
+    if is_shelf(v) { return }
+    if v.invariant_when != NONE { v.invariant = chosen(mut v, v.invariant_when)? }
+    v.inputs = check_lanes(mut v, v.inputs.clone(), 16, true)?
+    v.varyings = check_lanes(mut v, v.varyings.clone(), 15, false)?
+    v.outputs = check_lanes(mut v, v.outputs.clone(), 4, false)?
+    v.filled = [[false for _ in v.varyings], [false for _ in v.outputs]]
+    if v.vertex == NONE { fail wound(v, 0, "There is no `fn vertex() -> vec4`, so nothing would ever be drawn.", "It returns the place on screen, before the division by `w`.") }
+    check_stage(mut v, v.vertex, 0)?
+    if v.fragment != NONE {
+        check_stage(mut v, v.fragment, 1)?
+    } else if !v.outputs.is_empty() {
+        fail wound(v, v.outputs[0].at, "Nobody fills these outputs, because there is no `fn fragment()`.", "")
+    }
+}
+
+/// A function for both sides sees only what it is handed. The bench has no pixels, no textures and no blocks.
+priv fn check_twins(mut v: Vat) fails { Wound } {
+    for f in 0..v.fns.len() {
+        if !v.fns[f].both { continue }
+        check_fn(mut v, f.to_u32(), v.fns[f].at)?
+        for at in v.fns[f].touches {
+            if at != NONE { fail wound(v, at, "`${word_at(v, v.fns[f].at)}` is for both sides, and only the card has this.", "Hand it over as a value.") }
+        }
+    }
+}
+
+/// Nothing here is a stage or belongs to one, so this file is only for others to use.
+priv fn is_shelf(v: Vat) -> bool { v.vertex == NONE && v.fragment == NONE && v.inputs.is_empty() && v.varyings.is_empty() && v.outputs.is_empty() }
+
+priv fn chosen(mut v: Vat, when: u32) -> bool fails { Wound } {
+    let _ = check_value(mut v, when)?
+    fit(mut v, when, BOOL, "What this variant asks")?
+    let x = at_node(v, when)
+    if !x.known { fail wound(v, x.at, "This has to be known before anything runs.", "Ask a `choice`.") }
+    x.worth != 0.0
+}
+
+/// The fields this variant has.
+priv fn check_when(mut v: Vat, fields: Vec<Field>) -> Vec<Field> fails { Wound } {
+    let out: Vec<Field> = []
+    for f in fields {
+        if f.when != NONE && !chosen(mut v, f.when)? { continue }
+        out.push(f)
+    }
+    out
+}
+
+/// Every name at the top belongs to one thing.
+priv fn refuse_twins(v: Vat) fails { Wound } {
+    let seen: Set<str> = Set.new()
+    let names: Vec<u32> = [f.at for f in v.fns]
+    for r in v.records { names.push(r.at) }
+    for c in v.constants { names.push(c.at) }
+    for at in names {
+        let word = word_at(v, at)
+        if spell_named(word) is .Some(_) || kind_named(word) is .Some(_) || group_named(word) is .Some(_) || word == "PI" {
+            fail wound(v, at, "`$word` already means something in every shader.", "Call it something else.")
+        }
+        if !seen.insert(word.clone()) { fail wound(v, at, "There are two things called `$word`.", "Rename one of them.") }
+    }
+}
+
+priv fn check_record(mut v: Vat, i: u64) fails { Wound } {
+    match v.records[i].seen {
+        .Yes => { return },
+        .Now => fail wound(v, v.records[i].at, "`${word_at(v, v.records[i].at)}` holds itself, all the way down.", ""),
+        .No => {},
+    }
+    v.records[i].seen = .Now
+    if v.records[i].fields.is_empty() { fail wound(v, v.records[i].at, "A struct holds at least one field.", "") }
+    for f in 0..v.records[i].fields.len() {
+        let field = v.records[i].fields[f]
+        let kind = kind_spelled(mut v, field.spelled)?
+        if field.when != NONE { fail wound(v, field.at, "A struct is the same in every variant.", "") }
+        if kind.base == .Texture { fail wound(v, field.at, "A struct cannot hold a texture.", "Hand it to the function beside the struct.") }
+        v.records[i].fields[f].kind = kind
+    }
+    v.records[i].seen = .Yes
+}
+
+priv fn check_group(mut v: Vat, g: u64) fails { Wound } {
+    for field in v.groups[g].fields.clone() {
+        if field.when != NONE && kind_spelled(mut v, field.spelled)?.base != .Texture {
+            fail wound(v, field.at, "Only a texture can be missing from a variant. All of them are filled from one struct.", "Leave it in. It costs a few bytes.")
+        }
+    }
+    v.groups[g].fields = check_when(mut v, v.groups[g].fields)?
+    for f in 0..v.groups[g].fields.len() {
+        let field = v.groups[g].fields[f]
+        let kind = kind_spelled(mut v, field.spelled)?
+        v.groups[g].fields[f].kind = kind
+        if kind.base == .Texture { v.textures.push(TextureOf { group: g.to_u32(), field: f.to_u32(), kind }) }
+    }
+}
+
+/// Fields on their way into a stage or out of it.
+priv fn check_lanes(mut v: Vat, all: Vec<Field>, most: u64, whole: bool) -> Vec<Field> fails { Wound } {
+    let fields = check_when(mut v, all)?
+    for i in 0..fields.len() {
+        let field = fields[i]
+        let kind = kind_spelled(mut v, field.spelled)?
+        if !kind.is_lanes() {
+            fail wound(v, field.at, "Only numbers and vectors go in and out of a stage, and this is ${a_kind(v, kind)}.",
+                if kind.base == .Matrix { "Send its columns one by one." } else { "" })
+        }
+        if i >= most { fail wound(v, field.at, "Only $most of these fit through.", if whole { "" } else { "Pack two into one `vec4`." }) }
+        fields[i].kind = kind
+    }
+    fields
+}
+
+/// What the words of a type mean.
+priv fn kind_spelled(mut v: Vat, spelled: u32) -> Kind fails { Wound } {
+    let s = v.spelled[spelled.to_u64()]
+    if s.of != NONE {
+        let one = kind_spelled(mut v, s.of)?
+        if one.count > 0 || (one.base is .Bool | .Record | .Texture) {
+            fail wound(v, s.at, "A row holds numbers, vectors or matrices, and this is one of ${kind_words(v, one)}.", "")
+        }
+        return Kind { count: check_count(mut v, s.count)?, ..one }
+    }
+    let word = word_at(v, s.at)
+    if word == "texture" { return texture_spelled(v, s)? }
+    if kind_named(word) is .Some(kind) { return kind }
+    for i in 0..v.records.len() {
+        if word_at(v, v.records[i].at) == word {
+            check_record(mut v, i)?
+            return Kind { base: .Record, record: i.to_u32() }
+        }
+    }
+    fail wound(v, s.at, "Nothing here is called `$word`.", near_type(word))
+}
+
+/// What somebody coming from another shader language meant.
+priv fn near_type(word: str) -> str {
+    match word {
+        "float" | "f64" | "half" => "Write `f32`.",
+        "int" | "i64" => "Write `i32`.",
+        "uint" | "u64" => "Write `u32`.",
+        "vec2f" | "vec3f" | "vec4f" => "Write `${word[0..4]}`.",
+        "mat3x3f" | "mat4x4f" => "Write `${word[0..4]}`.",
+        "sampler2D" | "texture_2d" => "Write `texture`. It brings its own sampler.",
+        _ => "",
+    }
+}
+
+priv fn check_count(mut v: Vat, n: u32) -> u32 fails { Wound } {
+    let _ = check_value(mut v, n)?
+    let x = at_node(v, n)
+    if !x.known || !x.kind.is_whole() || x.worth < 1.0 || x.worth > 1024.0 {
+        fail wound(v, x.at, "The length of a row is a whole number from 1 to 1024, known before anything runs.", "")
+    }
+    x.worth.to_u32()
+}
+
+priv fn texture_spelled(v: Vat, s: Spelled) -> Kind fails { Wound } {
+    let out = Kind { base: .Texture }
+    for at in s.words {
+        if at == NONE { break }
+        match word_at(v, at) {
+            "flat" => { out.shape = .Flat },
+            "layers" => { out.shape = .Layers },
+            "cube" => { out.shape = .Cube },
+            "volume" => { out.shape = .Volume },
+            "smooth" => { out.sample = .Smooth },
+            "raw" => { out.sample = .Raw },
+            "depth" => { out.sample = .Depth },
+            "compare" => { out.sample = .Compare },
+            "whole" => { out.sample = .Whole },
+            word => fail wound(v, at, "There is no `$word` texture.", "It is flat, layers, cube or volume, and smooth, raw, depth, compare or whole."),
+        }
+    }
+    if (out.sample is .Depth | .Compare) && (out.shape is .Cube | .Volume) {
+        fail wound(v, s.at, "Depth comes flat or in layers.", "")
+    }
+    if (out.sample is .Raw | .Whole) && out.shape == .Cube { fail wound(v, s.at, "Nobody can fetch one texel of a cube.", "Use `layers`.") }
+    out
+}
+
+/// A stage, and everything it calls. `which` is 0 for the vertices and 1 for the pixels.
+priv fn check_stage(mut v: Vat, f: u32, which: u64) fails { Wound } {
+    let i = f.to_u64()
+    let at = v.fns[i].at
+    if !v.fns[i].params.is_empty() || (v.fns[i].gives != NONE) != (which == 0) {
+        fail wound(v, at, if which == 0 { "This stage is written `fn vertex() -> vec4`." } else { "This stage is written `fn fragment()`." },
+            "What it reads comes from `input`, `varying`, `frame`, `material` and `object`.")
+    }
+    check_fn(mut v, f, at)?
+    if which == 0 && v.fns[i].kind != vector(.Float, 4) { fail wound(v, at, "`fn vertex` returns a vec4: the place on screen, before the division by `w`.", "") }
+    let touches = v.fns[i].touches
+    let refused = if which == 0 { [Touch.PixelGiven, Touch.Discard, Touch.Even] } else { [Touch.Input, Touch.VertexGiven, Touch.VertexGiven] }
+    for t in refused {
+        let where_at = touches[touch_index(t)]
+        if where_at == NONE { continue }
+        let cure = match t {
+            .Even => "Here there are no neighbours to compare with. For a texture, say the level: `.sample_level(at, 0.0)`.",
+            .Input => "Hand it over in `varying`.",
+            _ => "",
+        }
+        fail wound(v, where_at, if which == 0 { "Only pixels can do this, and `fn vertex` gets here." } else { "Only vertices know this, and `fn fragment` gets here." }, cure)
+    }
+    if which == 0 && touches[touch_index(.Varying)] != NONE {
+        fail wound(v, touches[touch_index(.Varying)], "`fn vertex` writes `varying`, and only `fn fragment` reads it.", "Keep the value in a `let` and use that.")
+    }
+    for x in 0..v.filled[which].len() {
+        if v.filled[which][x] { continue }
+        let field = if which == 0 { v.varyings[x].at } else { v.outputs[x].at }
+        fail wound(v, field, "`${word_at(v, at)}` may finish without filling `${word_at(v, field)}`.", "Give it a value once outside any `if` or `for`. An `if` can be the value.")
+    }
+}
+
+priv fn touch_index(t: Touch) -> u64 {
+    match t { .Input => 0, .VertexGiven => 1, .Varying => 2, .PixelGiven => 3, .Discard => 4, .Even => 5, .Varied => 6, .Outside => 7 }
+}
+
+/// Notes that the function being checked does this.
+priv fn touch(mut v: Vat, t: Touch, at: u32) {
+    if v.doing == NONE { return }
+    let f = v.doing.to_u64()
+    let i = touch_index(t)
+    if v.fns[f].touches[i] == NONE { v.fns[f].touches[i] = at }
+}
+
+/// Checks a function the first time somebody calls it. `at` is the call.
+priv fn check_fn(mut v: Vat, f: u32, at: u32) fails { Wound } {
+    let i = f.to_u64()
+    match v.fns[i].seen {
+        .Yes => { return },
+        .Now => fail wound(v, at, "`${word_at(v, v.fns[i].at)}` ends up calling itself, and a card cannot do that.", "Use a `for`."),
+        .No => {},
+    }
+    v.fns[i].seen = .Now
+    let doing = v.doing
+    let scope = std.mem.replace(mut v.scope, [])
+    let split = v.split
+    let parted = v.parted
+    let level = v.level
+    v.doing = f
+    v.split = false
+    v.parted = false
+    v.level = 0
+    for p in v.fns[i].params.clone() {
+        let kind = kind_spelled(mut v, p.spelled)?
+        let l = add_local(mut v, Local { at: p.at, kind, varies: true, fixed: true })
+        v.fns[i].locals.push(l)
+    }
+    if v.fns[i].gives != NONE { v.fns[i].kind = kind_spelled(mut v, v.fns[i].gives)? }
+    let want = v.fns[i].kind
+    if want.base == .Texture { fail wound(v, v.fns[i].at, "A function cannot hand back a texture.", "") }
+    let body = v.fns[i].body
+    let got = check_block(mut v, body)?
+    let b = v.blocks[body.to_u64()]
+    if want != NOTHING && got == NOTHING {
+        if !always_leaves(v, body) {
+            fail wound(v, b.end, "`${word_at(v, v.fns[i].at)}` can get here without ${a_kind(v, want)} to give back.", "The last value in the block is what it returns.")
+        }
+    } else if want != NOTHING {
+        fit(mut v, b.tail, want, "What `${word_at(v, v.fns[i].at)}` gives back")?
+    } else if got != NOTHING {
+        fail wound(v, at_node(v, b.tail).at, "This value goes nowhere.", "Say what `${word_at(v, v.fns[i].at)}` returns, or keep it with `let`.")
+    }
+    v.doing = doing
+    v.scope = scope
+    v.split = split
+    v.parted = parted
+    v.level = level
+    v.fns[i].seen = .Yes
+}
+
+priv fn add_local(mut v: Vat, l: Local) -> u32 {
+    v.locals.push(l)
+    let i = (v.locals.len() - 1).to_u32()
+    v.scope.push(i)
+    i
+}
+
+/// Every way through the block ends in `return`.
+priv fn always_leaves(v: Vat, block: u32) -> bool {
+    if block == NONE { return false }
+    let b = v.blocks[block.to_u64()]
+    if b.tail != NONE {
+        let x = at_node(v, b.tail)
+        if x.op == .Block { return always_leaves(v, x.a) }
+        return x.op == .If && always_leaves(v, x.b) && always_leaves(v, x.c)
+    }
+    if b.count == 0 { return false }
+    v.lines[v.list[(b.from + b.count - 1).to_u64()].to_u64()].act == .Return
+}

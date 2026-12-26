@@ -1,0 +1,47 @@
+// Pebbles, flint and old leaves on the bed. They lie under the water in the solid picture, so it bends them with the ground.
+use light
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+material { ripples: texture }
+// `place` is where it lies and its size, `tilt` its turn and 1 for a leaf.
+input { at: vec3, place: vec4, tilt: vec3, tint: vec3 }
+varying { world: vec3, tint: vec3, light: f32, spot: vec3, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let p = input.at
+    let leaf = input.tilt.z
+    let x = p.x * mix(0.78, 0.43 - abs(p.z) * 0.15, leaf)
+    let y = mix(p.y, abs(p.x) * 0.13 + p.z * p.z * 0.09 + 0.054, leaf)
+    let turn = input.tilt.xy
+    let world = vec3(x * turn.x + p.z * turn.y, y, p.z * turn.x - x * turn.y) * input.place.w + input.place.xyz
+    varying.world = world
+    varying.tint = input.tint
+    varying.light = p.y
+    varying.spot = vec3(p.x, p.z, leaf)
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(world, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let world = varying.world
+    let spot = varying.spot
+    let grain = material.ripples.sample(world.xz * 2.6).b
+    let light = smoothstep(-0.12, 0.42, varying.light) * 0.72 + 0.22 + grain * 0.36
+    let ribs = smoothstep(0.81, 1, sin(spot.y * 21 - abs(spot.x) * 8)) * 0.24
+    let color = shade(Surface {
+        world: world, normal: normalize(cross(dpdx(world), -dpdy(world))), tint: varying.tint * (light + ribs * spot.z)
+        rough: 0.81, metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    output.color = vec4(fog(color, world), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

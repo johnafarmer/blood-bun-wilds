@@ -1,0 +1,65 @@
+// The low sun shines through each drop. The upper half holds the water and the lower half the sky.
+use clear
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+material { left: vec4, right: vec4, way: vec4, old_left: vec4, old_right: vec4, old_way: vec4 }
+varying { corner: vec2, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+// A few tiny beads leave together as the ear turns round. Gravity brings them back to the water.
+@both fn flight(age: f32, luck: vec3) -> vec3 {
+    let across = age * (0.68 + 1.16 * luck.y)
+    let rise = age * (1.14 + 1.77 * luck.z - 4.9 * age)
+    let size = (0.003 + 0.017 * pow(luck.x, 3)) * smoothstep(0, 0.055, age) * (1 - smoothstep(0.325, 0.51, age))
+    vec3(across, rise, size)
+}
+
+fn arc(left: vec4, right: vec4, way: vec4, id: f32, luck: vec3, corner: vec2) -> vec3 {
+    let side = if fract(id * 0.5) > 0.1 { 1.0 } else { -1.0 }
+    let ear = if side > 0 { left.xyz } else { right.xyz }
+    let start = 0.091 + 0.165 * floor(id / 16) + side * 0.044 + luck.y * 0.058
+    let age = max(left.w * 1.25 - start, 0)
+    let point = flight(age, luck)
+    let across = normalize(vec3(frame.steady[0].x, frame.steady[1].x, frame.steady[2].x))
+    let above = normalize(vec3(frame.steady[0].y, frame.steady[1].y, frame.steady[2].y))
+    let lean = cross(way.xyz, vec3(0, 1, 0))
+    let toss = way.xyz * side * point.x + vec3(0, point.y, 0) - lean * age * (0.12 + 0.77 * luck.z)
+    let show = if frame.reduced > 0 && luck.x < 0.67 { 0.0 } else { 1 - smoothstep(0.87, 0.98, left.w) }
+    ear + toss * (1 - frame.reduced * 0.49) + (corner.x * across + corner.y * above) * point.z * show
+}
+
+fn vertex() -> vec4 {
+    let index = if vertex.index > 2 { 6 - vertex.index } else { vertex.index }
+    let corner = vec2(f32(index >> 1), f32(index & 1)) * 2 - 1
+    let id = f32(vertex.instance)
+    let luck = vec3(scattered(id + 41), scattered(id + 974), scattered(id + 7329))
+    let world = arc(material.left, material.right, material.way, id, luck, corner)
+    varying.corner = corner
+    if MOTION {
+        let old = arc(material.old_left, material.old_right, material.old_way, id, luck, corner)
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(old, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let p = varying.corner
+    let d = dot(p, p)
+    if d > 1 { discard }
+    let rim = smoothstep(0.54, 0.99, d)
+    let glint = p - vec2(0.28, 0.58)
+    let lens = p + vec2(0.08, 0.64)
+    let sky = mix(vec3(0.13, 0.146, 0.18), frame.horizon, 1 - smoothstep(-0.15, 0.035, p.y))
+    let spark = exp(-dot(glint, glint) * 18) + 0.7 * exp(-dot(lens, lens) * 9)
+    let light = sky + vec3(1.33, 1.11, 0.86) * rim + vec3(5.6, 4.3, 2.87) * spark
+    let alpha = min(0.94, 0.43 + 0.34 * rim + spark)
+    output.color = vec4(light, alpha)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, alpha) }
+}

@@ -1,0 +1,236 @@
+/// The twin's arithmetic, lane by lane.
+namespace ichor
+
+/// The value as Blood. It holds together by itself, whatever stands beside it.
+priv fn twin_value(mut t: Twin, v: Vat, n: u32) -> str fails { Wound } {
+    let x = at_node(v, n)
+    let _ = if x.kind == NOTHING { "" } else { twin_type(mut t, v, x.kind, x.at)? }
+    if x.known { return twin_number(x) }
+    match x.op {
+        .Local => return t.locals[x.a.to_u64()].clone(),
+        .Constant => {
+            twin_constant(mut t, v, x.a.to_u64())?
+            return twin_name(word_at(v, v.constants[x.a.to_u64()].at))
+        },
+        .Member => {
+            let field = v.records[at_node(v, x.a).kind.record.to_u64()].fields[x.b.to_u64()].at
+            return "${twin_value(mut t, v, x.a)?}.${twin_name(word_at(v, field))}"
+        },
+        .Index => return twin_index(mut t, v, x)?,
+        .Do => {
+            let args: Vec<str> = []
+            for i in 0..x.c { args.push(twin_value(mut t, v, arg(v, x, i))?) }
+            return "${twin_name(word_at(v, v.fns[x.a.to_u64()].at))}(${std.text.join(args, ", ")})"
+        },
+        .If => return twin_if(mut t, v, x)?,
+        .Block => {
+            let b = v.blocks[x.a.to_u64()]
+            for i in 0..b.count { twin_step(mut t, v, v.lines[v.list[(b.from + i).to_u64()].to_u64()])? }
+            return if b.tail == NONE { "" } else { twin_value(mut t, v, b.tail)? }
+        },
+        .Make => if x.kind.count > 0 || x.kind.base == .Record { return twin_parts(mut t, v, x)? },
+        _ => {},
+    }
+    if x.kind.width == 1 { return twin_lane(mut t, v, n, 0)? }
+    let parts: Vec<str> = []
+    for k in 0..x.kind.width { parts.push("${LANES[k.to_u64()]}: ${twin_lane(mut t, v, n, k)?}") }
+    "math.Vec${x.kind.width} { ${std.text.join(parts, ", ")} }"
+}
+
+priv fn twin_number(x: Node) -> str {
+    let out = ""
+    match x.kind.base {
+        .Bool => return if x.worth == 1.0 { "true" } else { "false" },
+        .Float | .Real => {
+            std.text.push_f32_shortest(mut out, x.worth.to_f32())
+            if !out.contains(".") && !out.contains("e") { out.push(".0") }
+        },
+        _ => out.push("${x.worth.to_i64()}"),
+    }
+    if x.worth < 0.0 { "($out)" } else { out }
+}
+
+priv fn twin_parts(mut t: Twin, v: Vat, x: Node) -> str fails { Wound } {
+    let parts: Vec<str> = []
+    for i in 0..x.c {
+        let value = twin_value(mut t, v, arg(v, x, i))?
+        parts.push(if x.kind.count > 0 { value } else { "${twin_name(word_at(v, v.records[x.kind.record.to_u64()].fields[i.to_u64()].at))}: $value" })
+    }
+    if x.kind.count > 0 { "[${std.text.join(parts, ", ")}]" } else { "${word_at(v, v.records[x.kind.record.to_u64()].at)} { ${std.text.join(parts, ", ")} }" }
+}
+
+priv fn twin_index(mut t: Twin, v: Vat, x: Node) -> str fails { Wound } {
+    let at = at_node(v, x.b)
+    if at_node(v, x.a).kind.count == 0 {
+        if !at.known { fail wound(v, at.at, "A function for both sides names the lane it wants.", "Write `.x`, or put the lanes in a row.") }
+        return "${twin_hold(mut t, v, x.a)?}.${LANES[at.worth.to_u64()]}"
+    }
+    let index = twin_value(mut t, v, x.b)?
+    "${twin_value(mut t, v, x.a)?}[$index${if at.known { "" } else { ".to_u64()" }}]"
+}
+
+/// An `if` stays an `if`, with its own lines in its own arms.
+priv fn twin_if(mut t: Twin, v: Vat, x: Node) -> str fails { Wound } {
+    let ask = twin_value(mut t, v, x.a)?
+    let out = "if $ask {\n${twin_arm(mut t, v, x.b)?}"
+    let close = ""
+    for _ in 0..t.depth { close.push("    ") }
+    if x.c != NONE { out.push("$close} else {\n${twin_arm(mut t, v, x.c)?}") }
+    out.push("$close}")
+    if x.kind == NOTHING { out } else { "($out)" }
+}
+
+priv fn twin_arm(mut t: Twin, v: Vat, block: u32) -> str fails { Wound } {
+    let outer = std.mem.replace(mut t.out, "")
+    t.depth += 1
+    twin_block(mut t, v, block)?
+    t.depth -= 1
+    std.mem.replace(mut t.out, outer)
+}
+
+/// The value under a name, worked out once.
+priv fn twin_hold(mut t: Twin, v: Vat, n: u32) -> str fails { Wound } {
+    let x = at_node(v, n)
+    if x.known || x.op == .Local { return twin_value(mut t, v, n)? }
+    if t.held[n.to_u64()].is_empty() {
+        let value = twin_value(mut t, v, n)?
+        let name = twin_fresh(mut t, "part")
+        twin_line(mut t, "let $name: ${twin_type(mut t, v, x.kind, x.at)?} = $value")
+        t.held[n.to_u64()] = name
+    }
+    t.held[n.to_u64()].clone()
+}
+
+/// A single number under a name, for whoever looks at it twice.
+priv fn twin_note(mut t: Twin, text: str, base: Base) -> str {
+    let name = twin_fresh(mut t, "part")
+    twin_line(mut t, "let $name: ${match base { .Int => "i32", .Uint => "u32", _ => "f32" }} = $text")
+    name
+}
+
+/// One lane for a sum of vectors. A single number in it goes under a name, since every lane wants it.
+priv fn twin_share(mut t: Twin, v: Vat, n: u32, k: u32) -> str fails { Wound } {
+    if at_node(v, n).kind.width == 1 { twin_hold(mut t, v, n)? } else { twin_lane(mut t, v, n, k)? }
+}
+
+/// One lane of a value. A single number is the same in every lane.
+priv fn twin_lane(mut t: Twin, v: Vat, n: u32, lane: u32) -> str fails { Wound } {
+    let x = at_node(v, n)
+    let wide = x.kind.width > 1
+    let k = if wide { lane } else { 0 }
+    if x.known { return twin_number(x) }
+    match x.op {
+        .Splat => twin_hold(mut t, v, x.a)?,
+        .Swizzle => twin_lane(mut t, v, x.a, (x.b >> (k * 2)) & 3)?,
+        .Neg => "(-${twin_lane(mut t, v, x.a, k)?})",
+        .Not => "(!${twin_value(mut t, v, x.a)?})",
+        .Pair => twin_pair(mut t, v, x, k)?,
+        .Make => if wide { twin_made(mut t, v, x, k)? } else { twin_cast(mut t, v, x)? },
+        .Spell => twin_spell(mut t, v, x, k)?,
+        _ => if wide { "${twin_hold(mut t, v, n)?}.${LANES[k.to_u64()]}" } else { twin_hold(mut t, v, n)? },
+    }
+}
+
+priv fn twin_pair(mut t: Twin, v: Vat, x: Node, k: u32) -> str fails { Wound } {
+    let wide = x.kind.width > 1
+    let a = if wide { twin_share(mut t, v, x.a, k)? } else { twin_lane(mut t, v, x.a, 0)? }
+    let b = if wide { twin_share(mut t, v, x.b, k)? } else { twin_lane(mut t, v, x.b, 0)? }
+    // Blood moves an `i32` by an `i32`.
+    if x.join is .Shl | .Shr && x.kind.base == .Int && !at_node(v, x.b).known { b = "$b.to_i32()" }
+    "($a ${word_at(v, x.at)} $b)"
+}
+
+/// The argument of `vec3(p.xy, 1)` that lane `k` comes from.
+priv fn twin_made(mut t: Twin, v: Vat, x: Node, k: u32) -> str fails { Wound } {
+    let past: u32 = 0
+    for i in 0..x.c {
+        let a = arg(v, x, i)
+        let width = at_node(v, a).kind.width
+        if k < past + width { return twin_lane(mut t, v, a, k - past)? }
+        past += width
+    }
+    ""
+}
+
+priv fn twin_cast(mut t: Twin, v: Vat, x: Node) -> str fails { Wound } {
+    let a = arg(v, x, 0)
+    let from = at_node(v, a).kind.base
+    let value = twin_value(mut t, v, a)?
+    if from == .Bool { return if x.kind.base == .Float { "(if $value { 1.0 } else { 0.0 })" } else { "(if $value { 1 } else { 0 })" } }
+    if from == x.kind.base { value } else { "$value.to_${kind_words(v, x.kind)}()" }
+}
+
+priv fn twin_spell(mut t: Twin, v: Vat, x: Node, k: u32) -> str fails { Wound } {
+    let name = SPELLS[x.a.to_u64()].name.clone()
+    let whole = x.kind.base != .Float
+    let first = arg(v, x, 0)
+    match name {
+        "length" | "distance" | "dot" => return twin_sum(mut t, v, x, name)?,
+        "normalize" => {
+            let p = twin_hold(mut t, v, first)?
+            let f = first.to_u64()
+            if t.long[f].is_empty() { t.long[f] = twin_note(mut t, twin_long(mut t, v, first)?, .Float) }
+            return "($p.${LANES[k.to_u64()]} / ${t.long[f]})"
+        },
+        "reflect" => {
+            let (p, side) = (twin_hold(mut t, v, first)?, twin_hold(mut t, v, arg(v, x, 1))?)
+            let lane = LANES[k.to_u64()]
+            return "($p.$lane - 2.0 * ${dot_text(p, side, x.kind.width)} * $side.$lane)"
+        },
+        "cross" => {
+            let (p, q) = (twin_hold(mut t, v, first)?, twin_hold(mut t, v, arg(v, x, 1))?)
+            let (one, two) = (LANES[((k + 1) % 3).to_u64()].clone(), LANES[((k + 2) % 3).to_u64()].clone())
+            return "($p.$one * $q.$two - $p.$two * $q.$one)"
+        },
+        "sign" => {
+            let a = twin_note(mut t, twin_lane(mut t, v, first, k)?, x.kind.base)
+            let (zero, one) = if whole { ("0", "1") } else { ("0.0", "1.0") }
+            return "(if $a > $zero { $one } else if $a < $zero { -$one } else { $zero })"
+        },
+        "step" => return "(if ${twin_lane(mut t, v, arg(v, x, 1), k)?} < ${twin_lane(mut t, v, first, k)?} { 0.0 } else { 1.0 })",
+        // Blood's own `fract` leaves -0.3 below zero, and its `lerp` stops at the ends. No card does either.
+        "fract" => {
+            let a = twin_note(mut t, twin_lane(mut t, v, first, k)?, .Float)
+            return "($a - std.f32.floor($a))"
+        },
+        "mix" => {
+            let share = twin_note(mut t, twin_share(mut t, v, arg(v, x, 2), k)?, .Float)
+            return "(${twin_lane(mut t, v, first, k)?} * (1.0 - $share) + ${twin_lane(mut t, v, arg(v, x, 1), k)?} * $share)"
+        },
+        _ => {},
+    }
+    let args: Vec<str> = []
+    for i in 0..x.c { args.push(twin_lane(mut t, v, arg(v, x, i), k)?) }
+    if name == "saturate" {
+        args.push("0.0")
+        args.push("1.0")
+    }
+    let known_as = match name { "saturate" => "clamp", "round" => "round_ties_even", _ => name.clone() }
+    let home = if whole && name != "abs" { "std.num" } else if whole { "std.i32" } else { "std.f32" }
+    "$home.$known_as(${std.text.join(args, ", ")})"
+}
+
+priv fn dot_text(p: str, q: str, width: u32) -> str {
+    let parts = ["$p.${LANES[k.to_u64()]} * $q.${LANES[k.to_u64()]}" for k in 0..width]
+    "(${std.text.join(parts, " + ")})"
+}
+
+/// `length`, `distance` and `dot`.
+priv fn twin_sum(mut t: Twin, v: Vat, x: Node, name: str) -> str fails { Wound } {
+    let a = arg(v, x, 0)
+    if name == "length" { return twin_long(mut t, v, a)? }
+    let b = arg(v, x, 1)
+    let (p, q) = (twin_hold(mut t, v, a)?, twin_hold(mut t, v, b)?)
+    let width = at_node(v, a).kind.width
+    if name == "dot" { return dot_text(p, q, width) }
+    let gap = twin_fresh(mut t, "gap")
+    let parts = ["${LANES[k.to_u64()]}: $p.${LANES[k.to_u64()]} - $q.${LANES[k.to_u64()]}" for k in 0..width]
+    twin_line(mut t, "let $gap: math.Vec$width = math.Vec$width { ${std.text.join(parts, ", ")} }")
+    "std.f32.sqrt(${dot_text(gap, gap, width)})"
+}
+
+/// How long a vector is.
+priv fn twin_long(mut t: Twin, v: Vat, n: u32) -> str fails { Wound } {
+    let p = twin_hold(mut t, v, n)?
+    "std.f32.sqrt(${dot_text(p, p, at_node(v, n).kind.width)})"
+}

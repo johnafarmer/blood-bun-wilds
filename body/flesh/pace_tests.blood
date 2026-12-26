@@ -1,0 +1,48 @@
+namespace flesh
+
+priv fn run_for(mut p: Pace, frames: u64, cost: f64, quiet: bool, playing: bool) {
+    let b = marrow.Beat { bun: marrow.Bun { grounded: playing } }
+    b.run.phase = .Playing
+    for i in 0..frames {
+        p.sample(if i % 30 == 2 { 120.0 } else { cost }, 1000.0 / p.fps, if quiet { .Quiet } else { .Moving }, b)
+    }
+}
+
+test "pacing ignores a stutter, stays put in the air and takes time to change its mind" {
+    let p = pace(.High, 120.0, false)
+    run_for(mut p, 240, 16.0, false, true)
+    assert p.tier == .High && p.scale == 1.0
+    run_for(mut p, 300, 26.0, false, false)
+    assert p.tier == .High && p.scale == 1.0
+    run_for(mut p, 180, 26.0, false, true)
+    assert p.tier == .High && p.scale == 0.75
+    run_for(mut p, 315, 26.0, false, true)
+    assert p.tier == .Medium
+    run_for(mut p, 480, 3.5, true, true)
+    assert p.tier == .Medium
+    run_for(mut p, 1500, 3.5, true, true)
+    assert p.tier == .High
+}
+
+test "a fixed choice may scale and a hidden window forgets unfinished samples" {
+    let p = pace(.Ultra, 144.0, true)
+    p.calibrate(44.0)
+    assert p.tier == .Ultra && p.fps == 120.0
+    run_for(mut p, 59, 2.0, true, true)
+    p.sample(0.0, 0.0, .Hidden, marrow.Beat {})
+    assert p.count == 0
+    run_for(mut p, 1200, 15.0, true, true)
+    assert p.tier == .Ultra && p.scale == 0.85
+    assert p.ratio(3.0) == 1.7
+}
+
+test "the loading trial leaves enough time for the next tier's refresh rate" {
+    let p = pace(.High, 120.0, false)
+    p.calibrate(6.5)
+    assert p.tier == .High
+    p.calibrate(4.0)
+    assert p.tier == .Ultra && p.fps == 120.0
+    let slow = pace(.Medium, 60.0, false)
+    slow.calibrate(50.0)
+    assert slow.tier == .Low
+}

@@ -1,0 +1,102 @@
+/// What is under Bun's paws anywhere on a world's ground, and how deep the loose snow lies there. It is asked while he runs, so it keeps
+/// the lines the ground was cut from and works out each answer. No grid could hold the edge of the ice as sharp.
+namespace skeleton
+
+pub enum Floor {
+    /// One footing after another along the path, wherever beside it he is.
+    Plain { spine: Spine, treads: Vec<(f64, marrow.Footing)> }
+    Mountain(Mountain)
+    /// The ice course. `way` is the line to follow, which weaves over the rink.
+    Rink { rink: Rink, way: Spine }
+}
+
+/// Gets ready to answer. It is done once, while the world loads.
+pub fn World.floor(world: World) -> Floor {
+    match world {
+        .Forest => {
+            let falls = Falls.new()
+            Floor.Plain { spine: forest_spine(falls), treads: forest_treads() }
+        }
+        .Coast => {
+            let bay = Bay.new()
+            Floor.Plain { treads: coast_treads(bay.out), spine: bay.spine }
+        }
+        .Peaks => Floor.Mountain(Mountain.new())
+    }
+}
+
+pub fn Floor.footing(floor: Floor, x: f64, z: f64) -> marrow.Footing {
+    match floor {
+        .Plain { spine, treads } => tread_at(treads, spine.along(x, z).s)
+        .Mountain(m) => m.footing(x, z)
+        .Rink { rink, .. } => rink.footing(x, z)
+    }
+}
+
+/// Meters along the main path to the place on it nearest to him.
+pub fn Floor.along(floor: Floor, x: f64, z: f64) -> f64 {
+    match floor {
+        .Plain { spine, .. } => spine.along(x, z).s
+        .Mountain(m) => m.route.spine.along(x, z).s
+        .Rink { way, .. } => way.along(x, z).s
+    }
+}
+
+/// The nearest place on the main path, and how far away it is.
+pub fn Floor.beside(floor: Floor, x: f64, z: f64) -> Beside {
+    match floor {
+        .Plain { spine, .. } => spine.along(x, z)
+        .Mountain(m) => m.route.spine.along(x, z)
+        .Rink { way, .. } => way.along(x, z)
+    }
+}
+
+/// The stretch of the path that can be nearest to anything within `round` meters of a place, as a range of its pieces.
+pub fn Floor.pieces_near(floor: Floor, p: Spot, round: f64) -> (u64, u64) {
+    match floor {
+        .Plain { spine, .. } => spine.pieces_near(p, round)
+        .Mountain(m) => m.route.spine.pieces_near(p, round)
+        .Rink { way, .. } => way.pieces_near(p, round)
+    }
+}
+
+/// All that the ground says about one place: what `footing`, `beside` and `snow` answer.
+@derive(Copy)
+pub struct Look { pub footing: marrow.Footing, pub beside: Beside, pub snow: f64 }
+
+/// The three questions in one. Finding the nearest place on the path is most of the work, so it is done once, among the pieces that
+/// `pieces_near` gave. `piece` is where the last look ended, or any other.
+pub fn Floor.look(floor: Floor, x: f64, z: f64, piece: u64, pieces: (u64, u64)) -> Look {
+    match floor {
+        .Plain { spine, treads } => {
+            let near = nearest(spine, x, z, piece, pieces)
+            Look { footing: tread_at(treads, near.s), beside: near, snow: 0.0 }
+        }
+        .Mountain(m) => {
+            let near = nearest(m.route.spine, x, z, piece, pieces)
+            let seen = m.route.seen_by(near, x, z)
+            Look { footing: m.footing_by(seen, x, z), beside: near, snow: m.snow_by(seen, x, z) }
+        }
+        .Rink { rink, way } => Look { footing: rink.footing(x, z), beside: nearest(way, x, z, piece, pieces), snow: 0.0 }
+    }
+}
+
+priv fn nearest(spine: Spine, x: f64, z: f64, piece: u64, pieces: (u64, u64)) -> Beside {
+    let (from, to) = pieces
+    spine.along_within(x, z, spine.guess(x, z, std.num.clamp(piece, from, to - 1)), from, to)
+}
+
+/// Meters of loose snow round his legs there. It slows him as water of the same depth does, and never stops him.
+pub fn Floor.snow(floor: Floor, x: f64, z: f64) -> f64 {
+    match floor {
+        .Plain { .. } | .Rink { .. } => 0.0
+        .Mountain(m) => m.snow(x, z)
+    }
+}
+
+/// What the ground is made of `s` meters along the path.
+priv fn tread_at(treads: [(f64, marrow.Footing)], s: f64) -> marrow.Footing {
+    let (_, footing) = treads[0]
+    for (from, next) in treads { if from <= s { footing = next } }
+    footing
+}

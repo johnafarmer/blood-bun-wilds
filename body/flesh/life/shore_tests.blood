@@ -1,0 +1,196 @@
+/// Holds the coast's animals against the ones that lived there before.
+namespace flesh.life
+
+priv fn coast_lines() -> Vec<Vec<str>> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    [line.split(" ") for line in std.sys.Fs.read_text("body/flesh/life/fixtures/coast.animals")?.lines()]
+}
+
+priv fn coast_shape(name: str) -> Form {
+    let near = name.ends_with("near")
+    if name.starts_with("gull") { return gull_shape(near) }
+    if name.starts_with("piper") { return piper_shape(near) }
+    if name.starts_with("crab") { return crab_shape(near) }
+    if name == "fish" { fish_shape() } else { dolphin_shape() }
+}
+
+@tag("native")
+test "every gull, sanderling, crab, fish and dolphin is built as before" {
+    provide { std.sys.SystemFs } {
+        let shapes: u64 = 0
+        for words in coast_lines()? {
+            if words[0] != "shape" { continue }
+            let f = coast_shape(words[1])
+            let count = std.num.parse_u64(words[2])?
+            assert f.points.len() == count * FORM_ROW && f.order.len() == std.num.parse_u64(words[3])?
+            for k in 0..FORM_ROW {
+                let sum = 0.0
+                for i in 0..count { sum += f.points[i * FORM_ROW + k].to_f64() }
+                assert std.f64.abs(sum - number(words[4 + k])?) < 0.0001 * count.to_f64()
+            }
+            shapes += 1
+        }
+        assert shapes == 8
+    }
+}
+
+priv fn coast_bones() -> Vec<marrow.Bones> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, skeleton.UnknownFooting, skeleton.Fracture } {
+    let kit = skeleton.Kit {}
+    for family in skeleton.World.Coast.kits() { kit.add(std.sys.Fs.read_text("assets/$family/kit.json")?)? }
+    let world: Vec<marrow.Bones> = [marrow.Bones {}]
+    skeleton.World.Coast.raise(kit, mut world[0])?
+    world
+}
+
+/// Bun trotting along at four meters a second, with the lens behind him, looking out to sea once he is on the cliff.
+priv fn trot(e: Edge, i: u32) -> marrow.Beat {
+    let time = i.to_f64() / 32.0
+    let s = 4.0 + time * 4.0
+    let p = on_path(e, s)
+    let was = on_path(e, s - 0.125)
+    let heading = leftward(e, s) - std.f64.PI / 2.0
+    if s > 300.0 && seaward(e, s) is .Some(sea) { heading = sea }
+    let beat = marrow.Beat { time, dt: 0.03125, along: s.to_f32(), wind: marrow.Wind { toward: math.Vec3.new(0.6, 0.0, 0.8), speed: 1.3, gust: 0.4 } }
+    beat.run.phase = .Playing
+    beat.bun.speed = 4.0
+    beat.bun.heading = heading.to_f32()
+    beat.bun.at = math.Vec3.new(p.x.to_f32(), p.y.to_f32(), p.z.to_f32())
+    beat.bun.velocity = math.Vec3.new(((p.x - was.x) * 32.0).to_f32(), 0.0, ((p.z - was.z) * 32.0).to_f32())
+    beat.lens.eye = math.Vec3.new((p.x - std.f64.sin(heading) * 3.0).to_f32(), (p.y + 1.5).to_f32(), (p.z - std.f64.cos(heading) * 3.0).to_f32())
+    beat.lens.look = math.Quat.from_rotation_y((heading + std.f64.PI).to_f32()).mul(math.Quat.from_rotation_x(-0.1))
+    beat
+}
+
+/// Everybody at home on the coast, with room in the herd and no card behind it.
+priv fn full_shore(kit: skeleton.Kit, bones: marrow.Bones) -> Vec<Shore> fails { skeleton.Fracture } {
+    let s: Vec<Shore> = [Shore { tier: 2 }]
+    let slabs: Vec<Slab> = []
+    for (name, top, room) in SLABS { slabs.push(Slab { piece: kit.number(name)?, top, room }) }
+    let bridge = kit.number("rock-bridge")?
+    let lids = [p.at for p in bones.placed[0..bones.placed_count.to_u64()] if p.piece == bridge || slab_of(slabs, p.piece).is_some()]
+    find_edge(mut s[0].edge, bones)
+    settle_shore(mut s[0], bones, slabs, lids)
+    s[0].spray.dice = marrow.Seed.new(bones.seed ^ 0x59a7)
+    let first: u32 = 0
+    for (kind, room) in [(GULLS, 18u32), (DOLPHINS, 3u32), (PIPERS, 14u32), (CRABS, 14u32), (FISH, 44u32)] {
+        s[0].herd.stalls[kind] = Stall { first, room }
+        first += room
+    }
+    s
+}
+
+priv fn kind_named(name: str) -> u64 {
+    if name == "gulls" { GULLS } else if name == "dolphins" { DOLPHINS } else if name == "pipers" { PIPERS } else if name == "crabs" { CRABS } else { FISH }
+}
+
+priv fn hold(words: [str], from: u64, row: [f64], slack: f64) needs { std.test.Asserts } fails { std.Malformed } {
+    for k in 0..row.len() { assert std.f64.abs(row[k] - number(words[from + k])?) < slack }
+}
+
+/// Everybody starts where they started.
+priv fn hold_home(words: [str], c: Company, n: u64) needs { std.test.Asserts } fails { std.Malformed } {
+    if words[0] == "gull" {
+        let g = c.gulls.each[n]
+        hold(words, 1, [g.at[0], g.at[1], g.at[2], g.phase, g.wide, g.way, g.size, g.ahead], 0.001)?
+    } else if words[0] == "troop" {
+        let sums = [0.0f64; 4]
+        for b in c.pipers.troops[n].birds {
+            let row = [b.ds, b.own, b.stride, b.phase]
+            for k in 0u64..4 { sums[k] += row[k] }
+        }
+        hold(words, 1, [c.pipers.troops[n].from, c.pipers.troops[n].to, sums[0], sums[1], sums[2], sums[3]], 0.001)?
+    } else if words[0] == "crab" {
+        let b = c.crabs.each[n]
+        hold(words, 1, [b.home[0], b.home[1], b.room, if b.on_rock { b.top } else { -1.0 }, b.yaw, b.phase, b.size], 0.001)?
+    } else {
+        let q = c.schools.each[n]
+        let sums = [0.0f64; 7]
+        for f in q.fish {
+            let row = [f.at[0], f.at[2], f.yaw, f.beat, f.phase, f.depth, f.size]
+            for k in 0u64..7 { sums[k] += row[k] }
+        }
+        hold(words, 1, [q.x, q.y, q.z, q.half, q.phase, sums[0], sums[1], sums[2], sums[3], sums[4], sums[5], sums[6]], 0.005)?
+    }
+}
+
+@tag("native")
+test "everybody lives where they lived, and does what they did while Bun trots by" {
+    provide { std.sys.SystemFs } {
+        let kit = skeleton.Kit {}
+        for family in skeleton.World.Coast.kits() { kit.add(std.sys.Fs.read_text("assets/$family/kit.json")?)? }
+        let world = coast_bones()?
+        let s = full_shore(kit, world[0])?
+        let tides = flesh.still_tides()
+        tides[0].keep(flesh.soundings(world[0]))
+        let film = flesh.Film.new()
+        let i: u32 = 0
+        let homes: [u64; 4] = [0; 4]
+        let kind: u64 = 0
+        let row: u64 = 0
+        let compared: [u64; 5] = [0; 5]
+        for words in coast_lines()? {
+            let home = if words[0] == "gull" { 0u64 } else if words[0] == "troop" { 1 } else if words[0] == "crab" { 2 } else if words[0] == "school" { 3 } else { 9 }
+            if home < 9 {
+                hold_home(words, s[0].first, homes[home])?
+                homes[home] += 1
+            } else if words[0] == "now" {
+                kind = kind_named(words[1])
+                while i < std.num.parse_u64(words[2])?.to_u32() {
+                    i += 1
+                    s[0].update(mut film, trot(s[0].edge, i), world[0], tides[0])
+                }
+                assert s[0].herd.stalls[kind].there.to_u64() == std.num.parse_u64(words[3])?
+                row = 0
+            } else if words[0] == "row" {
+                let at = (s[0].herd.stalls[kind].first.to_u64() + row) * HERD_ROW
+                for k in 0u64..11 {
+                    // The rows leave a place free after the way it faces.
+                    let is = s[0].herd.rows[at + if k < 7 { k } else { k + 1 }].to_f64()
+                    let was = number(words[1 + k])?
+                    let off = if k == 4 { std.f64.abs(round_to(is, was)) } else { std.f64.abs(is - was) }
+                    assert off < 0.02
+                }
+                row += 1
+                compared[kind] += 1
+            }
+        }
+        assert homes[0] == s[0].first.gulls.count.to_u64() && homes[1] == s[0].first.pipers.count.to_u64()
+        assert homes[2] == s[0].first.crabs.count.to_u64() && homes[3] == s[0].first.schools.count.to_u64()
+        for n in compared { assert n > 40 }
+        assert s[0].now.show.shown[0] && s[0].now.show.shown[1]
+        // A new run brings them back to where they began.
+        s[0].update(mut film, trot(s[0].edge, 1), world[0], tides[0])
+        assert !s[0].now.show.shown[0] && s[0].now.gulls.each[0].middle == s[0].first.gulls.each[0].middle
+    }
+}
+
+test "splashes fly up, fall and are gone" {
+    let s: Vec<Splash> = [Splash {}]
+    let film = flesh.Film.new()
+    throw_up(mut s[0], [1.0, 0.0, 2.0], 1.0, [0.0, 1.0])
+    update_splash(mut s[0], mut film, marrow.Beat { dt: 0.1 })
+    assert s[0].there == 64 && s[0].rows[1] > 0.0
+    for _ in 0..13 { update_splash(mut s[0], mut film, marrow.Beat { dt: 0.1 }) }
+    assert s[0].there == 0
+}
+
+@tag("native")
+test "a butterfly sits on every third sea pink, and most of them are blue" {
+    provide { std.sys.SystemFs } {
+        let kit = skeleton.Kit {}
+        for family in skeleton.World.Coast.kits() { kit.add(std.sys.Fs.read_text("assets/$family/kit.json")?)? }
+        let world = coast_bones()?
+        let edge: Vec<Edge> = [Edge {}]
+        find_edge(mut edge[0], world[0])
+        let all = sea_pinks(world[0], edge[0], .Some(kit.number("sea-pink")?))
+        assert all.len() == 28
+        // What the 28 of the first version added up to.
+        let was = [1898.5482f64, 279.3772, -5419.6907, 105.3642, 26.8733, 28.6497, 92.8064, 47.0]
+        let sums = [0.0f64; 8]
+        for a in all {
+            assert a.perches
+            let row = [a.at[0], a.at[1], a.at[2], a.phase, a.speed, a.size, a.yaw, a.variety.to_f64()]
+            for k in 0u64..8 { sums[k] += row[k] }
+        }
+        for k in 0u64..8 { assert std.f64.abs(sums[k] - was[k]) < 0.005 }
+    }
+}

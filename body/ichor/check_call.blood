@@ -1,0 +1,296 @@
+/// The triage of everything with brackets: types that build a value, spells, functions, texture reads, rows and records.
+namespace ichor
+
+priv fn arg(v: Vat, x: Node, i: u32) -> u32 { v.list[(x.b + i).to_u64()] }
+
+priv fn need_args(v: Vat, x: Node, name: str, takes: u32) fails { Wound } {
+    if x.c != takes { fail wound(v, x.at, "`$name` takes $takes ${if takes == 1 { "value" } else { "values" }}, and here are ${x.c}.", "") }
+}
+
+priv fn check_args(mut v: Vat, x: Node) fails { Wound } {
+    for i in 0..x.c { let _ = check_value(mut v, arg(v, x, i))? }
+}
+
+/// Puts the finished node back, with what it inherits from its arguments.
+priv fn close_call(mut v: Vat, n: u32, move out: Node) {
+    for i in 0..out.c {
+        let a = at_node(v, arg(v, out, i))
+        out.varies = out.varies || a.varies
+        out.heavy = out.heavy || a.heavy
+    }
+    v.nodes[n.to_u64()] = out
+}
+
+priv fn check_call(mut v: Vat, n: u32) fails { Wound } {
+    let x = at_node(v, n)
+    let callee = at_node(v, x.a)
+    if callee.op == .Dot {
+        let kind = check_value(mut v, callee.a)?
+        if kind.base != .Texture {
+            fail wound(v, callee.b, "A ${kind_words(v, kind)} has no `${word_at(v, callee.b)}` to call.", "Everything but a texture is called the other way around: `length(p)`.")
+        }
+        return check_read(mut v, n, callee)?
+    }
+    if callee.op != .Name { fail wound(v, x.at, "This cannot be called.", "") }
+    let word = word_at(v, callee.at)
+    check_args(mut v, x)?
+    for f in 0..v.fns.len() {
+        if word_at(v, v.fns[f].at) != word { continue }
+        if f.to_u32() == v.vertex || f.to_u32() == v.fragment { fail wound(v, x.at, "The card calls `$word`, nobody else does.", "") }
+        return check_do(mut v, n, f)?
+    }
+    if spell_named(word) is .Some(s) { return check_spell(mut v, n, s)? }
+    if kind_named(word) is .Some(kind) { return check_make(mut v, n, kind)? }
+    fail wound(v, x.at, "Nothing here is called `$word`.", other_spelling(word))
+}
+
+/// What the same thing is called here.
+priv fn other_spelling(word: str) -> str {
+    match word {
+        "select" => "Write `if ask { yes } else { no }`. It costs no branch when both are plain values.",
+        "atan" => "Write `atan2(y, x)`.",
+        "mod" | "fmod" => "Write `a % b`. For numbers below zero, `a - floor(a / b) * b`.",
+        "lerp" => "Write `mix(a, b, share)`.",
+        "frac" => "Write `fract(x)`.",
+        "dFdx" | "ddx" => "Write `dpdx(x)`.",
+        "dFdy" | "ddy" => "Write `dpdy(x)`.",
+        "texture" | "textureSample" => "Read a texture by its name: `material.bark.sample(at)`.",
+        "float" => "Write `f32(x)`.",
+        "int" => "Write `i32(x)`.",
+        _ => "",
+    }
+}
+
+priv fn check_do(mut v: Vat, n: u32, f: u64) fails { Wound } {
+    let x = at_node(v, n)
+    let name = word_at(v, v.fns[f].at)
+    if v.doing == NONE { fail wound(v, x.at, "A constant is known before anything runs, and a function is not.", "") }
+    need_args(v, x, name, v.fns[f].params.len().to_u32())?
+    check_fn(mut v, f.to_u32(), x.at)?
+    let doing = v.doing.to_u64()
+    if !v.fns[doing].calls.contains(f.to_u32()) { v.fns[doing].calls.push(f.to_u32()) }
+    for i in 0..x.c {
+        let param = v.locals[v.fns[f].locals[i.to_u64()].to_u64()]
+        fit(mut v, arg(v, x, i), param.kind, "`${word_at(v, param.at)}`")?
+    }
+    let touches = v.fns[f].touches
+    for i in 0..touches.len() {
+        if touches[i] != NONE && v.fns[doing].touches[i] == NONE { v.fns[doing].touches[i] = touches[i] }
+    }
+    if touches[touch_index(.Even)] != NONE { stay_even(mut v, x.at, "`$name` compares neighbouring pixels")? }
+    close_call(mut v, n, Node { op: .Do, a: f.to_u32(), kind: v.fns[f].kind, varies: touches[touch_index(.Varied)] != NONE, heavy: true, ..x })
+}
+
+/// This compares neighbouring pixels. All of them have to be here.
+priv fn stay_even(mut v: Vat, at: u32, move what: str) fails { Wound } {
+    if v.split { fail wound(v, at, "$what, and in here some of them may be missing.", UNEVEN.clone()) }
+    v.even = at
+    touch(mut v, .Even, at)
+}
+
+priv fn check_make(mut v: Vat, n: u32, kind: Kind) fails { Wound } {
+    let x = at_node(v, n)
+    let name = kind_words(v, kind)
+    let out = Node { op: .Make, a: NONE, kind, ..x }
+    if x.c == 0 { fail wound(v, x.at, "`$name` of nothing.", "Say what goes in: `$name(0.0)`.") }
+    let first = at_node(v, arg(v, x, 0))
+    if kind.base == .Bool { fail wound(v, x.at, "Nothing turns into a `bool`.", "Compare it: `x != 0.0`.") }
+    if kind.base == .Matrix {
+        if x.c == 1 && kind.width == 3 && first.kind == (Kind { base: .Matrix, width: 4 }) { return close_call(mut v, n, out) }
+        need_args(v, x, name, kind.width)?
+        for i in 0..x.c { fit(mut v, arg(v, x, i), vector(.Float, kind.width), "A column")? }
+        return close_call(mut v, n, out)
+    }
+    if x.c == 1 && first.kind.is_loose() && kind.width == 1 {
+        // A fraction is dropped on purpose here, so the loose number does not have to fit.
+        if first.known {
+            v.nodes[n.to_u64()] = Node { op: .Number, kind, known: true, worth: if kind.base == .Float { first.worth } else { std.f64.trunc(first.worth) }, ..x }
+            if kind.base == .Uint && first.worth < 0.0 { fail wound(v, x.at, "A `u32` does not go below zero.", "") }
+            return
+        }
+        set_firm(mut v, arg(v, x, 0))?
+        return close_call(mut v, n, out)
+    }
+    if x.c == 1 && (first.kind.is_lanes() && first.kind.width == kind.width || first.kind == BOOL && kind.width == 1) {
+        close_call(mut v, n, out)
+        if first.known && kind.width == 1 {
+            v.nodes[n.to_u64()].known = true
+            v.nodes[n.to_u64()].worth = if kind.base == .Float { first.worth } else { std.f64.trunc(first.worth) }
+        }
+        return
+    }
+    let one = Kind { base: kind.base }
+    if x.c == 1 && first.kind.is_number() {
+        fit(mut v, arg(v, x, 0), one, "Each lane of a $name")?
+        let a = at_node(v, arg(v, x, 0))
+        v.nodes[n.to_u64()] = Node { op: .Splat, a: arg(v, x, 0), b: NONE, c: NONE, kind, varies: a.varies, heavy: a.heavy, ..x }
+        return
+    }
+    let lanes: u32 = 0
+    for i in 0..x.c {
+        let a = arg(v, x, i)
+        if at_node(v, a).kind.is_vector() && at_node(v, a).kind.base == kind.base { lanes += at_node(v, a).kind.width } else {
+            fit(mut v, a, one, "Each lane of a $name")?
+            lanes += 1
+        }
+    }
+    if lanes != kind.width { fail wound(v, x.at, "A $name has ${kind.width} lanes, and here are $lanes.", if lanes > kind.width { "Cut the longer one: `.xyz`." } else { "" }) }
+    close_call(mut v, n, out)
+}
+
+priv fn check_spell(mut v: Vat, n: u32, s: u32) fails { Wound } {
+    let x = at_node(v, n)
+    let spell = SPELLS[s.to_u64()]
+    need_args(v, x, spell.name, spell.takes)?
+    let out = Node { op: .Spell, a: s, ..x }
+    if spell.rite == .Matrix {
+        out.kind = at_node(v, arg(v, x, 0)).kind
+        if out.kind.base != .Matrix || out.kind.count > 0 { fail wound(v, x.at, "`${spell.name}` turns a matrix, and this is ${a_kind(v, out.kind)}.", "") }
+        return close_call(mut v, n, out)
+    }
+    // Whole numbers among floats are floats, wherever they stand.
+    let base = Base.Whole
+    let width: u32 = 1
+    for i in 0..x.c {
+        let k = at_node(v, arg(v, x, i)).kind
+        if !k.is_lanes() { fail wound(v, at_node(v, arg(v, x, i)).at, "`${spell.name}` works on numbers and vectors, and this is ${a_kind(v, k)}.", "") }
+        if base == .Whole || base == .Real && !k.is_loose() { base = k.base }
+        if k.width > width { width = k.width }
+    }
+    let wants_float = !(spell.rite is .Signed | .Numbers)
+    if base is .Real || base is .Whole && wants_float { base = .Float }
+    if base == .Whole { base = .Int }
+    if wants_float && base != .Float || spell.rite == .Signed && base == .Uint {
+        fail wound(v, x.at, "`${spell.name}` cannot work on ${a_kind(v, Kind { base, width })}.", if wants_float { "Say `f32(..)`." } else { "It is never below zero anyway." })
+    }
+    let kind = Kind { base, width }
+    let vectors = spell.rite is .Length | .Span | .Vectors | .Cross
+    if vectors && width == 1 { fail wound(v, x.at, "`${spell.name}` works on vectors.", if spell.name == "length" || spell.name == "distance" { "For one number, use `abs`." } else { "" }) }
+    if spell.rite == .Cross && width != 3 { fail wound(v, x.at, "`cross` works on two vec3.", "") }
+    for i in 0..x.c {
+        let a = arg(v, x, i)
+        let what = "Value ${i + 1} of `${spell.name}`"
+        if at_node(v, a).kind.is_number() && width > 1 && !vectors {
+            fit(mut v, a, kind.one(), what)?
+            // Both targets mix by a single number as it is.
+            if !(spell.rite == .Mix && i == 2) { v.list[(x.b + i).to_u64()] = spread(mut v, a, width) }
+        } else {
+            fit(mut v, a, kind, what)?
+        }
+    }
+    refuse_backwards(v, x, spell.name)?
+    if spell.rite == .Slope {
+        stay_even(mut v, x.at, "`${spell.name}` compares neighbouring pixels")?
+        touch(mut v, .Varied, x.at)
+        out.varies = true
+    }
+    out.kind = if spell.rite is .Length | .Span { FLOAT } else { kind }
+    close_call(mut v, n, out)
+}
+
+/// Limits known now and in the wrong order: one target gives nonsense, the other refuses.
+priv fn refuse_backwards(v: Vat, x: Node, name: str) fails { Wound } {
+    if name != "smoothstep" && name != "clamp" { return }
+    let i: u32 = if name == "clamp" { 1 } else { 0 }
+    let low = under_splat(v, arg(v, x, i))
+    let high = under_splat(v, arg(v, x, i + 1))
+    if low.known && high.known && (low.worth > high.worth || low.worth == high.worth && name == "smoothstep") {
+        fail wound(v, low.at, "`$name` wants the lower limit first.", if name == "smoothstep" { "For the falling curve, write `1.0 - smoothstep(low, high, x)`." } else { "" })
+    }
+}
+
+priv fn under_splat(v: Vat, n: u32) -> Node {
+    let x = at_node(v, n)
+    if x.op == .Splat { at_node(v, x.a) } else { x }
+}
+
+priv fn check_read(mut v: Vat, n: u32, callee: Node) fails { Wound } {
+    let x = at_node(v, n)
+    let t = at_node(v, callee.a).kind
+    let word = word_at(v, callee.b)
+    let reading = match word {
+        "sample" => Reading.Sample,
+        "sample_level" => Reading.Level,
+        "sample_grad" => Reading.Grad,
+        "load" => Reading.Load,
+        "nearer" => Reading.Nearer,
+        _ => fail wound(v, callee.b, "A texture has no `$word`.", "It has `sample`, `sample_level`, `sample_grad`, `load` and `nearer`."),
+    }
+    let (fits, cure) = match t.sample {
+        .Smooth => (reading != .Nearer && !(reading == .Load && t.shape == .Cube), "Only a `compare` texture answers that."),
+        .Raw | .Whole => (reading == .Load, "It can only be fetched, texel by texel: `.load(at, 0)`."),
+        .Depth => (reading is .Sample | .Load, "Use `sample` or `load`."),
+        .Compare => (reading == .Nearer, "Ask it `.nearer(at, depth)`."),
+    }
+    if !fits { fail wound(v, callee.b, "A ${kind_words(v, t)} cannot `$word`.", if t.shape == .Cube { "Use `sample`." } else { cure }) }
+    check_args(mut v, x)?
+    let flat: u32 = if t.shape is .Flat | .Layers { 2 } else { 3 }
+    let wants: Vec<Kind> = [vector(if reading == .Load { .Int } else { .Float }, flat)]
+    if t.shape == .Layers { wants.push(INT) }
+    match reading {
+        .Sample => {},
+        .Level | .Nearer => wants.push(FLOAT),
+        .Grad => {
+            wants.push(vector(.Float, flat))
+            wants.push(vector(.Float, flat))
+        },
+        .Load => wants.push(INT),
+    }
+    need_args(v, x, word, wants.len().to_u32())?
+    for i in 0..x.c { fit(mut v, arg(v, x, i), wants[i.to_u64()], "Value ${i + 1} of `$word`")? }
+    if reading == .Sample && t.sample == .Smooth { stay_even(mut v, callee.b, "`sample` finds the size of a texel from the neighbouring pixels")? }
+    touch(mut v, .Varied, x.at)
+    let args: Vec<u32> = [callee.a]
+    for i in 0..x.c { args.push(arg(v, x, i)) }
+    let kind = match t.sample { .Smooth | .Raw => vector(.Float, 4), .Whole => vector(.Uint, 4), .Depth | .Compare => FLOAT }
+    let b = keep_list(mut v, args)
+    close_call(mut v, n, Node { op: .Read, reading, b, c: args.len().to_u32(), kind, varies: true, heavy: true, ..x })
+}
+
+priv fn check_row(mut v: Vat, n: u32) fails { Wound } {
+    let x = at_node(v, n)
+    let out = Node { op: .Make, ..x }
+    if x.op == .Fill {
+        let count = check_count(mut v, x.b)?
+        let _ = check_value(mut v, x.a)?
+        set_firm(mut v, x.a)?
+        if at_node(v, x.a).heavy { fail wound(v, at_node(v, x.a).at, "This would be worked out $count times.", "Give it a name with `let` first.") }
+        let items = [x.a for _ in 0..count]
+        out.b = keep_list(mut v, items)
+        out.c = count
+        out.a = NONE
+    } else {
+        check_args(mut v, x)?
+        for i in 1..x.c { meet(mut v, arg(v, x, 0), arg(v, x, i))? }
+        for i in 0..x.c { set_firm(mut v, arg(v, x, i))? }
+    }
+    let one = at_node(v, arg(v, out, 0)).kind
+    if one.count > 0 || !(one.is_lanes() || one.base == .Matrix) { fail wound(v, x.at, "A row holds numbers, vectors or matrices, and this is one of ${kind_words(v, one)}.", "") }
+    for i in 1..out.c { fit(mut v, arg(v, out, i), one, "Everything in this row")? }
+    out.kind = Kind { count: out.c, ..one }
+    close_call(mut v, n, out)
+}
+
+/// Puts the fields in the order of the struct. Both targets build a struct that way.
+priv fn check_pack(mut v: Vat, n: u32) fails { Wound } {
+    let x = at_node(v, n)
+    let word = word_at(v, x.at)
+    let r = for i in 0..v.records.len() { if word_at(v, v.records[i].at) == word { break i } } else { fail wound(v, x.at, "Nothing here is called `$word`.", "") }
+    check_record(mut v, r)?
+    let fields = v.records[r].fields.clone()
+    let items = [NONE for _ in fields]
+    for p in 0..x.c {
+        let name = v.list[(x.b + p * 2).to_u64()]
+        let value = v.list[(x.b + p * 2 + 1).to_u64()]
+        let f = find_field(v, fields, name, word)?.to_u64()
+        if items[f] != NONE { fail wound(v, name, "`${word_at(v, name)}` is here twice.", "") }
+        let _ = check_value(mut v, value)?
+        fit(mut v, value, fields[f].kind, "`${word_at(v, name)}`")?
+        items[f] = value
+    }
+    for f in 0..items.len() {
+        if items[f] == NONE { fail wound(v, x.at, "This `$word` is missing its `${word_at(v, fields[f].at)}`.", "") }
+    }
+    let b = keep_list(mut v, items)
+    close_call(mut v, n, Node { op: .Make, a: NONE, b, c: items.len().to_u32(), kind: Kind { base: .Record, record: r.to_u32() }, ..x })
+}

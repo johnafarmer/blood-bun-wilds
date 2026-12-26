@@ -1,0 +1,136 @@
+namespace flesh.swell
+
+priv fn glide(mut sea: Sea, time: f32, wet: bool, thump: f32) {
+    sea.update(math.Vec4.new(time, 0.0, 0.0, 0.0), math.Mat4.IDENTITY, false)
+    sea.wake(time * 15.0, 0.5, wet, thump, 1.0)
+}
+
+test "the tail leaves the same wake on a fast screen and a slow one, and none after a cut" {
+    let slow = Sea {}
+    let fast = Sea {}
+    for i in 0..=240 {
+        let time = i.to_f32() / 120.0
+        glide(mut fast, time, true, 0.0)
+        if i % 2 == 0 { glide(mut slow, time, true, 0.0) }
+    }
+    assert fast.trail[11] > 0.0
+    assert fast.trail[135] > 0.0
+    for i in 0..32 {
+        let difference = fast.trail[8 + i * 4] - slow.trail[8 + i * 4]
+        assert std.f32.abs(difference) < 0.01
+    }
+    fast.cut()
+    glide(mut fast, 0.0, true, 0.0)
+    for i in 12..144 { assert fast.trail[i] == 0.0 }
+}
+
+test "a leap parts the wake, the splash stays where it landed, and a pause adds nothing" {
+    let sea = Sea {}
+    glide(mut sea, 0.0, true, 0.0)
+    sea.part(0.82, 1.2, 0.4)
+    glide(mut sea, 0.01, false, 0.0)
+    glide(mut sea, 0.02, true, 6.0)
+    glide(mut sea, 0.02, true, 0.0)
+    assert sea.trail[11] > 0.0
+    assert sea.trail[15] < 0.0 && sea.trail[19] > 0.0
+    glide(mut sea, 0.03, true, 0.0)
+    assert sea.trail[11] > 0.0 && sea.trail[15] < 0.0
+    assert sea.trail[8] == 0.03 && sea.trail[12] == 0.01
+    assert sea.trail[136] == 0.02 && sea.trail[139] > 0.0
+    assert sea.trail[140] == sea.words[21] && sea.trail[141] == sea.words[22] && sea.trail[142] == sea.words[23]
+    assert sea.words[51] > 0.0 && sea.words[55] < 0.0 && sea.words[59] > 0.0
+    assert sea.words[112] == 0.02 && sea.words[115] > 0.0
+    sea.cut()
+    assert sea.trail[139] == 0.0 && sea.trail[140] == 0.0
+    assert sea.words[51] == 0.0 && sea.words[115] == 0.0
+}
+
+test "old foam follows the board for a second without filling in a short leap" {
+    let sea = Sea {}
+    for i in 0..=50 {
+        glide(mut sea, i.to_f32() / 30.0 + 0.001, i != 27, 0.0)
+    }
+    let oldest = sea.words[108]
+    let newest = sea.words[48]
+    assert newest - oldest > 0.95 && newest - oldest < 1.05
+    assert sea.words[51] > 0.0 && sea.words[111] > 0.0
+    let parted = false
+    for i in 1..16 {
+        let later = 48 + (i - 1) * 4
+        let earlier = later + 4
+        assert sea.words[earlier] < sea.words[later]
+        if sea.words[earlier] <= 0.901 && sea.words[later] >= 0.901 {
+            parted = sea.words[earlier + 3] < 0.0
+        }
+    }
+    assert parted
+}
+
+test "coming up starts one ring which stays behind on the water, even across a change of quality" {
+    let sea = Sea {}
+    sea.cut()
+    glide(mut sea, 2.0, true, 0.0)
+    sea.breakers(0.9, 1.4, -1.0, -1.0)
+    assert sea.words[115] == 0.0
+    glide(mut sea, 2.3, true, 0.0)
+    sea.breakers(0.6, 1.7, 0.05, -1.0)
+    let along = sea.trail[4]
+    assert sea.words[113] == along && sea.words[115] > 0.0
+    let next = Sea {}
+    next.carry(sea)
+    glide(mut next, 2.4, true, 0.0)
+    next.breakers(0.4, 1.8, 0.15, 0.0)
+    assert next.trail[4] > along && next.words[113] == along && next.words[112] == sea.words[112]
+    next.cut()
+    assert next.words[115] == 0.0 && next.words[117] < 0.0 && next.words[118] < 0.0 && next.words[119] < 0.0
+}
+
+test "a ring runs out from the landing, draining away behind it" {
+    let early = roller.rings(0.54, 0.2)
+    let late = roller.rings(2.16, 0.8)
+    assert early > late && late > 0.0
+    assert std.f32.abs(roller.rings(0.54, 0.8)) < late * 0.01
+    assert std.f32.abs(roller.rings(2.16, 0.2)) < early * 0.01
+    assert roller.rings(4.05, 1.5) == 0.0
+}
+
+test "the light starts behind the deck and gathers on the rail that digs in" {
+    let sea = Sea {}
+    glide(mut sea, 0.0, true, 0.0)
+    glide(mut sea, 0.02, true, 0.0)
+    assert sea.trail[9] < sea.trail[4] - 0.6
+    let quiet = skips.digging(sea.trail[11] - 2.0)
+    for i in 2..9 {
+        let time = i.to_f32() * 0.02
+        sea.update(math.Vec4.new(time, 0.0, 0.0, 0.0), math.Mat4.from_rotation_y(time * 2.1), false)
+        sea.wake(time * 13.0, 0.5, true, 0.0, 1.0)
+    }
+    assert sea.trail[11] > 2.0 && skips.digging(sea.trail[11] - 2.0) > quiet + 0.8
+}
+
+/// Paint a strip of sea twice side by side, once under the wake and once clear. Use the same pixel and blend as the card.
+test "every lit pixel of the wake and the drops is lighter than the water beside it" {
+    let blend = spray_style().blend
+    let dice = marrow.Seed.new(72)
+    for row in 0..64 {
+        let across = false
+        for col in 0..65 {
+            let side = (col.to_f32() - 32.0) / 32.0
+            let y = (row.to_f32() - 31.5) / 32.0
+            let sun = dice.next().to_f32()
+            let sea = math.Vec3.new(0.14 + sun * 2.2, 0.01 + sun * 0.92, 0.038 + sun * 0.27)
+            for bead in [0.0f32, 1.0] {
+                let p = math.Vec4.new(side, y, 1.0 - row.to_f32() / 64.0, bead)
+                let ink = skips.sunlit(p, dice.next().to_f32(), dice.next().to_f32())
+                let light = ink.truncate().scale(ink.w)
+                let shown = if blend == .Add { sea.add(light) } else { sea.scale(1.0 - ink.w).add(light) }
+                assert shown.x >= sea.x && shown.y >= sea.y && shown.z >= sea.z
+                if ink.w > 0.0001 {
+                    assert shown.y > sea.y && light.y > light.x * 0.62
+                    if bead == 0.0 { across = true }
+                }
+            }
+        }
+        assert across
+    }
+}

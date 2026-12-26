@@ -1,0 +1,83 @@
+/// What lies where, so that no plant is crushed: every solid of a certain make, sorted into squares of 4 m.
+namespace skeleton
+
+const SQUARE: f64 = 4.0
+
+pub struct Crush {
+    priv origin: Spot
+    priv columns: u64
+    /// Where each square's list begins in `lists`, and one more for the end of the last.
+    priv starts: Vec<u32>
+    priv lists: Vec<u32> = []
+    priv weights: Vec<Weight> = []
+}
+
+/// Nothing yet, over a stretch of land. `sort` it once everything is laid down.
+pub fn Crush.new(soil: Soil) -> Crush {
+    let columns = (soil.count_x.to_f64() * soil.cell / SQUARE).to_u64() + 1
+    let rows = (soil.count_z.to_f64() * soil.cell / SQUARE).to_u64() + 1
+    Crush { origin: soil.origin, columns, starts: [0 for _ in 0..columns * rows + 1] }
+}
+
+pub fn Crush.lay(mut crush: Crush, w: Weight) { crush.weights.push(w) }
+
+/// The squares one solid can matter to, as the first and one past the last along each way.
+priv fn Crush.squares(crush: Crush, w: Weight) -> (u64, u64, u64, u64) {
+    let reach = w.half.to(Point {}) + w.radius + 1.0
+    let rows = (crush.starts.len() - 1) / crush.columns
+    let x0 = ((w.middle.x - reach - crush.origin.x) / SQUARE).to_u64()
+    let x1 = ((w.middle.x + reach - crush.origin.x) / SQUARE + 1.0).to_u64()
+    let z0 = ((w.middle.z - reach - crush.origin.z) / SQUARE).to_u64()
+    let z1 = ((w.middle.z + reach - crush.origin.z) / SQUARE + 1.0).to_u64()
+    (x0, std.num.min(x1, crush.columns), z0, std.num.min(z1, rows))
+}
+
+/// Writes down for each square which solids matter there: first how many, then which.
+pub fn Crush.sort(mut crush: Crush) {
+    for w in crush.weights.clone() {
+        let (x0, x1, z0, z1) = crush.squares(w)
+        for z in z0..z1 { for x in x0..x1 { crush.starts[z * crush.columns + x] += 1 } }
+    }
+    let sum: u32 = 0
+    for count in mut crush.starts {
+        sum += count
+        count = sum
+    }
+    crush.lists = [0 for _ in 0..sum]
+    for i in 0..crush.weights.len() {
+        let (x0, x1, z0, z1) = crush.squares(crush.weights[i])
+        for z in z0..z1 {
+            for x in x0..x1 {
+                let square = z * crush.columns + x
+                crush.starts[square] -= 1
+                crush.lists[crush.starts[square].to_u64()] = i.to_u32()
+            }
+        }
+    }
+}
+
+/// All the solids of these pieces that are topped with one of `footings`.
+priv fn weights_of(laid: [Laid], kit: Kit, footings: [marrow.Footing]) -> Vec<Weight> fails { Fracture } {
+    let found: Vec<Weight> = []
+    for piece in laid {
+        for lump in kit.pieces[kit.number(piece.piece)?.to_u64()].lumps {
+            for footing in footings { if footing == lump.footing { found.push(piece.weight(lump)) } }
+        }
+    }
+    found
+}
+
+priv fn Weight.holds(w: Weight, p: Point, room: f64) -> bool {
+    let gap = w.gap(Point { x: p.x - w.middle.x, y: p.y - w.middle.y, z: p.z - w.middle.z })
+    gap * gap < (w.radius + room) * (w.radius + room)
+}
+
+/// Does something lie within `room` meters of a stem, at its foot or as high up it as `room`? Under an overhang there is space to grow.
+pub fn Crush.at(crush: Crush, p: Point, room: f64) -> bool {
+    let square = ((p.z - crush.origin.z) / SQUARE).to_u64() * crush.columns + ((p.x - crush.origin.x) / SQUARE).to_u64()
+    for i in crush.lists[crush.starts[square].to_u64()..crush.starts[square + 1].to_u64()] {
+        let w = crush.weights[i.to_u64()]
+        if w.holds(p.up(0.06), room) || w.holds(p.up(room), room) { return true }
+    }
+    false
+}

@@ -1,0 +1,69 @@
+/// Nobody gives anonymously. Every asset in a bag has a line in `CREDITS.md` that says where it comes from and what
+/// allows it to be here, and every line there still belongs to something. Otherwise no bag is tied.
+namespace bank
+
+/// One line of the credits: what it covers, and what it says about it.
+pub struct Credit { pub covers: Vec<str>, pub source: str, pub by: str, pub license: str }
+
+/// What may be in here at all.
+priv const LICENSES: [str; 2] = ["CC0 1.0", "The game's own"]
+
+/// Reads the tables whose first column names assets between backticks. A name may end in `*`.
+pub fn read_credits(text: str) -> Vec<Credit> fails { Refused } {
+    let out: Vec<Credit> = []
+    for row in text.lines() {
+        if !row.starts_with("| `") { continue }
+        let cells: Vec<str> = [c.trim().clone() for c in row.split("|")]
+        if cells.len() != 6 { fail Refused { why: "the credits have a line that is not four cells: $row" } }
+        let covers: Vec<str> = [part.trim().replace("`", "") for part in cells[1].split(",")]
+        let c = Credit { covers, source: cells[2].clone(), by: cells[3].clone(), license: plain(cells[4]) }
+        if c.source.is_empty() || c.by.is_empty() { fail Refused { why: "the credits do not say where ${cells[1]} comes from" } }
+        if !LICENSES.any({ l => l == c.license }) { fail Refused { why: "the credits give ${cells[1]} the license `${c.license}`, and only CC0 or the game's own may be here" } }
+        if c.license == "CC0 1.0" && !c.source.contains("](https://") { fail Refused { why: "the credits do not link the source of ${cells[1]}" } }
+        out.push(move c)
+    }
+    out
+}
+
+/// The words of a link without the link.
+priv fn plain(cell: str) -> str {
+    if !cell.starts_with("[") { return cell.clone() }
+    let to = cell.find("]") ?? cell.len()
+    cell[1..to].clone()
+}
+
+priv fn matches(pattern: str, name: str) -> bool {
+    if pattern.ends_with("*") { name.starts_with(pattern[0..pattern.len() - 1]) } else { name == pattern }
+}
+
+priv fn covers(c: Credit, name: str) -> bool {
+    for p in c.covers { if matches(p, name) { return true } }
+    false
+}
+
+/// A line for something in `ui/`, which goes in no bag. The bandage holds its own things against those.
+pub fn Credit.is_for_ui(c: Credit) -> bool { c.covers.any { p => p.starts_with("ui/") } }
+
+/// Holds the credits against everything the orders put in a bag, both ways.
+pub fn check_credits(credits: [Credit], assets: [str]) fails { Refused } {
+    for a in assets {
+        if !credits.any({ c => covers(c, a) }) { fail Refused { why: "$a has no line in CREDITS.md, and nothing goes into a bag without one" } }
+    }
+    for c in credits {
+        for p in c.covers {
+            if !assets.any({ a => matches(p, a) }) { fail Refused { why: "CREDITS.md still thanks somebody for $p, which is in no bag" } }
+        }
+    }
+}
+
+const HEADLAND: str = "body/flesh/stone/headland.glb"
+
+/// Everything an order puts in its bag, the way the credits name it.
+pub fn Order.assets(o: Order) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in o.kits { out.push(if o.basket { k.clone() } else { "$k/$k.glb" }) }
+    if o.name == "coast" { out.push(HEADLAND.clone()) }
+    for p in o.pictures { out.push("$p.webp") }
+    for s in o.sounds { out.push("sound/$s.mp3") }
+    out
+}

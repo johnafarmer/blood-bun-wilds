@@ -1,0 +1,146 @@
+/// Puts on the page what changed in the mind, and nothing else. Each stain is wiped once.
+namespace skin
+
+fn Skin.draw(mut s: Skin) needs { veins.Page } {
+    let stains = s.mind.stains
+    let points = s.mind.stained_points
+    let lamps = s.mind.hud.lamps ^ s.lamps
+    if stains == 0 && points == 0 && lamps == 0 { return }
+    s.mind.stains = 0
+    s.mind.stained_points = 0
+    s.lamps = s.mind.hud.lamps
+    let mark = veins.Page.mark()
+    if stains & DRESS > 0 { s.dress() }
+    if stains & (DRESS | MEASURE) > 0 { s.measure() }
+    if stains & HAND > 0 { stamp(s.parts.root, "device", hand_name(s.mind.hand)) }
+    if stains & CARDS > 0 { s.draw_cards() }
+    if stains & GAPS > 0 { s.draw_gaps() }
+    if stains & FRESH > 0 { for i in 0..s.drawn_count { flag(s.handle(i), "is-new", i + 1 == s.mind.fresh) } }
+    if stains & COUNTS > 0 {
+        fill(s.parts.berries, so_far_berries(s.mind.berries))
+        fill(s.parts.golden, so_far_golden(s.mind.golden, s.mind.golden_total))
+    }
+    if stains & WAY_WORDS > 0 { veins.name(s.parts.loading_words, "textContent", worlds()[s.mind.bound.to_u64()].loading) }
+    if stains & WAY > 0 { s.draw_way() }
+    if points > 0 {
+        for point in MASTER..BACK {
+            if points & (1 << point) == 0 { continue }
+            if is_slider(point) { s.draw_slider(point) } else if is_switch(point) { s.draw_switch(point) }
+        }
+        if points >> PICTURE & 31 > 0 { s.draw_picture() }
+    }
+    if stains & ENDING > 0 {
+        fill(s.parts.ending_words, ending_words(worlds()[s.mind.world.to_u64()], s.mind.trip))
+        fill(s.parts.ending_list, ending_list(s.mind.trip, is_ride(s.mind.world)))
+    }
+    if stains >= BERRY_COUNT { s.draw_hud(stains) }
+    if lamps > 0 { s.draw_lamps(lamps) }
+    if stains & SCREEN > 0 { s.draw_screen() }
+    if stains & FOCUS > 0 { s.draw_focus(stains & REVEAL > 0) }
+    veins.Page.drain(mark)
+}
+
+/// The size of the text, the stillness and the side of the thumb.
+priv fn Skin.dress(s: Skin) needs { veins.Page } {
+    flag(s.parts.root, "is-still", s.mind.is_still())
+    flag(s.parts.root, "is-bigger", s.mind.settings.bigger_text)
+    flag(s.parts.root, "is-left", s.mind.settings.left_handed)
+    flag(s.parts.root, "is-ride", is_ride(s.mind.world))
+}
+
+priv fn hand_name(hand: marrow.Hand) -> str { match hand { .Keys => "keyboard", .Pad => "gamepad", .Touch => "touch" } }
+
+priv fn Skin.draw_screen(s: Skin) needs { veins.Page } {
+    let screen = s.mind.screen
+    stamp(s.parts.root, "screen", screen_name(screen))
+    hide(s.parts.title, screen != .Title)
+    hide(s.parts.pause, screen != .Pause)
+    hide(s.parts.settings, screen != .Settings)
+    hide(s.parts.loading, screen != .Loading)
+    hide(s.parts.card, screen != .Ending)
+    if screen == .Pause { hide(s.handle(CHECKPOINT), is_ride(s.mind.world)) }
+    hide(s.parts.menu, !is_menu(screen) || screen == .Ending)
+    if is_menu(screen) { return }
+    // A button left with focus would answer Space while Bun jumps.
+    let active = veins.get(s.parts.doc, "activeElement")
+    if active != 0 && veins.Page.number(veins.call(s.parts.root, "contains", [veins.at(active)])) != 0.0 { veins.send(active, "blur", []) }
+}
+
+priv fn Skin.draw_focus(s: Skin, reveal: bool) needs { veins.Page } {
+    let element = s.handle(s.mind.point())
+    veins.send(element, "focus", [veins.at(s.parts.softly)])
+    if !reveal { return }
+    // The whole row comes into view, when that is more than the thing in it.
+    let around = veins.call(element, "closest", [veins.text(".warm-row, .warm-worlds")])
+    veins.send(if around == 0 { element } else { around }, "scrollIntoView", [veins.at(s.parts.nearest)])
+}
+
+/// One print for each sixteenth of the way that is really done.
+priv fn Skin.draw_way(mut s: Skin) needs { veins.Page } {
+    veins.send(s.parts.bar, "setAttribute", [veins.text("aria-valuenow"), s.mind.percent.to_f64()])
+    let steps = s.mind.percent * PRINTS.to_u32() / 100
+    if steps == s.prints_down { return }
+    s.prints_down = steps
+    for i in 0..PRINTS.to_u32() { flag(veins.get(s.parts.prints, "$i"), "is-down", i < steps) }
+}
+
+priv fn Skin.draw_cards(mut s: Skin) needs { veins.Page } {
+    let choice = s.mind.has_choice()
+    let count = if choice { s.mind.card_count.to_u64() } else { 0 }
+    let before = s.drawn_count.to_u64()
+    // The gaps stay as they are for the same worlds, so their pictures never blink. One more goes beside them.
+    let kept: u64 = 0
+    while kept < std.num.min(count, before) && s.drawn[kept] == s.mind.cards[kept].world { kept += 1 }
+    if kept < before {
+        fill(s.parts.worlds, "")
+        kept = 0
+    }
+    if kept < count {
+        for i in kept..count { s.drawn[i] = s.mind.cards[i].world }
+        veins.send(s.parts.worlds, "insertAdjacentHTML", [veins.text("beforeend"), veins.text(gaps(s.mind.cards[0..count], kept))])
+        // They share the width, whatever their number.
+        veins.send(veins.get(s.parts.worlds, "style"), "setProperty", [veins.text("--closed"), std.num.max(count, 1).to_f64() - 1.0])
+        flag(s.parts.worlds, "is-full", count > 3)
+        for i in kept..count { s.find_point(i.to_u32()) }
+    }
+    s.drawn_count = count.to_u32()
+    for i in 0..count {
+        let best = veins.call(s.points[i], "querySelector", [veins.text(".warm-world-best")])
+        fill(best, world_bests(s.mind.cards[i]))
+    }
+    hide(s.parts.worlds, !choice)
+    flag(s.parts.root, "has-worlds", choice)
+    fill(s.parts.best, if choice || s.mind.card_count == 0 { "" } else { plain_bests(s.mind.cards[0]) })
+}
+
+/// Parts the leaves around one gap and lets the others close.
+priv fn Skin.draw_gaps(s: Skin) needs { veins.Page } {
+    if !s.mind.has_choice() { return }
+    for i in 0..s.mind.card_count {
+        let button = s.handle(i)
+        let open = i == s.mind.open
+        flag(button, "is-open", open)
+        label(button, "aria-checked", if open { "true" } else { "false" })
+        veins.set(button, "tabIndex", if open { 0.0 } else { -1.0 })
+    }
+}
+
+priv fn Skin.draw_slider(s: Skin, slider: u32) needs { veins.Page } {
+    let step = s.mind.settings.step(slider)
+    let input = s.handle(slider)
+    veins.set(input, "value", step.to_f64())
+    veins.send(veins.get(input, "style"), "setProperty", [veins.text("--at"), step.to_f64() / most_steps(slider).to_f64()])
+    label(input, "aria-valuetext", step_words(slider, step))
+}
+
+priv fn Skin.draw_switch(s: Skin, switch: u32) needs { veins.Page } {
+    let on = s.mind.settings.is_on(switch)
+    veins.set(s.handle(switch), "checked", if on { 1.0 } else { 0.0 })
+    veins.name(by_id(s.parts.doc, "warm-word-$switch"), "textContent", if on { ON } else { OFF })
+}
+
+priv fn Skin.draw_picture(s: Skin) needs { veins.Page } {
+    let place = s.mind.settings.quality.place()
+    veins.set(s.handle(PICTURE + place), "checked", 1.0)
+    veins.name(s.parts.hint_line, "textContent", PICTURE_HINTS[place.to_u64()])
+}

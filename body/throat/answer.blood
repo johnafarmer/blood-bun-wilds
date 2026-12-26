@@ -1,0 +1,68 @@
+/// What each deed sounds like. The delivery's own beats sound where Rahn is, and all of them are soft.
+namespace throat
+
+@derive(Copy)
+priv struct Answer {
+    sound: u32 = HUSH
+    gain: f64 = 0.0
+    rate: f64 = 1.0
+    at: math.Vec3 = math.Vec3 {}
+    /// Meters at which it is no longer heard, or 0 when it only grows quieter.
+    reach: f64 = 0.0
+    /// The most its pitch strays each time, as a share, so a repeated sound is never twice the same.
+    stray: f64 = 0.0
+}
+
+/// Berry after berry climbs a major scale, and holds its top note from the eighth on.
+priv const SCALE: [f64; 8] = [0.0, 2.0, 4.0, 5.0, 7.0, 9.0, 11.0, 12.0]
+
+priv fn bent(semitones: f64) -> f64 { std.f64.pow(2.0, semitones / 12.0) }
+
+priv fn berry_rate(chain: u32) -> f64 { bent(SCALE[std.num.clamp(chain.to_u64(), 1, 8) - 1]) }
+
+/// How fast, as a share of the speed at which it is loudest.
+priv fn share(speed: f64, full: f64) -> f64 { std.f64.clamp(std.f64.abs(speed) / full, 0.0, 1.0) }
+
+/// Soft, medium or heavy, by falling speed in m/s. A heavy one is a big happy flump.
+priv fn landing(speed: f64) -> u64 {
+    let s = std.f64.abs(speed)
+    if s < 5.5 { 0 } else if s < 11.5 { 1 } else { 2 }
+}
+
+priv fn answer_to(deed: marrow.Deed, known: Known, nap: math.Vec3) -> Answer {
+    let at = deed.at
+    let speed = deed.speed.to_f64()
+    match deed.what {
+        .Jump => Answer { sound: known.jump, gain: 0.52 + 0.08 * share(speed, 6.5), at }
+        .Hop => Answer { sound: known.hop, gain: 0.46, at }
+        .Dash => Answer { sound: known.dash, gain: 0.56, at }
+        .Land => Answer { sound: known.land[landing(speed)], gain: 0.42 + 0.55 * share(speed, 18.0), rate: 0.94 + 0.06 * share(speed, 18.0), at }
+        .Bounce => Answer { sound: known.bounce, gain: 0.64 + 0.12 * share(speed, 9.5), at }
+        .Ledge => Answer { sound: known.brush, gain: 0.36, at }
+        .Berry => Answer { sound: known.berry, gain: 0.54, rate: berry_rate(deed.chain), at }
+        .Golden => Answer { sound: known.golden, gain: 0.62, at }
+        .Haven => Answer { sound: known.haven, gain: 0.72, at }
+        .Splash => Answer { sound: known.splash, gain: 0.46 + 0.48 * share(speed, 10.0), at }
+        .Fell => Answer { sound: known.fell, gain: 0.5, at }
+        .Returned => Answer { sound: known.returned, gain: 0.48, at }
+        .Arrive => Answer { sound: known.quilt[0], gain: 0.36, at: nap }
+        .Pour => Answer { sound: known.berry, gain: 0.52, rate: bent(-3.0), at: nap }
+        .Eye => Answer { sound: known.quilt[2], gain: 0.3, at: nap }
+        .Tail => Answer { sound: known.tail, gain: 0.58, at: nap }
+        .Eat => Answer { sound: known.eat, gain: 0.58, at: nap }
+        .Noses => Answer { sound: known.huff, gain: 0.5, at: nap }
+        .Sigh => Answer { sound: known.sigh, gain: 0.56, at: nap }
+        .Curl => Answer { sound: known.quilt[3], gain: 0.34, at: nap }
+        .Scoop => if deed.flag { Answer { sound: known.scoops[1], gain: 0.62, at, stray: 0.07 } } else { Answer { sound: known.scoops[0], gain: 0.56, at, stray: 0.07 } }
+        .Dug => Answer { sound: known.dug, gain: 0.56, at }
+        .SpoutWarns => Answer { sound: known.spouts[0], gain: 0.6, at, reach: 26.0, stray: 0.04 }
+        .SpoutOpens => Answer { sound: known.spouts[1], gain: 0.58, at, reach: 34.0, stray: 0.05 }
+        .SpoutCalms => Answer { sound: known.spouts[2], gain: 0.5, at, reach: 24.0, stray: 0.05 }
+        .Ride => if deed.flag { Answer { sound: known.rides[1], gain: 0.56, at } } else { Answer { sound: known.rides[0], gain: 0.5, at } }
+        // The dash's own rush of air, slower and softer. When it gives him a jump, the hop answers, a fourth higher and very light.
+        .Whirl => Answer { sound: known.dash, gain: 0.52, rate: bent(-4.0), at, stray: 0.03 }
+        .Extra => Answer { sound: known.hop, gain: 0.44, rate: bent(5.0), at }
+        // The music carries the last moment by itself.
+        .End => Answer {}
+    }
+}

@@ -1,0 +1,270 @@
+/// Nobody hangs in the air for ever. Between two faces too steep to stand on nothing holds him up, and he gets nowhere either. After a moment
+/// of that he is standing after all: he may run, jump, dash and whirl as from the ground, and mostly gets out by it.
+///
+/// In a few pockets under the land no jump helps, or he is squeezed into earth or rock. From there he slides back to the last floor that held
+/// him, and should that lead him into the same trouble again, to the one before. Whoever could simply walk away is in no such trouble.
+///
+/// In a real jump he never stays in one place for so long, not even at the top. So nothing here ever changes how he moves anywhere else.
+namespace paws
+
+/// Within this many meters he has got nowhere, and after this many steps it is no jump any more.
+priv const NOWHERE: f32 = 0.05
+priv const MOMENT: u32 = 40
+priv const LEAVE: u32 = 12
+/// The same for somebody who still has a hop or a dash to get away with.
+priv const LONGER: u32 = 120
+/// Slipping up and down in a groove, he moves a little and still gets nowhere. All his jumps on one spot take less than this.
+priv const GROOVE: f32 = 0.5
+priv const WHILE: u32 = 240
+/// This far from where he hung, he is out of it, and this far it is another trouble.
+priv const OUT: f32 = 0.3
+priv const ELSEWHERE: f32 = 1.5
+/// Steps of trying to get out by himself, steps in earth or rock and what counts as that, and steps the way back takes.
+priv const TRIES: u32 = 120
+/// Whoever is back in the same trouble has tried enough.
+priv const AGAIN: u32 = 20
+priv const BURIED: u32 = 20
+priv const DEEP: f32 = 0.1
+priv const WAY_BACK: u32 = 30
+/// Floors that held him, the last one first, at least this far from each other.
+priv const FLOORS: u64 = 4
+priv const FIRM: u32 = 12
+/// After so many steps on firm floors the trouble is forgotten.
+priv const CALM: u32 = 480
+/// A jump that has not lifted him this far after so many steps has met a ceiling. So many in a row on one spot, and he cannot get out.
+priv const LIFTS: f32 = 0.12
+priv const RISEN: u32 = 20
+priv const BUMPS: u32 = 3
+priv const APART: f32 = 2.0
+/// Whoever gets this far on foot within so many steps can walk away. The ways he might go lie all around him.
+priv const AWAY: f32 = 1.0
+priv const WALK: u32 = 100
+priv const WAYS: u32 = 16
+
+/// A place, and how many steps he has been there in the air.
+@repr(C) @derive(Copy)
+priv struct Spell { at: math.Vec3 = math.Vec3 {}, steps: u32 = 0 }
+
+@repr(C) @derive(Copy)
+priv struct Hang {
+    close: Spell = Spell {}
+    wide: Spell = Spell {}
+    /// He stands where nothing holds him.
+    stands: bool = false
+    /// A real floor has been under him since he last stood like that.
+    landed: bool = false
+    /// Steps a floor has held him without a break. A touch is no floor.
+    held: u32 = 0
+    /// Steps he was squeezed into something without a break.
+    sunk: u32 = 0
+    /// Where the trouble began, how long he has tried to get out of it, and how many ways back it has cost.
+    trouble: math.Vec3 = math.Vec3 {}
+    tries: u32 = 0
+    ways: u32 = 0
+    /// Steps on firm floors since then.
+    calm: u32 = 0
+    /// The last jump, how long ago it was, and how many in a row have not lifted him at all.
+    leapt: math.Vec3 = math.Vec3 {}
+    since: u32 = 0
+    bumps: u32 = 0
+    /// Steps left on the way back, and where it ends.
+    slides: u32 = 0
+    to: math.Vec3 = math.Vec3 {}
+    floors: [math.Vec3; 4] = [math.Vec3 {}; 4]
+}
+
+/// He was set down here, so this is a floor.
+priv fn new_hang(at: math.Vec3) -> Hang { Hang { trouble: at, floors: [at; 4] } }
+
+/// Whatever the last air was, it is over. The floors stay, and so does the trouble until he is well away from it.
+priv fn breathe(mut h: Hang) {
+    h.close = Spell {}
+    h.wide = Spell {}
+    h.stands = false
+}
+
+priv fn gone(a: math.Vec3, b: math.Vec3) -> f32 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    let dz = a.z - b.z
+    std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+}
+
+/// One more step in the air. True once he has been at it for too long.
+priv fn lasts(mut s: Spell, at: math.Vec3, room: f32, most: u32) -> bool {
+    if s.steps == 0 || !(gone(at, s.at) <= room) {
+        s = Spell { at, steps: 1 }
+        return false
+    }
+    s.steps += 1
+    s.steps >= most
+}
+
+/// A floor that holds him for a moment is worth coming back to, unless it drifts.
+priv fn remember(mut h: Hang, at: math.Vec3) {
+    h.held += 1
+    if h.held < FIRM { return }
+    // The last one goes along with him, so only the one before tells how far he has come.
+    if gone(at, h.floors[1]) > APART { for i in 1..FLOORS { h.floors[FLOORS - i] = h.floors[FLOORS - i - 1] } }
+    h.floors[0] = at
+    h.tries = 0
+    h.calm += 1
+    if h.calm >= CALM { h.ways = 0 }
+}
+
+/// Earth or rock still has him after pushing him out as well as it can.
+priv fn is_squeezed(p: Paws, place: Place) -> bool {
+    let at = p.stance.at
+    let ground = ground_touch(place, p.near.patch, at.x, at.z)
+    if (ground.far - at.y) * ground.normal.y > DEEP { return true }
+    for i in 0..p.near.count.to_u64() {
+        if solid_touch(neighbor(place, p.near, i), at.x, at.y + p.tune.radius, at.z, p.tune.radius).far < -DEEP { return true }
+    }
+    false
+}
+
+/// Follows a jump for a moment. True once one after the other has got him nowhere, on a sliver of floor under a rock.
+priv fn meets_ceiling(mut h: Hang, at: math.Vec3, off: bool) -> bool {
+    if off {
+        if h.bumps > 0 && gone(at, h.leapt) > NOWHERE { h.bumps = 0 }
+        h.leapt = at
+        h.since = 1
+        return false
+    }
+    if h.since == 0 { return false }
+    if gone(at, h.leapt) > LIFTS {
+        h.bumps = 0
+        h.since = 0
+        return false
+    }
+    h.since += 1
+    if h.since < RISEN { return false }
+    h.since = 0
+    h.bumps += 1
+    h.bumps >= BUMPS
+}
+
+/// Thinks through whether he could walk away from here, in any direction and without a jump. He himself stays where he is.
+priv fn can_walk_away(p: Paws, place: Place, slip: f32) -> bool {
+    let from = p.stance.at
+    for k in 0..WAYS {
+        let (x, z) = std.f32.sin_cos(k.to_f32() * 6.2831855 / WAYS.to_f32())
+        let walker = p.clone()
+        if walker.stance.dashing { end_dash(mut walker) }
+        walker.stance.velocity = math.Vec3 {}
+        walker.jump_buffer = 0.0
+        walker.hang = new_hang(from)
+        for _ in 0..WALK {
+            // What is near reaches further than he walks here.
+            take_step(mut walker, place, slip, marrow.Intent { x, z })
+            if gone(walker.stance.at, from) > AWAY { return true }
+        }
+    }
+    false
+}
+
+/// At the end of a step, once the world has pushed back. `held` is a floor under him, and `off` a jump that began.
+priv fn mind_hanging(mut p: Paws, place: Place, now: Now, held: bool, off: bool) {
+    let at = p.stance.at
+    let sunk = is_squeezed(p, place)
+    p.hang.sunk = if sunk { p.hang.sunk + 1 } else { 0 }
+    if p.hang.sunk >= BURIED { return go_back(mut p) }
+    if meets_ceiling(mut p.hang, at, off) {
+        if !can_walk_away(p, place, now.slip) { return go_back(mut p) }
+        p.hang.bumps = 0
+    }
+
+    // A ledge he was helped onto is a floor as well.
+    if held || (p.stance.grounded && !p.hang.stands) {
+        breathe(mut p.hang)
+        p.hang.landed = p.hang.landed || held
+        let still = p.ride.x == 0.0 && p.ride.y == 0.0 && p.ride.z == 0.0
+        if held && !sunk && still && p.stance.grounded { remember(mut p.hang, at) } else { p.hang.held = 0 }
+        return
+    }
+    p.hang.held = 0
+    // A jump that gets him nowhere is still the same trouble, but it has a few steps to show it.
+    if off {
+        p.hang.stands = false
+        p.hang.close.steps = std.num.min(p.hang.close.steps, MOMENT - LEAVE)
+    }
+    // Jumping up and falling back into it is trying as well.
+    let tried = now.stick_len > 0.0 || now.jump
+    if (p.hang.stands || p.hang.tries > 0) && tried { p.hang.tries += 1 }
+    if p.hang.tries >= (if p.hang.ways == 0 { TRIES } else { AGAIN }) && gone(at, p.hang.trouble) < ELSEWHERE {
+        if !p.hang.landed || !can_walk_away(p, place, now.slip) { return go_back(mut p) }
+        p.hang.tries = 0
+    }
+    if p.hang.stands {
+        if gone(at, p.hang.close.at) > OUT { return breathe(mut p.hang) }
+    } else {
+        let helpless = p.stance.hops_left == 0 && p.dashes_left <= 0
+        let close = lasts(mut p.hang.close, at, NOWHERE, if helpless { MOMENT } else { LONGER })
+        let wide = lasts(mut p.hang.wide, at, GROOVE, WHILE)
+        if !close && !wide { return }
+        p.hang.stands = true
+        p.hang.landed = false
+        p.hang.close.at = at
+        if gone(at, p.hang.trouble) > ELSEWHERE {
+            p.hang.trouble = at
+            p.hang.tries = 0
+            p.hang.ways = 0
+        }
+        rest(mut p)
+    }
+    stand_there(mut p)
+}
+
+priv fn stand_there(mut p: Paws) {
+    p.stance.grounded = true
+    p.stance.support = -1
+    p.stance.normal = math.Vec3 { y: 1.0 }
+    p.stance.velocity.y = 0.0
+}
+
+/// Sets out for a floor that held him. The first time the last one, and each time after that an older one.
+priv fn go_back(mut p: Paws) {
+    if gone(p.stance.at, p.hang.trouble) > ELSEWHERE {
+        p.hang.trouble = p.stance.at
+        p.hang.ways = 0
+    }
+    // A floor in the middle of the trouble is no way out of it.
+    let k = std.num.min(p.hang.ways.to_u64(), FLOORS - 1)
+    while k < FLOORS - 1 && gone(p.hang.floors[k], p.hang.trouble) < 1.0 { k += 1 }
+    p.hang.to = p.hang.floors[k]
+    p.hang.ways = k.to_u32() + 1
+    p.hang.tries = 0
+    p.hang.calm = 0
+    p.hang.bumps = 0
+    p.hang.since = 0
+    p.hang.sunk = 0
+    p.hang.slides = WAY_BACK
+    breathe(mut p.hang)
+    if p.stance.dashing { end_dash(mut p) }
+    rest(mut p)
+    stand_there(mut p)
+}
+
+/// One step of the way back, in place of any other. True while there is one.
+priv fn slide_back(mut p: Paws, wish: marrow.Intent) -> bool {
+    if p.hang.slides == 0 { return false }
+    p.deed_count = 0
+    let share = 1.0 / p.hang.slides.to_f32()
+    let from = p.stance.at
+    let to = p.hang.to
+    let dx = (to.x - from.x) * share
+    let dz = (to.z - from.z) * share
+    p.hang.slides -= 1
+    p.stance.at = if p.hang.slides == 0 { to } else { math.Vec3 { x: from.x + dx, y: from.y + (to.y - from.y) * share, z: from.z + dz } }
+    p.stance.velocity = if p.hang.slides == 0 { math.Vec3 {} } else { math.Vec3 { x: dx / p.tune.dt, z: dz / p.tune.dt } }
+    p.stance.lift = 0.0
+    p.stance.air_time = 0.0
+    p.stance.sliding = false
+    stand_there(mut p)
+    whirl(mut p, false)
+    p.jump_held = wish.jump
+    p.dash_held = wish.dash
+    p.jump_buffer = 0.0
+    p.slide = 0.0
+    true
+}

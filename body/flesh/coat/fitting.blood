@@ -1,0 +1,71 @@
+/// The coat keeps the last pose beside the new one so each lock follows the right paw or ear between frames.
+namespace flesh.coat
+
+/// A model's joints come in the order its points count them, even when a child comes first.
+pub fn fit(basket: bank.Bag, mut into: dogs.Skeleton) fails { bank.Spoiled } {
+    if !basket.is_basket() || basket.count(.Joints) > dogs.JOINTS { fail .Label }
+    into = dogs.Skeleton {}
+    for i in 0..basket.count(.Joints) {
+        let b = basket.joint(i)
+        let name = std.text.from_utf8_slice(basket.joint_name(i)) ?? fail .Label
+        let at = math.Vec3.new(b.step[0], b.step[1], b.step[2])
+        let turn = math.Quat { x: b.turn[0], y: b.turn[1], z: b.turn[2], w: b.turn[3] }
+        let m = math.Mat4.from_cols(column(b.bind, 0), column(b.bind, 4), column(b.bind, 8), column(b.bind, 12))
+        if !into.add(name, at, turn, m) { fail .Label }
+    }
+    if !into.is_bun() && !into.is_rahn() { fail .Label }
+}
+
+priv fn column(data: [f32], at: u64) -> math.Vec4 {
+    math.Vec4.new(data[at], data[at + 1], data[at + 2], data[at + 3])
+}
+
+@repr(C)
+pub struct Coat {
+    // pose.ichor, in floats: two places, lean and fringe now and before, two ear marks and two sets of joints.
+    words: [f32; 1848] = [0.0; 1848]
+    motion: bool = false
+    ready: bool = false
+}
+
+priv fn write(mut dst: [f32], at: u64, v: math.Vec4) {
+    dst[at] = v.x
+    dst[at + 1] = v.y
+    dst[at + 2] = v.z
+    dst[at + 3] = v.w
+}
+
+priv fn matrix(mut dst: [f32], at: u64, m: math.Mat4) {
+    write(mut dst, at, m.x_axis)
+    write(mut dst, at + 4, m.y_axis)
+    write(mut dst, at + 8, m.z_axis)
+    write(mut dst, at + 12, m.w_axis)
+}
+
+priv fn remember(mut w: [f32], count: u32) {
+    for i in 0..16 { w[i + 16] = w[i] }
+    for i in 0..4 {
+        w[i + 36] = w[i + 32]
+        w[i + 44] = w[i + 40]
+    }
+    for i in 56..56 + count.to_u64() * 16 { w[i + 896] = w[i] }
+}
+
+/// Call beside Film.cut when changing views.
+pub fn Coat.cut(mut c: Coat) { c.ready = false }
+
+@budget(max_heap_allocs: 0)
+pub fn Coat.update(mut c: Coat, p: dogs.Pose) {
+    if c.motion && c.ready { remember(mut c.words, p.count) }
+    matrix(mut c.words, 0, p.place)
+    let fur = p.coat
+    let count = c.words[35]
+    write(mut c.words, 32, fur.lean.extend(count))
+    write(mut c.words, 40, math.Vec4.new(fur.fringe_left, fur.fringe_right, fur.near, 0.0))
+    let size = c.words[51]
+    write(mut c.words, 48, fur.ear.extend(size))
+    write(mut c.words, 52, fur.ear_fold.extend(0.0))
+    for i in 0..p.count.to_u64() { matrix(mut c.words, 56 + i * 16, p.bones[i]) }
+    if c.motion && !c.ready { remember(mut c.words, p.count) }
+    c.ready = true
+}

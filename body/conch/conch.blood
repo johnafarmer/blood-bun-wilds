@@ -1,0 +1,84 @@
+/// The ordinary way in to the long wave. Hold it to your ear with `?tools=1` in the page's address, and it tells where Bun is: `game.ready`
+/// and `game.state()`, the words that `leeches` know. The ride opens for them without having been found. Nobody who plays ever hears any of
+/// it.
+///
+/// The arcade comes in through `clam` instead, which knows none of these words.
+namespace conch
+
+/// The way back to the title, for whoever came with the test words.
+priv const BACK: str = "../?tools=1"
+/// A write on a tape: whose, which, nowhere, a write, and the number.
+priv const WRITE: u64 = 5
+priv const WORDS: u64 = 23
+/// The words of `game.state()`, all of them numbers.
+priv const NAMES: [str; 23] = ["steps", "along", "up", "wall", "heading", "speed", "flying", "lands", "berries", "airs", "splashes", "home", "clock", "x", "y", "z", "stage", "paused", "ashore", "picture", "foam", "washes", "spins"]
+priv const AIRS: u64 = 9
+priv const SPLASHES: u64 = 10
+
+@repr(C)
+struct Conch {
+    tells: bool
+    ready: bool
+    game: u32
+    tape: [f64; 115]
+}
+
+/// Zeroed memory that the page lends.
+@repr(C)
+pub struct Whole {
+    gills: gills.Gills
+    conch: Conch
+}
+
+@export("heart_size")
+pub fn size() -> u32 { std.mem.size_of<Whole>().to_u32() }
+
+@export("heart_event")
+pub fn event(mut w: Whole, code: i32, value: f64) needs { veins.Page } {
+    // Before anything else, because the gills keep nothing on the tray that came after them.
+    if code == 0 {
+        w.conch.listen()
+        if w.conch.tells { w.gills.back = veins.Page.open(0, 0, std.bytes.of_str(BACK), []) }
+    }
+    gills.event(mut w.gills, code, value)
+    if w.conch.tells && code == gills.BEAT && w.gills.swim.stage != .Waiting { w.conch.tell(w.gills) }
+}
+
+priv fn Conch.listen(mut c: Conch) needs { veins.Page } {
+    let search = veins.get(veins.get(veins.WINDOW, "location"), "search")
+    if veins.Page.number(veins.call(veins.new("URLSearchParams", [veins.at(search)]), "has", [veins.text("tools")])) == 0.0 { return }
+    c.tells = true
+    c.game = veins.object()
+    veins.put(veins.WINDOW, "game", c.game)
+    veins.set(c.game, "ready", 0.0)
+    let state = veins.object()
+    let itself = veins.get(veins.get(veins.get(veins.WINDOW, "Object"), "prototype"), "valueOf")
+    veins.put(c.game, "state", veins.call(itself, "bind", [veins.at(state)]))
+    for i in 0..WORDS {
+        c.tape[i * WRITE] = state.to_f64()
+        c.tape[i * WRITE + 1] = veins.text(NAMES[i])
+        c.tape[i * WRITE + 3] = -1.0
+    }
+}
+
+/// Once a picture, from the first one of the ride on.
+priv fn Conch.tell(mut c: Conch, g: gills.Gills) needs { veins.Page } {
+    if !c.ready {
+        c.ready = true
+        veins.set(c.game, "ready", 1.0)
+    }
+    let r: view rush.Ride = g.trip.ride
+    let s = g.trip.seat
+    let at = g.where_he_is()
+    let wall = rush.wave.slice(s.along, r.tide()).wall
+    if g.trip.did == .Launched { c.tape[AIRS * WRITE + 4] += 1.0 }
+    if g.trip.did == .Splashed { c.tape[SPLASHES * WRITE + 4] += 1.0 }
+    let said: [f64; 23] = [
+        r.steps.to_f64(), r.along, r.up, wall.to_f64(), r.heading(), r.speed, if r.on == .Air { 1.0 } else { 0.0 }, r.lands_in(), g.trip.course.had.to_f64()
+        c.tape[AIRS * WRITE + 4], c.tape[SPLASHES * WRITE + 4], if g.swim.stage == .Home { 1.0 } else { 0.0 }, g.trip.clock, at.x.to_f64(), at.y.to_f64(), at.z.to_f64()
+        match g.swim.stage { .Waiting => 0.0, .Riding => 1.0, .Home => 2.0 }, if g.swim.paused { 1.0 } else { 0.0 }, if r.home { 1.0 } else { 0.0 }, g.picture()
+        if r.feels_foam() { 1.0 } else { 0.0 }, r.washes.to_f64(), r.spins.to_f64()
+    ]
+    for i in 0..WORDS { c.tape[i * WRITE + 4] = said[i] }
+    let _ = veins.Page.run(c.tape)
+}

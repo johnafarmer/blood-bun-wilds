@@ -1,0 +1,237 @@
+/// Where the mountains' animals can be: on top of the snow, clear of trunks, rocks and berries, and never on Bun's line.
+namespace flesh.life
+
+/// No animal comes nearer to the cabin than this.
+priv const CABIN_PEACE: f64 = 14.0
+/// How much of the loose snow stands above the ground.
+priv const SNOW_STANDS: f64 = 0.6
+/// The blocks are found by squares this wide.
+priv const SQUARE: f64 = 6.0
+priv const ACROSS: u64 = 48
+priv const DOWN: u64 = 128
+/// The lens behind Bun: how far back, how high, and the tangent of the angle to each side that it shows with room to spare.
+priv const LENS_BACK: f64 = 3.6
+priv const LENS_HIGH: f64 = 1.35
+priv const LENS_SIDE: f64 = 0.78
+
+/// Something that stands there: meters round it that are not free, and how wide and how high it hides what is behind it.
+@repr(C) @derive(Copy)
+priv struct Block { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, r: f64 = 0.0, wide: f64 = 0.0, high: f64 = 0.0, tall: bool = false }
+
+@repr(C)
+pub struct Highland {
+    priv blocks: [Block; 4096] = [Block {}; 4096]
+    priv count: u32 = 0
+    /// For each square where its blocks begin in the list.
+    priv starts: [u32; 6145] = [0; 6145]
+    priv list: [u32; 24576] = [0; 24576]
+    /// The corner the squares are counted from.
+    priv west: f64 = 0.0
+    priv north: f64 = 0.0
+    /// Tips of the small firs a bird likes to sit on.
+    priv tips: [[f64; 3]; 64] = [[0.0; 3]; 64]
+    priv tip_count: u32 = 0
+}
+
+priv fn begins(name: str, starts: [str]) -> bool {
+    for s in starts { if name.starts_with(s) { return true } }
+    false
+}
+
+/// Meters round a piece that are not free: a trunk, a rock, a log lying across. Plants do not count.
+priv fn room_of(name: str, scale: f64) -> f64 {
+    if begins(name, ["fir", "pine"]) { return if name == "fir-small" { 0.7 } else if name == "fir-skirt" { 2.2 } else { 1.1 * scale } }
+    if begins(name, ["snow-boulder", "crag", "island", "icefall", "stump"]) { return 1.7 * scale }
+    for part in ["log", "trunk", "cabin", "bank", "ledge"] { if name.contains(part) { return 2.4 * scale } }
+    0.0
+}
+
+/// A fir's branches hang far out over its foot.
+priv fn hides(name: str, scale: f64) -> (f64, f64) {
+    if begins(name, ["fir-snow", "fir-bowed", "fir-skirt", "fir-far"]) { return (3.9 * scale, 11.0 * scale) }
+    if begins(name, ["fir-small", "pine"]) { return (0.6 * scale, 3.0) }
+    if name.starts_with("log") { return (1.6 * scale, 0.9 * scale) }
+    (1.4 * scale, 1.4 * scale)
+}
+
+priv fn put_block(mut h: Highland, name: str, at: math.Vec3, size: f32) {
+    let scale = size.to_f64()
+    let r = room_of(name, scale)
+    if r == 0.0 || h.count >= 4096 { return }
+    let (wide, high) = hides(name, scale)
+    let tall = begins(name, ["fir", "pine"]) && name != "fir-small"
+    h.blocks[h.count.to_u64()] = Block { x: at.x.to_f64(), y: at.y.to_f64(), z: at.z.to_f64(), r, wide, high, tall }
+    h.count += 1
+}
+
+priv fn square_of(from: f64, at: f64, most: u64) -> u64 { held(std.f64.floor((at - from) / SQUARE), 0.0, (most - 1).to_f64()).to_u64() }
+
+/// Sorts the blocks into every square they reach into: first how many, then which.
+priv fn sort_blocks(mut h: Highland) {
+    h.starts = [0; 6145]
+    for turn in 0..2 {
+        for n in 0..h.count.to_u64() {
+            let b = h.blocks[n]
+            let r = std.f64.max(b.r, b.wide)
+            for i in square_of(h.west, b.x - r, ACROSS)..=square_of(h.west, b.x + r, ACROSS) {
+                for j in square_of(h.north, b.z - r, DOWN)..=square_of(h.north, b.z + r, DOWN) {
+                    let k = j * ACROSS + i
+                    if turn == 0 {
+                        h.starts[k + 1] += 1
+                        continue
+                    }
+                    h.starts[k] -= 1
+                    if h.starts[k] < 24576 { h.list[h.starts[k].to_u64()] = n.to_u32() }
+                }
+            }
+        }
+        // The ends of all squares. Filling them from the back turns the ends into beginnings.
+        if turn == 0 {
+            for k in 0..ACROSS * DOWN { h.starts[k + 1] += h.starts[k] }
+            for k in 0..ACROSS * DOWN { h.starts[k] = h.starts[k + 1] }
+        }
+    }
+}
+
+/// `names` are the pieces of the world by their numbers. `trees` is all that grows there, or only its trees.
+priv fn survey(mut h: Highland, bones: marrow.Bones, names: [str], trees: [marrow.Sprig]) {
+    h.count = 0
+    h.tip_count = 0
+    h.west = bones.ground.origin_x.to_f64() - SQUARE
+    h.north = bones.ground.origin_z.to_f64() - SQUARE
+    for p in bones.placed[0..bones.placed_count.to_u64()] {
+        let piece = p.piece.to_u64()
+        put_block(mut h, names[piece], p.at, p.scale)
+        if names[piece] != "fir-small" || h.tip_count == 64 { continue }
+        h.tips[h.tip_count.to_u64()] = [p.at.x.to_f64(), p.at.y.to_f64() + 2.92 * p.scale.to_f64(), p.at.z.to_f64()]
+        h.tip_count += 1
+    }
+    for s in trees { put_block(mut h, names[s.piece.to_u64()], s.at, s.size) }
+    sort_blocks(mut h)
+}
+
+/// The square a place lies in, as a stretch of the list.
+priv fn near_blocks(h: Highland, x: f64, z: f64) -> (u64, u64) {
+    let k = square_of(h.north, z, DOWN) * ACROSS + square_of(h.west, x, ACROSS)
+    (h.starts[k].to_u64(), h.starts[k + 1].to_u64())
+}
+
+/// The world as an animal looks at it.
+@derive(Copy)
+struct Wilds { h: view Highland, bones: view marrow.Bones, floor: view skeleton.Floor }
+
+/// On top of the snow.
+fn Wilds.top(w: Wilds, x: f64, z: f64) -> f64 { flesh.ground_height(w.bones.ground, x, z) + w.floor.snow(x, z) * SNOW_STANDS }
+
+/// A point of his line, and the way he goes there.
+@derive(Copy)
+struct Milestone { x: f64, y: f64, z: f64, heading: f64 }
+
+fn Wilds.line(w: Wilds, s: f64) -> Milestone {
+    let last = w.bones.path_count.to_u64() - 1
+    let long = w.bones.zones[w.bones.zone_count.to_u64() - 1].to.to_f64()
+    let i = held(std.f64.floor(s / long * last.to_f64() + 0.5), 0.0, (last - 1).to_f64()).to_u64()
+    let a = w.bones.path[i]
+    let b = w.bones.path[std.num.min(last, i + 4)]
+    let heading = std.f64.atan2(b.x.to_f64() - a.x.to_f64(), b.z.to_f64() - a.z.to_f64())
+    Milestone { x: a.x.to_f64(), y: a.y.to_f64(), z: a.z.to_f64(), heading }
+}
+
+/// The place `off` meters to his left there, or to his right below 0.
+fn Milestone.beside(m: Milestone, off: f64) -> (f64, f64) { (m.x + std.f64.cos(m.heading) * off, m.z - std.f64.sin(m.heading) * off) }
+
+/// How far to his left a place lies.
+fn Milestone.left(m: Milestone, x: f64, z: f64) -> f64 { (x - m.x) * std.f64.cos(m.heading) - (z - m.z) * std.f64.sin(m.heading) }
+
+fn Wilds.along(w: Wilds, x: f64, z: f64) -> f64 { w.floor.beside(x, z).s }
+fn Wilds.away(w: Wilds, x: f64, z: f64) -> f64 { w.floor.beside(x, z).away }
+
+/// Whether nothing stands between two points.
+fn Wilds.clear(w: Wilds, a: [f64; 3], b: [f64; 3]) -> bool {
+    let steps = std.f64.ceil(flat(b[0] - a[0], b[2] - a[2]) / 0.7)
+    let i: f64 = 1.0
+    while i < steps {
+        let u = i / steps
+        let x = mixed(a[0], b[0], u)
+        let y = mixed(a[1], b[1], u)
+        let z = mixed(a[2], b[2], u)
+        if flesh.ground_height(w.bones.ground, x, z) > y { return false }
+        let (from, to) = near_blocks(w.h, x, z)
+        for k in w.h.list[from..to] {
+            let one = w.h.blocks[k.to_u64()]
+            if y < one.y + one.high && flat(one.x - x, one.z - z) < one.wide { return false }
+        }
+        i += 1.0
+    }
+    true
+}
+
+/// How much of his way from `s - far` to `s - close` meters the lens behind him sees this point, 0 to 1.
+fn Wilds.sight(w: Wilds, x: f64, y: f64, z: f64, s: f64, far: f64, close: f64) -> f64 {
+    let seen: f64 = 0.0
+    let count: f64 = 0.0
+    let d = close
+    while d <= far && s >= d {
+        count += 1.0
+        let m = w.line(s - d)
+        let sin = std.f64.sin(m.heading)
+        let cos = std.f64.cos(m.heading)
+        let ex = m.x - sin * LENS_BACK
+        let ez = m.z - cos * LENS_BACK
+        let ahead = (x - ex) * sin + (z - ez) * cos
+        let aside = (x - ex) * cos - (z - ez) * sin
+        if ahead > 1.0 && std.f64.abs(aside) < ahead * LENS_SIDE && w.clear([ex, m.y + LENS_HIGH, ez], [x, y, z]) { seen += 1.0 }
+        d += 1.5
+    }
+    seen / std.f64.max(1.0, count)
+}
+
+/// Open snow with nothing on it, off his line by `off` meters and away from every berry.
+fn Wilds.open(w: Wilds, x: f64, z: f64, off: f64) -> bool {
+    if w.away(x, z) < off || w.floor.footing(x, z) != .Snow { return false }
+    if flat(x - w.bones.goal.at.x.to_f64(), z - w.bones.goal.at.z.to_f64()) < CABIN_PEACE { return false }
+    let (from, to) = near_blocks(w.h, x, z)
+    for k in w.h.list[from..to] {
+        let one = w.h.blocks[k.to_u64()]
+        if flat(one.x - x, one.z - z) < one.r { return false }
+    }
+    let ground: view marrow.Ground = w.bones.ground
+    let east = flesh.ground_height(ground, x + 0.5, z) - flesh.ground_height(ground, x - 0.5, z)
+    let south = flesh.ground_height(ground, x, z + 0.5) - flesh.ground_height(ground, x, z - 0.5)
+    if flat(east, south) > 0.7 { return false }
+    for b in w.bones.berries[0..w.bones.berry_count.to_u64()] { if flat(b.at.x.to_f64() - x, b.at.z.to_f64() - z) <= 1.4 { return false } }
+    true
+}
+
+/// What a place has to be: how far off his line and how far off at most, how much open snow, on which side of him (0 for either), and
+/// whether loose snow has to lie there.
+@derive(Copy)
+priv struct Wanted { least: f64, most: f64, open: f64, side: f64 = 0.0, deep: bool = false }
+
+@derive(Copy)
+priv struct Found { x: f64, z: f64, s: f64, side: f64 }
+
+/// 1 on his left, -1 on his right.
+fn Wilds.side_of(w: Wilds, x: f64, z: f64) -> f64 { if w.line(w.along(x, z)).left(x, z) < 0.0 { -1.0 } else { 1.0 } }
+
+/// Of so many places beside his way between two marks, the one that is in the picture longest. Nothing when none is.
+fn Wilds.spot(w: Wilds, mut dice: marrow.Seed, start: f64, end: f64, tries: u32, want: Wanted) -> Option<Found> {
+    let best: Option<Found> = .None
+    let score = 0.25
+    for _ in 0..tries {
+        let s = start + dice.next() * (end - start)
+        let side = if dice.next() < 0.5 { 1.0 } else { -1.0 }
+        let off = side * (want.least + dice.next() * (want.most - want.least))
+        let at = w.line(s)
+        let (x, z) = at.beside(off)
+        let y = w.top(x, z)
+        if std.f64.abs(y - at.y) > 2.0 || !w.open(x, z, want.open) { continue }
+        if want.side != 0.0 && w.side_of(x, z) != want.side { continue }
+        if want.deep && w.floor.snow(x, z) == 0.0 { continue }
+        let now = w.sight(x, y + 0.15, z, s, 15.0, 3.0) - std.f64.abs(off) * 0.03
+        if now <= score { continue }
+        score = now
+        best = .Some(Found { x, z, s, side })
+    }
+    best
+}

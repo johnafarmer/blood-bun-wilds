@@ -1,0 +1,64 @@
+namespace bank
+
+priv fn page(license: str, source: str) -> str { "# Credits\n\n| What | Source | By | License |\n| --- | --- | --- | --- |\n| `rocks/slate*`, `sound/dash.mp3` | $source | Somebody kind | $license |\n" }
+
+priv const SOURCE: str = "[Mossy Rock](https://example.org/rock)"
+
+test "a credit covers what it names, and a star covers the rest of a name" {
+    let credits = read_credits(page("[CC0 1.0](https://example.org)", SOURCE))?
+    check_credits(credits, ["rocks/slate.webp", "rocks/slate-n.webp", "sound/dash.mp3"])?
+}
+
+test "an asset nobody thanked for, or thanks for nothing, stops the build" {
+    let credits = read_credits(page("CC0 1.0", SOURCE))?
+    let missing = (try check_credits(credits, ["rocks/slate.webp", "sound/dash.mp3", "sound/jump.mp3"])).err()
+    assert missing is .Some(r) && r.why.contains("sound/jump.mp3")
+    let stale = (try check_credits(credits, ["rocks/slate.webp"])).err()
+    assert stale is .Some(r) && r.why.contains("sound/dash.mp3")
+}
+
+test "a license nobody agreed to, or a gift without its giver, is not taken" {
+    assert (try read_credits(page("CC BY-NC 4.0", SOURCE))).is_err()
+    assert (try read_credits(page("CC0 1.0", "Found somewhere"))).is_err()
+    assert (try read_credits(page("CC0 1.0", ""))).is_err()
+    assert (try read_credits(page("The game's own", "Drawn here"))).is_ok()
+}
+
+@tag("native")
+test "everything the art tools wrote is in one bag, credited, or known to be wanted by nobody" {
+    provide { std.sys.Host } {
+        let names: Vec<str> = []
+        for o in orders() { for a in o.assets() {
+            assert !names.contains(a)
+            names.push(a.clone())
+        } }
+        check_credits(read_credits(std.sys.Fs.read_text("CREDITS.md")?)?.filter { c => !c.is_for_ui() }, names)?
+        // The art tools write these five as well, and no world asks for them.
+        let unwanted: [str] = ["coast-rocks/wash.webp", "coast-rocks/wash-n.webp", "peaks-ground/floor.webp", "peaks-ground/floor-n.webp", "peaks-ground/packed-n.webp"]
+        for family in std.sys.Fs.list("assets")? {
+            // Pictures for the menus are the skin's, and the old movement core is nobody's.
+            if family.name == "ui" || family.name == "motion" || family.name.contains(".") { continue }
+            for file in std.sys.Fs.list("assets/${family.name}")? {
+                let name = "${family.name}/${file.name}"
+                if name.ends_with(".json") { continue }
+                std.test.assert_eq(name, names.contains(name) != unwanted.any({ u => u == name }), true)
+            }
+        }
+    }
+}
+
+@tag("native")
+test "every sound comes out as the file it was" {
+    provide { std.sys.Host } {
+        for order in orders() {
+            if order.sounds.is_empty() || !order.kits.is_empty() { continue }
+            let (bytes, bill) = pack(order, "assets")?
+            assert bill.sounds == order.sounds.len()
+            let bag = open(bytes)?
+            for name in order.sounds {
+                let .Some(at) = bag.sound_named(name) else { return std.test.fail_msg("$name is gone") }
+                assert std.slice.eq(bag.sound(at), std.sys.Fs.read("assets/sound/$name.mp3")?)
+            }
+        }
+    }
+}

@@ -1,0 +1,162 @@
+/// Small gargles that need no recording.
+namespace throat
+
+priv struct Bench { bones: Vec<marrow.Bones>, throats: Vec<Throat>, beat: marrow.Beat, now: f64 }
+
+/// A forest with every sound in it but one, and Bun standing in the meadow.
+priv fn Bench.without(missing: str) -> Bench {
+    let b = Bench { bones: [marrow.Bones {}], throats: [Throat {}], beat: marrow.Beat { dt: 0.016666668 }, now: 0.0 }
+    b.bones[0].seed = 7
+    b.throats[0].start(.Forest, b.bones[0], [], 0.0)
+    let sounds = World.Forest.sounds()
+    for i in 0..sounds.len() { if sounds[i].name != missing { b.throats[0].arrive(i.to_u32(), 1.0) } }
+    b.beat.run.phase = .Playing
+    b.beat.bun.grounded = true
+    b
+}
+
+/// One frame with this many jumps in it. Gives how many sounds began.
+priv fn Bench.jumps(mut b: Bench, count: u32, running: bool) -> u32 {
+    b.beat.deed_count = count
+    for i in 0..count.to_u64() { b.beat.deeds[i] = marrow.Deed { what: .Jump, speed: 4.0 } }
+    if running { b.now += b.beat.dt.to_f64() }
+    b.throats[0].hear(b.beat, b.bones[0], b.now, running)
+    b.throats[0].mix.fresh
+}
+
+test "a file that never came is silence and nothing worse" {
+    let b = Bench.without("jump")
+    assert b.jumps(1, true) == 0
+    let whole = Bench.without("")
+    assert whole.jumps(1, true) == 1
+}
+
+test "nobody hears a drop before the first touch, or under a pause" {
+    let b = Bench.without("")
+    assert b.jumps(1, false) == 0
+    b.beat.paused = true
+    assert b.jumps(1, true) == 0
+}
+
+test "something lovely rings once, and never late" {
+    let b = Bench.without("")
+    b.throats[0].cheer()
+    assert b.jumps(0, true) == 1 && b.throats[0].mix.voices[0].sound == b.throats[0].plan.known.golden
+    assert b.jumps(0, true) == 0
+    b.throats[0].cheer()
+    assert b.jumps(0, false) == 0 && b.jumps(0, true) == 0
+}
+
+test "a pause sinks everything to a murmur, and it wells up again after" {
+    let b = Bench.without("")
+    b.beat.paused = true
+    for _ in 0..60 { let _ = b.jumps(0, true) }
+    let level = b.throats[0].mix.levels.master
+    assert b.throats[0].mix.master < level * 0.15 && b.throats[0].mix.master > level * 0.13
+    b.beat.paused = false
+    for _ in 0..180 { let _ = b.jumps(0, true) }
+    assert b.throats[0].mix.master > level * 0.99
+}
+
+test "four of a kind and no more, until the first of them is over" {
+    let b = Bench.without("")
+    assert b.jumps(9, true) == 4
+    assert b.jumps(1, true) == 0
+    for _ in 0..61 { let _ = b.jumps(0, true) }
+    assert b.jumps(1, true) == 1
+}
+
+test "eighteen sounds each have a slot of their own, and a new one takes the slot that rested longest" {
+    let w = Windpipe {}
+    let taken = [false; 18]
+    for i in 0..18 {
+        let slot = admit(mut w, (i / 4).to_u32(), i.to_f64(), 100.0 - i.to_f64()) ?? 99
+        assert slot < 18 && !taken[slot.to_u64()]
+        taken[slot.to_u64()] = true
+    }
+    let first = w.slots[17]
+    clear_pipe(mut w, 90.0)
+    assert admit(mut w, 9, 90.0, 200.0) is .Some(slot) && slot == first
+}
+
+test "a bed that drips in late wells up from nothing" {
+    let b = Bench.without("bed-meadow")
+    for _ in 0..120 { let _ = b.jumps(0, true) }
+    assert b.throats[0].mix.beds[0].gain == 0.0
+    b.throats[0].arrive(number_of(World.Forest.sounds(), "bed-meadow"), 36.6)
+    let _ = b.jumps(0, true)
+    let first = b.throats[0].mix.beds[0].gain
+    assert first > 0.0 && first < 0.05
+    for _ in 0..180 { let _ = b.jumps(0, true) }
+    assert b.throats[0].mix.beds[0].gain > 0.8
+}
+
+test "eight berries climb a whole octave, and the ninth stays up there" {
+    assert berry_rate(1) == 1.0
+    assert std.f64.abs(berry_rate(8) - 2.0) < 0.000001
+    assert berry_rate(20) == berry_rate(8)
+}
+
+test "a pad asks for sound with a button or a good push, never with a nudge" {
+    assert pad_pressed(marrow.Wish { hand: .Pad, jump: true })
+    assert pad_pressed(marrow.Wish { hand: .Pad, stick: math.Vec2 { y: -0.5 } })
+    assert !pad_pressed(marrow.Wish { hand: .Pad, stick: math.Vec2 { x: 0.1 } })
+    assert !pad_pressed(marrow.Wish { hand: .Keys, jump: true })
+}
+
+test "the last guard bends the loudest moment down and leaves the quiet alone" {
+    assert std.f64.abs(squeeze(1.0, .None) - 0.92) < 0.000001 && std.f64.abs(squeeze(-1.0, .None) + 0.92) < 0.000001
+    assert squeeze(1.0, .Some(0.84)) < 0.84 && squeeze(-1.0, .Some(0.84)) > -0.84
+    assert squeeze(0.3, .Some(0.84)) == squeeze(0.3, .None)
+}
+
+test "a room rings in both ears with the same strength, and not the same way" {
+    let left = ring_of(Room { seconds: 0.5, tone: 1500.0 }, 8000.0, 3, false)
+    let right = ring_of(Room { seconds: 0.5, tone: 1500.0 }, 8000.0, 3, true)
+    let sums = [0.0f64; 3]
+    for i in 0..left.len() {
+        sums[0] += left[i].to_f64() * left[i].to_f64()
+        sums[1] += right[i].to_f64() * right[i].to_f64()
+        sums[2] += left[i].to_f64() * right[i].to_f64()
+    }
+    assert std.f64.abs(sums[0] - 1.0) < 0.0001 && std.f64.abs(sums[1] - 1.0) < 0.0001 && std.f64.abs(sums[2]) < 0.5
+}
+
+test "a name is a pitch" { assert pitch_of("C4") == 60.0 && pitch_of("F#4") == 66.0 && pitch_of("A2") == 45.0 }
+
+test "a sound is for the world that asked for it, however many worlds were entered since" {
+    let asked: Vec<i32> = []
+    for turn in 1u32..200 {
+        for code in asked { assert sound_of(turn, code).is_none() && sound_of(turn, -code).is_none() }
+        for sound in [0u32, 1, 159] {
+            let code = code_for(turn, sound).to_i32()
+            assert sound_of(turn, code) == .Some(sound.to_u64()) && sound_of(turn, -code) == .Some(sound.to_u64())
+            asked.push(code)
+        }
+    }
+}
+
+test "icicles ring as he runs through, and not again until he has been well past" {
+    let h = Haunts {}
+    add_haunt(mut h, Haunt { sound: 1, gain: 1.0, reach: 20.0, passing: 1.1 })
+    wind_up(mut h, 5)
+    let rings: Vec<f32> = []
+    for x in [3.0f32, 1.0, 1.5, 1.0, 2.1, 0.5, 2.5, 1.0] {
+        if is_due(mut h, 0, math.Vec3 { x }, 0.016) { rings.push(x) }
+    }
+    // Once on the way in, and once more after the only time he was more than twice as far away.
+    assert rings.len() == 2 && rings[0] == 1.0 && rings[1] == 1.0
+}
+
+test "one long brake on the ice throws up a spray, and the next no sooner than a breath later" {
+    let s = Slide {}
+    let bun = marrow.Bun { sliding: true, grounded: true, footing: .Ice, speed: 11.0 }
+    let _ = glide(mut s, bun, 0.016)
+    let sprays: Vec<f64> = []
+    for i in 1..70 {
+        bun.speed -= 0.13
+        if glide(mut s, bun, 0.016) > 0.0 { sprays.push(i.to_f64() * 0.016) }
+    }
+    assert sprays.len() == 2
+    assert sprays[1] - sprays[0] >= 0.7 && sprays[1] - sprays[0] < 0.75
+}

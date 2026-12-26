@@ -1,0 +1,181 @@
+/// Mountain hares. One sits in the snow until Bun is near, bounds on ahead beside his way, stops, sits up and looks back.
+namespace flesh.life
+
+/// Meters along the path near which one lives.
+priv const HARE_HOMES: [f64; 2] = [226.0, 508.0]
+/// Meters along and to his left of the two he cannot miss, one in the powder and one in the wood. Dark rock is behind them, also on a phone
+/// held upright. They sit up from afar and let him come close before they go.
+priv const MEETINGS: [(f64, f64); 2] = [(74.5, -3.2), (258.0, 3.2)]
+priv const MET: f64 = 25.0
+priv const BOLD: f64 = 4.4
+priv const BOLDER: f64 = 0.18
+priv const HARE_SEEN: f64 = 48.0
+/// Meters at which it goes from a dog that walks, and how much sooner for each m/s he runs.
+priv const HARE_SHY: f64 = 7.8
+priv const HARE_SOONER: f64 = 0.95
+/// One bound: meters, m/s and height. It bounds longer when he runs.
+priv const BOUND: f64 = 1.35
+priv const BOUND_PACE: f64 = 4.5
+priv const BOUND_HIGH: f64 = 0.34
+priv const BOUND_LONGER: f64 = 0.11
+/// It never comes nearer to his line than this.
+priv const HARE_ASIDE: f64 = 2.3
+/// Meters it runs before it stops for a look, and in all before it has had enough and turns away from the path.
+priv const LEAST_RUN: f64 = 5.0
+priv const ENOUGH_RUN: f64 = 32.0
+/// Meters from his line at which it is out of it.
+priv const HARE_AWAY: f64 = 9.0
+/// Where a bound may land, to either side of where it was heading.
+priv const SWERVES: [f64; 9] = [0.0, 0.5, -0.5, 1.0, -1.0, 1.6, -1.6, 2.3, -2.3]
+
+@repr(C) @derive(Copy)
+priv struct Hare {
+    home: [f64; 2] = [0.0; 2]
+    /// True for one that waits for him, sitting up.
+    bold: bool = false
+    at: [f64; 3] = [0.0; 3]
+    yaw: f64 = 0.0
+    tilt: f64 = 0.0
+    /// The bound it is in: from, to, meters, and how far through, or -1 at rest.
+    from: [f64; 2] = [0.0; 2]
+    to: [f64; 2] = [0.0; 2]
+    long: f64 = 0.0
+    hop: f64 = -1.0
+    /// Meters run since it last stopped, and since it left home.
+    ran: f64 = 0.0
+    all: f64 = 0.0
+    watch: f64 = 0.0
+    up: f64 = 0.0
+    ears: f64 = 0.0
+    look: f64 = 0.0
+    stretch: f64 = 0.0
+    phase: f64 = 0.0
+    size: f64 = 1.0
+}
+
+@repr(C) @derive(Copy)
+priv struct Hares { each: [Hare; 4] = [Hare {}; 4], count: u32 = 0 }
+
+/// One of the four after the other, with the same dice.
+priv fn settle_hare(mut h: Hares, mut dice: marrow.Seed, n: u64, w: Wilds) {
+    let place: Option<(f64, f64)> = .None
+    if n < 2 {
+        let (s, off) = MEETINGS[n]
+        place = .Some(w.line(s).beside(off))
+    } else if w.spot(mut dice, HARE_HOMES[n - 2] - 9.0, HARE_HOMES[n - 2] + 9.0, 90, Wanted { least: 3.6, most: 6.2, open: 3.5 }) is .Some(f) {
+        place = .Some((f.x, f.z))
+    }
+    let .Some((x, z)) = place else { return }
+    let yaw = dice.next() * 6.28
+    let phase = dice.next() * 6.28
+    let size = 1.5 + dice.next() * 0.16 + if n < 2 { 0.2 } else { 0.0 }
+    h.each[h.count.to_u64()] = Hare { home: [x, z], bold: n < 2, at: [x, w.top(x, z), z], from: [x, z], to: [x, z], yaw, phase, size }
+    h.count += 1
+}
+
+/// Finds where the next bound lands: on along his way and beside it, round whatever stands there. False when there is no place.
+priv fn leap_on(mut a: Hare, w: Wilds, speed: f64) -> bool {
+    let s = w.along(a.at[0], a.at[2])
+    let long = BOUND + speed * BOUND_LONGER
+    let now = w.line(s).left(a.at[0], a.at[2])
+    let side = if now < 0.0 { -1.0 } else { 1.0 }
+    let off = std.f64.abs(now)
+    let wanted = if a.all > ENOUGH_RUN { off + 0.9 } else { mixed(off, held(off, HARE_ASIDE + 0.3, if a.bold { HARE_ASIDE + 0.5 } else { 4.8 }), 0.4) }
+    let ahead = w.line(s + long)
+    for swerve in SWERVES {
+        let far_off = wanted + swerve
+        if far_off < HARE_ASIDE { continue }
+        let (x, z) = ahead.beside(far_off * side)
+        let far = flat(x - a.at[0], z - a.at[2])
+        if far < 0.4 || far > long * 1.9 || !w.open(x, z, HARE_ASIDE) || std.f64.abs(w.top(x, z) - w.top(a.at[0], a.at[2])) > 1.3 { continue }
+        a.from = [a.at[0], a.at[2]]
+        a.to = [x, z]
+        a.long = far
+        a.hop = 0.0
+        return true
+    }
+    false
+}
+
+priv fn rest_up(mut a: Hare) {
+    a.hop = -1.0
+    if a.ran > 0.0 { a.watch = 5.0 + 3.0 * std.f64.abs(std.f64.sin(a.phase * 9.0)) }
+    a.ran = 0.0
+}
+
+/// One frame of a bound. It keeps some meters before him: faster than he is when he comes nearer, slower when he falls behind.
+priv fn bound_along(mut a: Hare, mut puffs: Puffs, w: Wilds, speed: f64, dt: f64, gap: f64, shy: f64) {
+    a.hop = std.f64.min(1.0, a.hop + std.f64.max(BOUND_PACE, speed * mixed(1.35, 0.8, soft(6.0, 9.0, gap))) * dt / a.long)
+    let u = a.hop
+    let arc = 4.0 * u * (1.0 - u)
+    a.at[0] = mixed(a.from[0], a.to[0], u)
+    a.at[2] = mixed(a.from[1], a.to[1], u)
+    a.at[1] = w.top(a.at[0], a.at[2]) + arc * BOUND_HIGH
+    a.yaw += round_to(a.yaw, std.f64.atan2(a.to[0] - a.from[0], a.to[1] - a.from[1])) * (1.0 - std.f64.exp(-dt * 16.0))
+    a.stretch = std.f64.sin(u * 2.0 * std.f64.PI + 0.4)
+    a.tilt = (0.5 - u) * arc
+    if u != 1.0 { return }
+    a.ran += a.long
+    a.all += a.long
+    puffs.blow(flesh.growth.Puff {
+        at: math.Vec3.new(a.at[0].to_f32(), (a.at[1] + 0.02).to_f32(), a.at[2].to_f32()), around: 0.16, rise: 0.05, push: math.Vec3.new(0.0, 1.2, 0.0)
+        scatter: 1.0, count: 9, size: 0.08, life: 0.8
+    })
+    let safe = a.ran > LEAST_RUN && gap > shy + 1.5
+    let gone = a.all > ENOUGH_RUN && w.away(a.at[0], a.at[2]) > HARE_AWAY
+    if safe || gone || !leap_on(mut a, w, speed) { rest_up(mut a) }
+}
+
+priv fn live_hare(mut a: Hare, mut puffs: Puffs, w: Wilds, beat: marrow.Beat) {
+    let dt = beat.dt.to_f64()
+    let speed = beat.bun.speed.to_f64()
+    let t = beat.time + a.phase
+    let dx = beat.bun.at.x.to_f64() - a.at[0]
+    let dz = beat.bun.at.z.to_f64() - a.at[2]
+    let gap = flat(dx, dz)
+    let still = a.hop < 0.0
+    let waits = a.bold && a.all == 0.0
+    let shy = if waits { BOLD + speed * BOLDER } else { HARE_SHY + speed * HARE_SOONER }
+    let meets = waits && still && gap < MET
+    if still {
+        a.watch = std.f64.max(0.0, a.watch - dt)
+        let near = (gap < shy && a.watch < 3.5) || (!waits && gap < 5.0 + speed * 0.5)
+        // One that has gone off into the wood lets him by.
+        if near && !(a.all > ENOUGH_RUN && w.away(a.at[0], a.at[2]) > HARE_AWAY - 1.0) { let _ = leap_on(mut a, w, speed) }
+        a.at[1] = w.top(a.at[0], a.at[2])
+        a.stretch = easing(a.stretch, -0.35, 9.0, dt)
+        a.tilt = easing(a.tilt, 0.0, 9.0, dt)
+        // It turns round to him and sits up tall to see whether he is coming.
+        if a.watch > 0.0 || meets { a.yaw += round_to(a.yaw, std.f64.atan2(dx, dz) + 0.25) * (1.0 - std.f64.exp(-dt * 7.0)) }
+    } else { bound_along(mut a, mut puffs, w, speed, dt, gap, shy) }
+    let curious = still && (a.watch > 0.6 || gap < shy + 5.0 || meets)
+    let tall = if (still && a.watch > 0.6) || meets { 0.85 + 0.1 * std.f64.sin(t * 0.8) } else if curious { 0.3 } else { 0.06 * soft(0.5, 0.9, std.f64.sin(t * 0.4)) }
+    a.up = easing(a.up, tall, if still { 5.0 } else { 14.0 }, dt)
+    a.ears = easing(a.ears, if !still { 0.95 } else if curious { 0.04 } else { 0.35 + 0.2 * std.f64.sin(t * 0.7) }, 8.0, dt)
+    let look = if still && curious { held(round_to(a.yaw, std.f64.atan2(dx, dz)), -0.9, 0.9) } else if still { 0.35 * std.f64.sin(t * 0.6) } else { 0.0 }
+    a.look = easing(a.look, look, 5.0, dt)
+}
+
+priv fn update_hares(mut h: Hares, mut herd: Herd, kind: u64, mut puffs: Puffs, w: Wilds, beat: marrow.Beat) {
+    for i in 0..h.count.to_u64() {
+        let a = h.each[i]
+        let away = flat(a.at[0] - beat.lens.eye.x.to_f64(), a.at[2] - beat.lens.eye.z.to_f64())
+        if away > HARE_SEEN {
+            // Out of sight it goes home, for whoever comes this way again.
+            if away > HARE_SEEN + 14.0 && a.all > 0.0 {
+                h.each[i].at[0] = a.home[0]
+                h.each[i].at[2] = a.home[1]
+                h.each[i].watch = 0.0
+                h.each[i].ran = 0.0
+                h.each[i].all = 0.0
+                h.each[i].hop = -1.0
+            }
+            continue
+        }
+        if !beat.paused { live_hare(mut a, mut puffs, w, beat) }
+        h.each[i] = a
+        let at = math.Vec3.new(a.at[0].to_f32(), a.at[1].to_f32(), a.at[2].to_f32())
+        let size = a.size * std.f64.min(1.0, (HARE_SEEN - away) / 5.0) * lens_share(beat, at).to_f64()
+        stand(mut herd, kind, Stance { who: i.to_u32(), at: a.at, size, yaw: a.yaw, pitch: a.tilt, own: [a.stretch, a.up, a.look, a.ears], away })
+    }
+}

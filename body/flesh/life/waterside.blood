@@ -1,0 +1,185 @@
+/// Where the snail crawls and the frog sits. She goes round and round on a stone. He dives when Bun comes near, and is back once nobody
+/// is looking.
+namespace flesh.life
+
+/// How far from the middle of a stone the frog springs, at scale 1.
+priv const STEPPING_STONES: [(str, f64); 3] = [("stone-step-a", 0.69), ("stone-step-b", 0.55), ("stone-step-c", 0.55)]
+/// Seconds the rings last.
+priv const RINGS: f64 = 0.87
+
+@repr(C) @derive(Copy)
+priv struct Waterside {
+    has_shell: bool = false
+    has_site: bool = false
+    /// The stone the snail is on, the place the frog sits, and where he lands.
+    shell: [f64; 3] = [0.0; 3]
+    perch: [f64; 3] = [0.0; 3]
+    landing: [f64; 3] = [0.0; 3]
+    /// Seconds his leap takes, and seconds since it began. Below zero he sits.
+    seconds: f64 = 1.0
+    since: f64 = -1.0
+    /// What the shaders read: place, last place and turn for each, and the rings.
+    snail_block: [f32; 12] = [0.0; 12]
+    frog_block: [f32; 12] = [0.0; 12]
+    plop_block: [f32; 4] = [0.0; 4]
+    flows: [u32; 3] = [0; 3]
+    seen: [bool; 2] = [false; 2]
+}
+
+/// The water beside a place that stands a little over it, at the nearest point of its middle line.
+priv fn shallow_near(bones: marrow.Bones, p: [f64; 3], landing: bool) -> Option<[f64; 3]> {
+    let nearest = std.f64.INFINITY
+    let foot: Option<[f64; 3]> = .None
+    for i in 0..bones.water_count.to_u64() {
+        if bones.waters[i].flow == .Fall { continue }
+        let bends = bones.waters[i].bends.to_u64()
+        for k in 0..bends {
+            let a = bones.waters[i].line[k]
+            let b = bones.waters[i].line[std.num.min(k + 1, bends - 1)]
+            let ax = a.x.to_f64()
+            let az = a.z.to_f64()
+            let dx = b.x.to_f64() - ax
+            let dz = b.z.to_f64() - az
+            let size = dx * dx + dz * dz
+            let t = held(((p[0] - ax) * dx + (p[2] - az) * dz) / (if size > 0.0 { size } else { 1.0 }), 0.0, 1.0)
+            let y = mixed(a.y.to_f64(), b.y.to_f64(), t)
+            let d = flat(ax + dx * t - p[0], az + dz * t - p[2])
+            if d >= nearest || d > mixed(a.w.to_f64(), b.w.to_f64(), t) + (if landing { -0.16 } else { 0.42 }) || p[1] < y || p[1] > y + 0.86 { continue }
+            nearest = d
+            foot = .Some([ax + dx * t, y, az + dz * t])
+        }
+    }
+    foot
+}
+
+/// `steps` are the stepping stones: the number of the piece, and how far from its middle he springs, at scale 1.
+priv fn find_waterside(mut w: Waterside, bones: marrow.Bones, steps: [(u32, f64)]) {
+    w = Waterside {}
+    for p in bones.placed[0..bones.placed_count.to_u64()] {
+        if p.pitch != 0.0 || p.roll != 0.0 || w.has_site { continue }
+        for (piece, spring) in steps {
+            if p.piece != piece { continue }
+            let scale = p.scale.to_f64()
+            let perch = [p.at.x.to_f64(), p.at.y.to_f64() + 0.6 * scale, p.at.z.to_f64()]
+            let .Some(pool) = shallow_near(bones, perch, false) else { break }
+            if !w.has_shell {
+                w.has_shell = true
+                w.shell = perch
+                break
+            }
+            let toward = std.f64.atan2(pool[0] - perch[0], pool[2] - perch[2])
+            for j in 0..8 {
+                let a = toward + j.to_f64() * 2.4
+                let x = perch[0] + std.f64.sin(a) * (0.23 + scale * spring)
+                let z = perch[2] + std.f64.cos(a) * (0.23 + scale * spring)
+                let .Some(water) = shallow_near(bones, [x, perch[1], z], true) else { continue }
+                if flesh.ground_height(bones.ground, x, z) > water[1] - 0.11 { continue }
+                w.perch = perch
+                w.landing = [x, water[1], z]
+                w.has_site = true
+                break
+            }
+            break
+        }
+    }
+    if !w.has_site { find_ledge(mut w, bones) }
+    w.seconds = 0.18 + std.f64.sqrt(0.18 * 0.18 + 2.0 * (w.perch[1] - w.landing[1]) / 9.81)
+}
+
+/// A quiet pool needs no stepping stones. From its edge inward he looks for a dry ledge a short spring away from water deep enough to dive
+/// into.
+priv fn find_ledge(mut w: Waterside, bones: marrow.Bones) {
+    for i in 0..bones.water_count.to_u64() {
+        if bones.waters[i].flow != .Pool { continue }
+        for p in bones.waters[i].line[0..bones.waters[i].bends.to_u64()] {
+            for j in 0..18 {
+                let dx = std.f64.sin(j.to_f64() * 2.4)
+                let dz = std.f64.cos(j.to_f64() * 2.4)
+                let d = p.w.to_f64()
+                while d > 0.68 {
+                    let x = p.x.to_f64() + d * dx
+                    let z = p.z.to_f64() + d * dz
+                    let y = flesh.ground_height(bones.ground, x, z)
+                    let high = p.y.to_f64()
+                    d -= 0.08
+                    if y <= high || y > high + 0.17 || flesh.ground_height(bones.ground, x - 0.64 * dx, z - 0.64 * dz) > high - 0.09 { continue }
+                    w.perch = [x, y, z]
+                    w.landing = [x - 0.64 * dx, high, z - 0.64 * dz]
+                    w.has_site = true
+                    return
+                }
+            }
+        }
+    }
+}
+
+/// Place, last place and turn. One who was out of sight did not come from anywhere.
+priv fn set_down(mut block: [f32; 12], at: [f64; 3], stretch: f64, yaw: f64, pitch: f64, seen: bool) {
+    let now = [at[0].to_f32(), at[1].to_f32(), at[2].to_f32(), stretch.to_f32()]
+    for k in 0u64..4 {
+        block[4 + k] = if seen { block[k] } else { now[k] }
+        block[k] = now[k]
+    }
+    let turn = [std.f64.cos(yaw), std.f64.sin(yaw), std.f64.cos(pitch), std.f64.sin(pitch)]
+    for k in 0u64..4 { block[8 + k] = turn[k].to_f32() }
+}
+
+/// `low` draws one of them at most.
+priv fn update_waterside(mut w: Waterside, mut film: flesh.Film, beat: marrow.Beat, low: bool) {
+    let eye = beat.lens.eye
+    let a = beat.time * 0.046
+    let snail_at = [w.shell[0] + std.f64.sin(a) * 0.07, w.shell[1], w.shell[2] + std.f64.cos(a) * 0.07]
+    let snail_seen = w.has_shell && between_points(snail_at, eye) < 16.0
+    if w.has_site && !beat.paused {
+        if w.since < 0.0 && between_points(w.perch, beat.bun.at) < 1.17 * 1.17 { w.since = 0.0 }
+        if w.since >= 0.0 { w.since += beat.dt.to_f64() }
+        if w.since > 4.0 && between_points(w.perch, eye) > 81.0 { w.since = -1.0 }
+    }
+    let f = held(w.since / w.seconds, 0.0, 1.0)
+    let frog_at = [mixed(w.perch[0], w.landing[0], f), mixed(w.perch[1], w.landing[1], f) + 4.905 * w.seconds * w.seconds * f * (1.0 - f), mixed(w.perch[2], w.landing[2], f)]
+    let frog_seen = w.has_site && w.since < w.seconds && between_points(w.perch, eye) < 49.0
+    let rings = w.has_site && w.since >= w.seconds && w.since < w.seconds + RINGS
+    // The nearer one is drawn at rest. A leap and its rings stay together.
+    if low && snail_seen && (frog_seen || rings) {
+        if w.since < 0.0 && between_points(snail_at, eye) < between_points(w.perch, eye) { frog_seen = false } else { snail_seen = false }
+    }
+    set_down(mut w.snail_block, snail_at, 0.0, a + std.f64.PI / 2.0, 0.0, w.seen[0])
+    let heading = std.f64.atan2(w.landing[0] - w.perch[0], w.landing[2] - w.perch[2])
+    set_down(mut w.frog_block, frog_at, soft(0.0, 0.25, f), heading, if w.since < 0.0 { 0.0 } else { f * 1.89 - 0.86 }, w.seen[1])
+    w.seen = [snail_seen, frog_seen]
+    w.plop_block = [w.landing[0].to_f32(), (w.landing[1] + 0.012).to_f32(), w.landing[2].to_f32(), held((w.since - w.seconds) / RINGS, 0.0, 1.0).to_f32()]
+    let there = [snail_seen, frog_seen, rings]
+    for k in 0u64..3 { if w.flows[k] > 0 { film.instances(w.flows[k], if there[k] { 1 } else { 0 }) } }
+}
+
+priv fn add_waterside(mut w: Waterside, mut t: flesh.Tray, mut tape: veins.Tape, bones: marrow.Bones, steps: [(u32, f64)]) needs { veins.Page } {
+    find_waterside(mut w, bones, steps)
+    if !w.has_shell && !w.has_site { return }
+    let s = t.surface
+    let moving = t.budget.motion
+    let skin = flesh.painted(s, 128, 128, damp_skin(bones.seed), arteries.Filter { repeat: true, mipmaps: true })
+    for jumps in [false, true] {
+        if !(if jumps { w.has_site } else { w.has_shell }) { continue }
+        let block = s.buffer(.Uniform, 48)
+        if jumps { s.stream(mut tape, block, w.frog_block) } else { s.stream(mut tape, block, w.snail_block) }
+        let cut: crawler.Cut = if jumps { if moving { .FrogMoving } else { .Frog } } else if moving { .SnailMoving } else { .Snail }
+        let p = s.pipeline(crawler.pour(cut), move arteries.Style { depth: .Write, colors: t.colors() }, move [arteries.Layout { stride: 76, lanes: [
+            arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 12 }, arteries.Attribute { location: 2, offset: 24 }
+            arteries.Attribute { location: 3, offset: 40 }, arteries.Attribute { location: 4, offset: 56 }
+        ] }])
+        let form = if jumps { frog() } else { snail() }
+        let mesh = p.mesh(move [arteries.Stream { buffer: s.floats(.Vertex, form.points) }], .Some(s.indices(form.order)))
+        let batch = arteries.Batch { mesh, groups: [t.group(p, .Solid), p.group(1, move arteries.Paint { blocks: [block], images: [skin] })] }
+        let flow = t.flow()
+        w.flows[if jumps { 1 } else { 0u64 }] = flow
+        t.add(.Solid, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: form.order.len().to_u32() }, chunk: flesh.Chunk { flow } }])
+    }
+    if !w.has_site { return }
+    let block = s.buffer(.Uniform, 16)
+    s.stream(mut tape, block, w.plop_block)
+    let q = s.pipeline(plop.pour(if moving { .Moving } else { .Still }), move arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }, move [])
+    let quad = q.mesh(move [], .Some(s.indices([0, 1, 2, 2, 1, 3])))
+    let batch = arteries.Batch { mesh: quad, groups: [t.group(q, .Clear), q.group(1, move arteries.Paint { blocks: [block] })] }
+    w.flows[2] = t.flow()
+    t.add(.Clear, move q, move [flesh.Drop { batch, draw: arteries.Draw { count: 6 }, chunk: flesh.Chunk { flow: w.flows[2] } }])
+}

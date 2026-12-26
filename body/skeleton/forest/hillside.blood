@@ -1,0 +1,270 @@
+/// The woods past the plants: cards for vines on sheer banks, ferns under the branches, tall grass where single blades end, brush, and
+/// the trees of the far slopes. Each bed has dice of its own, so a new clearing changes only its own bed.
+namespace skeleton
+
+/// The pictures on the sheet.
+const TILE_BRUSH: f64 = 6.0
+const TILE_VINE: f64 = 7.0
+const TILE_GRASS: f64 = 8.0
+const TILE_FERN: f64 = 10.0
+const TILE_CURTAIN: f64 = 11.0
+/// Room a card wants to the nearest rock.
+const CARD_ROOM: f64 = 0.85
+/// Past the end of the path, where no place is.
+const NOWHERE: u64 = 6
+
+/// A place on the hillside: how it slopes, what light it gets and where it is.
+@derive(Copy)
+struct Bank { at: Point, away: f64, place: u64, below: bool, dx: f64, dz: f64, slope: f64, aspect: f64, colony: f64, light: f64 }
+
+priv fn card(foot: Point, tile: f64, side: Point, light: f64, rise: Point, aspect: f64) -> marrow.Card {
+    marrow.Card {
+        foot: foot.to_vec3(), tile: tile.to_f32(), side: side.to_vec3(), light: light.to_f32(), rise: rise.to_vec3(), aspect: aspect.to_f32()
+    }
+}
+
+priv fn Tray.span(mut tray: Tray, low: f64, high: f64, reach: f64) {
+    tray.low = std.f64.min(tray.low, low)
+    tray.high = std.f64.max(tray.high, high)
+    tray.reach = std.f64.max(tray.reach, reach)
+}
+
+/// How much of a vine's width lies against the bank. A bend can hold its middle and leave daylight at its edges, so this works out from
+/// the middle until a strand loses touch.
+priv fn backed_width(soil: Soil, foot: Point, nx: f64, nz: f64, run: f64, rise: f64, width: f64) -> f64 {
+    let rows = std.f64.ceil(length_2(run, rise) / 0.2).to_u64()
+    let half = std.f64.ceil(width / 0.4).to_u64()
+    for i in 0..=half {
+        for sign in [-1.0f64, 1.0] {
+            let across = sign * i.to_f64() * width / (2.0 * half.to_f64())
+            for j in 0..=rows {
+                let t = j.to_f64() / rows.to_f64()
+                let height = foot.y + rise * t
+                let x = foot.x + nx * run * t - nz * across
+                let z = foot.z + nz * run * t + nx * across
+                // Where the middle is under the earth, the tip would show as a tuft of its own.
+                if soil.height(x + 0.18 * nx, z + 0.18 * nz) + 0.12 < height || soil.height(x - nx * 0.04, z - nz * 0.04) > height + 0.08 {
+                    return (if i > 0 { i - 1 } else { 0 }).to_f64() * width / half.to_f64()
+                }
+            }
+        }
+    }
+    width
+}
+
+/// Vines over a sheer bank: from its foot up to its lip, and a fringe that spills over it.
+priv fn hang_vines(field: Field, mut tray: Tray, bank: Bank) {
+    if bank.away > 29.0 || tray.near_jump(field, bank.at) { return }
+    let nx = bank.dx / bank.slope
+    let nz = bank.dz / bank.slope
+    let top = bank.at.y
+    let up = 0.0
+    for k in 1..=20 {
+        let h = field.soil.height(bank.at.x + nx * k.to_f64() * 0.125, bank.at.z + nz * k.to_f64() * 0.125)
+        if h - top < 0.061 { break }
+        up = k.to_f64() * 0.125
+        top = h
+    }
+    let lip = Point { x: bank.at.x + nx * up, y: top, z: bank.at.z + nz * up }
+    if field.before.at(lip, 1.0) { return }
+    let long = 1.6 + tray.dice.next() * 3.7
+    let base = top
+    let run: f64 = 0.0
+    while run < 1.75 && top - base < long {
+        run += 0.125
+        base = field.soil.height(lip.x - nx * run, lip.z - nz * run)
+    }
+    if top - base < 1.3 { return }
+    let foot = Point { x: lip.x - nx * (run + 0.09), y: base, z: lip.z - nz * (run + 0.09) }
+    let rise = top - base + 0.08
+    let w = backed_width(field.soil, foot, nx, nz, run, rise, 2.1 + tray.dice.next() * 2.35)
+    let h = 0.82 + tray.dice.next() * 1.1
+    let facing = if tray.dice.next() < 0.5 { w } else { -w }
+    let light = 1.41 + tray.dice.next() * 0.41
+    if w < 0.72 { return }
+    tray.cards.push(card(foot, TILE_CURTAIN, Point { x: -nz * facing, z: nx * facing }, light, Point { x: nx * run, y: rise, z: nz * run }, bank.aspect))
+    tray.cards.push(card(lip.up(-0.24), TILE_BRUSH, Point { x: -nz * w, z: nx * w }, 0.9, Point { x: -nx * 0.38, y: h, z: -nz * 0.38 }, bank.aspect))
+    tray.span(base, top + h, w / 2.0 + up + run)
+}
+
+/// Ferns and tufts under the trees, and broad clumps of grass that take over where single blades end, thinning into the first shade.
+priv fn fill_understory(field: Field, mut tray: Tray, bank: Bank) {
+    let Bank { at, away, place, below, dx, dz, colony, light, aspect, .. } = bank
+    if below {
+        let w = 2.5 + colony * 2.0
+        let foot = Point { x: at.x, y: at.y - dz * w / 2.0 + 0.042, z: at.z - w / 2.0 }
+        tray.cards.push(card(foot, TILE_VINE, Point { x: w, y: dx * w }, light * 0.57, Point { y: dz * w, z: w }, aspect))
+    }
+    let meadow = is_field(place)
+    let tufts = (if below { 4.0 } else { 1.0 }) + std.f64.floor(colony * 3.0)
+    let count = if meadow { std.f64.ceil((3.0 + 4.0 * colony) * (1.0 - smoothstep(12.0, 34.0, away))) }
+        else if place == 4 { std.f64.floor(tufts * 1.5 + 0.5) }
+        else { tufts }
+    for _ in 0..count.to_u64() {
+        let fern = !meadow && tray.dice.next() < 0.54
+        let kind = if fern { 0.97 } else if meadow { 0.73 } else { 0.45 }
+        let h = kind * (0.71 + tray.dice.next() * 0.63) * (0.77 + 0.36 * colony) * (if below { 1.3 } else { 1.0 })
+        let w = (if fern { 1.65 } else if meadow { 3.34 } else { 1.95 }) * h
+        let turn = tray.dice.next() * std.f64.PI
+        let sx = w * cos(turn)
+        let sz = w * sin(turn)
+        let spread = if meadow { 2.0 } else { 1.0 }
+        let px = at.x + (tray.dice.next() - 0.5) * spread
+        let pz = at.z + (tray.dice.next() - 0.5) * spread
+        if meadow && field.bag.wood.nap.in_view(px, pz, w / 2.0) { continue }
+        if meadow && away < 4.0 && tray.along(field, px, pz).away < 1.12 + w * 0.33 { continue }
+        // Its straight foot stands in the earth, so that from above only the tips show.
+        let foot = field.soil.height(px, pz) - (if meadow { 0.16 } else { 0.225 }) * h
+        let sy = if meadow { field.soil.height(px + sx / 2.0, pz + sz / 2.0) - field.soil.height(px - sx / 2.0, pz - sz / 2.0) } else { dx * sx + dz * sz }
+        if meadow && std.f64.abs(sy) > w * 0.67 { continue }
+        let shown = if meadow { light * (1.68 - 0.49 * smoothstep(9.0, 26.0, away)) } else { light }
+        let tile = if meadow { TILE_GRASS } else { TILE_FERN }
+        tray.understory.push(card(Point { x: px, y: foot, z: pz }, tile, Point { x: sx, y: sy, z: sz }, shown, Point { y: h }, aspect))
+        tray.span(foot - w / 2.0, foot + h + w / 2.0, w / 2.0 + 1.0)
+    }
+}
+
+/// Ivy laid up a steep bank, and brush beside it. Dry ribs break the cover on steep faces.
+priv fn cover_slope(field: Field, mut tray: Tray, bank: Bank) {
+    let Bank { at, away, place, dx, dz, slope, aspect, colony, light, .. } = bank
+    let wet = place == 1 || place == 4
+    let damp = colony + (tray.dice.next() - 0.5) * 0.29 + (if wet { 0.29 } else { 0.0 })
+    if slope > 0.36 && away < 51.0 && damp > 0.19 && (wet || tray.dice.next() < 0.75) {
+        // A short step down the slope, and the ivy laid back up it, a hand above the earth.
+        let curtain = slope > 0.61 && tray.dice.next() < 0.54
+        let width = (if curtain { 2.5 } else { 3.4 }) + tray.dice.next() * 1.45
+        let h = (2.5 + tray.dice.next() * 1.45) / std.f64.max(1.0, slope)
+        let nx = dx / slope
+        let nz = dz / slope
+        let rise = slope * h
+        let foot = Point { x: at.x - nx * h / 2.0, y: at.y - rise / 2.0 + 0.08, z: at.z - nz * h / 2.0 }
+        let w = backed_width(field.soil, foot, nx, nz, h, rise, width)
+        if w > 0.72 {
+            let shown = light * (if curtain { 0.91 } else { 0.57 })
+            let tile = if curtain { TILE_CURTAIN } else { TILE_VINE }
+            tray.cards.push(card(foot, tile, Point { x: -nz * w, z: nx * w }, shown, Point { x: nx * h, y: rise, z: nz * h }, aspect))
+            tray.span(at.y - rise / 2.0, at.y + rise / 2.0 + 0.2, (w + h) / 2.0)
+        }
+    }
+    let bluff = slope > 1.2
+    let far = smoothstep(9.0, 26.0, away)
+    let brush = tray.dice.next() < std.f64.max(smoothstep(0.27, 0.86, slope), smoothstep(8.0, 17.0, away)) * (0.38 + 0.68 * damp)
+    if !(brush && damp > 0.14 && (away < 43.0 || tray.dice.next() < 0.12)) { return }
+    let young = tray.dice.next() < far * 0.54 + (if bluff { 0.25 } else { 0.0 })
+    let fern = slope > 0.32 && damp < 0.54
+    let tile = if fern { TILE_FERN } else if young { 4.0 + std.f64.floor(tray.dice.next() * 2.0) } else { TILE_BRUSH }
+    let kind = if fern { 0.73 } else if young { 2.2 } else { 1.02 }
+    let h = (0.76 + 0.88 * far + 0.81 * colony) * kind * (0.69 + tray.dice.next() * 0.61)
+    let w = (if young { 1.21 } else { 1.84 }) * h
+    let turn = aspect + std.f64.PI / 2.0 + (tray.dice.next() - 0.5) * (if bluff { 0.96 } else { 2.71 })
+    let sx = cos(turn) * w
+    let sz = sin(turn) * w
+    let sy = (dx * sx + dz * sz) * (if young { 0.27 } else { 0.66 })
+    let lean = h * (if young { 0.1 } else { 0.28 })
+    let rise = Point { x: -cos(aspect) * lean, y: h, z: -sin(aspect) * lean }
+    tray.cards.push(card(at.up(-0.16 * h), tile, Point { x: sx, y: sy, z: sz }, light, rise, aspect))
+    tray.span(at.y - h * 0.16 - std.f64.abs(sy) / 2.0, at.y + h + std.f64.abs(sy) / 2.0, w / 2.0 + lean)
+}
+
+/// The trees of the slopes, two cards crossed, and past them whole rows of trees along the ridge.
+priv fn raise_trees(field: Field, mut tray: Tray, bank: Bank) {
+    let Bank { at, away, slope, aspect, colony, light, .. } = bank
+    if away < 25.0 && !(slope > 1.2 && away > 10.0) { return }
+    let ridge = away > 37.0
+    if tray.dice.next() > (if ridge { 0.043 } else { 0.132 }) * (0.77 + colony * 0.52) { return }
+    let kind = std.f64.floor(tray.dice.next() * 2.0)
+    let tile = (if ridge { 2.0 } else { 0.0 }) + kind
+    let h = (if ridge { 22.0 } else { 17.0 }) * (0.68 + tray.dice.next() * 0.54)
+    let w = h * (if ridge { 1.16 } else if kind == 1.0 { 0.64 } else { 1.02 })
+    let turn = tray.dice.next() * std.f64.PI
+    let along = if ridge && slope > 0.08 { aspect + std.f64.PI / 2.0 + (turn - std.f64.PI / 2.0) * 0.14 } else { turn }
+    let cards: u64 = if ridge { 1 } else { 2 }
+    for k in 0..cards {
+        let angle = along + k.to_f64() * std.f64.PI / 2.0
+        let sx = w * cos(angle)
+        let sz = w * sin(angle)
+        // A row along the ridge follows the slope. Its roots go below the lowest ground under any of its trunks.
+        let foot = at.y
+        if ridge {
+            for j in 0..15 {
+                let off = j.to_f64() - 7.0
+                foot = std.f64.min(foot, field.soil.height(at.x + sx * off * 0.06, at.z + sz * off * 0.06))
+            }
+        }
+        tray.cards.push(card(at.spot().at(foot - 0.057 * h), tile, Point { x: sx, z: sz }, light, Point { y: h }, aspect))
+        tray.span(foot - h * 0.06, foot - h * 0.06, 0.0)
+    }
+    tray.span(at.y, at.y + h, w / 2.0)
+}
+
+/// Whatever may stand on one spot of a bed.
+priv fn grow_card(field: Field, mut tray: Tray, x: f64, z: f64, distant: bool) {
+    let near = if distant { Beside { s: std.f64.INFINITY, away: 43.0 } } else { tray.along(field, x, z) }
+    let away = near.away
+    let place = if near.s < field.bag.ends[field.bag.ends.len() - 1] { place_at(field.bag.ends, near.s) } else { NOWHERE }
+    let at = Point { x, y: field.soil.height(x, z), z }
+    // The path can run through the branches overhead. The way back to the trunk stays clear, with low growth to look down on.
+    let below = false
+    if away < 12.0 {
+        for walk in field.bag.wood.walks {
+            if walk.y > at.y + 3.0 && (x - walk.x) * (x - walk.x) + (z - walk.z) * (z - walk.z) < 130.0 { below = true }
+        }
+    }
+    let meadow = is_field(place)
+    if away < (if below || meadow { 1.45 } else { 3.7 }) || field.before.at(at, CARD_ROOM) { return }
+    let dx = field.soil.height(x + 0.5, z) - field.soil.height(x - 0.5, z)
+    let dz = field.soil.height(x, z + 0.5) - field.soil.height(x, z - 0.5)
+    let slope = length_2(dx, dz)
+    let aspect = std.f64.atan2(dz, dx)
+    // A meter up or down a sheer bank its lip is found, and the vines follow the wall back down. Along the slope of a single spot they
+    // would hang above its shoulder.
+    let sheer = slope > 2.0 || slope > 0.61 && (
+        field.soil.height(x + dx / slope, z + dz / slope) - at.y > 2.0 || at.y - field.soil.height(x - dx / slope, z - dz / slope) > 2.0
+    )
+    if sheer {
+        hang_vines(field, mut tray, Bank { at, away, place, below, dx, dz, slope, aspect, colony: 0.0, light: 0.0 })
+        return
+    }
+    let colony = 0.5 + 0.29 * sin(z * 0.31 + x * 0.23) + 0.21 * cos(x * 0.64 - z * 0.14)
+    let shade = 0.68 + 0.32 * colony
+    let light = (0.65 + tray.dice.next() * 0.41 + colony * 0.23) * (1.0 - (1.0 - shade) * smoothstep(0.27, 0.86, slope))
+    let bank = Bank { at, away, place, below, dx, dz, slope, aspect, colony, light }
+    if away < 20.0 && (field.bank_distance(at) < 0.88 || tray.near_jump(field, at)) { return }
+    if away < (if meadow { 34.0 } else { 18.0 }) && slope < 0.68 { fill_understory(field, mut tray, bank) }
+    if away < 7.0 { return }
+    cover_slope(field, mut tray, bank)
+    raise_trees(field, mut tray, bank)
+}
+
+/// Takes out the cards rooted where a rock has moved to. Only what a moved rock covers goes.
+priv fn weed(mut cards: Vec<marrow.Card>, field: Field) {
+    cards.retain { c =>
+        let foot = Point { x: c.foot.x.to_f64(), y: c.foot.y.to_f64(), z: c.foot.z.to_f64() }
+        !field.now.at(foot, CARD_ROOM) || field.before.at(foot, CARD_ROOM)
+    }
+}
+
+@overflow(wrap)
+priv fn thicket_seed(seed: u32, x: f64, z: f64) -> u32 { seed ^ (x.to_i32().to_u32() * 0x634bf9) ^ (z.to_i32().to_u32() * 0x91bf37) }
+
+/// Grows the cards of one patch, by its number along the rows of them. It says what ball holds them.
+priv fn grow_thicket(field: Field, mut tray: Tray, number: u64) -> marrow.Stand {
+    let across = field.soil.across()
+    let x0 = field.soil.origin.x + (number % across).to_f64() * BED
+    let z0 = field.soil.origin.z + (number / across).to_f64() * BED
+    let middle = Spot { x: x0 + BED / 2.0, z: z0 + BED / 2.0 }
+    tray.lay(field, middle, BED / 2.0)
+    tray.dice = marrow.Seed.new(thicket_seed(field.bag.seed, x0, z0))
+    let distant = field.spine.along(middle.x, middle.z).away > 42.0 + BED * 0.71
+    for i in 0..64 {
+        let x = x0 + 2.0 * ((i % 8).to_f64() + tray.dice.next())
+        let z = z0 + 2.0 * ((i / 8).to_f64() + tray.dice.next())
+        if x <= field.high.x && z <= field.high.z { grow_card(field, mut tray, x, z, distant) }
+    }
+    weed(mut tray.cards, field)
+    weed(mut tray.understory, field)
+    marrow.Stand {
+        middle: middle.at((tray.low + tray.high) / 2.0).to_vec3()
+        radius: length_2(BED * 0.71 + tray.reach, (tray.high - tray.low) / 2.0).to_f32()
+    }
+}

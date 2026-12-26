@@ -1,0 +1,163 @@
+namespace pulse
+
+@derive(std.Json)
+priv struct Sample { name: str, before: str, kept: str, poured: str }
+
+priv fn found(steps: u32, berries: u32, golden: Vec<u64>) -> Best {
+    let best = Best { steps, berries }
+    for id in golden { best.golden[id] = true }
+    best
+}
+
+priv fn samples() -> Vec<Sample> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<Vec<Sample>>(std.sys.Fs.read_text("body/pulse/samples/saves.json")?)?
+}
+
+@tag("native")
+test "every save the game has ever written, and every broken one, reads and writes as it did in the first version, to the letter" {
+    provide { std.sys.Host } {
+        for sample in samples()? { std.test.assert_eq(sample.name, Save.read(sample.before).write(), sample.kept) }
+    }
+}
+
+@tag("native")
+test "what is poured into any of them comes out as it did in the first version" {
+    provide { std.sys.Host } {
+        for sample in samples()? {
+            let save = Save.read(sample.before)
+            save.pour("coast", found(9001, 88, [97, 4]))
+            save.pour(FIRST_WORLD, found(37440, 40, [20, 83]))
+            save.pour(FIRST_WORLD, found(0, 79, []))
+            save.settings.music = 0.1
+            save.settings.quality = .Medium
+            save.settings.left_handed = true
+            let _ = save.learn("dash")
+            let _ = save.remember("coast")
+            std.test.assert_eq(sample.name, save.write(), sample.poured)
+        }
+    }
+}
+
+test "what a later version left behind is carried along untouched" {
+    let text = r#"{"version":1,"bestTime":9,"tide":{"open":true,"at":[1,2.50,"\u00e9"]},"settings":{"master":0.5,"glow":3e2},"worlds":{"coast":{"bestTime":7,"medal":"sea"},"reef":{"mostBerries":4}},"x\"y":null}"#
+    let save = Save.read(text)
+    save.pour("coast", found(120, 5, []))
+    let again = Save.read(save.write())
+    assert again.write() == save.write()
+    let out = again.write()
+    for kept in [r#""tide":{"open":true,"at":[1,2.50,"\u00e9"]}"#, r#""glow":3e2"#, r#""medal":"sea""#, r#""x\"y":null"#] { assert out.contains(kept) }
+    assert again.bests_of("reef").berries == 4
+    assert again.bests_of("coast").time == Option.Some(1.0) && again.bests_of("coast").berries == 5
+}
+
+test "a save from when the forest was all there was comes back to the letter" {
+    let old = r#"{"version":1,"bestTime":312.5,"mostBerries":61,"goldenFound":[7,20],"promptsLearned":["run","look"],"settings":{"master":0.5,"music":0.6,"sound":0.8,"lookSpeed":1,"invert":true,"quality":"high","reducedMotion":false,"biggerText":false,"leftHanded":false}}"#
+    let save = Save.read(old)
+    assert save.write() == old
+    let bests = save.bests_of(FIRST_WORLD)
+    assert bests.time == Option.Some(312.5) && bests.berries == 61 && bests.golden == [7, 20]
+    assert save.settings.quality == .High && save.settings.invert
+}
+
+test "a best never gets worse, whoever saved last" {
+    let save = Save {}
+    save.pour("peaks", found(2400, 50, [3]))
+    save.pour("peaks", found(3600, 20, [1]))
+    save.pour("peaks", Best {})
+    let bests = Save.read(save.write()).bests_of("peaks")
+    assert bests.time == Option.Some(20.0) && bests.berries == 50 && bests.golden == [1, 3]
+    assert save.bests_of(FIRST_WORLD).time is .None
+}
+
+test "settings out of range are brought back into it on their way out" {
+    let save = Save {}
+    save.settings.master = 9.0
+    save.settings.look_speed = -3.0
+    save.settings.sound = std.f64.NAN
+    let again = Save.read(save.write())
+    assert again.settings.master == 1.0 && again.settings.look_speed == 0.25 && again.settings.sound == 0.8
+}
+
+test "prompts are kept once each, 24 of them, 24 letters long" {
+    let save = Save {}
+    assert save.learn("look-around")
+    assert !save.learn("look-around") && !save.learn("")
+    assert save.learn("abcdefghijklmnopqrstuvwxyz0123456789")
+    assert save.prompts[1] == "abcdefghijklmnopqrstuvwx"
+    for i in 0..40 { let _ = save.learn("tip-$i") }
+    assert save.prompts.len() == 24
+    assert Save.read(save.write()).prompts == save.prompts
+}
+
+test "the last world is only written down once it is not the first" {
+    let save = Save {}
+    assert !save.remember(FIRST_WORLD)
+    assert !save.write().contains("lastWorld")
+    assert save.remember("coast") && !save.remember("coast")
+    assert save.remember(FIRST_WORLD)
+    assert Save.read(save.write()).last_world == FIRST_WORLD
+}
+
+test "of two worlds with one name the last counts, in the place of the first, and only if it is one" {
+    let save = Save.read(r#"{"version":1,"worlds":{"coast":{"mostBerries":1},"reef":{"mostBerries":2},"coast":{"mostBerries":3},"peaks":{"mostBerries":4},"peaks":7}}"#)
+    assert save.worlds.len() == 2
+    assert save.worlds[0].name == "coast" && save.worlds[0].bests.berries == 3
+    assert save.worlds[1].name == "reef"
+}
+
+/// Bun has been home in the worlds named, whatever else the save holds.
+priv fn home_in(names: Vec<str>) -> Save {
+    let save = Save {}
+    for name in names { save.pour(name, found(2400, 3, [])) }
+    Save.read(save.write())
+}
+
+test "Rahn has been reached in a world once a run there was ever finished, in any order and in saves of any age" {
+    for order in [["forest", "coast", "peaks"], ["peaks", "coast", "forest"], ["coast", "forest", "peaks"]] {
+        let save = Save {}
+        for name in order {
+            assert !save.has_been_home(name)
+            // Berries from a trip that was not finished say nothing.
+            save.pour(name, found(0, 40, [2]))
+            assert !save.has_been_home(name)
+            save.pour(name, found(2400, 1, []))
+            assert Save.read(save.write()).has_been_home(name)
+        }
+    }
+    let two = home_in(["forest", "peaks"])
+    assert two.has_been_home("forest") && !two.has_been_home("coast") && two.has_been_home("peaks")
+    let old = Save.read(r#"{"version":1,"bestTime":312.5,"mostBerries":61,"goldenFound":[7]}"#)
+    assert old.has_been_home(FIRST_WORLD) && !old.has_been_home("coast")
+}
+
+test "a world that was found stays open, and the most berries brought home from it stay too" {
+    let save = home_in(["forest"])
+    assert !save.is_open("surf") && save.open("surf") && !save.open("surf")
+    let again = Save.read(save.write())
+    assert again.is_open("surf") && again.bests_of("surf").berries == 0 && !again.has_been_home("surf")
+    again.pour("surf", found(0, 31, []))
+    again.pour("surf", found(0, 12, []))
+    let last = Save.read(again.write())
+    assert last.bests_of("surf").berries == 31 && last.bests_of("surf").time is .None && last.has_been_home("forest")
+}
+
+/// Looking each of them up from the beginning would keep the title waiting for minutes.
+@tag("native")
+test "a save with a hundred thousand worlds nobody has heard of is read in one walk" {
+    let text = std.bytes.Bytes.new()
+    text.push_str("{\"version\":1,\"worlds\":{")
+    for i in 0..100000u64 {
+        let name = std.bytes.Bytes.new()
+        let left = i
+        for _ in 0..4 {
+            name.push_byte((97 + left % 26).to_u8())
+            left /= 26
+        }
+        if i > 0 { text.push_str(",") }
+        text.push_str("\"${std.text.from_utf8_lossy(name)}\":{\"mostBerries\":$i}")
+    }
+    text.push_str("}}")
+    let save = Save.read(std.text.from_utf8_lossy(text))
+    assert save.worlds.len() == 100000
+    assert save.worlds[99999].bests.berries == 99999
+}

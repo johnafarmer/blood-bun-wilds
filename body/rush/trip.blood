@@ -1,0 +1,72 @@
+/// One whole trip: the ride, the berries, the eye, and Bun on his deck, from the first wave to the sand. Time comes in as it likes and is
+/// spent in whole steps, so the same hands at the same times make the same trip on any screen.
+///
+///     trip.start(seed)
+///     each frame: trip.live(wish, dt, calm, mut beat, mut lens)
+namespace rush
+
+/// A hair under a step still counts as one, and a long frame drops the time past this many seconds.
+priv const HAIR: f64 = 0.000000001
+priv const LONGEST: f64 = 0.1
+
+@repr(C)
+pub struct Trip {
+    pub ride: Ride = Ride {}
+    pub course: Course = Course {}
+    pub eye: Eye = Eye {}
+    pub poise: Poise = Poise {}
+    /// Seconds since he set off, until he was home.
+    pub clock: f64 = 0.0
+    budget: f64 = 0.0
+    /// What happened since the last picture: the greatest of it, how hard, and how many berries.
+    pub did: Did = .Nothing
+    pub thump: f64 = 0.0
+    pub got: u32 = 0
+    /// Where he is in this picture.
+    pub seat: Seat = Seat {}
+}
+
+/// One that has not begun. Zeroed memory is the same.
+pub fn Trip.new() -> Trip { Trip {} }
+
+pub fn Trip.start(mut t: Trip, seed: f32) {
+    t.ride.start(seed)
+    t.course.lay()
+    t.eye.cut()
+    t.poise = Poise {}
+    t.clock = 0.0
+    t.budget = 0.0
+    t.seat = t.ride.seat(1.0)
+}
+
+/// One fixed step, with whatever the hands said last.
+pub fn Trip.step(mut t: Trip) {
+    t.ride.step()
+    if !t.ride.home { t.clock += STEP }
+    if t.ride.did > t.did {
+        t.did = t.ride.did
+        t.thump = t.ride.thump
+    }
+    // What he passes in the foam stays where it is.
+    if !t.ride.is_washed() { t.got += t.course.gather(t.ride.now, t.ride.tide()) }
+}
+
+/// One picture.
+pub fn Trip.live(mut t: Trip, wish: marrow.Wish, dt: f64, calm: bool, mut beat: marrow.Beat, mut lens: marrow.Lens) {
+    t.did = .Nothing
+    t.got = 0
+    t.ride.wish(wish)
+    let gone = std.f64.clamp(dt, 0.0, LONGEST)
+    t.budget += gone
+    while t.budget >= STEP - HAIR {
+        t.budget = std.f64.max(0.0, t.budget - STEP)
+        t.step()
+    }
+    t.seat = t.ride.seat((t.budget / STEP).to_f32())
+    beat.time += gone
+    beat.dt = gone.to_f32()
+    beat.calm = calm
+    t.poise.tell(t.seat, t.did, t.thump, beat.dt, mut beat)
+    t.eye.follow(t.seat, t.ride.tide(), gone, calm, mut lens)
+    beat.lens = lens
+}

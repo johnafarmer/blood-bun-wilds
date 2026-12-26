@@ -1,0 +1,126 @@
+/// Driftwood, 190 to 290 m. Logs to clear, a rope bridge with a span gone, two logs that drift on the tide, a boat to run through, and a
+/// stair of logs up to the headland.
+namespace skeleton
+
+/// The deck of the bridge, over the highest tide.
+const DECK: f64 = 1.42
+/// A drifting log is wide enough to stand on and long enough to wait on.
+const FLOAT_SCALE: f64 = 1.75
+const FLOAT_TOP: f64 = 0.66
+const FLOAT_NEAR: f64 = 238.0
+const FLOAT_FAR: f64 = 245.9
+/// A flat rock lies low in front of the far bank.
+const LIP_S: f64 = 252.3
+const LIP_TOP: f64 = 1.12
+const BOAT_S: f64 = 262.0
+
+priv fn build_driftwood(mut b: Scaffold) {
+    // Two logs across the way, low enough to clear at a run.
+    for (s, left, twist) in [(195.5f64, 0.5f64, 0.12f64), (201.8, -0.4, -0.2)] {
+        let p = b.ground(b.beside(s, left))
+        b.place("drift-log-b", p.up(-0.1), Pose { yaw: b.heading(s) + QUARTER_TURN + twist })
+        b.berry(p.up(1.25))
+        b.bridge(s - 0.5, p.y + 0.6, s + 0.5, p.y + 0.6)
+    }
+    b.haven_on_path(208.5)
+    build_rope_bridge(mut b)
+    build_low_way(mut b)
+    build_floats(mut b)
+    build_boat(mut b)
+    build_log_stair(mut b)
+    cliffs(mut b, 270.0, 295.0) { b, s => b.brink(s, 1.0, 7.4) }
+
+    let washed_up: [(f64, f64, str, f64); 10] = [
+        (198.0, 6.0, "drift-snag", 0.6), (206.0, -6.5, "drift-log-c", 1.1), (229.5, -4.6, "drift-log-c", 0.3), (254.0, 5.6, "drift-snag", 1.4)
+        (268.0, -6.0, "drift-log-c", 0.8), (209.6, 2.6, "net-tangle", 209.6), (210.2, -2.4, "rope-coil", 210.2)
+        (227.0, 2.2, "rope-coil", 227.0), (252.6, -2.6, "net-tangle", 252.6), (265.5, 2.6, "rope-coil", 265.5)
+    ]
+    for (s, left, piece, yaw) in washed_up { b.place(piece, b.ground(b.beside(s, left)), Pose { yaw }) }
+
+    let sand: [(str, u64); 6] = [("marram-tall", 8), ("sea-holly", 10), ("shingle-a", 8), ("shingle-b", 8), ("scallop", 6), ("cockle", 6)]
+    scatter(mut b, 521, Patch { from: 192.0, to: 270.0, near: 3.2, far: 12.0, low: 0.9 }, sand)
+    scatter(mut b, 522, Patch { from: 268.0, to: 300.0, near: 5.6, far: 11.0, low: 2.0 }, [("marram-tall", 6), ("sea-pink", 10)])
+}
+
+/// The bridge. One span has gone, and its posts still stand.
+priv fn build_rope_bridge(mut b: Scaffold) {
+    for s in [213.3f64, 217.3, 223.2] { b.place("bridge-span", b.beside(s).at(DECK - 0.16), Pose { yaw: b.heading(s) }) }
+    for s in [211.4f64, 215.3, 219.2, 221.3, 225.1] {
+        for side in [1.0f64, -1.0] {
+            let p = b.ground(b.beside(s, side * 0.92))
+            // More posts under it, until one stands on the bed of the channel.
+            for down in [0.45f64, 1.6, 2.75, 3.2] {
+                let y = DECK - down
+                if y > p.y - 0.9 || down == 0.45 { b.place("bridge-post", p.spot().at(y), Pose { yaw: b.heading(s) }) }
+            }
+        }
+    }
+    b.bridge(211.3, DECK, 225.2, DECK)
+    b.berry(b.beside(213.6).at(DECK + BERRY_UP))
+    b.berry(b.beside(220.2).at(DECK + 1.15))
+}
+
+/// The low way under the bridge: logs that lie still, one after another. The bed is deep here, so each rests on others.
+priv fn build_low_way(mut b: Scaffold) {
+    let logs: [(f64, f64, str, f64, f64); 5] = [
+        (214.6, 5.0, "drift-log-a", 0.08, 0.35), (221.9, 5.4, "drift-log-a", -0.1, 0.35), (237.6, 5.6, "drift-snag", 0.1, 0.2)
+        (244.8, 5.8, "drift-log-a", -0.06, 0.35), (249.8, 4.4, "drift-log-c", 0.9, 0.0)
+    ]
+    for (s, left, piece, turn, sunk) in logs {
+        let p = b.beside(s, left)
+        let yaw = b.heading(s) + turn
+        b.place(piece, p.at(-sunk), Pose { yaw })
+        b.place("drift-log-b", p.at(-sunk - 0.68), Pose { yaw: yaw + 1.3 })
+        b.place("drift-log-b", p.at(-sunk - 1.3), Pose { yaw: yaw + 0.4 })
+    }
+    b.berry(b.beside(214.5, 5.0).at(0.52 + BERRY_UP))
+    b.berry(b.beside(222.0, 5.4).at(0.52 + BERRY_UP))
+    b.berry(b.beside(241.5, 5.7).at(0.52 + BERRY_UP))
+}
+
+/// Two logs drift out and back together, so the leap between them never changes.
+priv fn build_floats(mut b: Scaffold) {
+    for s in [FLOAT_NEAR, FLOAT_FAR] {
+        let y = FLOAT_TOP - 0.68 * FLOAT_SCALE
+        b.drifters.push(Drift {
+            laid: Laid { piece: "drift-float", at: b.beside(s - 1.0).at(y), pose: Pose { yaw: b.heading(s), scale: FLOAT_SCALE } }
+            to: b.beside(s + 1.0).at(y)
+            period: 10.0
+        })
+        b.berry(b.beside(s).at(FLOAT_TOP + BERRY_UP))
+    }
+    b.berry(b.beside((FLOAT_NEAR + FLOAT_FAR) / 2.0).at(FLOAT_TOP + 1.2))
+    // The flat rock gives the last leap a clean edge, and he hardly has to climb.
+    let lip = b.beside(LIP_S)
+    let yaw = b.heading(LIP_S) + QUARTER_TURN
+    b.place("pool-slab-a", lip.at(LIP_TOP - 0.7), Pose { yaw })
+    b.place("pool-slab-a", lip.at(LIP_TOP - 0.7 - 0.66), Pose { yaw: yaw + 0.4 })
+    b.place("pool-slab-a", lip.at(LIP_TOP - 0.7 - 1.3), Pose { yaw: yaw - 0.3 })
+    b.bridge(234.0, FLOAT_TOP, LIP_S - 2.2, FLOAT_TOP)
+    // A step behind it, so he can walk up onto the sand.
+    b.place("pool-slab-b", b.beside(LIP_S + 0.55).at(LIP_TOP + 0.25 - 0.6), Pose { yaw: yaw + 0.1 })
+    b.bridge(LIP_S - 2.15, LIP_TOP, LIP_S + 0.2, LIP_TOP)
+}
+
+/// Through the old boat. A golden berry hides against the high side of the hull, over a runner's head.
+priv fn build_boat(mut b: Scaffold) {
+    let boat = b.ground(b.beside(BOAT_S))
+    b.place("boat-upturned", boat.up(-0.04), Pose { yaw: b.heading(BOAT_S), scale: 1.5 })
+    b.golden(b.beside(BOAT_S + 0.4, 0.55).at(boat.y + 0.98))
+    b.berry(b.beside(BOAT_S - 2.6, 0.4).at(boat.y + 0.5))
+    b.mound(b.ground(b.beside(258.5, -4.6)), 3)
+}
+
+/// Up the logs. The wide shelf half way is for looking back over the bay. They were washed up and not built, so each lies a little askew.
+priv fn build_log_stair(mut b: Scaffold) {
+    let askew: [f64; 6] = [0.03, -0.04, 0.02, -0.03, 0.04, -0.02]
+    for i in 0..6 {
+        let s = STAIR[i] - 0.15
+        let foot = STAIR_FOOT + STAIR_RISE * i.to_f64()
+        let left = if i % 2 == 0 { 0.5 } else { -0.6 }
+        b.place("drift-log-a", b.beside(s, left).at(foot - 0.02), Pose { yaw: b.heading(s) + QUARTER_TURN + askew[i], scale: 1.33 })
+        let top = foot + STAIR_RISE + 0.03
+        b.bridge(s - 0.66, top, s + 0.66, top)
+        if i % 3 == 1 { b.berry(b.beside(s).at(top + 0.5)) }
+    }
+}

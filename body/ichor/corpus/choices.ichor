@@ -1,0 +1,50 @@
+// Every way to choose: plain ones cost no branch, dear ones do, and answered ones are gone before anybody runs them.
+const FANCY = true
+const LAYERS = 0
+
+material { map: texture, dark: u32, amount: f32 }
+
+varying { at: vec2 }
+
+output { color: vec4, extra: vec2 }
+
+fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 4 - 1
+    varying.at = corner
+    vec4(corner, 0.5, 1)
+}
+
+fn ring(p: vec2) -> f32 {
+    let d = length(p)
+    if d > 0.9 { return 0.0 }
+    if d < 0.1 && p.x > 0 || p.y < -0.8 { return 1 }
+    let bent = if d < 0.5 {
+        let far = d * 2
+        far * far
+    } else if d < 0.7 { sin(d) } else { 0.3 }
+    bent * 0.5
+}
+
+fn tone(p: vec2) -> vec3 {
+    if p.x > 0 { vec3(1, 0.4, 0.2) } else { vec3(0.2, 0.5, 1) }
+}
+
+fn fragment() {
+    let p = varying.at
+    // Everybody is asked the same thing, so a texture may still be read in here.
+    let map = if material.dark != 0 { material.map.sample(p).rgb } else { vec3(1) }
+    let shade = 1 + (if p.y > 0 { ring(p) } else { ring(p.yx * 2) }) * material.amount
+    let steps = 0
+    let mixed = vec3(0)
+    if FANCY && LAYERS == 0 {
+        output.extra = p
+        mixed = tone(p)
+    } else {
+        output.extra = missing.thing
+    }
+    if LAYERS > 0 { mixed = nothing_here }
+    let many = i32(material.dark) + 2
+    for i in 0..many { steps += i }
+    let edge = !(p.x > 0.5) && (p.y > 0.5 || p.x < -0.5)
+    output.color = vec4(map * mixed * shade + f32(steps) * 0.01, if edge { 1 } else { 0.5 })
+}

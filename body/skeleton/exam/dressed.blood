@@ -1,0 +1,163 @@
+/// What only a world of real pieces on real land has to answer for: nothing hangs in the air, nobody bumps his head on the main path, and
+/// no bare ground near it is too steep to look like ground.
+namespace skeleton
+
+/// A piece may lie this far over the ground. The twig in the meadow lies 6 cm over it to the last digit, so there is a hair of room.
+const LYING: f64 = 0.0601
+
+/// A box round a piece or a solid.
+@derive(Copy)
+struct Crate { low: Point, high: Point }
+
+pub fn Crate.touches(a: Crate, b: Crate, slack: f64) -> bool {
+    a.low.x <= b.high.x + slack && a.high.x >= b.low.x - slack && a.low.y <= b.high.y + slack && a.high.y >= b.low.y - slack
+        && a.low.z <= b.high.z + slack && a.high.z >= b.low.z - slack
+}
+
+pub fn Rib.crate(r: Rib) -> Crate { Crate { low: r.low, high: r.high } }
+
+/// A piece that is set down, with the solids it brought: the first one's number, and one past the last.
+@derive(Copy)
+struct Fixed { piece: u32, from: u64, to: u64, box: Crate, s: f64 }
+
+pub fn Exam.undressed(exam: Exam, kit: Kit) -> Vec<str> {
+    let spine = exam.spine()
+    let troubles = exam.hanging(kit, spine)
+    troubles.append_move(exam.low_ceilings())
+    troubles.append_move(exam.bare_slopes(spine))
+    troubles
+}
+
+/// Every piece has to reach the ground, or a piece that does.
+priv fn Exam.hanging(exam: Exam, kit: Kit, spine: Spine) -> Vec<str> {
+    let bones = exam.bones.view()
+    let fixed: Vec<Fixed> = []
+    let from: u64 = 0
+    for placed in bones.placed[0..bones.placed_count.to_u64()] {
+        let to = from + kit.pieces[placed.piece.to_u64()].lumps.len()
+        if to == from { continue }
+        let box = exam.chest.ribs[from].crate()
+        for r in exam.chest.ribs[from..to] {
+            box.low = Point { x: std.f64.min(box.low.x, r.low.x), y: std.f64.min(box.low.y, r.low.y), z: std.f64.min(box.low.z, r.low.z) }
+            box.high = Point { x: std.f64.max(box.high.x, r.high.x), y: std.f64.max(box.high.y, r.high.y), z: std.f64.max(box.high.z, r.high.z) }
+        }
+        fixed.push(Fixed { piece: placed.piece, from, to, box, s: spine.along(placed.at.x.to_f64(), placed.at.z.to_f64()).s })
+        from = to
+    }
+    let held: Vec<bool> = [exam.reaches_ground(f.box) for f in fixed]
+    let queue: Vec<u64> = [i for i in 0..fixed.len() if held[i]]
+    let head: u64 = 0
+    while head < queue.len() {
+        let a = fixed[queue[head]]
+        head += 1
+        for j in 0..fixed.len() {
+            if held[j] || !a.box.touches(fixed[j].box, 0.06) || !exam.solids_touch(a, fixed[j]) { continue }
+            held[j] = true
+            queue.push(j)
+        }
+    }
+    ["fixed piece \"${kit.pieces[fixed[i].piece.to_u64()].name}\" at s=${tenths(fixed[i].s)} m hangs free" for i in 0..fixed.len() if !held[i]]
+}
+
+/// Does any of nine places across its box lie at the ground or under it?
+priv fn Exam.reaches_ground(exam: Exam, box: Crate) -> bool {
+    for x in [box.low.x, (box.low.x + box.high.x) * 0.5, box.high.x] {
+        for z in [box.low.z, (box.low.z + box.high.z) * 0.5, box.high.z] { if box.low.y <= exam.soil.height(x, z) + LYING { return true } }
+    }
+    false
+}
+
+priv fn Exam.solids_touch(exam: Exam, a: Fixed, b: Fixed) -> bool {
+    for p in exam.chest.ribs[a.from..a.to] {
+        for q in exam.chest.ribs[b.from..b.to] {
+            if p.crate().touches(q.crate(), 0.08) { return true }
+        }
+    }
+    false
+}
+
+priv fn footing_name(footing: marrow.Footing) -> str {
+    match footing {
+        .Grass => "grass"
+        .Soil => "soil"
+        .Moss => "moss"
+        .Rock => "rock"
+        .Wood => "wood"
+        .Leaf => "leaf"
+        .Mushroom => "mushroom"
+        .Gravel => "gravel"
+        .Water => "water"
+        .Quilt => "quilt"
+        .Ice => "ice"
+        .Snow => "snow"
+        .Sand => "sand"
+    }
+}
+
+/// A stretch of the path with something low over it, and what is first in the way there.
+struct Ceiling { from: f64, to: f64, count: u64, what: str }
+
+/// What hangs within 1.6 m over a place on the path. Litter up to his ankles is hopped over and no ceiling.
+priv fn Exam.bump(exam: Exam, p: Point) -> Option<str> {
+    let still = exam.bones.view().solid_count.to_u64()
+    for r in exam.chest.ribs[0..still] {
+        if p.x < r.low.x || p.x > r.high.x || p.z < r.low.z || p.z > r.high.z || r.high.y <= p.y + 0.35 { continue }
+        for up in [0.25f64, 0.55, 0.85, 1.15, 1.45, 1.6] {
+            if r.distance(p.up(up)) < -0.03 { return .Some("${footing_name(r.footing)} at ${tenths(r.high.y - p.y)} m above") }
+        }
+    }
+    .None
+}
+
+/// The main path has 1.6 m of free air over it.
+priv fn Exam.low_ceilings(exam: Exam) -> Vec<str> {
+    let bones = exam.bones.view()
+    let found: Vec<Ceiling> = []
+    let base = 0.0
+    for i in 1..bones.path_count.to_u64() {
+        let a = Point.of(bones.path[i - 1])
+        let b = Point.of(bones.path[i])
+        let long = a.spot().to(b.spot())
+        // Both ends of every piece are looked at, so the points between two pieces count twice.
+        let steps = std.f64.max(1.0, std.f64.ceil(long / 0.2))
+        for k in 0..steps.to_u64() + 1 {
+            let t = k.to_f64() / steps
+            let .Some(what) = exam.bump(a.mix(b, t)) else { continue }
+            let s = base + long * t
+            let last = found.len()
+            if last > 0 && s - found[last - 1].to <= 0.5 {
+                found[last - 1].to = s
+                found[last - 1].count += 1
+            } else { found.push(Ceiling { from: s, to: s, count: 1, what }) }
+        }
+        base += long
+    }
+    ["main path has less than 1.6 m of air above s=${tenths(c.from)}..${tenths(c.to)} m (${c.count} samples, ${c.what})" for c in found]
+}
+
+/// Ground steeper than 50 degrees within 30 m of the path has to be covered by rock.
+priv fn Exam.bare_slopes(exam: Exam, spine: Spine) -> Vec<str> {
+    let soil = exam.soil
+    let upright = cos(WALK_LIMIT)
+    let still = exam.bones.view().solid_count.to_u64()
+    let bare: Vec<u64> = [0 for _ in 0..(spine.stepped / 10.0).to_u64() + 1]
+    for iz in 0..soil.count_z {
+        for ix in 0..soil.count_x {
+            let x = soil.origin.x + ix.to_f64() * soil.cell
+            let z = soil.origin.z + iz.to_f64() * soil.cell
+            if soil.uprightness(x, z) >= upright { continue }
+            let near = spine.along(x, z)
+            if near.away > 30.0 || exam.is_covered(Point { x, y: soil.height(x, z) + 0.06, z }, still) { continue }
+            bare[(near.s / 10.0).to_u64()] += 1
+        }
+    }
+    ["bare ground steeper than 50 degrees within 30 m of s=${i * 10}..${i * 10 + 10} m (${bare[i]} cells)" for i in 0..bare.len() if bare[i] > 0]
+}
+
+priv fn Exam.is_covered(exam: Exam, p: Point, still: u64) -> bool {
+    for r in exam.chest.ribs[0..still] {
+        if !(r.footing is .Rock) || p.x < r.low.x - 0.5 || p.x > r.high.x + 0.5 || p.z < r.low.z - 0.5 || p.z > r.high.z + 0.5 { continue }
+        if r.distance(p) <= 0.08 { return true }
+    }
+    false
+}

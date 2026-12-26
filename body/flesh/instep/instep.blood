@@ -1,0 +1,288 @@
+/// The shore of the ride, the way it is seen from the board: a long beach with green hills behind it, and the great arch he rides under.
+namespace flesh.instep
+
+/// What the layers of the two stacks are painted with here, in the order of `flesh.ground.COVERS`. Each has its relief under the same name
+/// with `-n` behind it. Shingle and the cave's rock are never seen from the water, so sand takes their place and need not be fetched.
+pub const COVERS: [str; 5] = ["coast-ground/dry-sand", "coast-ground/wet-sand", "coast-ground/dry-sand", "coast-ground/turf", "coast-ground/dry-sand"]
+
+/// The rock and the driftwood, in the order of `flesh.stone.COAST_PAINT`. Only the boat on the coast wears painted planks, and here is none.
+pub const PAINT: [flesh.ground.Daub; 6] = [
+    flesh.ground.Daub { name: "coast-ground/banded-rock", color: true }, flesh.ground.Daub { name: "coast-ground/banded-rock-n" }
+    flesh.ground.Daub { name: "coast-wood/silver", color: true }, flesh.ground.Daub { name: "coast-wood/silver-n" }
+    flesh.ground.Daub { name: "coast-wood/silver", color: true }, flesh.ground.Daub { name: "coast-wood/silver-n" }
+]
+
+/// How coarse the arch is cut on each tier, in meters.
+pub const CUTS: [f32; 4] = [1.5, 1.1, 0.8, 0.7]
+
+/// What the shore keeps from beat to beat. It belongs in the lent memory.
+@repr(C)
+pub struct Instep {
+    pub stone: flesh.stone.Stone
+    gull: flesh.life.Loner
+    haunt: flesh.life.Haunt
+    /// How high the sea stands at the beach, and x and z of the quilt, for the ink.
+    sea: [f32; 4]
+}
+
+/// Goes on from the shore of another recording.
+pub fn Instep.carry(mut s: Instep, old: Instep) {
+    s.stone.carry(old.stone)
+    s.gull.carry(old.gull)
+}
+
+/// Call each beat, before `Film.update`. `sea` is how high the water stands over its rest where it meets the beach.
+@budget(max_heap_allocs: 0)
+pub fn Instep.look_alive(mut s: Instep, mut film: flesh.Film, beat: marrow.Beat, sea: f32 = 0.0) {
+    s.sea[0] = sea
+    s.gull.update(mut film, beat, s.haunt)
+}
+
+/// And this after `Film.update`, before the tape runs.
+@budget(max_heap_allocs: 0)
+pub fn Instep.update(mut s: Instep, mut film: flesh.Film, beat: marrow.Beat) { s.stone.update(mut film, beat) }
+
+/// Everything the shore is drawn from. It is worked out once, while the world loads.
+pub struct Shoreline {
+    quilt: math.Vec3 = math.Vec3 {}
+    /// Where the gull flies.
+    haunt: flesh.life.Haunt = flesh.life.Haunt {}
+    points: Vec<Pebble> = []
+    corners: Vec<u32> = []
+    /// Stretches of corners that are drawn or left out whole, with the ball each fits in. Those of the arch come last.
+    lots: Vec<Lot> = []
+    arch: u64 = 0
+    /// Where the last of the sea runs over the sand: corners of the same points, and their stretches.
+    shallows: Vec<u32> = []
+    pools: Vec<Lot> = []
+    /// Cliffs, boulders and driftwood, where they are wet, and the scrub on the hills.
+    pile: flesh.stone.Pile = flesh.stone.Pile {}
+    waterside: Option<flesh.stone.Shore> = .None
+    noise: flesh.Painting = flesh.Painting {}
+    shrubs: Vec<marrow.Shrub> = []
+}
+
+@derive(Copy)
+priv struct Lot { first: u32, count: u32, center: math.Vec3, radius: f32 }
+
+/// A point as the card takes it: where it is, which way it looks, how much turf it bears, how open it is to the sky, how
+/// near to an edge that turf hangs over, and how dry it is.
+@repr(C) @derive(Copy)
+priv struct Pebble { at: [f32; 3], look: [i8; 4], tone: [u8; 4] }
+
+/// The shore on its way.
+pub struct Wading {
+    places: Places
+    strip: Strip
+    chisel: Chisel
+    carving: Carving = Carving {}
+    line: Shoreline = Shoreline {}
+    waded: u64 = 0
+    placed: Option<Vec<marrow.Placed>> = .None
+    /// Four half floats for each place of the map that tells rock where it is wet.
+    wet: Vec<u8> = []
+    scrub: Scrub
+    noise: flesh.Painting = flesh.Painting {}
+    piling: flesh.stone.Piling
+    clouds: flesh.sky.Clouds
+    leg: Leg = .Land
+}
+
+/// What is worked out next.
+@derive(Copy, Eq)
+priv enum Leg { Land, Arch, Skin, Lots, Edge, Scrub, Waterside, Stones, Air }
+
+pub fn Wading.new(places: Places, cut: f32) -> Wading {
+    Wading { strip: Strip.new(places), chisel: Chisel.new(places, cut), places, scrub: Scrub.new(), clouds: flesh.sky.Clouds.new(4127), piling: flesh.stone.Piling.new() }
+}
+
+/// A little more of it. True once the whole shore is ready to `take`. `bag` is the coast's shapes, and `sand` how high the
+/// beach lies at a place, as the ride feels it. What `bones` has placed stands there too.
+pub fn Wading.step(mut w: Wading, bones: marrow.Bones, bag: bank.Bag, sand: (f32, f32) -> f32) -> bool fails { bank.Spoiled } {
+    match w.leg {
+        .Land => if w.strip.step(sand) { w.leg = .Arch }
+        .Arch => if w.chisel.step() {
+            w.carving = w.chisel.take()
+            w.leg = .Skin
+        }
+        .Skin => if w.lay_skin() { w.leg = .Lots }
+        .Lots => {
+            let ends = w.strip.stretches.len()
+            let i = w.line.arch + 1
+            if i < ends {
+                w.line.lot(w.strip.stretches[i - 1], w.strip.stretches[i])
+                w.line.arch += 1
+            } else {
+                // The arch is one lot, and comes last. A stretch that is all under water is none.
+                w.line.arch = w.line.lots.len()
+                w.line.lot(w.strip.corners.len().to_u32(), w.line.corners.len().to_u32())
+                w.leg = .Edge
+            }
+        }
+        .Edge => if w.wade_along() { w.leg = .Scrub }
+        .Scrub => if w.places.plant(mut w.scrub, sand) { w.leg = .Waterside }
+        .Waterside => if w.places.wet_row(mut w.wet, sand) { w.leg = .Stones }
+        .Stones => {
+            let .Some(placed) = w.placed else {
+                w.placed = .Some(w.places.dress(bag, sand))
+                return false
+            }
+            if w.piling.step(bones, bag, placed, { name, _ => shore_trait(name) })? { w.leg = .Air }
+        }
+        .Air => {
+            if !w.noise.is_blank() { return w.noise.step() }
+            if w.clouds.step() { w.noise = flesh.Painting.of(flesh.sky.CLOUD_SIDE, flesh.sky.CLOUD_SIDE, std.mem.take(mut w.clouds.pixels)) }
+        }
+    }
+    false
+}
+
+/// Points or triangles that are laid in one step.
+priv const ARMFUL: u64 = 4096
+
+/// The land and then the arch, as the card takes them, a handful at a time. True once both are whole.
+priv fn Wading.lay_skin(mut w: Wading) -> bool {
+    let land = w.strip.at.len()
+    let done = w.line.points.len()
+    if !w.strip.look_on(ARMFUL) { return false }
+    if done < land {
+        for i in done..std.num.min(done + ARMFUL, land) {
+            w.line.points.push(pebble(w.strip.at[i], w.strip.looks[i].normalize_or_zero(), w.strip.turf[i], 1.0, 0.0, w.strip.dry[i]))
+        }
+        return false
+    }
+    let rock = w.carving.at.len()
+    if done < land + rock {
+        for i in done - land..std.num.min(done - land + ARMFUL, rock) {
+            let at = w.carving.at[i].add(math.Vec3 { x: w.places.arch.x, z: w.places.arch.z })
+            // Grass grows wherever it can hold on, and hangs over the edge of the top.
+            let top = w.chisel.gate.back(w.carving.at[i].x).top
+            let hangs = marrow.smoothstep(top - 5.5, top - 0.8, at.y)
+            w.line.points.push(pebble(at, w.carving.looks[i], marrow.smoothstep(3.0, 6.5, at.y), w.carving.open[i], hangs, 0.3))
+        }
+        return false
+    }
+    // The corners of the land first, and those of the arch behind them, counted on from its points.
+    let own = w.strip.corners.len()
+    let laid = w.line.corners.len()
+    let all = own + w.carving.corners.len()
+    for i in laid..std.num.min(laid + ARMFUL * 3, all) {
+        w.line.corners.push(if i < own { w.strip.corners[i] } else { land.to_u32() + w.carving.corners[i - own] })
+    }
+    w.line.corners.len() == all
+}
+
+/// The squares of one more stretch that the sea may reach. True once the whole shore has been looked at, but for the far side of the bay.
+priv fn Wading.wade_along(mut w: Wading) -> bool {
+    let i = w.waded + 1
+    if i + 1 >= w.strip.stretches.len() { return true }
+    let first = w.line.shallows.len().to_u32()
+    for t in w.strip.stretches[i - 1].to_u64() / 3..w.strip.stretches[i].to_u64() / 3 {
+        let k = [w.strip.corners[t * 3 + n] for n in 0u64..3]
+        let y = [w.strip.at[c.to_u64()].y for c in k]
+        if std.num.min(y[0], std.num.min(y[1], y[2])) > 0.34 || std.num.max(y[0], std.num.max(y[1], y[2])) < -0.5 { continue }
+        for c in k { w.line.shallows.push(c) }
+    }
+    let count = w.line.shallows.len().to_u32() - first
+    if count > 0 { w.line.pools.push(w.line.around(w.line.shallows[first.to_u64()..].to_vec(), first)) }
+    w.waded = i
+    false
+}
+
+/// The finished shore.
+pub fn Wading.take(mut w: Wading) -> Shoreline {
+    let out = std.mem.replace(mut w.line, Shoreline {})
+    out.shrubs = std.mem.take(mut w.scrub.shrubs)
+    let door = w.places.arch.add(math.Vec3 { y: w.places.high })
+    out.haunt = flesh.life.Haunt { over: math.Vec3.new(-6.0, 9.5, w.places.quilt.z + 45.0), door }
+    out.waterside = .Some(w.places.waterside(std.mem.take(mut w.wet)))
+    out.quilt = w.places.quilt
+    out.pile = std.mem.replace(mut w.piling, flesh.stone.Piling.new()).pile
+    out.noise = std.mem.replace(mut w.noise, flesh.Painting {})
+    out
+}
+
+priv fn signed(x: f32) -> i8 { std.f32.round(marrow.clamp(x, -1.0, 1.0) * 127.0).to_i8() }
+
+priv fn share(x: f32) -> u8 { (marrow.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+priv fn pebble(at: math.Vec3, look: math.Vec3, turf: f32, open: f32, hangs: f32, dry: f32) -> Pebble {
+    Pebble { at: [at.x, at.y, at.z], look: [signed(look.x), signed(look.y), signed(look.z), 0], tone: [share(turf), share(open), share(hangs), share(dry)] }
+}
+
+/// A stretch of corners that is drawn or left out whole.
+priv fn Shoreline.lot(mut s: Shoreline, from: u32, to: u32) {
+    if from < to { s.lots.push(s.around(s.corners[from.to_u64()..to.to_u64()].to_vec(), from)) }
+}
+
+/// These corners as one draw that begins with number `first`, and the ball they fit in.
+priv fn Shoreline.around(s: Shoreline, corners: Vec<u32>, first: u32) -> Lot {
+    let low = math.Vec3.splat(std.f32.INFINITY)
+    let high = low.neg()
+    for c in corners {
+        let p = s.points[c.to_u64()].at
+        let at = math.Vec3.new(p[0], p[1], p[2])
+        low = low.min(at)
+        high = high.max(at)
+    }
+    Lot { first, count: corners.len().to_u32(), center: low.add(high).scale(0.5), radius: low.distance(high) * 0.5 }
+}
+
+/// Offers one more part of it to the card. True after the last. `leaves` are the coast's plants, and `rock` is the pictures named in `PAINT`.
+pub fn Shoreline.step(
+    s: Shoreline, mut instep: Instep, mut masonry: flesh.stone.Masonry, mut t: flesh.Tray, mut film: flesh.Film
+    thrift: flesh.stone.Thrift, leaves: arteries.Picture, covers: flesh.ground.Covers, rock: [arteries.Picture]
+) -> bool needs { veins.Page } {
+    let .Some(waterside) = s.waterside else { return true }
+    if !instep.stone.step_shore(mut masonry, mut t, mut film, s.pile, waterside, s.noise, thrift, covers, rock) { return false }
+    let sea = t.surface.buffer(.Uniform, 16)
+    t.surface.stream(mut film.tape, sea, instep.sea)
+    s.offer_land(mut t, sea, instep.stone.noise, covers, rock)
+    flesh.growth.hills(mut t, leaves, s.shrubs)
+    instep.haunt = s.haunt
+    instep.sea[1] = s.quilt.x
+    instep.sea[2] = s.quilt.z
+    instep.gull.add(mut t, mut film.tape)
+    true
+}
+
+priv fn Shoreline.offer_land(s: Shoreline, mut t: flesh.Tray, sea: arteries.Buffer, noise: arteries.Picture, covers: flesh.ground.Covers, rock: [arteries.Picture]) needs { veins.Page } {
+    let points = t.surface.records(s.points[..], veins.Page.floats(s.points[0].at))
+    let corners = t.surface.indices(s.corners)
+    for pass in [flesh.Pass.Shadow, .Solid] {
+        let lit = pass == .Solid
+        let style = arteries.Style { depth: .Write, cull: true }
+        let layout = arteries.Layout { stride: 20, lanes: [arteries.Attribute { location: 0 }] }
+        if lit {
+            style.colors = t.colors()
+            layout.lanes.push(arteries.Attribute { location: 1, offset: 12, packing: .Snorm8 })
+            layout.lanes.push(arteries.Attribute { location: 2, offset: 16, packing: .Unorm8 })
+        }
+        let ink = if lit { shore.pour(if t.budget.motion { .Moving } else { .Still }) } else { flesh.stone.slate.pour() }
+        let p = t.surface.pipeline(ink, move style, move [layout])
+        let groups: Vec<arteries.Group> = [t.group(p, pass)]
+        if lit { groups.push(p.group(1, move arteries.Paint { blocks: [sea], images: [noise, rock[0], rock[1], covers.colors, covers.reliefs] })) }
+        let batch = arteries.Batch { mesh: p.mesh(move [arteries.Stream { buffer: points }], .Some(corners)), groups }
+        let drops: Vec<flesh.Drop> = []
+        // Only the arch is ever near enough to throw a shadow on him.
+        for i in (if lit { 0u64 } else { s.arch })..s.lots.len() {
+            let l = s.lots[i]
+            drops.push(flesh.Drop { batch: batch.clone(), chunk: flesh.Chunk { center: l.center, radius: l.radius }, draw: arteries.Draw { first: l.first, count: l.count } })
+        }
+        t.add(pass, move p, move drops)
+    }
+    let style = arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }
+    let layout = arteries.Layout { stride: 20, lanes: [arteries.Attribute { location: 0 }] }
+    let p = t.surface.pipeline(skim.pour(if t.budget.motion { .Moving } else { .Still }), move style, move [layout])
+    let mesh = p.mesh(move [arteries.Stream { buffer: points }], .Some(t.surface.indices(s.shallows)))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Clear), p.group(1, move arteries.Paint { blocks: [sea], images: [noise] })] }
+    let drops: Vec<flesh.Drop> = []
+    for l in s.pools { drops.push(flesh.Drop { batch: batch.clone(), chunk: flesh.Chunk { center: l.center, radius: l.radius + 1.0, reach: 170.0 }, draw: arteries.Draw { first: l.first, count: l.count } }) }
+    t.add(.Clear, move p, move drops)
+}
+
+/// How much of everything there is, for whoever measures.
+pub fn Shoreline.size(s: Shoreline) -> str {
+    let arch = s.lots[s.arch].count / 3
+    "${s.points.len()} points, ${s.corners.len() / 3} triangles, $arch of them the arch, ${s.pile.items.len()} pieces, ${s.shrubs.len()} shrubs"
+}

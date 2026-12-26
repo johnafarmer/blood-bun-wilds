@@ -1,0 +1,54 @@
+/// Bringing Rahn his berries: Bun trots up, tips them out, touches noses, turns once around and curls up beside him.
+namespace dogs
+
+// The nine moments in order. When each one comes is the rules' to say: they hand over the score, in seconds from reaching Rahn.
+const ARRIVE: u64 = 0
+const POUR: u64 = 1
+const EYE_OPENS: u64 = 2
+const PLUME_THUMPS: u64 = 3
+const EAT: u64 = 4
+const NOSES: u64 = 5
+const SIGH: u64 = 6
+const CURL: u64 = 7
+const END: u64 = 8
+
+@repr(C) @derive(Copy)
+struct Delivery {
+    active: bool = false
+    approach: f64 = 0.0
+    tip: f64 = 0.0
+    touch: f64 = 0.0
+    /// Turns around on the spot, 0 to 1.
+    spin: f64 = 0.0
+    lie: f64 = 0.0
+    curl: f64 = 0.0
+    sleep: f64 = 0.0
+}
+
+fn Delivery.update(mut d: Delivery, run: marrow.Run, score: [f32; 9]) {
+    let done = run.phase == .Done
+    if !done && run.phase != .Delivery {
+        d = Delivery {}
+        return
+    }
+    let now = run.phase_time.to_f64()
+    let beat = END
+    let t = 1.0
+    if !done {
+        beat = ARRIVE
+        while beat < END && score[beat + 1].to_f64() <= now { beat += 1 }
+        let since = score[beat].to_f64()
+        let until = if beat < END { score[beat + 1].to_f64() } else { since + 1.25 }
+        t = soft(0.0, until - since, now - since)
+    }
+    let half = std.f64.sin(std.f64.PI * t)
+    d.active = true
+    d.approach = if beat == ARRIVE { 1.0 - soft(0.7, 1.0, t) } else { 0.0 }
+    d.tip = if beat == POUR { half } else { 0.0 }
+    d.touch = if beat == NOSES { half } else { 0.0 }
+    d.spin = if beat == SIGH { t } else { 0.0 }
+    let rest = if beat == END { 1.0 } else if beat == CURL { t } else { 0.0 }
+    d.lie = soft(0.0, 0.39, rest)
+    d.curl = soft(0.23, 0.79, rest)
+    d.sleep = soft(0.71, 1.0, rest)
+}

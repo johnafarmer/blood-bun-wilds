@@ -1,0 +1,56 @@
+/// Room for eighteen sounds at once, and for four of the same. A nineteenth pushes the oldest out, so a crowd never clogs the pipe.
+namespace throat
+
+priv const ROOM: u64 = 18
+priv const ALIKE: u64 = 4
+
+@repr(C) @derive(Copy)
+priv struct Windpipe {
+    sounds: [u32; 18] = [HUSH; 18]
+    began: [f64; 18] = [0.0; 18]
+    ends: [f64; 18] = [0.0; 18]
+    /// The slot in the lungs each of them sounds through.
+    slots: [u32; 18] = [0; 18]
+    /// For each slot: whether it is taken, and when it last fell still.
+    taken: [bool; 18] = [false; 18]
+    stilled: [f64; 18] = [0.0; 18]
+}
+
+/// Lets go of what is over by now.
+priv fn clear_pipe(mut w: Windpipe, now: f64) {
+    for i in 0..ROOM {
+        if w.sounds[i] == HUSH || now < w.ends[i] { continue }
+        w.sounds[i] = HUSH
+        w.taken[w.slots[i].to_u64()] = false
+        w.stilled[w.slots[i].to_u64()] = w.ends[i]
+    }
+}
+
+/// The free slot that has been still the longest, so the last breath of a sound is never cut short.
+priv fn rested(w: Windpipe) -> u64 {
+    let best = ROOM
+    for i in 0..ROOM {
+        if !w.taken[i] && (best == ROOM || w.stilled[i] < w.stilled[best]) { best = i }
+    }
+    best
+}
+
+/// A slot for a sound, or nothing when four of them are already going.
+priv fn admit(mut w: Windpipe, sound: u32, now: f64, ends: f64) -> Option<u32> {
+    let alike: u64 = 0
+    let free = ROOM
+    let oldest: u64 = 0
+    for i in 0..ROOM {
+        if w.sounds[i] == sound { alike += 1 }
+        if w.sounds[i] == HUSH && free == ROOM { free = i }
+        if w.began[i] < w.began[oldest] { oldest = i }
+    }
+    if alike >= ALIKE { return .None }
+    let at = if free < ROOM { free } else { oldest }
+    if free < ROOM { w.slots[at] = rested(w).to_u32() }
+    w.taken[w.slots[at].to_u64()] = true
+    w.sounds[at] = sound
+    w.began[at] = now
+    w.ends[at] = ends
+    .Some(w.slots[at])
+}

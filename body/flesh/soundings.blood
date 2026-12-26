@@ -1,0 +1,412 @@
+/// A chart of the bay, worked out once from the ground the level was built on: what the sea has to know about the land it meets. The sand,
+/// the water and the animals at its edge all read this one, so they agree about where the edge is.
+namespace flesh
+
+/// Beyond this many seconds from the beach a wave does not feel it yet.
+priv const FAR: f64 = 60.0
+/// Waves run up on sand. Past a cliff they go by and break against it, where the shore is steeper than this.
+priv const CLIFF: f64 = 0.7
+/// Meters from a rock where its white water has surely ended.
+pub const SURF: f64 = 9.0
+
+/// What the bay is like at one place, as `surf.ichor` has it on the card.
+@derive(Copy)
+pub struct Sounding { pub bed: f32, pub arrival: f32, pub open: f32, pub rock: f32 }
+
+pub struct Soundings {
+    pub wide: u64
+    pub deep: u64
+    cell: f64
+    x: f64
+    z: f64
+    /// The ground as the sea meets it.
+    pub bed: Vec<f32>
+    /// Seconds a crest needs from here to the tide line. On land, meters from the tide line, below zero.
+    pub arrival: Vec<f32>
+    /// 1 on an open beach, 0 in a pool or a narrow channel that no swell gets into.
+    pub open: Vec<f32>
+    /// Meters to the nearest rock standing in the water, at most `SURF`.
+    pub rock: Vec<f32>
+}
+
+priv fn soft(low: f64, high: f64, x: f64) -> f64 {
+    let t = std.f64.min(std.f64.max((x - low) / (high - low), 0.0), 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Waves are drawn slower than real ones, so a small dog's beach has small waves close together.
+priv fn slowness(bed: f64) -> f64 { 1.0 / (0.62 * std.f64.sqrt(9.81 * std.f64.min(std.f64.max(-bed, 0.06), 6.0))) }
+
+/// Whose way is worked out: over the water from its beaches, over the land, or over the water from its cliffs.
+@derive(Copy, Eq)
+priv enum Trip { Waves, Inland, Cliffs }
+
+priv fn Trip.covers(t: Trip, h: f64) -> bool { if t == .Inland { h >= 0.0 } else { h < 0.0 } }
+
+priv fn Trip.starts(t: Trip, slope: f64) -> bool {
+    match t {
+        .Waves => slope <= CLIFF
+        .Inland => true
+        .Cliffs => slope > CLIFF
+    }
+}
+
+/// How long it takes from the tide line to every cell on one side of it, by sweeping the grid from all four corners. Crests are lines of
+/// equal time, so they bend round a headland and come in along the beach by themselves. One row is done at a time.
+priv struct Travel { trip: Trip, time: Vec<f32> = [], known: Vec<bool> = [], rows: u64 = 0 }
+
+priv const SWEEPS: u64 = 12
+
+/// One more row. True after the last of them.
+fn Travel.step(mut t: Travel, bed: [f32], wide: u64, deep: u64, cell: f64) -> bool {
+    if t.rows == 0 {
+        t.time = [std.f32.INFINITY for _ in 0..bed.len()]
+        t.known = [false for _ in 0..bed.len()]
+    }
+    let j = t.rows % deep
+    if t.rows < deep { t.start_row(bed, wide, deep, cell, j) } else { t.sweep_row(bed, wide, deep, cell, t.rows / deep - 1, j) }
+    t.rows += 1
+    t.rows == deep * (SWEEPS + 1)
+}
+
+fn Travel.start_row(mut t: Travel, bed: [f32], wide: u64, deep: u64, cell: f64, z: u64) {
+    for x in 0..wide {
+        let i = z * wide + x
+        let h = bed[i].to_f64()
+        if !t.trip.covers(h) { continue }
+        // The line runs between two cells. Measure the way to it, or it shows the steps of the grid.
+        let gap: f64 = std.f64.INFINITY
+        for side in 0..4 {
+            let there = match side { 0 => x > 0, 1 => x + 1 < wide, 2 => z > 0, _ => z + 1 < deep }
+            if !there { continue }
+            let next = bed[match side { 0 => i - 1, 1 => i + 1, 2 => i - wide, _ => i + wide }].to_f64()
+            if !t.trip.covers(next) && t.trip.starts(std.f64.abs(h - next) / cell) { gap = std.f64.min(gap, h / (h - next)) }
+        }
+        if gap == std.f64.INFINITY { continue }
+        t.time[i] = (gap * cell * if t.trip == .Waves { slowness(h) } else { 1.0 }).to_f32()
+        t.known[i] = true
+    }
+}
+
+fn Travel.sweep_row(mut t: Travel, bed: [f32], wide: u64, deep: u64, cell: f64, sweep: u64, j: u64) {
+    for i in 0..wide {
+        let x = if sweep & 1 == 0 { i } else { wide - 1 - i }
+        let z = if sweep & 2 == 0 { j } else { deep - 1 - j }
+        let k = z * wide + x
+        if t.known[k] || !t.trip.covers(bed[k].to_f64()) { continue }
+        let left = if x > 0 { t.time[k - 1] } else { std.f32.INFINITY }
+        let right = if x + 1 < wide { t.time[k + 1] } else { std.f32.INFINITY }
+        let up = if z > 0 { t.time[k - wide] } else { std.f32.INFINITY }
+        let down = if z + 1 < deep { t.time[k + wide] } else { std.f32.INFINITY }
+        let a = std.f32.min(left, right).to_f64()
+        let b = std.f32.min(up, down).to_f64()
+        if a == std.f64.INFINITY && b == std.f64.INFINITY { continue }
+        let step = cell * if t.trip == .Waves { slowness(bed[k].to_f64()) } else { 1.0 }
+        let alone = a == std.f64.INFINITY || b == std.f64.INFINITY || std.f64.abs(a - b) >= step
+        let next = if alone { std.f64.min(a, b) + step } else { (a + b + std.f64.sqrt(2.0 * step * step - (a - b) * (a - b))) / 2.0 }
+        if next < t.time[k].to_f64() { t.time[k] = next.to_f32() }
+    }
+}
+
+/// Looks out over the water in twelve directions and counts those with nothing but sea in them: first roughly, a row at a time, and then
+/// for every cell between.
+priv struct Outlook { rough: Vec<f32> = [], widened: u64 = 0, open: Vec<f32> = [] }
+
+/// One more row. True once every cell has its share.
+fn Outlook.step(mut o: Outlook, bed: [f32], wide: u64, deep: u64, cell: f64) -> bool {
+    let skip = std.num.max(1, std.f64.floor(2.0 / cell + 0.5).to_u64())
+    let w = (wide - 1 + skip - 1) / skip + 1
+    let h = (deep - 1 + skip - 1) / skip + 1
+    if o.rough.len() < w * h {
+        let z = (o.rough.len() / w * skip).to_f64()
+        for i in 0..w { o.rough.push(look_out(bed, wide, deep, cell, (i * skip).to_f64(), z)) }
+        return false
+    }
+    // The sand above the tide line takes the sea it faces.
+    if o.widened < 8 {
+        o.rough = widened(o.rough, w, h)
+        o.widened += 1
+        return false
+    }
+    let z = o.open.len() / wide
+    for x in 0..wide {
+        let i = std.num.min(x / skip, w - 2)
+        let j = std.num.min(z / skip, h - 2)
+        let u = x.to_f64() / skip.to_f64() - i.to_f64()
+        let v = z.to_f64() / skip.to_f64() - j.to_f64()
+        let near = level_of(o.rough, j * w + i, u)
+        let far = level_of(o.rough, (j + 1) * w + i, u)
+        o.open.push((near + (far - near) * v).to_f32())
+    }
+    z + 1 == deep
+}
+
+/// How open the sea is round a place in it, and -1 on land.
+priv fn look_out(bed: [f32], wide: u64, deep: u64, cell: f64, x: f64, z: f64) -> f32 {
+    if height_near(bed, wide, deep, x, z) > -0.05 { return -1.0 }
+    let clear: f64 = 0.0
+    for ray in 0u64..12 {
+        let a = ray.to_f64() * std.f64.PI / 6.0
+        let dx = std.f64.sin(a) / cell
+        let dz = std.f64.cos(a) / cell
+        let reach: f64 = 2.0
+        while reach < 36.0 && height_near(bed, wide, deep, x + dx * reach, z + dz * reach) < -0.05f64 { reach += 2.0 }
+        if reach >= 36.0 { clear += 1.0 }
+    }
+    soft(0.08, 0.34, clear / 12.0).to_f32()
+}
+
+priv fn level_of(rough: [f32], k: u64, u: f64) -> f64 {
+    let a = std.f64.max(0.0, rough[k].to_f64())
+    a + (std.f64.max(0.0, rough[k + 1].to_f64()) - a) * u
+}
+
+priv fn height_near(bed: [f32], wide: u64, deep: u64, x: f64, z: f64) -> f64 {
+    let i = std.f64.min(std.f64.max(std.f64.floor(x + 0.5), 0.0), (wide - 1).to_f64()).to_u64()
+    let j = std.f64.min(std.f64.max(std.f64.floor(z + 0.5), 0.0), (deep - 1).to_f64()).to_u64()
+    bed[j * wide + i].to_f64()
+}
+
+priv fn widened(rough: [f32], w: u64, h: u64) -> Vec<f32> {
+    let out: Vec<f32> = [r for r in rough]
+    for j in 0..h {
+        for i in 0..w {
+            if rough[j * w + i] >= 0.0 { continue }
+            let sum: f64 = 0.0
+            let count: f64 = 0.0
+            for v in (if j > 0 { j - 1 } else { 0u64 })..=std.num.min(h - 1, j + 1) {
+                for u in (if i > 0 { i - 1 } else { 0u64 })..=std.num.min(w - 1, i + 1) {
+                    let value = rough[v * w + u]
+                    if value < 0.0 { continue }
+                    sum += value.to_f64()
+                    count += 1.0
+                }
+            }
+            if count > 0.0 { out[j * w + i] = (sum / count).to_f32() }
+        }
+    }
+    out
+}
+
+/// Meters outside a rounded box, below zero inside.
+fn away_from(s: marrow.Solid, x: f64, y: f64, z: f64) -> f64 {
+    let dx = x - s.center.x.to_f64()
+    let dy = y - s.center.y.to_f64()
+    let dz = z - s.center.z.to_f64()
+    let q = [0.0f64; 3]
+    let axes = [s.axis_x, s.axis_y, s.axis_z]
+    let half = [s.half.x, s.half.y, s.half.z]
+    for k in 0u64..3 { q[k] = std.f64.abs(dx * axes[k].x.to_f64() + dy * axes[k].y.to_f64() + dz * axes[k].z.to_f64()) - half[k].to_f64() }
+    let sum: f64 = 0.0
+    for k in 0u64..3 { sum += std.f64.max(q[k], 0.0) * std.f64.max(q[k], 0.0) }
+    std.f64.sqrt(sum) + std.f64.min(std.f64.max(std.f64.max(q[0], q[1]), q[2]), 0.0) - s.radius.to_f64()
+}
+
+/// Meters from the middle line of a water, less its half width: below zero over it.
+fn outside_of(w: marrow.Water, x: f64, z: f64) -> f64 {
+    let best = std.f64.INFINITY
+    let bends = w.bends.to_u64()
+    for k in 0u64..std.num.max(1u64, bends - 1) {
+        let a = w.line[k]
+        let b = w.line[std.num.min(k + 1, bends - 1)]
+        let dx = b.x.to_f64() - a.x.to_f64()
+        let dz = b.z.to_f64() - a.z.to_f64()
+        let size = dx * dx + dz * dz
+        let rx = x - a.x.to_f64()
+        let rz = z - a.z.to_f64()
+        let t = std.f64.min(std.f64.max((rx * dx + rz * dz) / (if size > 0.0 { size } else { 1.0 }), 0.0), 1.0)
+        let ox = rx - dx * t
+        let oz = rz - dz * t
+        best = std.f64.min(best, std.f64.sqrt(ox * ox + oz * oz) - (a.w.to_f64() + (b.w.to_f64() - a.w.to_f64()) * t))
+    }
+    best
+}
+
+/// Takes the soundings of a world with a sea at y = 0. It is done once, while loading.
+pub fn soundings(bones: marrow.Bones) -> Soundings {
+    let c = Charting.new()
+    while !c.step(bones) {}
+    c.take()
+}
+
+/// What is measured next.
+@derive(Copy, Eq)
+priv enum Leg { Bed, Pools, Sea, Land, Cliffs, Open, Rocks, Done }
+
+/// The chart on its way.
+pub struct Charting {
+    leg: Leg = .Bed
+    /// The water or the solid the leg goes on with.
+    at: u64 = 0
+    travel: Travel = Travel { trip: .Waves }
+    outlook: Outlook = Outlook {}
+    chart: Soundings
+}
+
+pub fn Charting.new() -> Charting { Charting { chart: Soundings { wide: 0, deep: 0, cell: 1.0, x: 0.0, z: 0.0, bed: [], arrival: [], open: [], rock: [] } } }
+
+/// The finished chart. After this it can begin anew.
+pub fn Charting.take(mut c: Charting) -> Soundings { std.mem.replace(mut c, Charting.new()).chart }
+
+/// Goes as far as it can with the trip at hand. Its times, once every cell has one, or none yet.
+priv fn Charting.sail(mut c: Charting, next: Trip) -> Option<Vec<f32>> {
+    if !c.travel.step(c.chart.bed, c.chart.wide, c.chart.deep, c.chart.cell) { return .None }
+    .Some(std.mem.replace(mut c.travel, Travel { trip: next }).time)
+}
+
+/// A little more of it. True once the chart is whole.
+pub fn Charting.step(mut c: Charting, bones: marrow.Bones) -> bool {
+    match c.leg {
+        .Bed => {
+            let g: view marrow.Ground = bones.ground
+            c.chart.wide = g.count_x.to_u64()
+            c.chart.deep = g.count_z.to_u64()
+            c.chart.cell = g.cell.to_f64()
+            c.chart.x = g.origin_x.to_f64()
+            c.chart.z = g.origin_z.to_f64()
+            c.chart.bed = g.heights[0..c.chart.wide * c.chart.deep].to_vec()
+            c.leg = .Pools
+        }
+        .Pools => {
+            if c.at < bones.water_count.to_u64() { c.chart.raise_pool(bones.waters[c.at]) }
+            c.at += 1
+            if c.at >= bones.water_count.to_u64() { c.leg = .Sea }
+        }
+        .Sea => if c.sail(.Inland) is .Some(sea) {
+            c.chart.arrival = move sea
+            c.leg = .Land
+        }
+        .Land => if c.sail(.Cliffs) is .Some(land) {
+            let s = c.chart.arrival.clone()
+            for i in 0..s.len() {
+                c.chart.arrival[i] = if c.chart.bed[i] < 0.0 { std.f64.min(s[i].to_f64(), FAR).to_f32() } else { -std.f64.min(land[i].to_f64(), FAR).to_f32() }
+            }
+            c.leg = .Cliffs
+        }
+        .Cliffs => if c.sail(.Waves) is .Some(cliffs) {
+            c.chart.rock = [if c.chart.bed[i] < 0.0 { std.f64.min(cliffs[i].to_f64(), SURF).to_f32() } else { 0.0 } for i in 0..cliffs.len()]
+            c.leg = .Open
+        }
+        .Open => if c.outlook.step(c.chart.bed, c.chart.wide, c.chart.deep, c.chart.cell) {
+            c.chart.open = std.mem.take(mut c.outlook.open)
+            c.at = 0
+            c.leg = .Rocks
+        }
+        .Rocks => {
+            if c.at == bones.solid_count.to_u64() {
+                c.leg = .Done
+                return true
+            }
+            let solid = bones.solids[c.at]
+            if solid.footing is .Rock | .Grass { c.chart.find_rock(solid) }
+            c.at += 1
+        }
+        .Done => return true
+    }
+    false
+}
+
+/// A pool may lie deeper than the sea and still not be a part of it.
+priv fn Soundings.raise_pool(mut s: Soundings, w: marrow.Water) {
+    if w.flow != .Pool || w.bends == 0 || w.line[0].y <= 0.05 { return }
+    for k in 0..s.bed.len() {
+        if s.bed[k] < 0.5 && outside_of(w, s.x + (k % s.wide).to_f64() * s.cell, s.z + (k / s.wide).to_f64() * s.cell) < 1.0 { s.bed[k] = 0.5 }
+    }
+}
+
+/// A placed rock that stands in the water breaks it too.
+priv fn Soundings.find_rock(mut s: Soundings, solid: marrow.Solid) {
+    let half = solid.half.length().to_f64() + solid.radius.to_f64()
+    if std.f64.abs(solid.center.y.to_f64()) > half { return }
+    let reach = half + SURF
+    let x = solid.center.x.to_f64() - s.x
+    let z = solid.center.z.to_f64() - s.z
+    let last_x = std.f64.min((s.wide - 1).to_f64(), std.f64.ceil((x + reach) / s.cell))
+    let last_z = std.f64.min((s.deep - 1).to_f64(), std.f64.ceil((z + reach) / s.cell))
+    let j = std.f64.max(0.0, std.f64.floor((z - reach) / s.cell))
+    while j <= last_z {
+        let i = std.f64.max(0.0, std.f64.floor((x - reach) / s.cell))
+        while i <= last_x {
+            let k = j.to_u64() * s.wide + i.to_u64()
+            s.rock[k] = std.f64.min(s.rock[k].to_f64(), away_from(solid, s.x + i * s.cell, 0.0, s.z + j * s.cell)).to_f32()
+            i += 1.0
+        }
+        j += 1.0
+    }
+}
+
+/// A map between its cells, as the card reads it.
+@budget(max_heap_allocs: 0)
+priv fn between(map: [f32], wide: u64, deep: u64, column: f64, row: f64) -> f32 {
+    let u = std.f64.min(std.f64.max(column, 0.0), (wide - 1).to_f64())
+    let v = std.f64.min(std.f64.max(row, 0.0), (deep - 1).to_f64())
+    let i = std.num.min(std.f64.floor(u).to_u64(), wide - 2)
+    let j = std.num.min(std.f64.floor(v).to_u64(), deep - 2)
+    let a = j * wide + i
+    let b = a + wide
+    let tu = u - i.to_f64()
+    let near = map[a].to_f64() + (map[a + 1].to_f64() - map[a].to_f64()) * tu
+    let far = map[b].to_f64() + (map[b + 1].to_f64() - map[b].to_f64()) * tu
+    (near + (far - near) * (v - j.to_f64())).to_f32()
+}
+
+priv fn Soundings.between(s: Soundings, map: [f32], x: f64, z: f64) -> f32 { between(map, s.wide, s.deep, (x - s.x) / s.cell, (z - s.z) / s.cell) }
+
+/// What the bay is like at a place. Past the charted land the bed goes on down.
+pub fn Soundings.at(s: Soundings, x: f32, z: f32) -> Sounding {
+    let px = x.to_f64()
+    let pz = z.to_f64()
+    let ox = px - std.f64.min(std.f64.max(px, s.x), s.x + (s.wide - 1).to_f64() * s.cell)
+    let oz = pz - std.f64.min(std.f64.max(pz, s.z), s.z + (s.deep - 1).to_f64() * s.cell)
+    let beyond = std.f64.sqrt(ox * ox + oz * oz).to_f32()
+    Sounding { bed: s.between(s.bed, px, pz) - beyond * 0.09, arrival: s.between(s.arrival, px, pz), open: s.between(s.open, px, pz), rock: s.between(s.rock, px, pz) }
+}
+
+/// How high the water stands there now, over y = 0. There is water where this is above the ground.
+pub fn Soundings.height(s: Soundings, x: f32, z: f32, time: f32) -> f32 {
+    let here = s.at(x, z)
+    surf.sea_height(math.Vec2.new(x, z), time, here.bed, here.arrival, here.open)
+}
+
+/// How wet the ground is at a place in the world: 1 under water or its film, 0.4 and less for sand that is only dark, 0 when dry.
+pub fn Soundings.wetness(s: Soundings, at: math.Vec3, time: f32) -> f32 {
+    let here = s.at(at.x, at.z)
+    surf.sea_wetness(math.Vec2.new(at.x, at.z), at.y, time, here.arrival, here.open)
+}
+
+/// The two rows `sounding` in `surf.ichor` finds its way by, for the block of whoever draws with the chart.
+pub fn Soundings.words(s: Soundings) -> [f32; 8] {
+    let across = s.cell * s.wide.to_f64()
+    let down = s.cell * s.deep.to_f64()
+    let row = [
+        1.0 / across, 1.0 / down, 0.5 / s.wide.to_f64() - s.x / across, 0.5 / s.deep.to_f64() - s.z / down
+        s.x, s.z, s.x + (s.wide - 1).to_f64() * s.cell, s.z + (s.deep - 1).to_f64() * s.cell
+    ]
+    let out: [f32; 8] = [0.0; 8]
+    for k in 0u64..8 { out[k] = row[k].to_f32() }
+    out
+}
+
+/// One more row of the chart, as the card reads it: bed, arrival, openness and rock in half floats.
+fn Soundings.chart_row(s: Soundings, mut bytes: Vec<u8>) {
+    if bytes.is_empty() { bytes.reserve(s.bed.len() * 8) }
+    let from = bytes.len() / 8
+    for i in from..from + s.wide {
+        for value in [s.bed[i], s.arrival[i], s.open[i], s.rock[i]] {
+            let half = stone.half(value)
+            bytes.push((half & 255).to_u8())
+            bytes.push((half >> 8).to_u8())
+        }
+    }
+}
+
+/// The pictures that everything at the water's edge is drawn with. `flesh.water.Lap` makes them, and they are lent to the sand and to the
+/// sea.
+@repr(C) @derive(Copy)
+pub struct Shallows {
+    /// Bed, arrival, openness and rock, for `sounding`.
+    pub chart: arteries.Picture
+    /// Rippled water, for `caustics`.
+    pub net: arteries.Picture
+    pub foam: arteries.Picture
+}

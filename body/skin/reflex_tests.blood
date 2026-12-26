@@ -1,0 +1,291 @@
+/// The right eight taps, and every way to get them wrong, on keys, on a pad and on glass.
+namespace skin
+
+priv fn three() -> [Card; 3] { [Card { world: 0 }, Card { world: 1 }, Card { world: 2 }] }
+
+/// The title with three worlds on it and a fourth under the skin.
+priv fn ticklish() -> Mind {
+    let m = Mind {}
+    m.show_title(three(), 0, 1.0)
+    m.tuck(Card { world: RIDE, berries: 7 })
+    m
+}
+
+priv fn came_out(m: Mind) -> bool { m.card_count == 4 }
+
+/// One arrow, the way the page hands it on.
+priv fn arrow(mut m: Mind, way: Move, now: f64) {
+    let place: f64 = match way { .Up => 3.0, .Down => 5.0, .Left => 7.0, .Right => 9.0, _ => 2.0 }
+    let _ = m.key(key_of(place), false, now)
+    m.tap(arrow_of(place), now)
+}
+
+priv fn arrows(mut m: Mind, ways: [Move], from: f64, each: f64) { for i in 0..ways.len() { arrow(mut m, ways[i], from + i.to_f64() * each) } }
+
+priv fn slide(mut m: Mind, x: f64, y: f64, now: f64) {
+    m.touch(200.0, 300.0, true, now)
+    m.lift(200.0 + x, 300.0 + y, now + 0.1)
+}
+
+priv fn slides(mut m: Mind, ways: [Move], from: f64) {
+    for i in 0..ways.len() {
+        let (x, y): (f64, f64) = match ways[i] { .Up => (8.0, -70.0), .Down => (-9.0, 80.0), .Left => (-60.0, 12.0), .Right => (64.0, -10.0), _ => (2.0, 1.0) }
+        slide(mut m, x, y, from + i.to_f64() * 0.5)
+    }
+}
+
+/// Holds the stick or the cross for `held` frames and lets go for six. Gives the time after that.
+priv fn push(mut m: Mind, way: Move, held: u32, from: f64) -> f64 {
+    let stick = match way {
+        .Up => math.Vec2 { x: 0.1, y: 1.0 }
+        .Down => math.Vec2 { x: 0.0, y: -0.9 }
+        .Left => math.Vec2 { x: -1.0, y: 0.2 }
+        .Right => math.Vec2 { x: 0.8, y: 0.0 }
+        _ => math.Vec2 {}
+    }
+    for i in 0..held + 6 {
+        let beat = marrow.Beat {}
+        beat.wish = marrow.Wish { stick: if i < held { stick } else { math.Vec2 {} }, hand: .Pad }
+        m.update(beat, Thumb {}, from + i.to_f64() / 60.0)
+    }
+    from + (held + 6).to_f64() / 60.0
+}
+
+priv fn pushes(mut m: Mind, ways: [Move], held: u32, from: f64) {
+    let now = push(mut m, .Stay, 1, from)
+    for way in ways { now = push(mut m, way, held, now) }
+}
+
+test "the right eight on the arrows bring it out, with the focus on it, and not one tap earlier" {
+    let m = ticklish()
+    for i in 0u64..8 {
+        assert !came_out(m) && m.fresh == 0
+        arrow(mut m, TAPS[i], 2.0 + i.to_f64())
+    }
+    assert came_out(m)
+    assert m.cards[3].world == RIDE && m.cards[3].berries == 7
+    assert m.open == 3 && m.point() == 3 && m.fresh == 4
+    assert m.next() == Option.Some(Errand.Found(RIDE)) && m.next() is .None
+    // It is there now, so the same again only moves through the menu.
+    arrows(mut m, TAPS, 12.0, 0.2)
+    assert m.card_count == 4 && m.next() is .None
+}
+
+test "until the last tap the title does what it always does" {
+    let shy = Mind {}
+    shy.show_title(three(), 0, 1.0)
+    let m = ticklish()
+    m.stains = 0
+    shy.stains = 0
+    for i in 0u64..7 {
+        arrow(mut m, TAPS[i], 2.0 + i.to_f64() / 5.0)
+        arrow(mut shy, TAPS[i], 2.0 + i.to_f64() / 5.0)
+        assert m.point() == shy.point() && m.open == shy.open && m.stains == shy.stains && m.stained_points == shy.stained_points
+        assert m.next() is .None
+    }
+}
+
+test "with nothing under the skin the right eight do nothing" {
+    let m = Mind {}
+    m.show_title(three(), 0, 1.0)
+    arrows(mut m, TAPS, 2.0, 0.2)
+    assert !came_out(m) && m.next() is .None
+}
+
+test "ten seconds are enough and a little more is too long" {
+    let quick = ticklish()
+    arrows(mut quick, TAPS, 2.0, 10.0 / 7.0 - 0.0001)
+    assert came_out(quick)
+    let slow = ticklish()
+    arrows(mut slow, TAPS, 2.0, 10.0 / 7.0 + 0.001)
+    assert !came_out(slow)
+    // Whoever was too slow only has to be quicker the next time.
+    arrows(mut slow, TAPS, 13.0, 0.3)
+    assert came_out(slow)
+}
+
+test "any one tap wrong and it stays where it is" {
+    for wrong in 0u64..8 {
+        for way in [Move.Stay, Move.Up, Move.Down, Move.Left, Move.Right] {
+            if way == TAPS[wrong] { continue }
+            let ways = TAPS
+            ways[wrong] = way
+            let m = ticklish()
+            for i in 0u64..8 { m.tap(ways[i], 2.0 + i.to_f64() / 5.0) }
+            assert !came_out(m)
+        }
+    }
+}
+
+test "one tap too many between the first and the last spoils it, and one before the first does not" {
+    for at in 1u64..8 {
+        for way in [Move.Stay, Move.Up, Move.Down, Move.Left, Move.Right] {
+            let m = ticklish()
+            for i in 0u64..8 {
+                if i == at { m.tap(way, 2.0) }
+                m.tap(TAPS[i], 2.0)
+            }
+            // Up a third time is one before the first, and the last one twice is one after the last.
+            assert came_out(m) == (way == .Up && at <= 2 || way == .Right && at == 7)
+        }
+    }
+    let looked = ticklish()
+    arrows(mut looked, [Move.Up, .Right, .Right, .Down], 2.0, 0.2)
+    arrows(mut looked, TAPS, 3.0, 0.2)
+    assert came_out(looked)
+}
+
+test "the other keys of the menu move it but are no part of it" {
+    let m = ticklish()
+    // W, W, S, S, A, D, A, D.
+    for (i, place) in [(0u64, 4.0f64), (1u64, 4.0), (2u64, 6.0), (3u64, 6.0), (4u64, 8.0), (5u64, 10.0), (6u64, 8.0), (7u64, 10.0)] { m.tap(arrow_of(place), 2.0 + i.to_f64() / 5.0) }
+    assert !came_out(m)
+    assert arrow_of(-1.0) == .Stay && arrow_of(2.0) == .Stay
+}
+
+test "the right eight on a pad, by a short push and by a slow one" {
+    let quick = ticklish()
+    pushes(mut quick, TAPS, 4, 2.0)
+    assert came_out(quick) && quick.point() == 3
+    // Held long enough to run on through the menu, it is still one push.
+    let slow = ticklish()
+    pushes(mut slow, TAPS, 40, 2.0)
+    assert came_out(slow)
+    let late = ticklish()
+    pushes(mut late, TAPS, 90, 2.0)
+    assert !came_out(late)
+}
+
+test "one push wrong or a button between them on a pad, and it stays where it is" {
+    let wrong = ticklish()
+    pushes(mut wrong, [Move.Up, .Up, .Down, .Down, .Left, .Right, .Right, .Left], 4, 2.0)
+    assert !came_out(wrong)
+    let many = ticklish()
+    pushes(mut many, [Move.Up, .Up, .Down, .Down, .Down, .Left, .Right, .Left, .Right], 4, 2.0)
+    assert !came_out(many)
+    let pressed = ticklish()
+    pushes(mut pressed, TAPS[0..4], 4, 2.0)
+    let beat = marrow.Beat {}
+    beat.wish = marrow.Wish { dash: true, hand: .Pad }
+    pressed.update(beat, Thumb {}, 3.0)
+    pushes(mut pressed, TAPS[4..8], 4, 3.1)
+    assert !came_out(pressed)
+}
+
+test "the right eight on glass, and what is no slide at all" {
+    let m = ticklish()
+    slides(mut m, TAPS, 2.0)
+    assert came_out(m) && m.point() == 3
+    assert slide_of(29.0, 0.0) == .Stay
+    assert slide_of(40.0, 40.0) == .Stay
+    assert slide_of(-31.0, 10.0) == .Left
+    assert slide_of(10.0, 31.0) == .Down
+}
+
+test "a tap, a second finger or one slide too many on glass spoils it" {
+    let tapped = ticklish()
+    slides(mut tapped, TAPS[0..5], 2.0)
+    slide(mut tapped, 1.0, 0.0, 5.0)
+    slides(mut tapped, TAPS[5..8], 5.5)
+    assert !came_out(tapped)
+    let two = ticklish()
+    slides(mut two, TAPS[0..7], 2.0)
+    two.touch(200.0, 300.0, true, 6.0)
+    two.touch(90.0, 300.0, false, 6.1)
+    two.lift(280.0, 300.0, 6.2)
+    two.lift(170.0, 300.0, 6.3)
+    assert !came_out(two)
+    let many = ticklish()
+    slides(mut many, [Move.Up, .Up, .Down, .Down, .Left, .Left, .Right, .Left, .Right], 2.0)
+    assert !came_out(many)
+}
+
+test "what is tapped while another menu is up counts for nothing" {
+    let settings = ticklish()
+    settings.show_settings(2.0)
+    arrows(mut settings, TAPS, 2.1, 0.1)
+    assert !came_out(settings) && settings.screen == .Settings
+    // Nor does the half of it that came before.
+    let half = ticklish()
+    arrows(mut half, TAPS[0..4], 2.0, 0.1)
+    half.show_settings(3.0)
+    half.tap(.Stay, 3.1)
+    half.leave_settings(3.2)
+    arrows(mut half, TAPS[4..8], 3.3, 0.1)
+    assert !came_out(half)
+    let paused = Mind {}
+    paused.tuck(Card { world: RIDE })
+    paused.show_pause(0, 1.0)
+    arrows(mut paused, TAPS, 2.0, 0.1)
+    assert paused.card_count == 0
+}
+
+test "brought out by what Bun has done, it is new once and then simply there" {
+    let m = ticklish()
+    m.bring_out()
+    assert came_out(m) && m.fresh == 4 && m.point() == 3
+    assert m.next() == Option.Some(Errand.Found(RIDE))
+    m.bring_out()
+    assert m.card_count == 4 && m.next() is .None
+    m.show_settings(2.0)
+    assert m.fresh == 0
+    m.leave_settings(3.0)
+    assert m.fresh == 0 && came_out(m)
+    m.go(.Accept, 3.2)
+    assert m.next() == Option.Some(Errand.Travel(RIDE))
+}
+
+test "whoever comes back from the wave finds its picture chosen, and Play goes there again" {
+    let m = Mind {}
+    m.show_title([Card { world: 0 }, Card { world: 1 }, Card { world: 2 }, Card { world: RIDE }], 1, 1.0)
+    m.choose(RIDE)
+    assert m.open == 3 && m.point() == PLAY && m.fresh == 0
+    m.go(.Accept, 1.1)
+    assert m.next() == Option.Some(Errand.Travel(RIDE))
+}
+
+test "on the wave there is no checkpoint to go back to, no clock and no golden berry" {
+    let m = Mind {}
+    m.world = RIDE
+    m.show_pause(0, 1.0)
+    for point in [RESUME, RESTART, PAUSE_SETTINGS, PAUSE_TITLE, RESUME] {
+        assert m.point() == point && row_of(.Pause, point, shown(m)) == m.nav.row
+        m.go(.Down, 1.1)
+    }
+    assert row_of(.Pause, CHECKPOINT, shown(m)) == NOWHERE
+    assert so_far_golden(0, 0).is_empty()
+    let list = ending_list(Trip { berries: 31, seconds: 210.0 }, true)
+    assert list.contains("31 blueberries") && !list.contains("on the trail")
+    assert world_bests(Card { world: RIDE }).is_empty()
+    let told = world_bests(Card { world: RIDE, berries: 31 })
+    assert told.contains("most blueberries in one trip: 31") && !told.contains("quickest")
+}
+
+test "the markup brings no style of its own, because the page would not take it" {
+    assert !markup().contains("style=")
+    let all = [Card { world: 0 }, Card { world: 1 }, Card { world: 2 }, Card { world: RIDE }]
+    assert !gaps(all, 0).contains("style=")
+    for leaf in 1..=FLYING { assert sheet().contains(".warm-flurry > :nth-child($leaf) { --x: ") }
+}
+
+test "nobody who has not found it reads a word of it" {
+    assert !markup().contains("Surf") && !markup().contains("wave") && !sheet().contains("urf")
+    assert !gaps(three(), 0).contains("Surf") && !gaps(three(), 0).contains("warm-swell") && !gaps(three(), 0).contains("7b.webp") && !sheet().contains("7b.webp")
+    let one_more = [Card { world: 0 }, Card { world: 1 }, Card { world: 2 }, Card { world: RIDE }]
+    let markup = gaps(one_more, 3)
+    // Only the new one, so the others are left as they are.
+    assert markup.contains("data-point=\"3\"") && !markup.contains("data-point=\"2\"") && markup.contains("Blood Surf")
+}
+
+test "a second finger on the pause mark pauses at once, on anything else it does nothing, and in a menu neither" {
+    let m = Mind {}
+    m.touch_beside(PAUSE_MARK, 1.0)
+    assert m.next() == Option.Some(Errand.Pause) && m.next() == Option.None
+    m.touch_beside(NOWHERE, 1.1)
+    m.touch_beside(RESTART, 1.2)
+    assert m.next() == Option.None
+    m.show_pause(0, 2.0)
+    while m.next().is_some() {}
+    m.touch_beside(PAUSE_MARK, 2.1)
+    assert m.next() == Option.None
+}

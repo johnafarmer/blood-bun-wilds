@@ -1,0 +1,18 @@
+// Every level of every layer, laid out in squares of 16 pixels: levels to the right, layers downward. Four texels of a level fill a square.
+material { stack: texture<layers>, count: vec2 }
+varying { at: vec2 }
+output { color: vec4 }
+
+@canvas fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 4 - 1
+    varying.at = vec2(corner.x + 1, 1 - corner.y) * 0.5
+    vec4(corner, 0, 1)
+}
+
+fn fragment() {
+    let square = varying.at * material.count
+    let level = floor(square.x)
+    let layer = min(i32(square.y), 1)
+    let color = material.stack.sample_level(fract(square), layer, level)
+    output.color = if level > 2.5 || square.y >= 2 { vec4(0, 0, 0, 1) } else { vec4(color.rgb, 1) }
+}

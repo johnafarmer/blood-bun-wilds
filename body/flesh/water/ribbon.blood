@@ -1,0 +1,188 @@
+/// All the slow water of a world as one strip of triangles, with everything the picture needs to know at each point.
+namespace flesh.water
+
+/// What the water of a world has to know about its pieces, by name. Meters at scale 1.
+pub struct Plan {
+    /// How far round the pieces a stream bends about.
+    pub stones: Vec<(str, f64)>
+    /// The drifters that float: half their length along z, and how thick they are.
+    pub floats: Vec<(str, f64, f64)>
+    /// The pieces a fall throws spray off: how high the top is, and half its flat width and depth.
+    pub anvils: Vec<(str, (f64, f64, f64))>
+    /// Colors on the bed, as an artist picks them: pebbles, and a leaf now and then.
+    pub pebbles: Vec<u32>
+    pub leaf: u32
+}
+
+pub fn forest_water() -> Plan {
+    Plan {
+        stones: [("stone-step-a", 0.7), ("stone-step-b", 0.55), ("stone-step-c", 0.45), ("boulder-a", 1.4), ("boulder-b", 1.0), ("boulder-c", 1.8)]
+        floats: [("log-float", 1.28, 0.32)]
+        anvils: [
+            ("ledge-a", (1.2, 1.79, 1.04)), ("ledge-b", (1.2, 1.29, 0.69)), ("boulder-a", (1.4, 0.51, 0.51)), ("boulder-b", (0.9, 0.51, 0.51))
+        ]
+        pebbles: [0x83705b, 0xb9a382, 0x645c57, 0xd2bd98, 0x6a7268], leaf: 0xad5a1f
+    }
+}
+
+@derive(Copy)
+priv struct Stone { x: f64, y: f64, z: f64, radius: f64 }
+
+/// Fifteen numbers a point: its place, how far the bank stands over the water, the channel (meters across, meters along, speed, meters from
+/// the edge), the flow (which way, how fast, how much it boils) and the eddy (a sideways drift, and meters to the nearest stone).
+priv const RIBBON_ROW: u64 = 15
+
+priv struct Ribbon { points: Vec<f32> = [], order: Vec<u32> = [], reaches: Vec<Reach> = [] }
+
+/// A few rows that are drawn or left out together.
+@derive(Copy)
+priv struct Reach { draw: arteries.Draw, chunk: flesh.Chunk }
+
+/// What stones and falls do to the water at one point.
+@derive(Copy)
+priv struct Stir { eddy: f64 = 0.0, x: f64 = 0.0, z: f64 = 0.0, gap: f64 = 2.0 }
+
+priv fn stir(stones: [Stone], falls: [Descent], x: f64, y: f64, z: f64, dx: f64, dz: f64) -> Stir {
+    let s = Stir {}
+    for p in stones {
+        if std.f64.abs(x - p.x) > p.radius * 5.0 || p.y > y + 0.16 || p.y + p.radius * 1.3 < y { continue }
+        let rx = (x - p.x) / p.radius
+        let rz = (z - p.z) / p.radius
+        let r = long(rx, rz)
+        s.gap = std.f64.min(s.gap, (r - 1.0) * p.radius)
+        let spin = 0.117 * (1.0 - ramp(1.0, 2.45, r))
+        s.x += rz * spin
+        s.z -= rx * spin
+        let along = rx * dx + rz * dz
+        let side = std.f64.abs(rx * dz - rz * dx)
+        let wake = 1.0 - ramp(0.6, 1.55, side + std.f64.max(0.0, along) * 0.1)
+        s.eddy = std.f64.max(s.eddy, wake * ramp(-1.3, 0.5, along) * (1.0 - ramp(1.0, 4.8, along)))
+    }
+    for f in falls {
+        if std.f64.abs(y - f.toe.y) >= 1.0 { continue }
+        let a = x - f.toe.x
+        let b = z - f.toe.z
+        let side = std.f64.max(0.0, std.f64.abs(a * f.z - b * f.x) - f.spread)
+        let along = a * f.x + b * f.z
+        let boil = 1.0 - ramp(0.19, 1.42, long(along, side))
+        let wash = 1.0 - ramp(0.0, 4.7, long(along * (if along < 0.0 { 2.0 } else { 1.0 }), side * 1.5))
+        s.eddy = std.f64.max(s.eddy, boil * 1.18 + wash * 0.82)
+        let outward = wash * 0.38 / std.f64.max(0.6, long(a, b))
+        s.x += outward * (a + f.x * 0.48)
+        s.z += outward * (b + f.z * 0.48)
+    }
+    s
+}
+
+/// Points across the water and triangles in all, for low, medium, high and ultra.
+priv const COLUMNS: [f64; 4] = [12.0, 22.0, 34.0, 50.0]
+priv const TRIANGLES: [f64; 4] = [6800.0, 22000.0, 60000.0, 98000.0]
+
+/// The pieces of a world that the water bends about, where they stand. `known` has their numbers and how far round they are.
+priv fn stones_of(bones: marrow.Bones, known: [(u32, f64)]) -> Vec<Stone> {
+    let stones: Vec<Stone> = []
+    for p in bones.placed[0..bones.placed_count.to_u64()] {
+        for (piece, size) in known {
+            if p.piece == piece { stones.push(Stone { x: p.at.x.to_f64(), y: p.at.y.to_f64(), z: p.at.z.to_f64(), radius: size * p.scale.to_f64() }) }
+        }
+    }
+    stones
+}
+
+priv fn ribbon(bones: marrow.Bones, stones: [Stone], tier: u64) -> Ribbon {
+    let waters = bones.waters[0..bones.water_count.to_u64()]
+    let falls = [descent(w, waters) for w in waters if is_fall(w)]
+    let lips = [bend(w, 0) for w in waters if is_fall(w)]
+    let length = 0.0
+    for w in waters {
+        if w.flow == .Fall || w.bends == 0 { continue }
+        let path = bends(w)
+        length += path[0].half + path[path.len() - 1].half
+        for i in 1..path.len() { length += long(path[i].x - path[i - 1].x, path[i].z - path[i - 1].z) }
+    }
+    let spacing = std.f64.max(0.13, 2.0 * COLUMNS[tier] * length / TRIANGLES[tier])
+    let strips: Vec<Vec<Row>> = []
+    let count: u64 = 0
+    for w in waters {
+        if w.flow == .Fall || w.bends == 0 { continue }
+        let path = bends(w)
+        let rows = basin(w.flow, path, spacing) ?? sections(path, spacing, lips)
+        count += rows.len() - 1
+        strips.push(rows)
+    }
+    let r = Ribbon {}
+    if count == 0 { return r }
+    let columns = std.f64.max(2.0, std.f64.min(COLUMNS[tier], std.f64.floor(TRIANGLES[tier] / (2.0 * count.to_f64())))).to_u64()
+    let stride = std.f64.ceil(8.0 / spacing).to_u64()
+    let k: u64 = 0
+    for w in waters {
+        if w.flow == .Fall || w.bends == 0 { continue }
+        pour_strip(mut r, bones.ground, w, strips[k], columns, stride, stones, falls)
+        k += 1
+    }
+    r
+}
+
+priv fn pour_strip(mut r: Ribbon, ground: marrow.Ground, w: marrow.Water, rows: [Row], columns: u64, stride: u64, stones: [Stone], falls: [Descent]) {
+    let path = bends(w)
+    let pool = basin(w.flow, path, 1.0).is_some()
+    let sign = if w.speed < 0.0 { -1.0 } else { 1.0 }
+    let base = pace(w)
+    let distance = 0.0
+    let first = r.points.len()
+    let start = r.order.len()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let speed = current(w, row.half, row.slope * sign)
+        // Meters along are counted in time, so the pattern flows on through a change of width without stretching.
+        if i > 0 { distance += long(row.x - rows[i - 1].x, row.z - rows[i - 1].z) * if speed != 0.0 { base / speed } else { 1.0 } }
+        let size = long(row.dx, row.dz)
+        let dx = row.dx / if size > 0.0 { size } else { 1.0 }
+        let dz = row.dz / if size > 0.0 { size } else { 1.0 }
+        for j in 0..=columns {
+            let u = (j * 2).to_f64() / columns.to_f64() - 1.0
+            let x = row.x + row.dz * row.half * u
+            let z = row.z - row.dx * row.half * u
+            let s = stir(stones, falls, x, row.y, z, dx * sign, dz * sign)
+            // The last few centimeters go up the bank as a damp film.
+            let over = flesh.ground_height(ground, x, z) - row.y
+            let margin = if pool { shore(path, x, z) } else { (1.0 - std.f64.abs(u)) * row.half }
+            let point = (r.points.len() / RIBBON_ROW).to_u32()
+            for f in [
+                x, row.y + clamped(over + 0.008, 0.0, 0.15), z, over
+                u * (if pool { row.half } else { path[0].half }), distance, base, margin
+                dx, dz, std.f64.abs(speed), s.eddy, s.x, s.z, s.gap
+            ] { r.points.push(f.to_f32()) }
+            if i > 0 && j > 0 {
+                let up = columns.to_u32() + 1
+                for p in [point - up - 1, point - 1, point, point, point - up, point - up - 1] { r.order.push(p) }
+            }
+        }
+        if i > 0 && (i % stride == 0 || i == rows.len() - 1) {
+            r.reaches.push(reach_of(r.points, RIBBON_ROW, first, start, r.order.len(), 0.13))
+            first = r.points.len() - (columns + 1) * RIBBON_ROW
+            start = r.order.len()
+        }
+    }
+}
+
+/// The ball round the points from `first` on, with room for the highest wave.
+priv fn reach_of(points: [f32], row: u64, first: u64, start: u64, end: u64, margin: f32) -> Reach {
+    let low = math.Vec3.new(points[first], points[first + 1], points[first + 2])
+    let high = low
+    let at = first
+    while at < points.len() {
+        let p = math.Vec3.new(points[at], points[at + 1], points[at + 2])
+        low = low.min(p)
+        high = high.max(p)
+        at += row
+    }
+    let center = low.add(high).scale(0.5)
+    let radius: f32 = 0.0
+    at = first
+    while at < points.len() {
+        radius = std.f32.max(radius, center.distance(math.Vec3.new(points[at], points[at + 1], points[at + 2])))
+        at += row
+    }
+    Reach { draw: arteries.Draw { first: start.to_u32(), count: (end - start).to_u32() }, chunk: flesh.Chunk { center, radius: radius + margin } }
+}

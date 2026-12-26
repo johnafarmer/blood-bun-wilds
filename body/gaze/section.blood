@@ -1,0 +1,88 @@
+/// A clean slice straight down through a hollow: floor, ceiling and the soft middle.
+namespace gaze
+
+priv const FLOOR_STEP: f64 = 0.1
+priv const FLOOR_SEARCH: f64 = 2.8
+
+/// `ceiling` is infinite under open sky.
+@derive(Copy)
+priv struct Section { floor: f64 = 0.0, ceiling: f64 = std.f64.INFINITY, center: f64 = 0.0 }
+
+/// Halves the way between a free height and a solid one until the surface is found. Answers the last free height.
+priv fn surface_between<F: Feeler>(s: Sense<F>, x: f64, z: f64, free: f64, solid: f64) -> f64 {
+    let open = free
+    let shut = solid
+    for _ in 0..5 {
+        let mid = (open + shut) * 0.5
+        if room(s, Spot { x, y: mid, z }) > 0.0 { open = mid } else { shut = mid }
+    }
+    open
+}
+
+/// The hollow at x, z whose middle is nearest to a height.
+priv fn section_at<F: Feeler>(s: Sense<F>, x: f64, near: f64, z: f64) -> Section {
+    let y = near + FLOOR_SEARCH
+    let bottom = near - FLOOR_SEARCH
+    let free = room(s, Spot { x, y, z }) > 0.0
+    let covered = !free
+    let free_top = y
+    let solid_top = y
+    let best = std.f64.INFINITY
+    let floor_free = 0.0
+    let floor_solid = 0.0
+    let roof_free = 0.0
+    let roof_solid = 0.0
+    while y > bottom {
+        let next = y - FLOOR_STEP
+        let next_free = room(s, Spot { x, y: next, z }) > 0.0
+        if !free && next_free {
+            free = true
+            covered = true
+            free_top = next
+            solid_top = y
+        } else if free && !next_free {
+            if covered {
+                let mid = (free_top + (y + next) * 0.5) * 0.5
+                let away = std.f64.abs(mid - near)
+                if away < best {
+                    best = away
+                    floor_solid = next
+                    floor_free = y
+                    roof_free = free_top
+                    roof_solid = solid_top
+                }
+            }
+            free = false
+        } else if !free {
+            covered = true
+        }
+        y = next
+    }
+    if best < std.f64.INFINITY {
+        let floor = surface_between(s, x, z, floor_free, floor_solid)
+        let ceiling = surface_between(s, x, z, roof_free, roof_solid)
+        return Section { floor, ceiling, center: (ceiling + floor) * 0.5 }
+    }
+    let floor = open_floor(s, x, near, z)
+    Section { floor, center: floor }
+}
+
+/// The ground under open sky: down from a free height, or up from one inside it.
+priv fn open_floor<F: Feeler>(s: Sense<F>, x: f64, near: f64, z: f64) -> f64 {
+    let y = near
+    let sunk = room(s, Spot { x, y, z }) <= 0.0
+    let count = std.f64.ceil((2.0 * FLOOR_SEARCH) / FLOOR_STEP).to_u32()
+    for _ in 0..count {
+        let next = if sunk { y + FLOOR_STEP } else { y - FLOOR_STEP }
+        if (room(s, Spot { x, y: next, z }) <= 0.0) != sunk {
+            return if sunk { surface_between(s, x, z, next, y) } else { surface_between(s, x, z, y, next) }
+        }
+        y = next
+    }
+    y
+}
+
+/// The middle of the hollow, if the height asked for lies in it.
+priv fn middle_of(cut: Section, near: f64) -> f64 {
+    if std.f64.is_finite(cut.ceiling) && near >= cut.floor && near <= cut.ceiling { cut.center } else { near }
+}

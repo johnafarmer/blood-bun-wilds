@@ -1,0 +1,71 @@
+/// The curl comes after whoever dawdles, and lets a good line run.
+namespace rush
+
+@tag("native")
+test "hands off, the lip comes over him again and again, and the foam is always behind the mouth" {
+    let r = Ride.new()
+    r.start(0.0)
+    let (over, under) = (0u32, false)
+    while r.along < INSIDE.to_f64() {
+        r.wish(marrow.Wish {})
+        r.step()
+        let gap = r.front.now - r.along
+        if gap > 14.0 && !under {
+            over += 1
+            under = true
+        }
+        if gap < 5.0 { under = false }
+        assert r.is_washed() || (r.foam < r.front.now - 20.0 && r.foam < r.along)
+        assert r.surge >= 0.0 && r.surge <= 1.0
+    }
+    assert over >= 3
+}
+
+@tag("native")
+test "danger is near nothing far ahead of the curl, more under the lip, and all there is with the foam at his tail" {
+    let r = Ride.new()
+    r.start_at(0.0, 300.0)
+    r.front.now = 285.0
+    r.foam = 254.0
+    assert r.danger() == 0.0
+    r.front.now = 303.0
+    r.foam = 272.0
+    let lip = r.danger()
+    assert lip > 0.2 && lip < 0.5
+    r.front.now = 327.0
+    r.foam = 297.0
+    assert r.danger() > 0.9
+}
+
+@tag("native")
+test "before the foam is there he hears of it once, and the last of the way is calm" {
+    let r = Ride.new()
+    r.start(0.0)
+    let (warned, near) = (0u32, false)
+    while !r.home {
+        r.wish(marrow.Wish {})
+        r.step()
+        if r.did == .Warned {
+            assert !near
+            warned += 1
+            near = true
+        }
+        if r.along - r.foam > 9.0 { near = false }
+        if r.along > HOMEWARD.to_f64() + 100.0 { assert r.surge == 0.0 && r.danger() < 0.5 }
+    }
+    assert warned > 0
+}
+
+@tag("native")
+test "nobody is caught in the air: the lip waits until he is down" (number: u64) {
+    let r = Ride.new()
+    r.start_at(0.0, 200.0 + (number % 9).to_f64() * 100.0)
+    let seed = marrow.Seed.new(number.to_u32())
+    let last = marrow.Wish {}
+    for _ in 0..3600 {
+        r.wish(cat(r, mut seed, mut last))
+        r.step()
+        let caught = r.on == .Air && r.along < INSIDE.to_f64() && (r.front.now - r.along >= 2.0 || r.did == .Warned)
+        assert !caught
+    }
+}

@@ -1,0 +1,178 @@
+/// How a shape is squeezed small and let out again. Numbers leave as one of 16 kinds each, and every kind that
+/// comes often is cheap to say again: the chances are learned on the way, the same on both sides, and nothing about
+/// them is stored. What cannot be guessed drips past on the side as plain bits.
+namespace bank
+
+/// Chances are counted in shares of this. A power of two, so letting out needs no division.
+pub const WHOLE: u32 = 32768
+/// The coder's rest state. It ends here again when nothing was spilled.
+pub const CALM: u32 = 65536
+pub const KINDS: u64 = 16
+
+/// Sixteen kinds to a cell, each with the share below it. A cell leans toward what it just saw.
+pub struct Habits {
+    pub shares: Vec<i16>
+    /// How often each cell was asked, up to where that stops mattering.
+    pub worn: Vec<u8>
+}
+
+/// Where the shares would stand if only kind `s` ever came. Every kind keeps at least one share, so none is ever
+/// impossible. Row `s` holds 16 of them.
+priv const LEAN: [i16; 256] = lean()
+
+priv fn lean() -> [i16; 256] {
+    let out: [i16; 256] = [0; 256]
+    for s in 0u64..16 {
+        for i in 0u64..16 { out[s * 16 + i] = if i > s { 32752 + i.to_i16() } else { i.to_i16() } }
+    }
+    out
+}
+
+pub fn Habits.new(cells: u64) -> Habits {
+    let h = Habits { shares: Vec.filled(cells * KINDS, 0i16), worn: Vec.filled(cells, 0u8) }
+    h.forget()
+    h
+}
+
+/// Back to knowing nothing, with every kind as likely as the next.
+pub fn Habits.forget(mut h: Habits) {
+    for i in 0..h.shares.len() { h.shares[i] = ((i % KINDS) * 2048).to_i16() }
+    for w in mut h.worn { w = 0 }
+}
+
+/// Leans a cell toward `kind`: fast while it is new, slower once it has seen a little.
+@inline(always) @overflow(wrap)
+pub fn Habits.learn(mut h: Habits, cell: u64, kind: u64) {
+    let worn = h.worn[cell]
+    let rate = 3 + (worn >> 3).to_i16()
+    if worn < 24 { h.worn[cell] = worn + 1 }
+    let at = cell * KINDS
+    let now = std.simd.i16x16.load_slice(h.shares, at)
+    let goal = std.simd.i16x16.load_slice(LEAN, kind * KINDS)
+    std.simd.i16x16.store_slice(now + ((goal - now) >> std.simd.i16x16.splat(rate)), mut h.shares, at)
+}
+
+/// Lets a squeezed shape out, a number at a time.
+@derive(Copy)
+pub struct Drip {
+    words: [u8]
+    at: u64
+    state: u32
+    spill: [u8]
+    spill_at: u64
+    held: u64
+    held_bits: u32
+}
+
+/// How far a stream was read, to go on from there in a later call.
+@derive(Copy)
+struct Pause { at: u64 = 0, state: u32 = 0, spill_at: u64 = 0, held: u64 = 0, held_bits: u32 = 0 }
+
+fn Drip.pause(d: Drip) -> Pause { Pause { at: d.at, state: d.state, spill_at: d.spill_at, held: d.held, held_bits: d.held_bits } }
+
+fn Drip.go_on(words: [u8], spill: [u8], p: Pause) -> Drip {
+    Drip { words, at: p.at, state: p.state, spill, spill_at: p.spill_at, held: p.held, held_bits: p.held_bits }
+}
+
+/// Reads 16 bits, or nothing past the end: a cut bag is told by its state at the end, not in every step.
+@inline(always) @overflow(wrap)
+priv fn Drip.word(mut d: Drip) -> u32 {
+    let at = d.at
+    d.at = at + 2
+    if at + 2 <= d.words.len() { std.bytes.load_u16_le(d.words, at).to_u32() } else { 0 }
+}
+
+pub fn Drip.open(words: [u8], spill: [u8]) -> Drip {
+    let d = Drip { words, at: 0, state: 0, spill, spill_at: 0, held: 0, held_bits: 0 }
+    let high = d.word()
+    d.state = high << 16 | d.word()
+    d
+}
+
+/// The next kind, 0 to 15, by the habits of one cell.
+@inline(always) @overflow(wrap)
+pub fn Drip.kind(mut d: Drip, mut h: Habits, cell: u64) -> u64 {
+    let at = cell * KINDS
+    let here = d.state & (WHOLE - 1)
+    let below = std.simd.i16x16.load_slice(h.shares, at) <= std.simd.i16x16.splat(here.to_i16())
+    let kind = (below.bitmask().popcount() - 1).to_u64() & 15
+    let from = h.shares[at + kind].to_u32()
+    let to = if kind == 15 { WHOLE } else { h.shares[at + kind + 1].to_u32() }
+    let state = (to - from) * (d.state >> 15) + here - from
+    d.state = if state < CALM { state << 16 | d.word() } else { state }
+    h.learn(cell, kind)
+    kind
+}
+
+/// The next `count` plain bits, at most 32.
+@inline(always) @overflow(wrap)
+pub fn Drip.plain(mut d: Drip, count: u32) -> u32 {
+    if d.held_bits < 32 {
+        if d.spill_at + 4 <= d.spill.len() {
+            d.held |= std.bytes.load_u32_le(d.spill, d.spill_at).to_u64() << d.held_bits.to_u64()
+        } else {
+            for k in 0u64..4 {
+                if d.spill_at + k < d.spill.len() { d.held |= d.spill[d.spill_at + k].to_u64() << (d.held_bits.to_u64() + 8 * k) }
+            }
+        }
+        d.spill_at += 4
+        d.held_bits += 32
+    }
+    let out = (d.held & ((1u64 << count.to_u64()) - 1)).to_u32()
+    d.held = d.held >> count.to_u64()
+    d.held_bits -= count
+    out
+}
+
+/// Whether it ran exactly dry: everything read, nothing left over and nothing made up. A cut bag always fails this,
+/// a changed one nearly always.
+pub fn Drip.dry(d: Drip) -> bool {
+    let read = d.spill_at * 8 - d.held_bits.to_u64()
+    d.state == CALM && d.at == d.words.len() && (read + 7) / 8 == d.spill.len()
+}
+
+/// Cells one column of numbers uses: 18 for the size of the next number by what came before it, one for very large
+/// ones, and 20 for its sign and first bits by its size.
+pub const COLUMN_CELLS: u64 = 39
+pub const SIZE_CELLS: u64 = 18
+
+/// The next whole number of a column whose cells start at `first`, and its size: how many bits it takes, 0 for 0.
+@inline(always) @overflow(wrap)
+pub fn Drip.number(mut d: Drip, mut h: Habits, first: u64, seen: u64) -> (i32, u32) {
+    let size = d.kind(mut h, first + seen).to_u32()
+    if size == 0 { return (0, 0) }
+    if size == 15 { size += d.kind(mut h, first + SIZE_CELLS).to_u32() }
+    // The sign and up to two bits under the first go through habits, the rest is noise.
+    let head = d.kind(mut h, first + SIZE_CELLS + 1 + std.num.min(size.to_u64(), 19)).to_u32()
+    let bits = size - 1
+    let known = std.num.min(bits, 2)
+    let rest = std.num.min(bits - known, 24)
+    let whole = ((1u32 << known | head & ((1 << known) - 1)) << rest) | d.plain(rest)
+    (if head >> known & 1 == 1 { -whole.to_i32() } else { whole.to_i32() }, size)
+}
+
+/// Cells for a column of long numbers, up to 32 bits: 33 for the size of the next by the size before it, and 11 for
+/// what is left of the size, the sign and the first bit.
+pub const LONG_CELLS: u64 = 44
+pub const LONG_SIZES: u64 = 33
+
+/// The next long number of a column whose cells start at `first`, and how many bits it takes.
+@inline @overflow(wrap)
+pub fn Drip.long(mut d: Drip, mut h: Habits, first: u64, seen: u64) -> (i32, u32) {
+    let thirds = std.num.min(d.kind(mut h, first + seen), 10)
+    let head = d.kind(mut h, first + LONG_SIZES + thirds).to_u32()
+    let size = std.num.min(thirds.to_u32() * 3 + head % 3, 32)
+    if size == 0 { return (0, 0) }
+    let top: u32 = if size > 1 { 1 } else { 0 }
+    let rest = size - 1 - top
+    let whole = ((1u32 << top | head / 6 & top) << rest) | d.plain(rest)
+    (if head / 3 % 2 == 1 { -whole.to_i32() } else { whole.to_i32() }, size)
+}
+
+/// Floats and whole numbers on one line, in order, each one step from the next. Near values are a small number apart,
+/// and nothing is lost: every pattern of bits has its own place, and minus nothing is not nothing.
+@inline
+pub fn place_of(bits: u32) -> i32 { if bits >> 31 == 1 { ~(bits & 0x7fffffff).to_i32() } else { bits.to_i32() } }
+
+@inline
+pub fn bits_at(place: i32) -> u32 { if place < 0 { (~place).to_u32() | 0x80000000 } else { place.to_u32() } }

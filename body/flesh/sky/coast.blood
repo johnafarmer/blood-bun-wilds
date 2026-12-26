@@ -1,0 +1,30 @@
+/// Hangs the coast's sky behind everything. Add it after the other solids: it only fills the gaps they leave.
+namespace flesh.sky
+
+@repr(C) @derive(Copy)
+pub struct CoastSky {
+    /// How far round the clouds have drifted, and the room a block of sixteen bytes leaves.
+    priv drift: [f32; 4] = [0.0; 4]
+}
+
+pub fn CoastSky.carry(mut sky: CoastSky, old: CoastSky) { sky.drift = old.drift }
+
+/// A whole turn takes about an hour in an ordinary breeze.
+@budget(max_heap_allocs: 0)
+pub fn CoastSky.update(mut sky: CoastSky, beat: marrow.Beat) {
+    if beat.paused || beat.calm { return }
+    sky.drift[0] += (beat.wind.toward.x + beat.wind.toward.z) * beat.wind.speed * beat.dt * 0.00016
+}
+
+/// `heaping` has to be dry. The small clouds are the same noise that weathers the stone, so the stone goes first.
+pub fn CoastSky.add(mut sky: CoastSky, mut t: flesh.Tray, mut tape: veins.Tape, heaping: Heaping, stone: flesh.stone.Stone) needs { veins.Page } {
+    let s = t.surface
+    let round = flesh.painted(s, HEAPS_WIDE, HEAPS_HIGH, heaping.pixels, arteries.Filter { repeat: true })
+    let block = s.buffer(.Uniform, 16)
+    s.stream(mut tape, block, sky.drift)
+    let style = arteries.Style { depth: .Read, colors: t.colors() }
+    let p = s.pipeline(coast.pour(if t.budget.motion { .Moving } else { .Still }), move style, move [])
+    let paint = arteries.Paint { blocks: [block], images: [stone.noise, round] }
+    let batch = arteries.Batch { mesh: p.mesh(move [], .None), groups: [t.group(p, .Solid), p.group(1, move paint)] }
+    t.add(.Solid, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: 3 } }])
+}

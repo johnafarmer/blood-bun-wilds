@@ -1,0 +1,144 @@
+/// Small fish in the tide pools, that burst apart and gather again.
+namespace flesh.life
+
+priv const FISH_SEEN: f64 = 17.0
+priv const SCHOOL: u64 = 11
+/// Meters from the middle of a school's water to its edge, at most.
+priv const PATCH: f64 = 1.7
+
+@repr(C) @derive(Copy)
+priv struct Minnow {
+    at: [f64; 3] = [0.0; 3]
+    vx: f64 = 0.0
+    vz: f64 = 0.0
+    yaw: f64 = 0.0
+    beat: f64 = 0.0
+    phase: f64 = 0.0
+    depth: f64 = 0.0
+    size: f64 = 1.0
+    fear: f64 = 0.0
+}
+
+@repr(C) @derive(Copy)
+priv struct School { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, half: f64 = 0.0, phase: f64 = 0.0, fish: [Minnow; 11] = [Minnow {}; 11] }
+
+@repr(C) @derive(Copy)
+priv struct Schools { each: [School; 6] = [School {}; 6], count: u32 = 0 }
+
+/// The part of a wide pool where a school is seen from his way: open water with no slab over it.
+priv fn patch_of(bones: marrow.Bones, rocks: [math.Vec3], pool: Basin, mut dice: marrow.Seed) -> Basin {
+    if pool.half <= PATCH { return pool }
+    let best = pool
+    let score = std.f64.INFINITY
+    for _ in 0..160 {
+        let a = dice.next() * 6.28
+        let r = std.f64.sqrt(dice.next()) * (pool.half - PATCH)
+        let x = pool.x + std.f64.sin(a) * r
+        let z = pool.z + std.f64.cos(a) * r
+        if land_at(bones, x, z) > pool.y - 0.25 { continue }
+        let clear = std.f64.INFINITY
+        for rock in rocks { clear = std.f64.min(clear, flat(rock.x.to_f64() - x, rock.z.to_f64() - z)) }
+        let (_, away) = beside_path(bones, x, z)
+        let now = std.f64.abs(away - 2.0) + std.f64.max(0.0, 3.2 - clear) * 3.0
+        if now >= score { continue }
+        score = now
+        best = Basin { x, y: pool.y, z, half: PATCH }
+    }
+    best
+}
+
+priv fn settle_fish(mut s: Schools, bones: marrow.Bones, rocks: [math.Vec3]) {
+    s.count = 0
+    let dice = marrow.Seed.new(bones.seed ^ 0xf154)
+    // A school wants water it can turn in.
+    let waters: Vec<Basin> = []
+    for p in tide_pools(bones) { if p.half > 1.4 && land_at(bones, p.x, p.z) < p.y - 0.28 && waters.len() < 6 { waters.push(patch_of(bones, rocks, p, mut dice)) } }
+    for w in waters {
+        let school = School { x: w.x, y: w.y, z: w.z, half: w.half, phase: dice.next() * 6.28 }
+        for i in 0..SCHOOL {
+            let x = w.x + (dice.next() - 0.5) * w.half * 0.6
+            let z = w.z + (dice.next() - 0.5) * w.half * 0.6
+            let yaw = dice.next() * 6.28
+            let beat = dice.next() * 6.0
+            let phase = dice.next() * 6.28
+            let depth = 0.3 + dice.next() * 0.45
+            school.fish[i] = Minnow { at: [x, w.y - 0.2, z], yaw, beat, phase, depth, size: 0.85 + dice.next() * 0.45 }
+        }
+        s.each[s.count.to_u64()] = school
+        s.count += 1
+    }
+}
+
+/// The school drifts round its pool, and each keeps its own place in it.
+priv fn swim(mut f: Minnow, s: School, bones: marrow.Bones, beat: marrow.Beat) {
+    let dt = beat.dt.to_f64()
+    let t = beat.time + s.phase
+    let own = f.phase + t * 0.5
+    let r = 0.18 + 0.3 * (0.5 + 0.5 * std.f64.sin(f.phase * 3.0 + t * 0.4))
+    let wx = (s.x + std.f64.sin(t * 0.16) * s.half * 0.36 + std.f64.sin(own) * r - f.at[0]) * 0.9
+    let wz = (s.z + std.f64.cos(t * 0.21) * s.half * 0.36 + std.f64.cos(own) * r - f.at[2]) * 0.9
+    let dx = f.at[0] - beat.bun.at.x.to_f64()
+    let dz = f.at[2] - beat.bun.at.z.to_f64()
+    let far = flat(dx, dz)
+    let gap = if far > 0.0 { far } else { 1.0 }
+    // A shadow over the water is enough, his feet in it more so.
+    let near = 1.0 - soft(0.7, if beat.bun.wade > 0.02 { 2.6 } else { 1.7 }, gap)
+    f.fear = std.f64.max(near, easing(f.fear, 0.0, 0.9, dt))
+    if near > 0.0 {
+        let swerve = std.f64.sin(f.phase * 7.0) * 0.9
+        let c = std.f64.cos(swerve)
+        let k = std.f64.sin(swerve)
+        wx += (dx * c + dz * k) / gap * 3.4 * near
+        wz += (dz * c - dx * k) / gap * 3.4 * near
+    }
+    // Turned back by the edge of the pool, and by its floor as it rises.
+    let ox = f.at[0] - s.x
+    let oz = f.at[2] - s.z
+    let out = flat(ox, oz)
+    let room = s.half * 0.82
+    if out > room {
+        wx -= ox / out * (out - room) * 9.0
+        wz -= oz / out * (out - room) * 9.0
+    }
+    let rate = 1.0 - std.f64.exp(-dt * (2.4 + 9.0 * f.fear))
+    f.vx += (wx - f.vx) * rate
+    f.vz += (wz - f.vz) * rate
+    let pace = flat(f.vx, f.vz)
+    let most = 0.55 + 2.0 * f.fear
+    if pace > most {
+        f.vx *= most / pace
+        f.vz *= most / pace
+    }
+    let x = f.at[0] + f.vx * dt
+    let z = f.at[2] + f.vz * dt
+    if land_at(bones, x, z) < s.y - 0.12 {
+        f.at[0] = x
+        f.at[2] = z
+    } else {
+        f.vx *= -0.4
+        f.vz *= -0.4
+    }
+    let bottom = land_at(bones, f.at[0], f.at[2])
+    f.at[1] = held(easing(f.at[1], mixed(bottom + 0.03, s.y - 0.045, f.depth), 5.0, dt), bottom + 0.02, s.y - 0.04)
+    if pace > 0.03 { f.yaw += round_to(f.yaw, std.f64.atan2(f.vx, f.vz)) * (1.0 - std.f64.exp(-dt * (5.0 + 12.0 * f.fear))) }
+    f.beat += dt * (9.0 + 34.0 * std.f64.min(1.6, pace))
+}
+
+priv fn update_fish(mut s: Schools, mut h: Herd, kind: u64, limit: u32, bones: marrow.Bones, beat: marrow.Beat) {
+    let ex = beat.lens.eye.x.to_f64()
+    let ez = beat.lens.eye.z.to_f64()
+    let shown: u32 = 0
+    for i in 0..s.count.to_u64() {
+        if flat(s.each[i].x - ex, s.each[i].z - ez) > FISH_SEEN + s.each[i].half || shown >= limit { continue }
+        for k in 0..SCHOOL {
+            let f = s.each[i].fish[k]
+            if !beat.paused { swim(mut f, s.each[i], bones, beat) }
+            s.each[i].fish[k] = f
+            let away = flat(f.at[0] - ex, f.at[2] - ez)
+            if away > FISH_SEEN || shown >= limit { continue }
+            let size = 2.5 * f.size * std.f64.min(1.0, (FISH_SEEN - away) / 3.0)
+            stand(mut h, kind, Stance { who: (i * SCHOOL + k).to_u32(), at: f.at, size, yaw: f.yaw, own: [f.beat, held(0.35 + flat(f.vx, f.vz) * 0.5, 0.35, 1.0), 0.0, 0.0], away })
+            shown += 1
+        }
+    }
+}

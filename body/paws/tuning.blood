@@ -1,0 +1,200 @@
+/// The numbers one step reads, worked out once from the `Feel`.
+/// Jump heights are found by playing the jump, rounded exactly as the step rounds it, so 1.4 m is 1.4 m.
+namespace paws
+
+pub const RADIUS: f64 = 0.24
+
+priv const STEP: f64 = 1.0 / 120.0
+/// The speed `ice_turn_radius` is named at.
+priv const ICE_TURN_SPEED: f64 = 8.0
+
+@repr(C) @derive(Copy, Eq)
+pub struct Tuning {
+    pub dt: f32 = 0.0
+    pub radius: f32 = 0.0
+    pub run_speed: f32 = 0.0
+    pub ground_accel: f32 = 0.0
+    pub stop_decel: f32 = 0.0
+    pub turn_accel: f32 = 0.0
+    pub air_accel: f32 = 0.0
+    pub glide_drag: f32 = 0.0
+    pub gravity_rise: f32 = 0.0
+    pub gravity_fall: f32 = 0.0
+    pub apex_band: f32 = 0.0
+    pub apex_scale: f32 = 0.0
+    pub jump_speed: f32 = 0.0
+    pub tap_speed: f32 = 0.0
+    pub hop_speed: f32 = 0.0
+    pub max_fall_speed: f32 = 0.0
+    pub dash_speed: f32 = 0.0
+    pub dash_time: f32 = 0.0
+    pub dash_wait_time: f32 = 0.0
+    pub jump_buffer_time: f32 = 0.0
+    pub coyote_time: f32 = 0.0
+    pub ledge_reach: f32 = 0.0
+    pub step_height: f32 = 0.0
+    pub snap_distance: f32 = 0.0
+    pub walk_cos: f32 = 0.0
+    pub max_hops: f32 = 0.0
+    pub ledge_step: f32 = 0.0
+    pub ice_run: f32 = 0.0
+    pub ice_push: f32 = 0.0
+    pub ice_ease: f32 = 0.0
+    pub ice_steer: f32 = 0.0
+    pub ice_drag: f32 = 0.0
+    pub ice_top: f32 = 0.0
+    pub ice_top_drag: f32 = 0.0
+    pub ice_grip: f32 = 0.0
+    pub ice_air_drag: f32 = 0.0
+    pub ice_lean: f32 = 0.0
+    pub ice_face: f32 = 0.0
+    pub ice_show: f32 = 0.0
+}
+
+/// Gravity on the way up, and how it softens near the top.
+@derive(Copy)
+priv struct Pull { rise: f64, band: f32, scale: f32, dt: f64 }
+
+@derive(Copy)
+priv struct Arc { peak: f64, time: f64 }
+
+priv fn soft(pull: Pull) -> f64 { (pull.rise * pull.scale.to_f64()).to_f32().to_f64() }
+
+/// One rise from the ground, one pull of gravity before each move, to where the speed crosses zero.
+priv fn rise(speed: f64, pull: Pull) -> Arc {
+    let up = speed.to_f32()
+    let y: f32 = 0.0
+    let peak: f32 = 0.0
+    for i in 0..240 {
+        let g = if up > 0.0 && up < pull.band { soft(pull) } else { pull.rise }
+        let next = up - (g * pull.dt).to_f32()
+        y = y + (next.to_f64() * pull.dt).to_f32()
+        if y > peak { peak = y }
+        if next <= 0.0 {
+            let share = if up > 0.0 { up.to_f64() / (up.to_f64() - next.to_f64()) } else { 0.0 }
+            return Arc { peak: peak.to_f64(), time: (i.to_f64() + share) * pull.dt }
+        }
+        up = next
+    }
+    Arc { peak: peak.to_f64(), time: 240.0 * pull.dt }
+}
+
+/// The speed and the gravity that reach a height in a time, by Newton's steps.
+priv fn solve_jump(height: f64, top_time: f64, start: Pull) -> (f32, f32) {
+    let gravity = (2.0 * height / (top_time * top_time)).to_f32()
+    let speed = (2.0 * height / top_time).to_f32()
+    let nudge = 0.01
+    for _ in 0..30 {
+        let g = gravity.to_f64()
+        let v = speed.to_f64()
+        let base = rise(v, Pull { rise: g, ..start })
+        let off_height = base.peak - height
+        let off_time = base.time - top_time
+        if std.f64.abs(off_height) < 0.00001 && std.f64.abs(off_time) < 0.00001 { break }
+        let faster = rise(v + nudge, Pull { rise: g, ..start })
+        let heavier = rise(v, Pull { rise: g + nudge, ..start })
+        let height_v = (faster.peak - base.peak) / nudge
+        let time_v = (faster.time - base.time) / nudge
+        let height_g = (heavier.peak - base.peak) / nudge
+        let time_g = (heavier.time - base.time) / nudge
+        let det = height_v * time_g - height_g * time_v
+        if std.f64.abs(det) < 0.000000001 { break }
+        let more_speed = (-off_height * time_g + off_time * height_g) / det
+        let more_gravity = (-height_v * off_time + time_v * off_height) / det
+        speed = std.f64.max(0.5, v + more_speed * 0.8).to_f32()
+        gravity = std.f64.max(1.0, g + more_gravity * 0.8).to_f32()
+    }
+    (speed, gravity)
+}
+
+/// The top of a jump whose button is let go after one step.
+priv fn tapped_peak(tap: f64, jump: f32, pull: Pull) -> f32 {
+    let up = jump
+    let y: f32 = 0.0
+    let peak: f32 = 0.0
+    let held = true
+    for i in 0..240 {
+        if i == 1 {
+            if up.to_f64() > tap { up = tap.to_f32() }
+            held = false
+        }
+        let g = if held && up < pull.band && up > -pull.band { soft(pull) } else { pull.rise }
+        up = up - (g * pull.dt).to_f32()
+        y = y + (up.to_f64() * pull.dt).to_f32()
+        if y > peak { peak = y }
+        if i >= 1 && up <= 0.0 { break }
+    }
+    peak
+}
+
+priv fn solve_tap(target: f32, jump: f32, pull: Pull) -> f32 {
+    let low = 0.1
+    let high = jump.to_f64()
+    for _ in 0..40 {
+        let middle = (low + high) * 0.5
+        if tapped_peak(middle, jump, pull) < target { low = middle } else { high = middle }
+    }
+    ((low + high) * 0.5).to_f32()
+}
+
+priv fn solve_hop(target: f32, pull: Pull) -> f32 {
+    let low = 0.1
+    let high = 50.0
+    for _ in 0..40 {
+        let middle = (low + high) * 0.5
+        if rise(middle, pull).peak < target.to_f64() { low = middle } else { high = middle }
+    }
+    ((low + high) * 0.5).to_f32()
+}
+
+pub fn Tuning.of(feel: Feel) -> Tuning {
+    let dt = STEP.to_f32()
+    let run = feel.run_speed.to_f32()
+    let start = Pull { rise: 0.0, band: feel.apex_band.to_f32(), scale: feel.apex_scale.to_f32(), dt: dt.to_f64() }
+    let (jump_speed, gravity) = solve_jump(feel.jump_held, feel.jump_top_time, start)
+    let pull = Pull { rise: gravity.to_f64(), ..start }
+    let steer = ICE_TURN_SPEED * ICE_TURN_SPEED / feel.ice_turn_radius - feel.ice_push
+    Tuning {
+        dt
+        radius: RADIUS.to_f32()
+        run_speed: run
+        ground_accel: run / feel.full_speed_time.to_f32()
+        stop_decel: run / feel.stop_time.to_f32()
+        turn_accel: 2.0 * run / feel.reverse_time.to_f32()
+        air_accel: run / feel.air_full_speed_time.to_f32()
+        glide_drag: feel.glide_drag.to_f32()
+        gravity_rise: gravity
+        gravity_fall: gravity * feel.fall_gravity_scale.to_f32()
+        apex_band: pull.band
+        apex_scale: pull.scale
+        jump_speed
+        tap_speed: solve_tap(feel.jump_tap.to_f32(), jump_speed, pull)
+        hop_speed: solve_hop(feel.hop_height.to_f32(), pull)
+        max_fall_speed: feel.fall_top_speed.to_f32()
+        dash_speed: feel.dash_speed.to_f32()
+        dash_time: feel.dash_time.to_f32()
+        dash_wait_time: feel.dash_ready_delay.to_f32()
+        // Landing spends one countdown before the next look at the buffer, so half a step centers the window.
+        jump_buffer_time: feel.jump_buffer_time.to_f32() + dt * 0.5
+        coyote_time: feel.coyote_time.to_f32()
+        ledge_reach: feel.ledge_reach.to_f32()
+        step_height: feel.step_height.to_f32()
+        snap_distance: feel.snap_distance.to_f32()
+        walk_cos: std.f64.cos(feel.walk_limit_degrees * std.f64.PI / 180.0).to_f32()
+        max_hops: feel.max_hops.to_f32()
+        ledge_step: (RADIUS.to_f32().to_f64() + 0.08).to_f32()
+        ice_run: feel.ice_run_speed.to_f32()
+        ice_push: feel.ice_push.to_f32()
+        ice_ease: feel.ice_ease.to_f32()
+        // Held across, the push bends the slide too, so steering gives only the rest of the arc.
+        ice_steer: (std.f64.max(0.0, steer) / ICE_TURN_SPEED).to_f32()
+        ice_drag: (feel.run_speed * feel.run_speed / (2.0 * feel.ice_coast)).to_f32()
+        ice_top: feel.ice_top_speed.to_f32()
+        ice_top_drag: feel.ice_top_drag.to_f32()
+        ice_grip: (1.0 / feel.ice_grip_time).to_f32()
+        ice_air_drag: feel.ice_air_drag.to_f32()
+        ice_lean: feel.ice_lean.to_f32()
+        ice_face: feel.ice_face.to_f32()
+        ice_show: feel.ice_show.to_f32()
+    }
+}

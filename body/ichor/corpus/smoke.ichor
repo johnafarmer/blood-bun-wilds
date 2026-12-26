@@ -1,0 +1,38 @@
+// Puffs that face the lens, one for each instance, read and shaded in functions that look at the stage themselves.
+frame { clip: mat4, look: mat4, time: f32, near: f32, far: f32, depth: texture<depth>, size: vec2 }
+
+material { map: texture, tint: vec4 }
+
+input { corner: vec2, puff: vec4 }
+
+varying { uv: vec2, age: f32, away: f32 }
+
+output { color: vec4 }
+
+fn age() -> f32 { fract(frame.time * 0.2 + f32(vertex.instance) * 0.37 + input.puff.w) }
+
+fn vertex() -> vec4 {
+    let old = age()
+    let size = 0.2 + old * 0.6
+    let right = vec3(frame.look[0].x, frame.look[1].x, frame.look[2].x)
+    let up = vec3(frame.look[0].y, frame.look[1].y, frame.look[2].y)
+    let at = input.puff.xyz + (right * input.corner.x + up * input.corner.y) * size + vec3(0, old * 2, 0)
+    varying.uv = input.corner * 0.5 + 0.5
+    varying.age = old
+    varying.away = -(frame.look * vec4(at, 1)).z
+    frame.clip * vec4(at, 1)
+}
+
+fn meters(depth: f32) -> f32 { frame.near * frame.far / (frame.far - depth * (frame.far - frame.near)) }
+
+// Smoke thins out where it meets something, instead of being cut by it.
+fn soft() -> f32 {
+    let behind = meters(frame.depth.sample(pixel.at / frame.size))
+    saturate((behind - varying.away) * 2) * (if pixel.depth < 0.001 { 0 } else { 1 })
+}
+
+fn fragment() {
+    let puff = material.map.sample(varying.uv).r
+    let fade = smoothstep(0, 0.16, varying.age) * (1 - varying.age)
+    output.color = material.tint * vec4(1, 1, 1, puff * fade * soft())
+}

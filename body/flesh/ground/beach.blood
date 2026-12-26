@@ -1,0 +1,193 @@
+/// The coast's land: sand and turf near Bun, the shelf of the tide pools, the floor of the sea cave, and the rest of the bay beyond.
+namespace flesh.ground
+
+/// What lies on the coast's land and on its rocks, layer by layer as `bay.ichor` counts them. Each has a second picture with `-n` behind
+/// its name for its relief. All ten are 768 pixels square and repeat.
+pub const COVERS: [str; 5] = ["coast-ground/dry-sand", "coast-ground/wet-sand", "coast-ground/shingle", "coast-ground/turf", "coast-ground/cave-rock"]
+
+/// The two stacks they come in, from `Surface.stack`.
+@derive(Copy)
+pub struct Covers { pub colors: arteries.Picture, pub reliefs: arteries.Picture }
+
+/// How much turf and how much cave floor each place has. The rest is sand and shingle.
+priv const COAST_COVER: [Cover; 6] = [
+    Cover {}, Cover { first: 0.1 }, Cover { first: 0.1 }, Cover { first: 1.0 }, Cover { second: 1.0 }, Cover {}
+]
+/// The coast's places by number.
+priv const POOLS: u64 = 1
+priv const CAVE: u64 = 4
+priv const BEACH: u64 = 5
+/// Higher than this over the cave is the island's grassy top.
+priv const ISLAND: f64 = 13.2
+/// Meters from the way to the walls of the cleft that leads into the cave.
+priv const CLEFT: f64 = 3.2
+/// Half the side of a roof tile and a little more, so the ground behind the walls counts as inside the cave.
+priv const TILE: f64 = 5.7
+
+priv fn ramp_up(low: f64, high: f64, x: f64) -> f64 {
+    let t = std.num.clamp((x - low) / (high - low), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Everything somebody has to know to say what lies at a place of the coast.
+struct Bay {
+    zones: Vec<marrow.Zone>
+    seed: u32
+    end: f64
+    roofs: Vec<marrow.Placed>
+}
+
+fn Bay.of(bones: marrow.Bones, bag: bank.Bag) -> Bay {
+    let zones = bones.zones[0..bones.zone_count.to_u64()].to_vec()
+    let end = zones[zones.len() - 1].to.to_f64()
+    let b = Bay { zones, end, seed: bones.seed, roofs: [] }
+    for p in bones.placed[0..bones.placed_count.to_u64()] {
+        let name = bag.piece_name(p.piece.to_u64())
+        if std.slice.eq(name, "cave-roof") || std.slice.eq(name, "cave-skylight") { b.roofs.push(p) }
+    }
+    b
+}
+
+fn Bay.place(b: Bay, s: f64) -> u64 {
+    for z in b.zones { if s >= z.from.to_f64() && s < z.to.to_f64() { return z.name.to_u64() } }
+    b.zones[b.zones.len() - 1].name.to_u64()
+}
+
+/// Is a point inside the cave, under one of its roof tiles?
+fn Bay.inside(b: Bay, x: f64, y: f64, z: f64) -> bool {
+    for p in b.roofs {
+        if y >= p.at.y.to_f64() { continue }
+        let dx = x - p.at.x.to_f64()
+        let dz = z - p.at.z.to_f64()
+        let (s, c) = std.f64.sin_cos(p.yaw.to_f64())
+        if std.f64.abs(dx * c - dz * s) < TILE && std.f64.abs(dx * s + dz * c) < TILE { return true }
+    }
+    false
+}
+
+/// How much turf a point has: the place's own, the green hills behind the bay, and the island's top over the cave.
+fn Bay.turf(b: Bay, y: f64, near: skeleton.Beside) -> f64 {
+    let away = near.away
+    let place = b.place(near.s)
+    // High land behind it all is green, whatever lies along the way below.
+    let hill = 0.95 * ramp_up(15.0, 27.0, away) * ramp_up(4.0, 8.0, y)
+    // The island over the cave is green down its outer slopes too, as far as the first of the beach.
+    let slope = ramp_up(3.5, 6.0, away)
+    if place == CAVE { return std.f64.max(std.f64.max(hill, if y > ISLAND { 1.0 } else { 0.0 }), slope * ramp_up(10.6, 11.4, y)) }
+    // Behind the ledges the rock pools lie in green growth.
+    if place == POOLS { return 0.95 * ramp_up(5.5, 9.0, away) * ramp_up(0.82, 1.0, y) }
+    let own = COAST_COVER[place].first.to_f64()
+    let grown = if place == BEACH { std.f64.max(hill, slope * ramp_up(4.0, 6.5, y) * (1.0 - ramp_up(484.0, 498.0, near.s))) }
+        else { 0.95 * ramp_up(13.0, 25.0, away) * ramp_up(3.0, 6.5, y) }
+    std.f64.max(own, grown)
+}
+
+/// Everything the coast's land is laid out from. It is worked out once, while the world loads.
+pub struct Beach {
+    pub crust: Crust
+    /// For each point of the crust how deep the marram stands and how much of the pools' shelf shows, as unorm16x2.
+    priv shown: Vec<u32>
+    pub far: Horizon
+}
+
+/// The beach on its way: the crust, what shows on it, and then the far land.
+pub struct Beaching {
+    bay: Option<Bay> = .None
+    crusting: Crusting = Crusting {}
+    laid: bool = false
+    near: Vec<(u64, u64)> = []
+    beside: skeleton.Beside = skeleton.Beside {}
+    clouds: flesh.sky.Clouds
+    sketch: Sketch = Sketch {}
+    row: u64 = 0
+    beach: Beach
+}
+
+pub fn Beaching.new() -> Beaching {
+    Beaching { clouds: flesh.sky.Clouds.new(4127), beach: Beach { crust: Crust {}, shown: [], far: Horizon {} } }
+}
+
+/// `bag` is the coast's shapes, `soil` what Bun stands on, `shade` its share of the sky and `spine` the main path.
+pub fn beach(bones: marrow.Bones, bag: bank.Bag, soil: skeleton.Soil, shade: skeleton.Soil, spine: skeleton.Spine) -> Beach {
+    let b = Beaching.new()
+    while !b.step(bones, bag, soil, shade, spine) {}
+    b.take()
+}
+
+/// The finished beach. After this it can begin anew.
+pub fn Beaching.take(mut b: Beaching) -> Beach { std.mem.replace(mut b, Beaching.new()).beach }
+
+/// A little more of it. True once the beach is whole.
+pub fn Beaching.step(mut b: Beaching, bones: marrow.Bones, bag: bank.Bag, soil: skeleton.Soil, shade: skeleton.Soil, spine: skeleton.Spine) -> bool {
+    if !b.laid {
+        if !b.crusting.step(bones, soil, shade, spine, COAST_COVER) { return false }
+        b.laid = true
+        b.near = std.mem.take(mut b.crusting.near)
+        b.beach.crust = b.crusting.take()
+        return false
+    }
+    let .Some(bay) = b.bay else {
+        b.bay = .Some(Bay.of(bones, bag))
+        return false
+    }
+    if b.beach.shown.len() < b.beach.crust.clods.len() {
+        show(mut b.beach, mut b.beside, bay, b.near, soil, spine)
+        return false
+    }
+    // The far land's turf has the patches of the turf up close.
+    if !b.clouds.step() { return false }
+    if !b.sketch.add_row(bay, soil, spine, b.clouds.pixels) { return false }
+    if b.sketch.join_row(soil, b.row) {
+        b.sketch.cover(bay.roofs, b.clouds.pixels)
+        b.beach.far = b.sketch.finish()
+        return true
+    }
+    b.row += 1
+    false
+}
+
+/// What shows on the next few points of the crust.
+priv fn show(mut b: Beach, mut beside: skeleton.Beside, bay: Bay, near: [(u64, u64)], soil: skeleton.Soil, spine: skeleton.Spine) {
+    let across = (soil.count_x + NEIGHBORS - 1) / NEIGHBORS
+    let first = b.shown.len()
+    for i in first..std.num.min(b.crust.clods.len(), first + ARMFUL) {
+        let clod = b.crust.clods[i]
+        let x = soil.origin.x + clod.at[0].to_f64() * soil.cell * 0.5
+        let z = soil.origin.z + clod.at[1].to_f64() * soil.cell * 0.5
+        let y = clod.height.to_f64()
+        let (from, to) = near[clod.at[1].to_u64() / 2 / NEIGHBORS * across + clod.at[0].to_u64() / 2 / NEIGHBORS]
+        let marram: f32 = 0.0
+        let shelf: f32 = 0.0
+        if y > 0.0 {
+            beside = spine.along_within(x, z, spine.guess(x, z, std.num.clamp(beside.piece, from, to - 1)), from, to)
+            shelf = (ramp_up(94.0, 101.0, beside.s) * (1.0 - ramp_up(180.0, 192.0, beside.s)) * (1.0 - ramp_up(9.0, 15.0, beside.away))).to_f32()
+            marram = std.f64.max(0.0, skeleton.marram(soil, bay.seed, bay.end, x, z, y, beside, bay.place(beside.s))).to_f32()
+            clod.layers[0] = std.num.max(clod.layers[0], unorm8(bay.turf(y, beside).to_f32()))
+        }
+        b.shown.push(unorm16(marram).to_u32() | unorm16(shelf).to_u32() << 16)
+        if clod.layers[1] > 0 && !bay.inside(x, y, z) {
+            // The cleft's floor is half sand. Where it climbs behind the walls it is bare rock like them.
+            let lean = math.Vec2.new(clod.lean[0].to_f32(), clod.lean[1].to_f32()).scale(1.0 / 32767.0)
+            let up = std.f32.sqrt(std.num.max(1.0 - lean.dot(lean), 0.0))
+            clod.layers[1] = if y > ISLAND { 0 } else if up < 0.7 { 255 } else { clod.layers[1] / 2 }
+        }
+        b.crust.clods[i] = clod
+    }
+}
+
+/// Offers the coast's land. Add it after the stone, whose shore and noise it reads. `cave` is `Strand.cave`, `water` from
+/// `flesh.water.Lap.hang`, `chart` the words of `flesh.soundings`, and `rock` the first two of `flesh.stone.COAST_PAINT`.
+pub fn Land.add_coast(
+    mut land: Land, mut far: Far, mut t: flesh.Tray, mut film: flesh.Film, b: Beach, spread: Spread, stone: flesh.stone.Stone, cave: [f32]
+    chart: [f32; 8], water: flesh.Shallows, covers: Covers, rock: [arteries.Picture]
+) needs { veins.Page } {
+    let words = cave.to_vec()
+    for n in chart { words.push(n) }
+    for n in [b.crust.from.x, b.crust.from.y, b.crust.half * 65535.0, AWAY] { words.push(n) }
+    let block = t.surface.floats(.Uniform, words)
+    let images = [stone.level, stone.noise, covers.colors, covers.reliefs, rock[0], rock[1], water.chart, water.net].to_vec()
+    let shown = t.surface.records(b.shown[..], veins.Page.indices(b.shown))
+    let ink = sand.pour(if t.budget.motion { .Moving } else { .Still })
+    land.add(mut t, mut film, b.crust, spread, ink, arteries.Paint { blocks: [block], images }, .Some(shown))
+    far.offer(mut t, mut film, b.far, spread, rock, stone.noise)
+}

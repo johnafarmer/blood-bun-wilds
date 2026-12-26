@@ -1,0 +1,39 @@
+/// The last resort when there is no room along the arm: any free direction, highest first. Nobody has ever been left in there.
+namespace gaze
+
+priv const RING_Y: [f64; 9] = [1.0, 0.9063, 0.7071067811865476, 0.3827, 0.0, -0.3827, -0.7071067811865476, -0.9063, -1.0]
+priv const RING_R: [f64; 9] = [0.0, 0.4226, 0.7071067811865476, 0.9239, 1.0, 0.9239, 0.7071067811865476, 0.4226, 0.0]
+priv const ESCAPE_MAX: f64 = 3.5
+priv const ESCAPE_STEP: f64 = 0.05
+
+priv fn find_escape<F: Feeler>(s: Sense<F>, body: Spot, mut out: Spot) -> bool {
+    let free = room(s, body) >= CLEAR + 0.0005
+    for r in 0..9u64 {
+        let count: u64 = if r == 0 || r == 8 { 1 } else { 8 }
+        for k in 0..count {
+            let turned = if r % 2 == 1 { std.f64.PI / count.to_f64() } else { 0.0 }
+            let az = if count == 1 { 0.0 } else { (k.to_f64() * std.f64.PI * 2.0) / count.to_f64() + turned }
+            let way = Spot { x: std.f64.cos(az) * RING_R[r], y: RING_Y[r], z: std.f64.sin(az) * RING_R[r] }
+            if free {
+                let ok = for j in 1..=5u64 {
+                    if room(s, along(body, way, (KEEP_DIST * j.to_f64()) / 5.0)) < CLEAR { break false }
+                } else { true }
+                if ok {
+                    out = along(body, way, KEEP_DIST)
+                    return true
+                }
+            } else {
+                let dist = KEEP_DIST
+                while dist <= ESCAPE_MAX {
+                    let p = along(body, way, dist)
+                    if room(s, p) >= CLEAR + 0.0005 {
+                        out = p
+                        return true
+                    }
+                    dist += ESCAPE_STEP
+                }
+            }
+        }
+    }
+    false
+}

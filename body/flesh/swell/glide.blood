@@ -1,0 +1,186 @@
+/// The wave, what gathers at its lip and the board that rides it.
+namespace flesh.swell
+
+@repr(C)
+pub struct Sea {
+    // The folds of his ears, while he shakes himself dry.
+    drops: [f32; 24] = [0.0; 24]
+    showers: u32 = 0
+    // The two beats in ripple.ichor.
+    words: [f32; 120] = [0.0; 120]
+    trail: [f32; 144] = [0.0; 144]
+    ready: bool = false
+}
+
+/// Before a new ride or a jump to another view, forget the motion of the last one.
+pub fn Sea.cut(mut sea: Sea) {
+    sea.ready = false
+    sea.trail = [0.0; 144]
+    for i in 48..116 { sea.words[i] = 0.0 }
+    flesh.put(mut sea.words, 116, math.Vec4.new(0.0, -1.0, -1.0, -1.0))
+}
+
+/// Goes on from the wave of another recording: its foam, the wake and the drops on their way out of his ears.
+pub fn Sea.carry(mut sea: Sea, old: Sea) {
+    sea.drops = old.drops
+    sea.words = old.words
+    sea.trail = old.trail
+    sea.ready = old.ready
+}
+
+/// Time, front, foam, seed: the wave's own names. The deck has the rail, crown, nose and middle as columns.
+@budget(max_heap_allocs: 0)
+pub fn Sea.update(mut sea: Sea, tide: math.Vec4, board: math.Mat4, calm: bool) {
+    if sea.ready { for i in 0..24 { sea.words[i + 24] = sea.words[i] } }
+    flesh.put(mut sea.words, 0, tide)
+    flesh.put(mut sea.words, 4, board.x_axis)
+    flesh.put(mut sea.words, 8, board.y_axis)
+    flesh.put(mut sea.words, 12, board.z_axis)
+    flesh.put(mut sea.words, 16, board.w_axis)
+    if sea.ready {
+        sea.words[20] += std.f32.clamp(tide.x - sea.words[24], 0.0, 0.1) * if calm { 0.15 } else { 1.0 }
+    } else {
+        sea.drops[3] = 0.0
+        sea.words[20] = 0.0
+        for i in 0..24 { sea.words[i + 24] = sea.words[i] }
+        sea.ready = true
+    }
+}
+
+/// How far the lip lies back, 0 to 1, where along the wave, and how hard it throws. After `update`, once a beat. Without it the lip hangs
+/// everywhere.
+pub fn Sea.part(mut sea: Sea, opens: f32, parts: f32, surge: f32) {
+    sea.words[21] = opens
+    sea.words[22] = parts
+    sea.words[23] = surge
+    sea.trail[140] = opens
+    sea.trail[141] = parts
+    sea.trail[142] = surge
+}
+
+/// Across the water the rows are in meters below the foot, fractions of the whole arc above it.
+fn rows() -> Vec<f32> {
+    let row: Vec<f32> = [-4096.0, -1024.0, -480.0, -260.0]
+    for i in 0..32 {
+        let q = (32 - i).to_f32() / 32.0
+        row.push(-5.0 * q - 155.0 * q * q * q * q)
+    }
+    for i in 0..=100 { row.push(i.to_f32() * 0.01) }
+    for i in 1..=48 {
+        let q = i.to_f32() / 48.0
+        row.push(1.0 + 0.16 * q + 1.5 * q * q + 12.0 * q * q * q * q * q * q * q * q)
+    }
+    for far in [30.0f32, 64.0, 140.0, 640.0] { row.push(far) }
+    row
+}
+
+fn columns() -> Vec<f32> {
+    let line: Vec<f32> = []
+    for i in 0..=160 {
+        let t = std.f32.max(i.to_f32() - 119.0, 0.0) / 41.0
+        line.push(i.to_f32() * 0.25 - 8.0 + 165.0 * t * t * t)
+    }
+    for far in [245.0f32, 312.0, 433.0, 624.0, 1024.0, 2048.0, 4096.0] { line.push(far) }
+    line
+}
+
+priv fn lay(mut t: flesh.Tray, block: arteries.Buffer, eddies: arteries.Picture, ink: stain.Stain, x: [f32], y: [f32]) needs { veins.Page } {
+    let s = t.surface
+    let layout = arteries.Layout { stride: 8, lanes: [arteries.Attribute { location: 0 }] }
+    let p = s.pipeline(ink, move arteries.Style { depth: .Write, colors: t.colors() }, move [layout])
+    let dots = Vec.with_capacity<f32>(x.len() * y.len() * 2)
+    let links = Vec.with_capacity<u32>((x.len() - 1) * (y.len() - 1) * 6)
+    for j in 0..y.len() {
+        for i in 0..x.len() {
+            dots.push(x[i])
+            dots.push(y[j])
+            if j == 0 || i == 0 { continue }
+            let b = (j * x.len() + i).to_u32()
+            let a = b - x.len().to_u32()
+            for k in [a - 1, a, b, b, b - 1, a - 1] { links.push(k) }
+        }
+    }
+    let mesh = p.mesh(move [arteries.Stream { buffer: s.floats(.Vertex, dots) }], .Some(s.indices(links)))
+    let paint = arteries.Paint { blocks: [block], images: [eddies] }
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Solid), p.group(1, move paint)] }
+    let draw = arteries.Draw { count: links.len().to_u32() }
+    t.add(.Solid, move p, move [flesh.Drop { batch, draw }])
+}
+
+/// The pictures that the sea and its sky paint for themselves. Once while loading, in short steps, and kept: every recording hangs the same.
+pub struct Sketch { heaping: flesh.sky.Heaping, ripples: flesh.Painting = flesh.Painting {} }
+
+pub fn Sketch.new() -> Sketch { Sketch { heaping: flesh.sky.Heaping.new(5309) } }
+
+/// A little more of them. True once both are dry.
+pub fn Sketch.step(mut k: Sketch) -> bool {
+    if k.ripples.is_blank() {
+        k.ripples = flesh.Painting.of(256, 256, ripples())
+        return false
+    }
+    k.ripples.step() && k.heaping.step()
+}
+
+/// Small ripples running together. Two independent slopes, each with the same large and tiny folds.
+priv fn ripples() -> Vec<u8> {
+    let dice = marrow.Seed.new(338)
+    let side: u64 = 256
+    let noise = Vec.with_capacity<u8>(side * side * 4)
+    let dots = [dice.next().to_f32() for _ in 0..side * side]
+    for row in 0..side {
+        for col in 0..side {
+            for offset in [0u64, 53u64] {
+                let value: f32 = 0.0
+                let weight: f32 = 0.55
+                for wide in [16u64, 8u64, 4u64, 2u64, 1u64] {
+                    let n = side / wide
+                    let a = (row / wide + offset) % n
+                    let b = (a + 1) % n
+                    let l = col / wide
+                    let r = (l + 1) % n
+                    let u = marrow.smoothstep(0.0, wide.to_f32(), (col % wide).to_f32())
+                    let v = marrow.smoothstep(0.0, wide.to_f32(), (row % wide).to_f32())
+                    let first = marrow.lerp(dots[a * side + l], dots[a * side + r], u)
+                    let last = marrow.lerp(dots[b * side + l], dots[b * side + r], u)
+                    value += (marrow.lerp(first, last, v) - 0.5) * weight
+                    weight *= 0.59
+                }
+                noise.push(marrow.clamp(127.5 + value * 358.0, 0.0, 255.0).to_u8())
+            }
+            noise.push((dots[row * side + col] * 255.0).to_u8())
+            noise.push(255)
+        }
+    }
+    noise
+}
+
+/// When the ride opens, before the sky. Keep the sea in the lent memory for the life of the tray.
+pub fn Sea.add(mut sea: Sea, mut t: flesh.Tray, mut tape: veins.Tape, sketch: Sketch) needs { veins.Page } {
+    sea.cut()
+    let s = t.surface
+    let block = s.buffer(.Uniform, sea.words.len().to_u32() * 4)
+    s.stream(mut tape, block, sea.words)
+    let eddies = sketch.ripples.hang(s, true)
+    let moving = t.budget.motion
+    let across = columns()
+    let up = rows()
+    lay(mut t, block, eddies, roller.pour(if moving { .Moving } else { .Still }), across, up)
+    let around = [i.to_f32() / 88.0 for i in 0..=88]
+    let rails = [-1.0f32, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 2.0]
+    lay(mut t, block, eddies, board.pour(if moving { .Moving } else { .Still }), around, rails)
+    sea.catch_light(mut t, mut tape)
+
+    let style = arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }
+    let p = s.pipeline(beads.pour(if moving { .Moving } else { .Still }), move style, move [])
+    let paint = arteries.Paint { blocks: [block], images: [eddies] }
+    let batch = arteries.Batch { mesh: p.mesh(move [], .None), groups: [t.group(p, .Clear), p.group(1, move paint)] }
+    // One loose drop and four folds of the sheet it pulls away from.
+    let draw = arteries.Draw { count: 30, instances: 96 }
+    t.add(.Clear, move p, move [flesh.Drop { batch, draw }])
+    // The spray runs ahead of the white water, with room for the fan off his board.
+    let foam = s.pipeline(breakers.pour(if moving { .Moving } else { .Still }), move arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }, move [])
+    let colors = arteries.Paint { blocks: [block], images: [eddies] }
+    let wave = arteries.Batch { mesh: foam.mesh(move [], .None), groups: [t.group(foam, .Clear), foam.group(1, move colors)] }
+    t.add(.Clear, move foam, move [flesh.Drop { batch: wave, draw: arteries.Draw { count: 6, instances: 582 } }])
+    sea.spray(mut t, mut tape, eddies)
+}

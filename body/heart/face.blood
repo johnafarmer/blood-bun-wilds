@@ -1,0 +1,213 @@
+/// The face the heart shows the world: everything between it and `skin`. What the player asks for is carried out here, what the title
+/// and the ending card say is counted here, and what is worth keeping goes into the save.
+namespace heart
+
+/// Time to write down the bests. In a call of its own, after the frame that earned them.
+const KEEP: i32 = 59
+/// A picture lost this often within this many milliseconds is not coming back.
+priv const LOSSES: u32 = 3
+priv const LOSSES_WITHIN: f64 = 60000.0
+
+@repr(C)
+struct Face {
+    skin: skin.Skin
+    keep: skin.Keep
+    /// The world it speaks of, by its place in the title.
+    world: u32
+    /// Something was earned that is not written down yet.
+    owes: bool
+    later: u32
+    /// Somebody has seen the title. What comes after that may come quietly.
+    let_in: bool
+    /// The title or the ending card is up because of where the run is.
+    titled: bool
+    ended: bool
+    /// The title may show the wave: it is open for everybody, or somebody came with the test words.
+    early: bool
+    /// Off to the wave, on its own page, and just back from there.
+    away: bool
+    back: bool
+    /// When the picture was lost before, in the browser's milliseconds.
+    lost: [f64; 2]
+}
+
+/// Before the tray is marked. The way in is on the page from here on.
+/// `asked` is the name of a world somebody opened the page for, or 0. Gives the world to wake.
+fn Face.start(mut f: Face, mut n: nerves.Nerves, asked: u32, early: bool) -> u32 needs { veins.Page } {
+    f.early = early
+    f.keep.open()
+    f.later = veins.callback(KEEP.to_u32())
+    f.lost = [-LOSSES_WITHIN; 2]
+    let from = veins.get(veins.get(veins.WINDOW, "document"), "referrer")
+    f.back = veins.Page.number(veins.call(from, "includes", [veins.text("/gills/")])) != 0.0
+    let save = f.keep.read()
+    f.skin.start(skin.shown_settings(save.settings), save.prompts)
+    n.tune(save.settings.look_speed, save.settings.invert)
+    f.world = world_named(f.keep.spell(asked)) ?? world_named(save.last_world) ?? 0
+    f.wait(0.0)
+    f.world
+}
+
+/// A checkpoint, a fall or coming home left something to keep. It is written once this frame is over.
+fn Face.remember(mut f: Face, mut rules: pulse.Pulse) needs { veins.Page } {
+    if !rules.clotted { return }
+    rules.clotted = false
+    f.owes = true
+    veins.send(veins.WINDOW, "setTimeout", [veins.at(f.later), 0.0])
+}
+
+fn is_for_face(code: i32) -> bool { code >= skin.FIRST && code <= skin.LAST || code == KEEP }
+
+/// One event of the menus, or the time to write down what this run has been worth so far.
+fn Face.hear(mut f: Face, code: i32, best: pulse.Best) needs { veins.Page } { if code == KEEP { f.write_down(best) } else { f.skin.hear(code) } }
+
+/// The way in, until the title is up: how much of what it waits for is here.
+fn Face.wait(mut f: Face, part: f64) needs { veins.Page } { if !f.let_in { f.skin.show_loading(part, f.world) } }
+
+fn Face.write_down(mut f: Face, best: pulse.Best) needs { veins.Page } {
+    if !f.owes { return }
+    f.owes = false
+    let save = f.keep.read()
+    save.pour(id_of(f.world), best)
+    f.keep.write(save)
+}
+
+/// The picture setting the player chose. None leaves it to the game.
+fn Face.choice(f: Face) -> Option<flesh.Tier> {
+    match f.skin.settings().quality { .Auto => .None, .Low => .Some(.Low), .Medium => .Some(.Medium), .High => .Some(.High), .Ultra => .Some(.Ultra) }
+}
+
+/// The player or the machine wants less motion.
+fn Face.is_calm(f: Face, machine: bool) -> bool { machine || f.skin.settings().less_motion }
+
+/// Another world is on its way, and its loading words are up.
+fn Face.set_out(mut f: Face, world: u32) needs { veins.Page } {
+    f.world = world
+    f.let_in = false
+    f.titled = false
+    f.ended = false
+    f.wait(0.0)
+}
+
+/// The title, with a card for every world and the bests as the save has them now.
+fn Face.greet(mut f: Face, bones: marrow.Bones, now: f64) needs { veins.Page } {
+    let save = f.keep.read()
+    let cards = cards_of(save)
+    let found = f.early && save.is_open(RIDE_ID)
+    f.let_in = true
+    f.titled = true
+    f.ended = false
+    // Every world teaches in its first place.
+    f.skin.set_world(f.world, golden_in(bones), 0)
+    let (x, z, reach) = spin_place(f.world)
+    f.skin.teach_spin(x, z, reach)
+    f.skin.show_title(cards[0..if found { cards.len() } else { cards.len() - 1 }], f.world, now)
+    if found && f.back { f.skin.choose(skin.RIDE) }
+    f.back = false
+    if !f.early || found { return }
+    f.skin.tuck(cards[cards.len() - 1])
+    if has_been_everywhere(save) { f.skin.bring_out() }
+}
+
+/// The frame that was just drawn, for the counts, the prompts and the thumbs, and the card once Bun is home.
+fn Face.look(mut f: Face, beat: marrow.Beat, bones: marrow.Bones, thumb: nerves.Thumb, now: f64) needs { veins.Page } {
+    if !f.titled && !f.ended && beat.run.phase == .Title { f.greet(bones, now) }
+    f.skin.update(beat, skin.Thumb { active: thumb.active, origin_x: thumb.origin_x, origin_y: thumb.origin_y, x: thumb.x, y: thumb.y }, now)
+    // A run can begin without the menus, when Bun is set down somewhere from outside.
+    if f.titled && beat.run.phase != .Title { f.put_away() }
+    if beat.run.phase == .Done && !f.ended {
+        f.ended = true
+        f.skin.show_ending(skin.Trip {
+            berries: beat.run.berries, golden: beat.run.golden, golden_total: golden_in(bones), seconds: beat.run.clock.to_f64()
+        }, now)
+    } else if beat.run.phase != .Done && f.ended { f.put_away() }
+}
+
+fn golden_in(bones: marrow.Bones) -> u32 {
+    let count: u32 = 0
+    for id in 0..bones.berry_count { if bones.berries[id.to_u64()].golden { count += 1 } }
+    count
+}
+
+fn Face.put_away(mut f: Face) needs { veins.Page } {
+    f.titled = false
+    f.ended = false
+    f.skin.hide_all()
+}
+
+/// One more picture lost. False when it is time to stop trying.
+fn Face.bear_loss(mut f: Face, now: f64) -> bool needs { veins.Page } {
+    let first = f.lost[0]
+    f.lost[0] = f.lost[1]
+    f.lost[1] = now
+    if now - first >= LOSSES_WITHIN { return true }
+    f.skin.fail(.Picture)
+    false
+}
+
+/// Everything the player asked for since the last time, in order.
+priv fn carry_out(mut h: Body, floor: skeleton.Floor, now: f64) needs { veins.Page } {
+    let asked = false
+    while h.face.skin.next() is .Some(errand) {
+        asked = true
+        match errand {
+            .Play => {
+                let save = h.face.keep.read()
+                if save.remember(id_of(h.face.world)) { h.face.keep.write(save) }
+                h.face.put_away()
+                h.life.play(floor)
+            }
+            .Resume => h.life.set_paused(false)
+            .Pause => h.life.set_paused(true)
+            .Checkpoint => {
+                h.life.set_paused(false)
+                h.life.outing.rules.to_haven()
+            }
+            .Restart => h.life.play(floor)
+            .Title => {
+                h.life.to_title(floor)
+                h.face.greet(h.life.bones, now)
+            }
+            .Skip => {
+                let _ = h.life.outing.rules.skip()
+            }
+            .Learned(lesson) => h.face.keep.learn(lesson)
+            .Settings => new_settings(mut h)
+            .Thumbs => {
+                let at = h.face.skin.layout()
+                h.nerves.lay_out(region_of(at.jump), region_of(at.dash), region_of(at.spin), at.stick_on_right)
+            }
+            // Whatever belongs to this world is in use right now, so it is left once this event is over.
+            .Travel(world) => if world == skin.RIDE { ride_away(mut h) } else { h.bound = world + 1 }
+            .Found(_) => {
+                let save = h.face.keep.read()
+                if save.open(RIDE_ID) { h.face.keep.write(save) }
+                h.voice.lungs.throat.cheer()
+            }
+        }
+    }
+    if asked { h.ends.set_playing(mut h.nerves, h.life.is_playing()) }
+}
+
+/// The wave has a page of its own beside this one, and draws there as well as it did here. Whoever comes back finds the title.
+priv fn ride_away(mut h: Body) needs { veins.Page } {
+    if !h.face.early { return }
+    h.face.away = true
+    h.face.skin.show_loading(0.0, skin.RIDE)
+    let picture = match h.tier { .Low => "&low", .Medium => "&medium", .High => "&high", .Ultra => "&ultra" }
+    veins.send(veins.get(veins.WINDOW, "location"), "assign", [if h.wave != 0 { veins.at(veins.call(h.wave, "concat", [veins.text(picture)])) } else { veins.text("./gills/?$picture") }])
+}
+
+priv fn region_of(r: skin.Region) -> nerves.Region { nerves.Region { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }
+
+priv fn new_settings(mut h: Body) needs { veins.Page } {
+    let s = h.face.skin.settings()
+    h.face.keep.settle(s)
+    h.nerves.tune(s.look_speed, s.invert)
+    h.voice.tune(s)
+    h.life.beat.calm = h.face.is_calm(h.calm)
+    // A browser that keeps nothing still draws what was chosen.
+    if !h.stamina.heed(h.face.choice(), live(h).tier) { return }
+    // With nothing in the picture yet the card's name says where the trial begins.
+    if h.stamina.free && !live(h).shown { try_from_the_start(mut h) } else { take_pace(mut h) }
+}

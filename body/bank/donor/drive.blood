@@ -1,0 +1,133 @@
+/// The blood drive: who gives what to which bag, and what it came to.
+namespace bank
+
+/// What one bag came to.
+@derive(Copy)
+pub struct Bill {
+    pub before: u64
+    pub shapes: u64
+    pub points: u64
+    pub triangles: u64
+    pub drift: Drift
+    pub pictures: u64
+    pub sounds: u64
+    /// The least any picture kept of its veil, in decibels.
+    pub kept: f64
+}
+
+priv fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Refused { why: "$path could not be opened" } }
+}
+
+/// Fills one bag from the folder the art tools write to, and weighs every shape on its way in.
+pub fn pack(order: Order, assets: str) -> (Vec<u8>, Bill) needs { std.sys.Fs } fails { Refused } {
+    let f = Filling.new(order.basket)
+    let bill = Bill { before: 0, shapes: 0, points: 0, triangles: 0, drift: Drift {}, pictures: 0, sounds: 0, kept: std.f64.INFINITY }
+    for family in order.kits {
+        if order.basket {
+            let bytes = read("$assets/$family")?
+            bill.before += bytes.len()
+            let g = Glb.open(family, bytes)?
+            f.add_all(g, [], mut bill)?
+            f.add_joints(g)?
+            continue
+        }
+        let text = read("$assets/$family/kit.json")?
+        bill.before += text.len()
+        let kit = read_kit("$family/kit.json", std.text.from_utf8_slice(text) catch { std.Malformed { .. } => fail Refused { why: "$family/kit.json is not text" } })?
+        let files: Vec<str> = []
+        for p in kit.pieces { if !files.contains(p.file) { files.push(p.file.clone()) } }
+        for file in files {
+            // The kit counts from the site's root, where the assets are one folder down.
+            let bytes = read("$assets/${file.replace("assets/", "")}")?
+            bill.before += bytes.len()
+            let g = Glb.open(file, bytes)?
+            if family == "coast-rocks" && order.name == "coast" {
+                f.add_cape(g, mut kit, mut bill)?
+            } else { f.add_all(g, order.only, mut bill)? }
+        }
+        for p in kit.pieces { if order.only.is_empty() || order.only.contains(p.name) { f.add_piece(p)? } }
+    }
+    for name in order.pictures {
+        let bytes = read("$assets/$name.webp")?
+        bill.before += bytes.len()
+        let p = negative(name, bytes, order.basket)?
+        bill.pictures += 1
+        if p.veil is .Some(v) { bill.kept = std.f64.min(bill.kept, v.kept) }
+        f.add_picture(p)
+    }
+    if order.raises is .Some(world) { bill.before += f.add_world(world, assets)? }
+    for name in order.sounds {
+        let bytes = read("$assets/sound/$name.mp3")?
+        bill.before += bytes.len()
+        bill.sounds += 1
+        f.add_sound(name, bytes)
+    }
+    let bytes = f.close()
+    weigh_bag(bytes)?
+    (move bytes, bill)
+}
+
+/// The arch carries the whole headland. Its solids and the order of the pieces belong to the level.
+priv fn Filling.add_cape(mut f: Filling, g: Glb, mut kit: Kit, mut bill: Bill) needs { std.sys.Fs } fails { Refused } {
+    let stone = read(HEADLAND)?
+    let ball = read("body/flesh/stone/headland.json")?
+    bill.before += stone.len() + ball.len()
+    for i in 0..kit.pieces.len() {
+        let name = kit.pieces[i].name.clone()
+        if name != "sea-arch" {
+            f.add_all(g, [move name], mut bill)?
+            continue
+        }
+        let bounds = std.text.from_utf8_slice(ball) catch { std.Malformed { .. } => fail Refused { why: "headland bounds are not text" } }
+        kit.pieces[i].bounds = std.json.decode<KitBall>(bounds) catch { std.json.Bad { .. } => fail Refused { why: "cannot read headland bounds" } }
+        f.add_all(Glb.open(HEADLAND, stone)?, [move name], mut bill)?
+    }
+}
+
+/// A shape squeezed and already weighed.
+priv struct Weighed { portion: Portion, frozen: Frozen, drift: Drift }
+
+/// Every shape in a file, or only the looks of these pieces.
+priv fn Filling.add_all(mut f: Filling, g: Glb, only: [str], mut bill: Bill) fails { Refused } {
+    for node in g.json.nodes {
+        if node.mesh.is_none() { continue }
+        if only.len() > 0 && !only.any({ name => node.name.starts_with("${name}_") }) { continue }
+        let w = freeze_node(g, node, f.basket)?
+        bill.shapes += 1
+        bill.points += w.frozen.points
+        bill.triangles += w.portion.raw.corners.len() / 3
+        bill.drift = bill.drift.worst(w.drift)
+        f.add_shape(w.portion, w.frozen)?
+    }
+}
+
+/// Squeezes one shape, lets it out again as the page would, and holds it against what it was.
+priv fn freeze_node(g: Glb, node: GltfNode, basket: bool) -> Weighed fails { Refused } {
+    let portion = g.portion(node, basket)?
+    let frozen = freeze(portion.raw)
+    let alone = Filling.new(basket)
+    alone.add_shape(portion, frozen)?
+    let bytes = alone.close()
+    let tray = Tray.new()
+    let bag = open(bytes) catch { _ => fail g.refuse("did not fit in a bag with ${node.name}") }
+    bag.thaw(0, mut tray) catch { _ => fail g.refuse("did not come back out with ${node.name}") }
+    let drift = g.weigh(node, bag.shape(0), tray, frozen.order)?
+    let most = allowed(bag.shape(0))
+    if drift.place > most.place || drift.turn > most.turn || drift.uv > most.uv || drift.tone > most.tone {
+        fail g.refuse("came back with ${node.name} too far off: $drift")
+    }
+    Weighed { portion: move portion, frozen: move frozen, drift }
+}
+
+/// Opens a finished bag the way the page does and lets every shape out once more.
+priv fn weigh_bag(bytes: [u8]) fails { Refused } {
+    let tray = Tray.new()
+    let bag = open(bytes) catch { _ => fail Refused { why: "the finished bag does not open" } }
+    for i in 0..bag.count(.Shapes) { bag.thaw(i, mut tray) catch { _ => fail Refused { why: "the finished bag leaks at shape $i" } } }
+    let sheet: Vec<u8> = []
+    for i in 0..bag.count(.Pictures) {
+        let p = bag.picture(i)
+        if p.veiled() { bag.develop(p, mut sheet) catch { _ => fail Refused { why: "the finished bag leaks at picture $i" } } }
+    }
+}

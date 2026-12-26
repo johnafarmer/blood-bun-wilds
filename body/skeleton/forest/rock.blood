@@ -1,0 +1,90 @@
+/// The rock of the falls: cliff faces with their feet in the pool, the arch, and the wall that closes in the valley on both sides.
+namespace skeleton
+
+/// Turns a face a little further, or its other side out, when another of its kind already stands at that angle.
+priv fn fresh_face(mut taken: Vec<(str, f64)>, piece: str, yaw: f64) -> f64 {
+    let pick = yaw
+    for k in 2..60 {
+        let nearest = std.f64.INFINITY
+        for (other, turn) in taken {
+            if other != piece { continue }
+            let (sin, cos) = sin_cos(pick - turn)
+            nearest = std.f64.min(nearest, std.f64.abs(std.f64.atan2(sin, cos)))
+        }
+        if nearest >= 0.125 { break }
+        let side = if k % 2 == 1 { std.f64.PI } else { 0.0 }
+        let way = if k / 2 % 2 == 1 { 0.03 } else { -0.03 }
+        pick = yaw + side + way * (k / 4).to_f64()
+    }
+    taken.push((piece.clone(), pick))
+    pick
+}
+
+/// How tall a face is at its own size.
+priv fn face_height(piece: str) -> f64 { if piece == "cliff-a" { 10.0 } else { 7.0 } }
+
+priv fn build_rock(mut b: Scaffold, falls: Falls) {
+    let taken: Vec<(str, f64)> = []
+    // Each face: where along the path, meters from it to the front of the rock, height of its top, size and twist.
+    let faces: [(str, f64, f64, f64, f64, f64); 14] = [
+        // On the way to the water the face is in two tiers: low rock beside the ledges, and the cliff top set back behind it, so the
+        // curtain shows over it from the first shelf on.
+        ("cliff-b", 397.6, 1.45, 15.3, 1.8, 0.04)
+        ("cliff-b", 402.6, 1.6, 13.7, 1.6, 0.02)
+        ("cliff-b", 406.4, 1.9, 12.5, 1.45, 0.1)
+        ("cliff-b", 398.8, 3.7, 16.85, 1.3, 0.12)
+        ("cliff-b", 404.4, 3.6, 16.85, 1.25, 0.16)
+        // The creek leaves over a sill of rock, and the wall behind the curtain stays low enough to clear it.
+        ("cliff-b", 412.2, 3.2, 16.6, 0.62, 0.05)
+        ("cliff-a", 410.4, 2.5, 14.3, 1.2, 0.14)
+        ("cliff-b", 414.8, 1.5, 10.2, 1.2, 0.05)
+        ("cliff-a", 418.8, 2.7, 16.7, 1.44, 0.1)
+        // Rock under the steps that leave the face, and under the hidden nook.
+        ("cliff-b", 417.6, -0.7, 8.75, 0.95, 0.0)
+        ("cliff-b", 422.6, -0.7, 7.6, 1.1, 0.1)
+        ("cliff-b", 425.9, -0.6, 6.2, 1.0, 0.0)
+        ("cliff-b", 428.6, -0.8, 4.84, 1.02, -0.2)
+        ("cliff-b", 425.6, 4.2, 7.7, 1.1, 0.2)
+    ]
+    for (piece, s, front, top, scale, twist) in faces {
+        let yaw = fresh_face(mut taken, piece, b.heading(s) - std.f64.HALF_PI + twist)
+        b.place(piece, b.beside(s, front + 1.5 * scale).at(top - face_height(piece) * scale), Pose { yaw, scale })
+    }
+
+    // Under the first step down, facing along the path: one flush with the top, and one below the first ledge.
+    let under: [(f64, f64, f64); 2] = [(396.4, BROW_Y, 1.9), (398.9, 13.9, 1.6)]
+    for (front, top, scale) in under {
+        let yaw = fresh_face(mut taken, "cliff-b", b.heading(front) + (scale - 1.9) * 0.5)
+        b.place("cliff-b", b.beside(front - 1.5 * scale, -0.2).at(top - 7.0 * scale), Pose { yaw, scale })
+    }
+
+    // A rib of rock runs out from the face and carries the arch.
+    let rib = fresh_face(mut taken, "cliff-a", b.heading(ARCH_S) + 0.03)
+    b.place("cliff-a", b.beside(ARCH_S, 1.7).at(11.55 - 9.4), Pose { yaw: rib, scale: 0.94 })
+    b.place("cave-arch", b.beside(ARCH_S, 0.6).at(11.55), Pose { yaw: b.heading(ARCH_S) })
+
+    // East and west of the way down the same rock follows the edge of the cliff to the valley's walls.
+    let far: [(f64, str, f64, f64); 8] = [
+        (-6.4, "cliff-a", 1.44, 0.0), (2.2, "cliff-b", 2.05, 0.1), (9.8, "cliff-a", 1.42, 0.14), (18.5, "cliff-b", 2.05, -0.62)
+        (-39.2, "cliff-b", 1.4, 0.05), (-44.4, "cliff-b", 1.95, 0.0), (-50.4, "cliff-a", 1.44, 0.12), (-60.5, "cliff-b", 2.0, 0.1)
+    ]
+    for (x, piece, scale, twist) in far {
+        let (z, slope) = falls.rim_at(x)
+        let yaw = fresh_face(mut taken, piece, std.f64.PI - std.f64.atan(slope) + twist)
+        b.place(piece, Spot { x, z }.step(yaw, 0.9, 0.0).at(17.0 - face_height(piece) * scale - 0.25), Pose { yaw, scale })
+    }
+    // Farther west both sides climb the valley's wall, so the last face stands higher.
+    b.place("cliff-a", Point { x: -68.0, y: 9.6, z: -375.1 }, Pose { yaw: std.f64.PI + 2.9, scale: 1.44 })
+    // A stone beside the lip, where the bank is too narrow to round off.
+    b.place("boulder-b", Point { x: -23.8, y: 16.75, z: -368.9 }, Pose { yaw: 1.15, scale: 0.42 })
+}
+
+/// Where the edge of the cliff crosses `x`, and how it slants there. The edge runs from east to west.
+pub fn Falls.rim_at(falls: Falls, x: f64) -> (f64, f64) {
+    for i in 1..falls.rim.len() {
+        let a = falls.rim[i - 1]
+        let b = falls.rim[i]
+        if x <= a.x && x >= b.x { return (a.z + (x - a.x) / (b.x - a.x) * (b.z - a.z), (b.z - a.z) / (b.x - a.x)) }
+    }
+    (falls.rim[falls.rim.len() - 1].z, 0.0)
+}

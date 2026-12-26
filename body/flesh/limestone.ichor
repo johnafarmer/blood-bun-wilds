@@ -1,0 +1,16 @@
+// The shore, the arch and the stacks cut through the same beds of limestone.
+// Enlarge the joints until their lips catch the sun across the bay. Let the strata dip along the headland.
+fn bedding(p: vec3) -> vec2 {
+    let along = p.x * 0.83 - p.z * 0.71
+    let rise = sin(p.z * 0.27 + p.x * 0.13) * 0.84 + sin(along * 0.57) * 0.25
+    vec2(along + rise * 0.44, 14 - p.y + rise) / vec2(27, 38)
+}
+
+// The last lane leans the lip into the light, or away from it under an overhang.
+fn limestone(p: vec3, tile: vec3, lean: f32) -> vec4 {
+    let pale = smoothstep(0.13, 0.46, tile.g)
+    let honey = mix(vec3(0.76, 0.78, 0.74), vec3(1.19, 0.98, 0.67), pale)
+    let stone = honey * (tile.g * 0.92 + 0.083) + tile * 0.09
+    let wet = 1 - smoothstep(0.36, 1.53, p.y + (tile.g - 0.3) * 2.4)
+    vec4(stone * (1 - 0.6 * wet), clamp(-lean * 1.48 + (pale - 0.5) * 0.38, -0.55, 0.55))
+}

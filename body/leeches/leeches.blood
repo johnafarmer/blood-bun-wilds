@@ -1,0 +1,249 @@
+/// The jar the leeches live in. From the folder with `workspace.blood`:
+///
+///   blood run --release leeches.main -- --page before=FOLDER --page after=out --out DIR
+///
+/// takes a picture of every place in both, side by side, with the time each frame took. With `--play all` a friend plays each page instead,
+/// from its title to its ending, with keys, a gamepad and thumbs.
+namespace leeches
+
+priv const HELP: str = r#"Leeches cling to a page and draw pictures and frame times out of it.
+
+  --page NAME=WHERE    a folder with a built page, or an address. Give it again to hold several side by side
+  --out DIR            where the pictures, chart.txt, frames.csv and index.html go
+  --places FILE        lines of: world meters name. A spot in every place of every world when left out
+  --world NAME         only the places of that world
+  --tier TIER          auto, low, medium, high or ultra (high)
+  --backend KIND       webgpu or webgl2 (webgpu)
+  --size WxH           1280x720
+  --frames N           frames timed in each place (60), after --settle N that are not (120)
+  --rounds N           goes round all pages this many times, in turn (1)
+  --play DEVICE        no pictures: a friend plays the page with keyboard, gamepad, touch or all, and it fails if he does not get home
+  --friend KIND        with --play: one who goes the straight way (plain), who uses the jump after a whirl (whirls), or who whirls all the
+                       time and romps about on the way (merry)
+  --tour N             with --play: one page, all three worlds one after the other, N times round, and what is still alive after each
+  --surf SKILL         the long wave, from the title by the code and back again, with --play keyboard or gamepad, --tier, and --rounds rides
+                       in a row: dreamer, who touches nothing, child, new or good
+  --wander DEVICE      he goes nowhere: he looks all the way round, circles, runs every way and hops while he turns, and it fails where the
+                       camera or Bun did something else than the hand. keyboard, gamepad, touch or all
+  --lose SECONDS       with --play: so far into the run the browser loses its card, and the page has to carry on
+  --stay SECONDS       with --tour: only looks into each world for so long, to go round many times
+  --mouse WAY          how the browser treats the mouse: held, refused, claimed or all. Held for a play, and all for a tour and a stroll
+  --turn FILE          with --play and --wander: a file to lock for each run and let go of in between, where several share one card
+  --film SECONDS       a film from each place as well, at 60 frames a second, whatever the machine
+  --hold KEY           a key held while filming, such as KeyW. Say it again for more
+  --browser PATH       the browser to cling to
+"#
+
+priv struct Wishes { said: Map<str, Vec<str>> }
+
+priv fn Wishes.all(w: Wishes, name: str) -> Vec<str> { w.said.lookup(name) ?? [] }
+
+priv fn Wishes.one(w: Wishes, name: str, otherwise: str) -> str {
+    let given = w.all(name)
+    if given.is_empty() { otherwise.clone() } else { given[given.len() - 1].clone() }
+}
+
+priv fn Wishes.count(w: Wishes, name: str, otherwise: u64) -> u64 fails { Clot } {
+    let said = w.one(name, "$otherwise")
+    let n = std.num.parse_u64(said) ?? 0
+    if n == 0 { fail Clot { why: "--$name wants a number from 1 up, not $said" } }
+    n
+}
+
+priv const KNOWN: [str; 22] = ["lose", "surf", "wander", "mouse", "friend", "tour", "turn", "play", "film", "hold", "page", "out", "places", "world", "tier", "backend", "size", "frames", "settle", "rounds", "browser", "stay"]
+
+priv fn listen_to(args: [str]) -> Wishes fails { Clot } {
+    let said: Map<str, Vec<str>> = Map.new()
+    let i = 0
+    while i < args.len() {
+        let known = false
+        for name in KNOWN { if args[i] == "--$name" { known = true } }
+        if !known || i + 1 >= args.len() { fail Clot { why: "What to do with ${args[i]}?\n\n$HELP" } }
+        let name = args[i][2..args[i].len()].clone()
+        let given = said.lookup(name) ?? []
+        given.push(args[i + 1].clone())
+        said.insert(name, given)
+        i += 2
+    }
+    Wishes { said }
+}
+
+priv fn feed(w: Wishes) needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Clot, std.sys.IoError } {
+    let size = w.one("size", "1280x720").split("x")
+    if size.len() != 2 { fail Clot { why: "--size looks like 1280x720" } }
+    let grip = Grip {
+        artery: Artery.named(w.one("backend", "webgpu"))?,
+        width: std.num.parse_u64(size[0]) ?? fail Clot { why: "--size looks like 1280x720" },
+        height: std.num.parse_u64(size[1]) ?? fail Clot { why: "--size looks like 1280x720" },
+        browser: w.one("browser", ""),
+    }
+    let pages = pages_of(w)?
+    if !w.all("surf").is_empty() { return surf_all(w, pages, grip)? }
+    if !w.all("wander").is_empty() { return wander_all(w, pages, grip)? }
+    if !w.all("play").is_empty() { return play_all(w, pages, grip)? }
+    let slide = Slide { tier: w.one("tier", "high"), settle: w.count("settle", 120)?, frames: w.count("frames", 60)? }
+    let rounds = w.count("rounds", 1)?
+    let out = w.one("out", "")
+    if !w.all("film").is_empty() {
+        slide.film = std.num.parse_f64(w.one("film", "0")) ?? fail Clot { why: "--film wants seconds" }
+        slide.reels = out.clone()
+        slide.keys = w.all("hold")
+        std.sys.Fs.make_dir_all(out)?
+    }
+    if out.is_empty() { fail Clot { why: "They need an --out to bleed into.\n\n$HELP" } }
+    let list = w.one("places", "body/leeches/places.txt")
+    let places = places(std.sys.Fs.read_text(list) catch { _ => fail Clot { why: "No list of places at $list" } })?
+    let world = w.one("world", "")
+    if !world.is_empty() { places.retain { p => p.world == world } }
+    if places.is_empty() { fail Clot { why: "No places in a world called $world" } }
+    let fed = rounds_on(pages, places, slide, grip, rounds)?
+    std.sys.Stdio.write_out(hang(out, fed.smears, pages, places, fed.notes)?)?
+}
+
+priv fn pages_of(w: Wishes) -> Vec<Page> fails { Clot } {
+    let pages: Vec<Page> = []
+    for given in w.all("page") {
+        let cut = given.find("=") ?? fail Clot { why: "--page looks like NAME=WHERE" }
+        pages.push(Page { name: given[0..cut].clone(), where: given[cut + 1..given.len()].clone() })
+    }
+    if pages.is_empty() { fail Clot { why: "They need a --page to cling to.\n\n$HELP" } }
+    pages
+}
+
+/// Each device at the size it is held at: a screen, and a phone upright and on its side.
+priv const HOLDS: [(Device, u64, u64); 4] = [(.Keyboard, 1280, 720), (.Gamepad, 1280, 720), (.Touch, 390, 844), (.Touch, 844, 390)]
+
+/// Everything that is asked for: each world, by each of the devices called for, and by keyboard with the mouse treated in each way.
+priv fn turns_of(w: Wishes, grip: Grip, called: Vec<str>, usual: str) -> Vec<Turn> fails { Clot } {
+    let said = w.one("mouse", usual)
+    let ways: Vec<Mouse> = if said == "all" { WAYS.to_vec() } else { [Mouse.named(said)?] }
+    let kind = w.one("friend", "plain")
+    if kind != "plain" && kind != "whirls" && kind != "merry" { fail Clot { why: "The friends are plain, whirls and merry" } }
+    let guest = friends.Guest { whirls: kind == "whirls", merry: kind == "merry" }
+    let loses = std.num.parse_f64(w.one("lose", "0")) ?? fail Clot { why: "--lose wants seconds" }
+    let turns: Vec<Turn> = []
+    let named = w.all("world")
+    if named.is_empty() { named.push("forest") }
+    for name in named {
+        let world = friends.world_called(name) catch { _ => fail Clot { why: "No world called $name" } }
+        for (device, width, height) in HOLDS {
+            if !called.contains("all") && !called.contains(device.name()) { continue }
+            let held = Grip { artery: grip.artery, width, height, touch: device == .Touch, browser: grip.browser.clone() }
+            if !w.all("size").is_empty() {
+                held.width = grip.width
+                held.height = grip.height
+            }
+            for mouse in ways {
+                if device != .Keyboard && mouse != ways[0] { continue }
+                turns.push(Turn { world, device, grip: Grip { mouse, ..held.clone() }, turn: w.one("turn", ""), guest, loses })
+            }
+            // With a size of its own there is no second way to hold the phone.
+            if device == .Touch && !w.all("size").is_empty() { break }
+        }
+    }
+    if turns.is_empty() { fail Clot { why: "The devices are keyboard, gamepad, touch and all" } }
+    turns
+}
+
+priv fn wander_all(w: Wishes, pages: [Page], grip: Grip) needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Clot, std.sys.IoError } {
+    let meal = Meal.Wanders { turns: turns_of(w, grip, w.all("wander"), "all")?, tier: w.one("tier", "high") }
+    let busy = crowd()
+    let wanders: Vec<Wander> = []
+    for page in pages {
+        let fill = feed_on(page, meal)?
+        wanders.append_move(move fill.wanders)
+    }
+    std.sys.Stdio.write_out("On ${host()}\nBefore: $busy\nAfter: ${crowd()}\n\n${read_strolls(wanders)}")?
+    if !wanders.all({ one => one.clots.is_empty() && one.legs.all { leg => leg.wrong.is_empty() } }) { fail Clot { why: "Not everything went the way his hand did" } }
+}
+
+priv fn play_all(w: Wishes, pages: [Page], grip: Grip) needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Clot, std.sys.IoError } {
+    let turns = turns_of(w, grip, w.all("play"), if w.all("tour").is_empty() { "held" } else { "all" })?
+    if !w.all("tour").is_empty() { return tour_all(pages, turns, w.count("tour", 3)?, w.one("tier", "high"), if w.all("stay").is_empty() { 0 } else { w.count("stay", 3)? })? }
+    let reports: Vec<Report> = []
+    let meal = Meal.Plays { turns, tier: w.one("tier", "high") }
+    let busy = crowd()
+    for page in pages {
+        let fill = feed_on(page, meal)?
+        reports.append_move(move fill.reports)
+    }
+    std.sys.Stdio.write_out("On ${host()}\nBefore: $busy\nAfter: ${crowd()}\n\n${read_out(reports)}")?
+    if !reports.all({ r => r.finished && r.clots.is_empty() }) { fail Clot { why: "Not everybody came home clean" } }
+}
+
+/// Friends at the seaside, one after the other: from the title by the code, so many rides in a row, and back.
+priv fn surf_all(w: Wishes, pages: [Page], grip: Grip) needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Clot, std.sys.IoError } {
+    let device: Device = if w.one("play", "keyboard") == "gamepad" { .Gamepad } else { .Keyboard }
+    let rounds = w.count("rounds", 1)?
+    let all_home = true
+    std.sys.Stdio.write_out("On ${host()}\n\n$RIDES")?
+    for name in w.all("surf") {
+        let .Some(who) = friends.surfer_called(name) else { fail Clot { why: "Nobody surfs like $name" } }
+        for page in pages {
+            let swim = Swim { who, device, grip: grip.clone(), turn: w.one("turn", ""), tier: w.one("tier", "high"), rounds }
+            let busy = crowd()
+            let rides = feed_on(page, .Waves { swim: swim.clone() })?.swims
+            std.sys.Stdio.write_out("${read_rides(rides, swim)}")?
+            std.sys.Stdio.eprintln("Before: $busy. After: ${crowd()}")
+            if rides.len() < rounds || !rides.all({ r => r.home && r.clots.is_empty() }) { all_home = false }
+        }
+    }
+    if !all_home { fail Clot { why: "Not everybody came home clean" } }
+}
+
+/// One tour for each device, each in a page of its own.
+priv fn tour_all(pages: [Page], turns: [Turn], rounds: u64, tier: str, stay: u64) needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Clot, std.sys.IoError } {
+    let behind: Vec<str> = []
+    for page in pages {
+        for turn in turns {
+            if turn.world != turns[0].world { continue }
+            let busy = crowd()
+            let fill = feed_on(page, .Tours { tour: Tour { rounds, device: turn.device, grip: turn.grip.clone(), tier: tier.clone(), turn: turn.turn.clone(), stay } })?
+            let reports = fill.stays.map { stay => stay.report.clone() }
+            std.sys.Stdio.write_out("On ${host()}\nBefore: $busy\nAfter: ${crowd()}\n\n${read_out(reports)}\n${read_heads(fill.stays)}")?
+            for line in left_behind(fill.stays) { behind.push("${page.name} by ${held_by(turn.device, turn.grip.mouse)}: $line") }
+            if !reports.all({ r => r.finished && r.clots.is_empty() }) { behind.push("${page.name} by ${held_by(turn.device, turn.grip.mouse)}: not every world came to its end") }
+        }
+    }
+    if !behind.is_empty() { fail Clot { why: std.text.join(behind, "\n") } }
+}
+
+priv struct Fed { smears: Vec<Smear>, notes: str }
+
+priv fn rounds_on(pages: [Page], places: [Place], slide: Slide, grip: Grip, rounds: u64) -> Fed needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Clot } {
+    let leech = latch(grip)?
+    let browser = leech.host_name() ?? "a browser that gives no name"
+    leech.let_go()
+    let notes = "On ${host()}\nIn $browser"
+    let smears: Vec<Smear> = []
+    let meal = Meal.Smears { places: places.to_vec(), slide: slide.clone(), grip: grip.clone() }
+    for round in 1..=rounds {
+        for page in pages {
+            let busy = crowd()
+            std.sys.Stdio.eprintln("Round $round of $rounds, ${page.name}. The machine before it: $busy")
+            notes.push("\nBefore round $round of ${page.name}: $busy")
+            let fill = feed_on(page, meal)?
+            smears.append_move(move fill.smears)
+        }
+    }
+    notes.push("\nPage drawn by ${smears[0].sight.card}")
+    Fed { smears, notes }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            feed(listen_to(std.os.args())?)?
+            0
+        } catch {
+            Clot { why } => {
+                std.sys.Stdio.eprintln(why)
+                1
+            }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("Spilled at $path: $kind")
+                1
+            }
+        }
+    }
+}

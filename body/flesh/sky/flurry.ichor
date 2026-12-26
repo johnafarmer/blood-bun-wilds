@@ -1,0 +1,78 @@
+// Snow in the air near Bun: soft puffs, thrown once and moved from there on the card.
+use alpine
+use hearth
+use fog
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// The flurry's own time, now and a beat ago.
+material { clock: vec2 }
+// `start` is where it sets off and when, `thrown` its push and the seconds it lasts, `look` its radius and a roll of the dice.
+input { start: vec4, thrown: vec4, look: vec2 }
+varying { world: vec3, corner: vec2, shape: vec3, lamps: vec4, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn picture_axis(row: i32) -> vec3 {
+    normalize(if row == 0 { vec3(frame.steady[0].x, frame.steady[1].x, frame.steady[2].x) } else { vec3(frame.steady[0].y, frame.steady[1].y, frame.steady[2].y) })
+}
+
+// Light grains are stopped by the air at once and then sink, and the wind takes them along.
+fn center(age: f32) -> vec3 {
+    let flown = (1 - exp(-3.4 * age)) / 3.4
+    let sink = max(age * 0.62 - (1 - exp(-3 * age)) * 0.2, 0)
+    input.start.xyz + input.thrown.xyz * flown - vec3(0, sink, 0) + frame.wind * vec3(0.16, 0, 0.16) * min(age * age, 1)
+}
+
+// It swells as it goes, and is nothing once it has lived.
+fn wide(age: f32) -> f32 { if age < input.thrown.w { input.look.x * (saturate(age / input.thrown.w) * 1.5 + 0.6) } else { 0.0 } }
+
+fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 2 - 1
+    let age = material.clock.x - input.start.w
+    let middle = center(age)
+    let across = picture_axis(0) * corner.x + picture_axis(1) * corner.y
+    let world = middle + across * wide(age)
+    let warmth = gather(middle, vec3(0, 1, 0))
+    varying.world = world
+    varying.corner = corner
+    varying.shape = vec3(input.look, saturate(age / input.thrown.w))
+    varying.lamps = vec4(warmth.diffuse, warmth.shut)
+    if MOTION {
+        // One that has just been thrown was where it set off.
+        let old = max(material.clock.y - input.start.w, 0)
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(center(old) + across * wide(old), 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let at = varying.corner
+    let size = varying.shape.x
+    let luck = varying.shape.y
+    let through = varying.shape.z
+    let lumps = sin(at * 3.1 + luck * 37) * cos(at.yx * 4.3 + luck * 19)
+    let round = length(at) + (lumps.x + lumps.y) * 0.13
+    let soft = 1 - smoothstep(0.12, 0.95, round)
+    // The side toward the sun is bright, the rest holds the blue of the sky.
+    let lit = saturate(dot(at, vec2(dot(picture_axis(0), frame.sun), dot(picture_axis(1), frame.sun))) * 0.4 + 0.6)
+    let night = frame.dusk_top.w
+    // Nothing is brighter than a drift in the sun, so a plume shows by the soft blue on the underside of each puff. Small grains have none, or
+    // they would look like grit.
+    let shaded = saturate(at.y * -0.5 + 0.42) * smoothstep(0.03, 0.12, size) * 0.55 * (1 - night * 0.7)
+    // Hanging snow meets the low sun squarely, where the ground only gets it slantwise, so its bright side outshines the drifts and its far
+    // side stays blue.
+    let sky = evening(vec3(0, 1, 0), frame.dusk_top.xyz, frame.dusk_low.xyz, frame.dusk_glow.xyz) * 0.5
+    let white = frame.sun_color * vec3(0.14, 0.15, 0.17) * ((night * 0.9 + 1) * lit * lit * 1.25) + sky + frame.haze * (night * 1.1 + 0.5)
+    let color = mix(white, sky + frame.haze * 0.34, shaded) * (1 - varying.lamps.a) + varying.lamps.rgb * (0.9 / PI)
+    let opacity = soft * pow(1 - through, 1.4) * smoothstep(0, 0.06, through) * (0.86 - smoothstep(0.015, 0.11, size) * 0.62)
+    // Where a square shows no snow it leaves no mark on the smoothing either, so its edges never show.
+    if opacity <= 0.04 { discard }
+    output.color = vec4(fog(color, varying.world), opacity)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, opacity) }
+}

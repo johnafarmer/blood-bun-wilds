@@ -1,0 +1,173 @@
+// The coast's land: sand, wet sand, shingle, turf and rock, chosen by place, height, slope and the water near it.
+use bay
+use side
+use surf
+use cave
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true, GROUND_SHADE = true
+}
+
+// Brightness up to which wet sand shines as it will, how much more it may gain, how slowly it gets there, and how much deeper its color
+// grows.
+const SHEEN = 0.7
+const GLOW = 1.5
+const SOFT = 6.0
+const DEEPER = 0.5
+
+// `shown` is how deep the marram stands here, and how much of the pools' shelf of rock shows.
+input { at: vec4, height: f32, lean: vec2, layers: vec4, shown: vec2 }
+material {
+    shore_from: vec2, shore_size: vec2
+    // The cave's pool and openings, as its walls have them.
+    pool: vec4, pool_line: vec4
+    openings: [vec4; 8], glows: [vec4; 8]
+    // Where a place lies on the chart of the bay.
+    way: vec4, ends: vec4
+    from: vec2, side: f32, away: f32
+    shore: texture, noise: texture
+    colors: texture<layers>, reliefs: texture<layers>
+    banded: texture, chipped: texture
+    chart: texture, net: texture
+}
+varying {
+    world: vec3, normal: vec3, layers: vec4, shown: vec2, away: f32, glow: vec3
+    now: vec4 if MOTION, before: vec4 if MOTION
+}
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let flat = material.from + input.at.xy * material.side
+    let world = vec3(flat.x, input.height, flat.y)
+    let n = vec3(input.lean.x, sqrt(max(1 - dot(input.lean, input.lean), 0)), input.lean.y)
+    varying.world = world
+    varying.normal = n
+    varying.layers = input.layers
+    varying.shown = input.shown
+    varying.away = input.at.z * material.away
+    varying.glow = daylight(material.openings, material.glows, world, n) + pool_glow(material.pool, material.pool_line.xy, world, n).rgb
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(world, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn cover(below: Layer, above: Layer, weight: f32) -> Layer {
+    Layer { tint: mix(below.tint, above.tint, weight), relief: mix(below.relief, above.relief, weight) }
+}
+
+// A low sun on wet sand is many times brighter than the picture can show, and would burn it white. All three colors come down together, so
+// what is left is a sheen in the sun's own gold. As it gains, its color deepens: near the top of its range the picture would bleach it.
+fn gilded(color: vec3, wet: f32) -> vec3 {
+    if wet <= 0 { return color }
+    let peak = max(max(max(color.r, color.g), color.b), 0.001)
+    let over = max(peak - SHEEN, 0)
+    let gain = over / (over + SOFT)
+    mix(color, pow(color / peak, vec3(gain * DEEPER + 1)) * (min(peak, SHEEN) + gain * GLOW), smoothstep(0, 0.3, wet))
+}
+
+fn fragment() {
+    let world = varying.world
+    let p = world.xz
+    let y = world.y
+    let smooth = normalize(varying.normal)
+    // The slope is measured over a meter and a half, so beside a cliff it is steep before the ground is. Level ground keeps its turf right
+    // up to the lip.
+    let facet = face_of(world)
+    let lip = smoothstep(0.1, 0.35, facet.y - smooth.y) * smoothstep(0.8, 0.97, facet.y)
+    let n = normalize(mix(smooth, facet, lip))
+    let grassy = varying.layers.x
+    let damp = varying.layers.z
+    let land = lie(material.noise, p)
+    let bent = meander(p)
+    let crossed = crossing(bent)
+
+    // What lies here. Each cover hides the ones before it.
+    let cave = smoothstep(0.35, 0.65, varying.layers.y + (land.fine.r - 0.5) * 0.5)
+    let slope = 1 - n.y
+    let uneven = ragged(land)
+    // Away from the path only real cliffs are bare. A steep hill keeps its grass.
+    let steep = smoothstep(0.24, 0.42, slope - smoothstep(4, 5, varying.away) * 0.17 + uneven * smoothstep(0.08, 0.25, slope) * 0.4)
+    let trodden = worn_at(varying.away, land)
+    let turf = grown_at(land, trodden, grassy) * (1 - cave) * smoothstep(0.5, 1.1, y + uneven)
+    // The ground has a point every meter, so on a steep hillside the shade under a rock would run down as a dark smear. The grass there
+    // hides most of it.
+    let hillside = turf * smoothstep(4, 5, varying.away) * smoothstep(0.08, 0.2, slope)
+    let sky = mix(varying.layers.w, 1, hillside * 0.85)
+    // Above the highest damp line only local pools and spray matter. Leave the chart of the bay folded there.
+    let wash = 0.0
+    if y < DAMP + TIDE {
+        let here = sounding(material.chart, material.way, material.ends, p)
+        wash = sea_wetness(p, y, frame.time, here.arrival, here.open)
+    }
+    let wet = saturate(max(wash, smoothstep(0.35, 0.95, damp + uneven * 0.6)))
+    let stones = pebbles_at(land, grassy * trodden + damp * 1.875) * (1 - turf)
+
+    // Only a complete cover hides both the color and the relief of the sand.
+    let bared = varying.shown.y * smoothstep(0.36, 0.56, land.patches.g * 0.9 + land.fine.r * 0.35)
+    let visible = if max(max(turf, stones), max(cave, bared)) < 1 { 1.0 } else { 0.0 }
+    let loose = sand(material.colors, material.reliefs, bent, land, visible)
+    // Litter lies under the marram. Far off, where single clumps are no longer drawn, the drift itself takes their color.
+    let away = distance(world, frame.eye)
+    let deep = smoothstep(0, 0.2, varying.shown.x + (land.fine.r - 0.5) * 0.12)
+    let straw = mix(vec3(0.2, 0.235, 0.075), vec3(0.42, 0.37, 0.15), land.fine.r * 0.8 + land.patches.g * 0.3)
+    let grown = mix(loose.tint * mix(vec3(1), vec3(0.7, 0.66, 0.52), deep), straw, deep * smoothstep(22, 70, away) * 0.85)
+    // The way through the turf is trodden down to brown earth.
+    let trail = mix(grown, earth(loose, land).tint, smoothstep(0.3, 0.7, grassy))
+    let bx = dpdx(bent)
+    let by = dpdy(bent)
+    let film = layer(material.colors, material.reliefs, WET_SAND, bent, bx, by, 4.8, wet * visible)
+    let top = Layer {
+        tint: mix(trail, film.tint, wet)
+        relief: mix(vec3(loose.relief.xy * (grassy * -0.7 + 1), 0.93), film.relief, wet * 0.85)
+    }
+    // The tide pools lie in a shelf of worn rock. Sand has only gathered in its hollows.
+    let shelf = layer(material.colors, material.reliefs, CAVE_ROCK, crossed, dpdx(crossed), dpdy(crossed), 4, bared)
+    shelf.tint *= mix(vec3(1.5, 1.36, 1.15), vec3(2, 1.8, 1.5), land.patches.r) * (wet * -0.45 + 1)
+    top = cover(top, shelf, bared)
+    // Dry pebbles are matt, or a low sun sets whole patches of sand alight.
+    let pebbles = layer(material.colors, material.reliefs, SHINGLE, p, dpdx(p), dpdy(p), 2.2, stones)
+    pebbles = Layer { tint: pebbles.tint * (wet * -0.45 + 1), relief: vec3(pebbles.relief.xy, max(pebbles.relief.z, 0.88)) }
+    top = cover(top, pebbles, stones)
+    top = cover(top, meadow(material.colors, material.reliefs, bent, vec2(0), land, turf), turf)
+    // Wet stone in the cave, with a cool sheen where it is worn smooth.
+    let floor = layer(material.colors, material.reliefs, CAVE_ROCK, bent / 1.6, bx / 1.6, by / 1.6, 4, cave)
+    let worn = smoothstep(0.35, 0.65, land.patches.r)
+    top = cover(top, Layer { tint: wet_stone(floor.tint, land.patches.r, 1), relief: vec3(floor.relief.xy * 0.6, worn * -0.3 + 0.6) }, cave)
+
+    // Beds of rock run on at the same height round every corner of a steep face.
+    let turn = smoothstep(-0.25, 0.25, abs(n.x) - abs(n.z))
+    let dip = (bent.x - p.x) * 0.5 - y
+    let front_at = vec2(p.x, dip)
+    let end_at = vec2(p.y, dip)
+    let front = sheet(material.banded, material.chipped, front_at, dpdx(front_at), dpdy(front_at), 9, steep * (1 - turn))
+    let end = sheet(material.banded, material.chipped, end_at, dpdx(end_at), dpdy(end_at), 9, steep * turn)
+    // Where the cliff shows through at the door, let the beds take the cave wall’s gray-green stone.
+    let band = mix(front.tint, end.tint, turn)
+    let beds = mix(band, wet_stone(band, land.patches.r, 0) * vec3(0.52, 0.72, 1.06), cave)
+    let chips = mix(vec3(front.relief.x, -front.relief.y, 0), vec3(0, -end.relief.y, end.relief.x), turn)
+
+    let bare = mix(top.tint, beds, steep)
+    let bump = mix(vec3(top.relief.x, 0, top.relief.y), chips, steep) * relief_at(away)
+    let rough = clamp(mix(top.relief.z, mix(front.relief.z, end.relief.z, turn), steep) * (wet * -0.55 + 1), 0.09, 0.98)
+    let color = shade(Surface {
+        world: world, normal: normalize(n + bump), tint: mix(bare, roofed(bare, world, smooth), cave) * dapple(land) * sky
+        rough: rough + curl(smooth), metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    // Under water the sun draws its net on the bed. In the cave the pool holds the light of the sea outside.
+    let level = material.shore.sample((p - material.shore_from) * material.shore_size).g
+    let under = smoothstep(0, 0.16, level - y)
+    let dx = dpdx(world)
+    let dy = dpdy(world)
+    let lines = 0.0
+    if under > 0 && cave < 1 { lines = caustics_near(material.net, world, 1, frame.time, dx, dy) }
+    color += top.tint * frame.sun_color * (lines * under * (1 - cave) * 0.16) + vec3(0.008, 0.13, 0.2) * (cave * under)
+    color += top.tint * varying.glow * (sky * cave)
+    // Even wet sand loses the sky at the foot of a post.
+    if MOTION { color *= 1 - (1 - sky) * (1 - sky) * 0.78 }
+    output.color = vec4(gilded(fog(color, world), wet), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

@@ -1,0 +1,59 @@
+/// Clearing, 460 m to the end. A narrow gate between two rocks opens onto flowers, one huge oak, and the old quilt where Rahn naps in the
+/// sun. Nothing here is hard, and nothing here is in a hurry.
+namespace skeleton
+
+/// The quilt, in meters along the path and to its left, and how near Bun has to come.
+priv const QUILT_S: f64 = 511.0
+priv const QUILT_LEFT: f64 = 0.8
+priv const QUILT_NEAR: f64 = 1.7
+
+priv fn build_clearing(mut b: Scaffold) {
+    // The meadow round the quilt is flat from the gate on, as high as the path.
+    b.soil.flatten(b.beside(494.0), 17.0, 4.0, 6.0)
+
+    // Two rocks pinch the path to a slim gate.
+    b.root("boulder-a", b.beside(465.6, -2.55), 1.24)
+    b.root("boulder-a", b.beside(465.9, 2.55), 1.2)
+
+    // The quilt, and the one huge oak on its shaded far side. The sun comes from behind the cameras of the delivery, so the oak's shadow
+    // falls away from the quilt and its trunk just meets the circle of light, 3 m wide.
+    let quilt = b.ground(b.beside(QUILT_S, QUILT_LEFT))
+    b.place("quilt", quilt.up(0.01), Pose { yaw: b.heading(QUILT_S) })
+    let oak = Spot { x: quilt.x + 0.39117 * 4.13, z: quilt.z - 0.92127 * 4.13 }
+    b.place("oak-old", b.ground(oak), Pose { yaw: b.heading(516.0) + 0.25, scale: 1.24 })
+    // An outcrop covers the steep outer bank beside the way in.
+    b.place("boulder-c", Point { x: -54.5, y: 4.16, z: -403.5 })
+
+    let flowers: [(f64, f64, str); 24] = [
+        (470.0, -4.2, "daisy"), (472.0, 3.6, "buttercup"), (476.0, -1.8, "daisy"), (478.0, 5.2, "foxglove"), (481.0, 2.2, "clover")
+        (484.0, -6.2, "buttercup"), (486.0, 1.6, "daisy"), (489.0, 6.4, "foxglove"), (491.0, -2.2, "clover"), (494.0, 4.2, "buttercup")
+        (497.0, -5.6, "daisy"), (500.0, 2.8, "foxglove"), (502.0, -1.8, "clover"), (505.0, 5.8, "daisy"), (508.0, -4.4, "buttercup")
+        (511.0, 4.6, "clover"), (514.0, -2.4, "foxglove"), (518.0, 2.1, "daisy"), (520.0, -5.0, "seedhead"), (490.0, -8.2, "fern-a")
+        (498.0, 8.4, "fern-b"), (506.0, -8.4, "fern-a"), (513.0, 8.2, "fern-b"), (516.0, 8.8, "moss-tuft")
+    ]
+    for (s, left, piece) in flowers { b.root(piece, b.beside(s, left), 0.85 + s * 0.37 % 0.45) }
+
+    // Soft stones round the clearing, and pines behind the oak.
+    stones(mut b, 471.0, -1.0, 601)
+    stones(mut b, 490.0, 1.0, 602)
+    stones(mut b, 512.0, -1.0, 603)
+    pines(mut b, 479.0, 1.0, 611, 2)
+    pines(mut b, 506.0, -1.0, 612, 2)
+    pines(mut b, 518.0, 1.0, 613, 2)
+    grove(mut b, 468.0, -1.0, 621, 6)
+    grove(mut b, 474.0, -1.0, 622, 6)
+    grove(mut b, 492.0, -1.0, 623, 6)
+    grove(mut b, 500.0, -1.0, 624, 6)
+    grove(mut b, 516.0, -1.0, 625, 7)
+    grove(mut b, 519.0, 1.0, 626, 5)
+    accents(mut b, 469.0, 1.0, 631, 4, ["daisy", "clover", "buttercup"])
+    accents(mut b, 496.0, -1.0, 632, 4, ["buttercup", "foxglove", "daisy"])
+    accents(mut b, 518.0, 1.0, 633, 3, ["clover", "seedhead"])
+
+    // Blueberries curve through the clearing to the quilt. None lie within 6 m of it on the cameras' far side, so none float behind Rahn
+    // while he eats.
+    let berries: [(f64, f64); 8] = [
+        (463.0, 0.8), (478.0, 1.2), (483.0, -1.1), (487.0, 1.3), (491.0, -1.2), (495.0, 1.1), (497.0, 1.3), (505.0, -1.0)
+    ]
+    for (s, left) in berries { b.berry_beside(s, left) }
+}

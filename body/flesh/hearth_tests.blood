@@ -1,0 +1,78 @@
+namespace flesh
+
+test "the walls hold the night outside and let the fire fall across the doorstep" {
+    assert hearth.shelter(math.Vec3.new(2.0, 0.6, -0.5)) == 1.0
+    assert hearth.shelter(math.Vec3.new(2.0, 4.0, -0.5)) == 0.0
+    assert hearth.shelter(math.Vec3.new(0.5, 0.0, 2.8)) == 0.0
+    let door = math.Vec4.new(0.5, 1.2, 1.1, 1.2)
+    let heart = math.Vec3.new(0.7, 2.05, -1.1)
+    assert hearth.opening(math.Vec3.new(0.5, 0.0, 3.0), heart, door, 1.1) > 0.99
+    assert hearth.opening(math.Vec3.new(-1.9, 0.0, 3.0), heart, door, 1.1) == 0.0
+    let pane = math.Vec4.new(-1.9, 1.5, 0.6, 0.6)
+    let lamp = math.Vec3.new(-1.65, 2.15, 0.7)
+    assert hearth.opening(math.Vec3.new(-1.9, 0.0, 3.0), lamp, pane, 0.5) == 0.0
+    assert hearth.opening(math.Vec3.new(-1.9, 0.0, 5.5), lamp, pane, 0.5) > 0.9
+    let up = math.Vec3 { y: 1.0 }
+    let north = up.extend(1.0)
+    let green = hearth.northern(up, north)
+    assert green.y > green.z && green.z > green.x
+    assert (hearth.northern(up.scale(-1.0), north).y / green.y - 0.35).abs() < 0.00001
+}
+
+@tag("native")
+test "a new recording keeps the fire going, but the forest has no fire" {
+    provide { std.sys.SystemFs } {
+        let kit = skeleton.Kit {}
+        for family in skeleton.World.Peaks.kits() { kit.add(std.sys.Fs.read_text("assets/$family/kit.json")?)? }
+        let bones: Vec<marrow.Bones> = [marrow.Bones {}]
+        skeleton.World.Peaks.raise(kit, mut bones[0])?
+        let cabin = kit.number("cabin")?.to_u64()
+        let lantern = kit.number("stump-lantern")?.to_u64()
+        change_world(bones[0], cabin, lantern)
+    }
+}
+
+priv fn change_world(bones: marrow.Bones, cabin: u64, lantern: u64) {
+    let film = Film.new()
+    film.curtains.heights = [0.0; 5]
+    film.light_peaks(bones, cabin, lantern)
+    assert film.hearth.count == 8
+    assert film.curtains.heights[0] > 0.0
+    let plan = marrow.LightPlan { place_count: 1 }
+    let b = marrow.Beat { dt: 1.0, along: 562.0 }
+    b.lens.eye = film.hearth.home.add(math.Vec3 { y: 1.5 })
+    film.update(b, bones, plan)
+    assert film.block[207] > 0.2 && film.block[207] < 0.3 && film.block[211] == 1.0 && film.block[215] == 0.0
+    assert film.block[220] > film.block[221] && film.block[221] > film.block[222]
+    let flame = film.block[220]
+    assert film.block[223] == 0.0 && film.block[214] == 1.0
+    let lights = film.block[207]
+    film.lights_out()
+    film.light_peaks(bones, cabin, lantern)
+    b.paused = true
+    film.update(b, bones, plan)
+    assert film.block[220] == flame && film.block[207] == lights && film.block[203] == 1.0
+    assert film.block[223] == film.block[214]
+    b.paused = false
+    b.lens.eye = film.hearth.posts[0]
+    film.update(b, bones, plan)
+    assert film.block[239] > 0.9 && film.block[215] == 1.0 && film.block[220] != flame
+    assert film.block[223] == 1.0 && film.block[214] == 2.0
+    b.lens.eye = bones.path[0]
+    film.update(b, bones, plan)
+    assert film.block[211] == 0.0 && film.block[239] == 0.0 && film.block[232] == 0.0
+    // The fourth and fifth trade places before the last post on the path.
+    film.hearth.count = 5
+    let line = [-12.0f32, 12.0, 1.0, 2.0, 3.0]
+    for i in 0..line.len() { film.hearth.posts[i] = math.Vec3 { x: line[i] } }
+    b.lens.eye = math.Vec3 {}
+    film.update(b, bones, plan)
+    assert film.block[236] == -12.0 && film.block[239] == 0.0
+    assert film.block[243] > 0.9 && film.block[247] > 0.9 && film.block[251] > 0.9
+    b.lens.eye.x = 0.1
+    film.update(b, bones, plan)
+    assert film.block[236] == 12.0 && film.block[239] > 0.0 && film.block[239] < 0.01
+    film.lights_out()
+    film.update(b, bones, plan)
+    for n in film.block[192..] { assert n == 0.0 }
+}

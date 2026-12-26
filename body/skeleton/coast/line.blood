@@ -1,0 +1,85 @@
+/// The line Bun runs on the coast: down the dunes, round the bay with the sea on his left, out along the headland, through the straight
+/// hall of the cave and away along the beach.
+namespace skeleton
+
+const DEGREE: f64 = std.f64.PI / 180.0
+
+/// The way he runs in degrees right of north, by meters along the path. The arch lies 15 degrees right of north.
+const TO_CAVE: [(f64, f64); 15] = [
+    (0.0, 16.0), (26.0, 14.0), (50.0, 42.0), (90.0, 64.0), (125.0, 70.0), (155.0, 58.0), (190.0, 36.0), (230.0, 4.0), (262.0, -26.0)
+    (290.0, -62.0), (308.0, -84.0), (372.0, -92.0), (386.0, -78.0), (398.0, -46.0), (400.0, -46.0)
+]
+/// The same past the cave, by meters from its far end.
+const TO_RAHN: [(f64, f64); 5] = [(0.0, -46.0), (14.0, -58.0), (38.0, -44.0), (62.0, -26.0), (90.0, -20.0)]
+/// Meters from the cave to where the path ends, just past Rahn's quilt.
+const BEACH_LENGTH: f64 = 85.0
+const HALL_FROM: f64 = 400.0
+const HALL_LENGTH: f64 = 66.0
+
+/// His way through the hall: meters into it, and meters left of its middle. It goes through the middle of each ring, straight at the shelf
+/// behind it.
+const HALL_WAY: [(f64, f64); 18] = [
+    (4.0, 0.0), (11.0, 0.3), (15.0, 0.7), (21.8, 0.6), (27.0, -0.3), (32.3, 0.6), (36.0, 1.2), (38.5, 1.4), (40.5, 1.4), (42.8, 1.5)
+    (45.4, 1.9), (47.3, 2.0), (49.4, 1.6), (52.0, -0.9), (54.1, -1.2), (56.2, -1.1), (59.5, -0.2), (62.0, 0.0)
+]
+
+/// A straight frame laid on the land: meters along it, and meters to its left.
+@derive(Copy)
+pub struct Hall { corner: Spot, dx: f64, dz: f64, heading: f64 }
+
+pub fn Hall.spot(hall: Hall, along: f64, left: f64) -> Spot {
+    Spot { x: hall.corner.x + hall.dx * along + hall.dz * left, z: hall.corner.z + hall.dz * along - hall.dx * left }
+}
+
+/// Meters along it and to its left, for a place on the land.
+pub fn Hall.local(hall: Hall, x: f64, z: f64) -> (f64, f64) {
+    let px = x - hall.corner.x
+    let pz = z - hall.corner.z
+    (px * hall.dx + pz * hall.dz, px * hall.dz - pz * hall.dx)
+}
+
+/// The line, the hall of the cave, and where the path comes out of it.
+pub struct Bay { spine: Spine, hall: Hall, out: f64 }
+
+/// Meters along the path beside a point in the hall.
+pub fn Bay.hall_s(bay: Bay, along: f64, left: f64 = 0.0) -> f64 {
+    let p = bay.hall.spot(along, left)
+    bay.spine.along(p.x, p.z).s
+}
+
+/// Half eased and half even: bends start softly, and nowhere turn faster than the camera follows. In radians.
+priv fn coast_turn(keys: [(f64, f64)], s: f64) -> f64 {
+    for i in 1..keys.len() {
+        let (to, after) = keys[i]
+        if s > to { continue }
+        let (from, before) = keys[i - 1]
+        let t = (s - from) / (to - from)
+        return (before + (after - before) * (0.5 * t + 0.5 * t * t * (3.0 - 2.0 * t))) * DEGREE
+    }
+    keys[keys.len() - 1].1 * DEGREE
+}
+
+/// Walks `length` meters from a place, and leaves a point behind at every whole meter.
+priv fn walk_coast(mut control: Vec<Point>, from: Spot, keys: [(f64, f64)], length: f64) -> Spot {
+    let at = from
+    for i in 0..(length * 4.0).to_u64() {
+        if i % 4 == 0 { control.push(at.at(0.0)) }
+        let turn = coast_turn(keys, i.to_f64() * 0.25 + 0.125)
+        at = Spot { x: at.x + sin(turn) * 0.25, z: at.z - cos(turn) * 0.25 }
+    }
+    at
+}
+
+pub fn Bay.new() -> Bay {
+    let control: Vec<Point> = []
+    let mouth = walk_coast(mut control, Spot {}, TO_CAVE, HALL_FROM)
+    let turn = -46.0 * DEGREE
+    let hall = Hall { corner: mouth, dx: sin(turn), dz: -cos(turn), heading: std.f64.atan2(sin(turn), -cos(turn)) }
+    control.push(mouth.at(0.0))
+    for (along, left) in HALL_WAY { control.push(hall.spot(along, left).at(0.0)) }
+    let end = walk_coast(mut control, hall.spot(HALL_LENGTH, 0.0), TO_RAHN, BEACH_LENGTH)
+    control.push(end.at(0.0))
+    let bay = Bay { spine: Spine.through(control, 0.25), hall, out: 0.0 }
+    bay.out = bay.hall_s(HALL_LENGTH)
+    bay
+}

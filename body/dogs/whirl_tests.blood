@@ -1,0 +1,172 @@
+namespace dogs
+
+/// How long his movement takes for one.
+priv const ASKED: f64 = 0.45
+
+/// Bun on flat ground beside nothing.
+struct Stage { bun: Vec<Bun>, beat: marrow.Beat = marrow.Beat {}, gone: f64 = 0.0 }
+
+fn on_stage() -> Stage needs { std.sys.Fs } fails { std.sys.IoError, Torn } {
+    let s = Stage { bun: [Bun {}] }
+    let skeleton = Skeleton {}
+    let _ = ready("title", mut s.bun[0], mut skeleton)?
+    s.beat.bun.grounded = true
+    s.beat.run.phase = .Playing
+    for _ in 0..30 { s.frame(1.0 / 60.0) }
+    s
+}
+
+/// One frame, with whatever is left of the whirl that was asked for.
+fn Stage.frame(mut s: Stage, dt: f64) {
+    if s.gone > 0.0 { s.gone += dt }
+    if s.gone > ASKED { s.gone = 0.0 }
+    s.beat.bun.spin = (s.gone / ASKED).to_f32()
+    s.beat.dt = dt.to_f32()
+    s.beat.time += dt
+    s.bun[0].update(s.beat, false) { _, _ => 0.0 }
+}
+
+fn Stage.ask(mut s: Stage) { s.gone = 0.004 }
+
+/// Which way he is drawn.
+fn Stage.faces(s: Stage) -> f64 {
+    let ahead = Spot { x: 0.0, y: 0.0, z: 1.0 }.turned(s.bun[0].stride.facing)
+    std.f64.atan2(ahead.x, ahead.z)
+}
+
+@tag("native")
+test "he goes once around to his left at any frame rate, and ends exactly on his real heading, whatever that became" {
+    provide { std.sys.Host } {
+        for dt in [0.05f64, 0.016666667, 0.0069444445] {
+            let s = on_stage()?
+            s.ask()
+            let last = s.faces()
+            let around = 0.0
+            let time: f64 = 0.0
+            while time < 1.5 {
+                // He is steered a little way round meanwhile.
+                s.beat.bun.heading = std.f64.min(time, 0.8).to_f32()
+                s.frame(dt)
+                let now = s.faces()
+                let step = way_round(last, now)
+                assert step > -0.001
+                around += step
+                last = now
+                time += dt
+                if time > 0.95 { assert s.bun[0].stride.whirl.left == 0.0 }
+            }
+            assert std.f64.abs(around - ROUND - s.beat.bun.heading.to_f64()) < 0.000001
+            assert !s.bun[0].stride.whirl.active
+        }
+    }
+}
+
+@tag("native")
+test "on the ground he runs it: no jump, a small circle, and every paw steps and stays where it stepped" {
+    provide { std.sys.Host } {
+        let s = on_stage()?
+        let rest = s.bun[0].rig.joints[PELVIS].at.y
+        let steps: [u32; 4] = [0; 4]
+        let was = [true; 4]
+        let widest = 0.0
+        let slid = 0.0
+        s.ask()
+        for _ in 0..42 {
+            s.frame(1.0 / 60.0)
+            assert s.bun[0].rig.joints[PELVIS].at.y < rest + 0.01
+            let at = s.bun[0].stride.at
+            widest = bigger(widest, std.f64.sqrt(at.x * at.x + at.z * at.z))
+            let standing: u32 = 0
+            for i in 0..4 {
+                let l = s.bun[0].legs[i]
+                if l.planted {
+                    standing += 1
+                    if !was[i] { steps[i] += 1 }
+                    // The paw as it is drawn, in the world, against the place it took.
+                    let paw = s.bun[0].rig.joints[l.paw].at.turned(s.bun[0].stride.facing).plus(at)
+                    if was[i] { slid = bigger(slid, std.f64.hypot(paw.x - l.anchor.x, paw.z - l.anchor.z)) }
+                }
+                was[i] = l.planted
+            }
+            if s.bun[0].stride.whirl.run > 0.95 { assert standing > 0 }
+        }
+        for n in steps { assert n >= 2 }
+        assert widest > 0.15 && widest < 0.25
+        assert slid < 0.03
+        for _ in 0..40 { s.frame(1.0 / 60.0) }
+        assert s.bun[0].stride.at.x == 0.0 && s.bun[0].stride.at.z == 0.0
+    }
+}
+
+@tag("native")
+test "taking off in the middle, or landing in the middle, never breaks the turn" {
+    provide { std.sys.Host } {
+        for jumps in [true, false] {
+            let s = on_stage()?
+            let up = !jumps
+            let v: f64 = if up { 3.0 } else { 0.0 }
+            let y: f64 = if up { 0.5 } else { 0.0 }
+            if up { s.beat.bun.grounded = false }
+            s.ask()
+            let last = 0.0
+            let rate = 0.0
+            let loosest = 0.0
+            let ran = 0.0
+            for i in 0..90 {
+                if jumps && i == 12 {
+                    v = 5.0
+                    s.beat.bun.grounded = false
+                    up = true
+                }
+                if up {
+                    v -= 19.0 / 60.0
+                    y += v / 60.0
+                    if y <= 0.0 {
+                        y = 0.0
+                        v = 0.0
+                        up = false
+                        s.beat.bun.grounded = true
+                    }
+                }
+                s.beat.bun.at.y = y.to_f32()
+                s.beat.bun.velocity.y = v.to_f32()
+                s.frame(1.0 / 60.0)
+                let now = way_round(last, s.faces()) * 60.0
+                last = s.faces()
+                // From one frame to the next it is never faster or slower by more than he sets off with.
+                assert size(now - rate) < 4.5
+                rate = now
+                let w = s.bun[0].stride.whirl
+                loosest = bigger(loosest, w.loose)
+                if !up { ran = bigger(ran, w.run) }
+            }
+            assert loosest > 0.6 && ran > 0.4
+            assert !s.bun[0].stride.whirl.active && size(s.faces()) < 0.000001
+        }
+    }
+}
+
+@tag("native")
+test "asked for again in the middle, he goes round twice, and set down somewhere he stops at once" {
+    provide { std.sys.Host } {
+        let s = on_stage()?
+        let around = 0.0
+        let last = 0.0
+        s.ask()
+        for i in 0..110 {
+            if i == 28 { s.ask() }
+            s.frame(1.0 / 60.0)
+            around += way_round(last, s.faces())
+            last = s.faces()
+        }
+        assert size(around - 2.0 * ROUND) < 0.000001
+        s.ask()
+        for _ in 0..12 { s.frame(1.0 / 60.0) }
+        assert size(s.faces()) > 0.3
+        s.gone = 0.0
+        s.beat.deed_count = 1
+        s.beat.deeds[0] = marrow.Deed { what: .Returned }
+        s.frame(1.0 / 60.0)
+        assert s.faces() == 0.0 && !s.bun[0].stride.whirl.active
+    }
+}

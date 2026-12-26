@@ -1,0 +1,303 @@
+/// The one clock everything about Bun follows. Timers are seconds and distances are meters. The gait only goes forward with the ground he
+/// covers, so his paws never run on the spot, and a paw at the end of a stopped stride can still settle to rest.
+namespace dogs
+
+@repr(C) @derive(Copy)
+struct Stride {
+    delivery: Delivery = Delivery {}
+    dig: Dig = Dig {}
+    slide: Slide = Slide {}
+    shed: Shed = Shed {}
+    whirl: Whirl = Whirl {}
+    /// Where the whole of him is drawn and how he is turned, with the way back into his own frame.
+    at: Spot = Spot {}
+    facing: Turn = Turn {}
+    inverse: Turn = Turn {}
+    /// What a whole stride at this pace covers: sideways, the turn, and forward.
+    travel: Spot = Spot {}
+    previous: Spot = Spot {}
+    normal: Spot = UP
+    last_heading: f64 = 0.0
+    first: bool = true
+    rise_left: f64 = 0.0
+    impact: f64 = 0.0
+    // Seconds since each of these last happened.
+    landed: f64 = 1.0
+    launched: f64 = 1.0
+    hopped: f64 = 1.0
+    ledge: f64 = 1.0
+    reward: f64 = 1.0
+    splash: f64 = 1.0
+    dry: f64 = 1.0
+    bounced: bool = false
+    golden: bool = false
+    wet: bool = false
+    exertion: f64 = 0.0
+    speed: f64 = 0.0
+    gait: f64 = 0.0
+    weight: f64 = 0.0
+    look_back: f64 = 0.0
+    /// Where he is in his stride, 0 to 1, and how far this frame took it.
+    phase: f64 = 0.0
+    advance: f64 = 0.0
+    release: f64 = 0.0
+    length: f64 = 0.0
+    /// 0 on firm ground to 1 bounding through the deepest snow.
+    snow: f64 = 0.0
+    /// How high the bound carries his body now, in hip heights, and how far it tips him, nose up below zero.
+    arch: f64 = 0.0
+    rock: f64 = 0.0
+    stance: f64 = 0.0
+    moving: f64 = 0.0
+    trot: f64 = 0.0
+    bound: f64 = 0.0
+    bend: f64 = 0.0
+    yaw: f64 = 0.0
+    bank: f64 = 0.0
+    air: f64 = 0.0
+    arc: f64 = 0.0
+    rise: f64 = 0.0
+    reach: f64 = 0.0
+    drop: f64 = 0.0
+    fold: f64 = 0.0
+    cushion: f64 = 0.0
+    dash: f64 = 0.0
+    dash_time: f64 = 0.0
+    kick: f64 = 0.0
+    scramble: f64 = 0.0
+    squash: f64 = 0.0
+    thump: f64 = 0.0
+    pride: f64 = 0.0
+    prance: f64 = 0.0
+    skip: f64 = 0.0
+    wag: f64 = 0.0
+    skid: f64 = 0.0
+    bow: f64 = 0.0
+    sneeze: f64 = 0.0
+    back: f64 = 0.0
+    shake: f64 = 0.0
+    ripple: f64 = 0.0
+    spray: f64 = 0.0
+    idle: f64 = 0.0
+    sit: f64 = 0.0
+    pant: f64 = 0.0
+}
+
+fn Stride.hear(mut s: Stride, beat: marrow.Beat) {
+    for i in 0..beat.deed_count.to_u64() {
+        match beat.deeds[i].what {
+            .Jump | .Bounce => {
+                s.launched = 0.0
+                s.hopped = 1.0
+                s.bounced = beat.deeds[i].what == .Bounce
+                if s.bounced { s.air = 0.0 }
+            }
+            .Hop => { s.hopped = 0.0 }
+            .Ledge => { s.ledge = 0.0 }
+            .Land => {
+                s.landed = 0.0
+                s.hopped = 1.0
+                // Resume on the first reaching foreleg, whatever foot launched.
+                if s.air > 0.5 {
+                    s.phase = 0.5
+                    s.cushion = 1.0
+                }
+                s.impact = 0.1 + 1.2 * soft(2.0, 13.0, beat.deeds[i].speed.to_f64())
+            }
+            .Berry | .Golden => {
+                s.reward = 0.0
+                s.golden = beat.deeds[i].what == .Golden
+            }
+            .Splash => { s.splash = 0.0 }
+            .Returned => { s.first = true }
+            _ => {}
+        }
+    }
+}
+
+fn Stride.react(mut s: Stride, beat: marrow.Beat, b: Moment) {
+    let dt = b.dt
+    s.launched += dt
+    s.hopped += dt
+    s.landed += dt
+    s.ledge += dt
+    s.reward += dt
+    s.splash += dt
+    s.dry += dt
+    s.hear(beat)
+    let wet = b.wet || s.splash < 0.15
+    if s.wet && !wet { s.dry = 0.0 }
+    s.wet = wet
+    let shake = if wet { 0.0 } else { soft(0.0, 0.1, s.dry) * (1.0 - soft(0.41, 0.81, s.dry)) }
+    s.shake = std.f64.sin(39.0 * s.dry) * shake
+    s.ripple = std.f64.sin(39.0 * s.dry - 1.7) * shake
+    if s.shed.amount > 0.0 {
+        s.shake += 1.3 * s.shed.head
+        s.ripple += 1.45 * s.shed.hips
+    }
+    s.spray = 1.0 - soft(0.0, 0.34, s.splash)
+    s.scramble = 1.0 - soft(0.0, 0.24, s.ledge)
+    s.dash = near(s.dash, as_one(b.dashing), if b.dashing { 52.0 } else { 25.0 }, dt)
+    s.dash_time = if b.dashing { s.dash_time + dt } else { 0.0 }
+    s.fly(b)
+    s.pride = (if s.golden { 1.5 } else { 1.0 }) * soft(0.0, 0.09, s.reward) * (1.0 - soft(0.23, 0.79, s.reward))
+    s.prance = s.pride * (0.5 - 0.5 * std.f64.cos(s.reward * 24.0))
+    s.exertion = limit(s.exertion + dt * (if b.speed > 4.0 { 1.0 } else { -0.48 }), 0.0, 5.0)
+    s.pant = soft(1.7, 4.0, s.exertion)
+}
+
+fn Stride.fly(mut s: Stride, b: Moment) {
+    let dt = b.dt
+    // The paws take the ground at once. The hips follow the shoulders down, then both hind feet swing through on the next stride.
+    s.thump = s.impact * (1.0 - soft(0.0, 0.19, s.landed))
+    if s.cushion > 0.0 { s.cushion = if b.grounded { 1.0 - soft(0.0, 0.085, s.landed) } else { 0.0 } }
+    let push = (if s.bounced { 1.17 } else { 0.77 }) * (1.0 - soft(0.0, 0.071, s.launched))
+    s.squash = bigger(push, s.thump * std.f64.sin(smaller(std.f64.PI, s.landed * 26.0)))
+    s.air = if b.grounded { 0.0 } else { near(s.air, 1.0, 42.0, dt) }
+    // Use vertical speed, so cutting the jump short, stepping off a ledge or bouncing to a higher shelf never has to finish a timed pose.
+    let v = b.velocity.y
+    let angle = (0.37 * soft(0.0, 7.9, -v) - 0.45 * soft(0.0, 6.4, v)) * (1.0 - s.dash)
+    if !b.grounded || s.landed > 0.0 {
+        s.arc = near(s.arc, if b.grounded { 0.0 } else { angle }, if b.grounded { 24.0 } else { 38.0 }, dt)
+    }
+    // Gather both hocks before firing them out together on the second lift.
+    let coil = 1.0 - soft(0.032, 0.086, s.hopped)
+    s.kick = soft(0.032, 0.096, s.hopped) * (1.0 - soft(0.105, 0.21, s.hopped))
+    s.rise = soft(0.55, 5.2, v) * (1.0 - coil)
+    s.reach = soft(0.32, 6.8, -v) * (1.0 - coil)
+    s.fold = s.air * (1.0 - s.dash) * (1.0 - s.rise - s.reach)
+    s.drop = near(s.drop, s.air * soft(8.0, 17.0, -v), 30.0, dt)
+}
+
+/// In loose snow the gallop turns into bounds: longer, slower, and one big round leap in every stride.
+fn Stride.drift(mut s: Stride, b: Moment) {
+    // A jump leaves the snow but not the bounding. The ground he comes down on decides.
+    if b.grounded { s.snow = near(s.snow, soft(0.03, 0.24, b.snow), 7.0, b.dt) }
+    if s.snow < 0.002 {
+        s.snow = 0.0
+        s.arch = 0.0
+        s.rock = 0.0
+        return
+    }
+    s.bound = bigger(s.bound, s.snow * soft(1.7, 3.3, s.gait))
+    s.length *= 1.0 + 0.24 * s.snow
+    let leap = s.snow * s.bound * s.moving
+    let turn = s.phase * ROUND
+    // The hind legs leave the ground at .29 and a forefoot takes it at .5. The leap is between them, and a small one follows while he
+    // gathers his legs.
+    let big = bigger(0.0, std.f64.cos(turn - 0.4 * ROUND))
+    let small = bigger(0.0, std.f64.cos(turn - 0.9 * ROUND))
+    s.arch = leap * (0.27 * big * std.f64.sqrt(big) + 0.09 * small * small - 0.045 * bigger(0.0, std.f64.cos(turn - 0.66 * ROUND)))
+    s.rock = -0.15 * leap * std.f64.cos(turn - 0.25 * ROUND)
+}
+
+/// What he does when nobody asks anything of him: a play bow near the start, a sneeze, and a look back at whoever is behind him.
+fn Stride.wait(mut s: Stride, b: Moment, spawn: Spot, height: f64) {
+    let t = s.idle
+    let x = b.at.x - spawn.x
+    let z = b.at.z - spawn.z
+    let near_start = t > 1.7 && t < 2.8 && std.f64.sqrt(x * x + z * z) < height * 5.0
+    s.bow = near(s.bow, if near_start { soft(1.7, 2.0, t) * (1.0 - soft(2.51, 2.8, t)) } else { 0.0 }, 26.0, b.dt)
+    // Draw a breath before the quick snap down. The ears keep going.
+    let inhale = soft(3.88, 4.26, t) * (1.0 - soft(4.26, 4.36, t))
+    let snap = soft(4.29, 4.38, t) * (1.0 - soft(4.39, 4.62, t))
+    s.sneeze = near(s.sneeze, snap - 0.47 * inhale, 45.0, b.dt)
+    // Pick a shoulder once, even if the lens crosses directly behind him.
+    let look = (t - 7.0) % 12.0
+    if t >= 7.0 && look < b.dt {
+        s.look_back = limit(way_round(b.heading, std.f64.atan2(b.eye.x - b.at.x, b.eye.z - b.at.z)), -2.35, 2.35)
+    }
+    s.back = near(s.back, s.look_back * soft(0.0, 0.57, look) * (1.0 - soft(2.0, 2.6, look)), 16.0, b.dt)
+}
+
+/// `height` is how high his hips stand, which every stride is measured by.
+/// `real` is the moment as it is, and `b` the same with the circle of a whirl in it.
+fn Stride.update(mut s: Stride, beat: marrow.Beat, b: Moment, real: Moment, height: f64, spawn: Spot, score: [f32; 9]) {
+    let dt = b.dt
+    s.delivery.update(beat.run, score)
+    s.dig.update(beat, dt)
+    s.shed.update(b)
+    s.react(beat, b)
+    s.slide.update(real, s.first)
+    let heading = b.heading + s.delivery.spin * ROUND
+    let rate = if s.first || dt == 0.0 { 0.0 } else { way_round(s.last_heading, heading) / dt }
+    s.last_heading = heading
+    s.stand(b, heading)
+    s.inverse = s.facing.back()
+
+    let step = b.at.minus(s.previous)
+    s.previous = b.at
+    step.y -= b.lift
+    step = if s.first { Spot {} } else { step.turned(s.inverse) }
+    let distance = std.f64.sqrt(step.x * step.x + step.z * step.z)
+    let pivot = size(rate) * height * 0.63
+    let pace = if b.dashing { 6.5 } else { smaller(7.0, b.speed) }
+    // Lose speed faster than a normal change of gait or throw the hips down for a reversal. The dash has its own recovery.
+    let brake = if s.first { 0.0 }
+        else { soft(2.7, 4.9, s.speed) * bigger(soft(0.55, 1.94, s.speed - pace), soft(7.0, 17.0, size(b.turn_rate))) }
+    // A whirl is no sharp bend to brake for.
+    let w = s.whirl
+    if w.active { brake = 0.0 }
+    s.speed = if s.first { pace } else { near(s.speed, pace, 18.0, dt) }
+    let approach = bigger(0.0, s.delivery.approach * 2.0 - s.speed)
+    let speed = s.speed + approach
+    let ground = (1.0 - s.air) * (1.0 - s.dash)
+    s.skid = smaller(ground, near(s.skid, brake, if brake > s.skid { 29.0 } else { 13.0 }, dt))
+    let resting = pace < 0.03 && pivot < 0.04 && b.grounded && !s.delivery.active && s.pride == 0.0 && s.dig.amount == 0.0
+        && s.shed.amount == 0.0 && !s.whirl.active
+    s.idle = if resting { s.idle + dt } else { 0.0 }
+    s.sit = near(s.sit, as_one(s.idle > 6.0), if s.idle > 0.0 { 4.0 } else { 22.0 }, dt)
+    s.wait(b, spawn, height)
+    s.wag = (s.wag + dt * (7.0 + 7.0 * soft(0.0, 7.0, pace) + 10.0 * s.pride + 9.0 * s.bow + 11.0 * s.dig.amount)) % ROUND
+    let weight = soft(0.0, 0.48, smaller(pace, s.speed) + approach + pivot)
+    s.weight = if s.first { weight } else { near(s.weight, weight, if w.active { 60.0 } else { 30.0 }, dt) }
+    s.moving = s.weight * ground * (1.0 - 0.63 * s.skid)
+    // Riding the ice he does not run. The gallop fades under him and comes back with the snow.
+    let ice = s.slide.amount
+    if ice > 0.0 {
+        s.moving *= 1.0 - ice
+        s.skid *= 1.0 - ice
+    }
+    s.skip = s.moving * (if s.golden { 1.38 } else { 1.0 }) * std.f64.sin(std.f64.PI * soft(0.03, 0.24, s.reward))
+    s.gait = if s.first { speed } else { near(s.gait, speed, 14.0, dt) }
+    // Round a tight circle he trots, however fast the rest of him goes somewhere.
+    if w.active { s.gait = mix(s.gait, 2.4, w.run) }
+    s.trot = soft(1.0, 2.05, s.gait)
+    s.bound = soft(3.0, 5.0, s.gait)
+    s.yaw = near(s.yaw, limit(b.turn_rate + (if s.delivery.spin > 0.0 { rate } else { 0.0 }), -7.0, 7.0), 15.0, dt)
+    s.bank = limit(s.yaw * speed * 0.017, -0.29, 0.29) * ground
+    if ice > 0.0 { s.bank = mix(s.bank, s.slide.lean * ground, ice) }
+    s.length = height * (1.06 + 0.61 * s.gait)
+    s.drift(b)
+    if s.slide.care > 0.0 { s.length *= 1.0 - 0.3 * s.slide.care }
+    s.stance = mix(mix(0.64, 0.41, s.trot), 0.18, s.bound)
+    // There is always a paw down on the way round.
+    if w.active { s.stance = mix(s.stance, 0.55, w.run) }
+    let path = bigger(distance + approach * dt, pivot * dt)
+    // Many short steps: the circle sets the time, not the length of his legs.
+    if w.active && dt > 0.0 { s.length = mix(s.length, bigger(0.05, path / dt / SCURRY), w.run) }
+    s.advance = if s.landed == 0.0 { 0.0 } else { smaller(0.49, path / s.length) * ground }
+    s.phase = (s.phase + s.advance) % 1.0
+    s.release = std.f64.exp(-dt * 43.0)
+    s.bend = s.bound * s.moving * std.f64.cos((s.phase + 0.07) * ROUND)
+    // Travel and turn per stride predict where a plant will finish. The actual contact is pinned in the world, even while the heading
+    // catches up.
+    if path > 0.000001 {
+        step.z += approach * dt
+        step = step.times(s.length / path)
+        step.y = rate * dt * s.length / path
+    } else if s.first { step = Spot { x: 0.0, y: 0.0, z: s.length } }
+    else { step = s.travel }
+    s.travel = if s.first { step } else { s.travel.toward(step, 1.0 - std.f64.exp(-dt * (if w.active { 95.0 } else { 35.0 }))) }
+    s.first = false
+}
+
+/// Sets the whole of him down: on the ground, turned his way and leaning with the slope. A step up or down all at once is smoothed
+/// over the next few frames.
+fn Stride.stand(mut s: Stride, b: Moment, heading: f64) {
+    s.rise_left = (if s.first { 0.0 } else { s.rise_left * std.f64.exp(-42.0 * b.dt) }) - b.lift
+    s.at = Spot { y: b.at.y + s.rise_left, ..b.at }
+    let normal = if b.grounded { b.normal } else { UP }
+    s.normal = (if s.first { normal } else { s.normal.toward(normal, 1.0 - std.f64.exp(-23.0 * b.dt)) }).unit()
+    s.facing = Turn.between(UP, s.normal).after(Turn.heading(heading))
+}

@@ -1,0 +1,60 @@
+// Bun's paw prints in the sand. They stay behind him for a good while and go where the tide washes.
+use light
+use motion
+use surf
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// The side of a paw's square, and the seconds a print lasts on dry sand.
+const PAW = 0.115
+const LASTS = 90.0
+
+// Where it lies and when it was made, then how it is turned.
+input { place: vec4, turn: vec4 }
+material { way: vec4, ends: vec4, chart: texture }
+varying { world: vec3, normal: vec3, local: vec2, age: f32, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn swing(q: vec4, v: vec3) -> vec3 { v + cross(q.xyz, cross(q.xyz, v) + v * q.w) * 2 }
+
+fn vertex() -> vec4 {
+    let corner = if vertex.index > 2 { 6 - vertex.index } else { vertex.index }
+    let local = vec2(f32(corner >> 1), f32(corner & 1)) - 0.5
+    let world = input.place.xyz + swing(input.turn, vec3(local.x, 0, local.y) * PAW)
+    varying.world = world
+    varying.normal = swing(input.turn, vec3(0, 1, 0))
+    varying.local = local
+    varying.age = frame.time - input.place.w
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(world, 1)
+    }
+    let out = frame.clip * vec4(world, 1)
+    // A hair nearer, so the sand it lies on never cuts it.
+    out.z -= out.w * 0.000003
+    out
+}
+
+fn spot(at: vec2, middle: vec2, size: vec2) -> f32 { 1 - smoothstep(0.72, 1.05, length((at - middle) / size)) }
+
+fn fragment() {
+    let at = varying.local
+    let world = varying.world
+    // One broad pad and four toes.
+    let toes = max(max(spot(at, vec2(-0.29, 0.1), vec2(0.1, 0.14)), spot(at, vec2(-0.11, 0.27), vec2(0.1, 0.15))),
+        max(spot(at, vec2(0.11, 0.27), vec2(0.1, 0.15)), spot(at, vec2(0.29, 0.1), vec2(0.1, 0.14))))
+    let pad = max(spot(at, vec2(0, -0.14), vec2(0.25, 0.21)), toes)
+    let here = sounding(material.chart, material.way, material.ends, world.xz)
+    let wet = saturate(sea_wetness(world.xz, world.y, frame.time, here.arrival, here.open))
+    let shown = pad * 0.85 * (1 - smoothstep(LASTS * 0.55, LASTS, varying.age)) * (1 - smoothstep(0.7, 0.98, wet))
+    let color = shade(Surface {
+        world: world, normal: normalize(varying.normal), tint: mix(vec3(0.2, 0.135, 0.075), vec3(0.09, 0.062, 0.04), wet), rough: 0.95
+        metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    output.color = vec4(fog(color, world), shown)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, shown) }
+}

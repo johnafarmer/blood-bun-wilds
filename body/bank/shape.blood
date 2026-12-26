@@ -1,0 +1,111 @@
+/// What comes out of a bag, laid out the way a graphics card takes it. Every field is one vertex attribute in a form
+/// both WebGPU and WebGL2 turn into plain numbers by themselves.
+namespace bank
+
+/// One point of rock, wood or leaf, 20 bytes.
+@repr(C) @derive(Copy)
+pub struct Scab {
+    /// snorm16x4. The place, and in w how much a branch holds snow or how slack a rope hangs, where the piece says.
+    pub at: [i16; 4] = [0; 4]
+    /// snorm8x4, w free.
+    pub normal: [i8; 4] = [0; 4]
+    /// unorm16x2, to be spread by the shape's `uv_from` and `uv_span`.
+    pub uv: [u16; 2] = [0; 2]
+    /// unorm16x2. What the tool painted: which material and how open to the sky, or how lit and how loose.
+    pub tone: [u16; 2] = [0; 2]
+}
+
+/// One point of Bun or Rahn, 28 bytes.
+@repr(C) @derive(Copy)
+pub struct Fluff {
+    /// snorm16x4. The place, and in w how far along its lock of hair, 0 at the skin.
+    pub at: [i16; 4] = [0; 4]
+    /// snorm8x4, w free.
+    pub normal: [i8; 4] = [0; 4]
+    /// unorm16x2
+    pub uv: [u16; 2] = [0; 2]
+    /// unorm8x4, w always full.
+    pub color: [u8; 4] = [255; 4]
+    /// uint8x4. The numbers of the joints it follows.
+    pub joints: [u8; 4] = [0; 4]
+    /// unorm8x4. How much it follows each. They add up to one.
+    pub weights: [u8; 4] = [0; 4]
+}
+
+/// Where shapes come out. Kept between shapes, so only the largest one makes it grow.
+pub struct Tray {
+    pub scabs: Vec<Scab>
+    /// For a folding shape, where each point goes when shut, as snorm16x4 with the shape's `from` and `span`.
+    pub folds: Vec<[i16; 4]>
+    pub fluff: Vec<Fluff>
+    /// Three to a triangle. Narrow unless the shape has more than 65,535 points, and then wide.
+    pub corners: Vec<u16>
+    pub wide_corners: Vec<u32>
+    habits: Habits
+    /// Which three earlier points each new one is guessed from, and how it came: beside a triangle, after one, or alone.
+    kin: Vec<[u32; 4]>
+    /// Four numbers to a point, one group of columns at a time.
+    columns: Vec<[i32; 4]>
+    way: Way
+}
+
+/// Cells for the triangles, then for 18 columns of numbers and the one that says how far back a point is.
+pub const EDGE_CELLS: u64 = 256
+pub const THIRD_CELLS: u64 = 272
+pub const CELLS: u64 = 1269
+
+pub fn Tray.new() -> Tray {
+    Tray { scabs: [], folds: [], fluff: [], corners: [], wide_corners: [], habits: Habits.new(CELLS), kin: [], columns: [], way: Way {} }
+}
+
+/// The groups of columns a point is made of, in the order they are packed.
+@derive(Copy)
+pub struct Group { pub columns: u64, pub rough: u64 }
+
+/// A place moves by larger numbers than the rest, so its neighbors' sizes are read more coarsely.
+pub const SCAB_GROUPS: [Group; 6] = [
+    Group { columns: 3, rough: 1 }, Group { columns: 2, rough: 0 }, Group { columns: 2, rough: 0 }
+    Group { columns: 2, rough: 0 }, Group { columns: 1, rough: 0 }, Group { columns: 3, rough: 1 }
+]
+pub const FLUFF_GROUPS: [Group; 7] = [
+    Group { columns: 3, rough: 1 }, Group { columns: 2, rough: 0 }, Group { columns: 2, rough: 0 }, Group { columns: 1, rough: 0 }
+    Group { columns: 3, rough: 0 }, Group { columns: 4, rough: 0 }, Group { columns: 3, rough: 0 }
+]
+
+pub fn groups_of(make: Make) -> u64 {
+    match make {
+        .Scab => 5
+        .Folding => 6
+        .Fluff => 7
+    }
+}
+
+pub fn group_of(make: Make, g: u64) -> Group { if make == .Fluff { FLUFF_GROUPS[g] } else { SCAB_GROUPS[g] } }
+
+/// How a new point is guessed from its kin.
+/// Slope: across the edge from the point opposite. Near, far: like one end of the edge. Middle: between the two.
+/// Still: the same for the whole shape.
+pub const SLOPE: u32 = 0
+pub const NEAR: u32 = 1
+pub const MIDDLE: u32 = 2
+pub const FAR: u32 = 3
+pub const STILL: u32 = 4
+
+/// A direction folded onto a square, 127 steps each way, and back. A lost length comes back as straight up.
+pub fn unfold(u: i32, v: i32) -> [i8; 4] {
+    let x = u.to_f32()
+    let y = v.to_f32()
+    let z = 127.0 - x.abs() - y.abs()
+    if z < 0.0 {
+        let over = -z
+        x = if x >= 0.0 { x - over } else { x + over }
+        y = if y >= 0.0 { y - over } else { y + over }
+    }
+    let long = (x * x + y * y + z * z).sqrt()
+    if !(long > 0.0) { return [0, 127, 0, 0] }
+    let k = 127.0 / long
+    [near_byte(x * k), near_byte(y * k), near_byte(z * k), 0]
+}
+
+@inline
+priv fn near_byte(x: f32) -> i8 { (if x < 0.0 { x - 0.5 } else { x + 0.5 }).to_i8() }

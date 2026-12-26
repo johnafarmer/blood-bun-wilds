@@ -1,0 +1,88 @@
+/// On the ice he rides on four wide paws and his weight does the work: into the bend, back over the hips to brake, low when he goes fast.
+/// Off the ice every amount here rests at exactly 0, so no other pose knows of it.
+namespace dogs
+
+/// Turns of the paws a second while he scrambles for grip, and while he steps to correct a slide.
+const SCRAMBLES: f64 = 4.6
+const CORRECTS: f64 = 2.6
+
+@repr(C) @derive(Copy)
+struct Slide {
+    /// 0 on sure footing to 1 riding the ice.
+    amount: f64 = 0.0
+    /// Paws running for grip as he gets going.
+    scramble: f64 = 0.0
+    /// Small steps to hold a hard turn or a brake.
+    correct: f64 = 0.0
+    brake: f64 = 0.0
+    /// Pace beyond a run, 0 to 1.
+    rush: f64 = 0.0
+    /// Lean into the bend in radians, positive to his left.
+    lean: f64 = 0.0
+    /// Careful steps at a walk.
+    care: f64 = 0.0
+    /// Turns of the paws so far, for the scramble and for the corrections.
+    paws: f64 = 0.0
+    steps: f64 = 0.0
+    time: f64 = 0.0
+    /// A paw losing its hold for a moment, 0 to 1, and which one: 0 and 1 in front, 2 and 3 behind, right first.
+    slip: f64 = 0.0
+    slipping: u32 = 0
+    since: f64 = 0.0
+    along: f64 = 0.0
+    across: f64 = 0.0
+    last_x: f64 = 0.0
+    last_z: f64 = 0.0
+    was_on: bool = false
+}
+
+fn Slide.update(mut s: Slide, b: Moment, first: bool) {
+    let dt = b.dt
+    let on = b.grounded && (b.sliding || b.icy)
+    // Off the ice, once the last of it is gone, nothing is worked out at all.
+    if !on && s.amount == 0.0 && s.care == 0.0 {
+        s.was_on = false
+        return
+    }
+    let x = b.velocity.x
+    let z = b.velocity.z
+    if dt > 0.0 && s.was_on && !first {
+        let (sin, cos) = std.f64.sin_cos(b.heading)
+        let ax = limit((x - s.last_x) / dt, -40.0, 40.0)
+        let az = limit((z - s.last_z) / dt, -40.0, 40.0)
+        s.along = near(s.along, ax * sin + az * cos, 14.0, dt)
+        s.across = near(s.across, ax * cos - az * sin, 11.0, dt)
+    } else if !s.was_on {
+        s.along = 0.0
+        s.across = 0.0
+    }
+    s.last_x = x
+    s.last_z = z
+    s.was_on = on
+
+    let going = if on { soft(2.6, 4.6, s.along) * (1.0 - soft(2.7, 4.7, b.speed)) } else { 0.0 }
+    s.scramble = near(s.scramble, going, if going > s.scramble { 26.0 } else { 9.0 }, dt)
+    let ride = if on { bigger(as_one(b.sliding) * soft(0.9, 1.9, b.speed), soft(0.05, 0.3, s.scramble)) } else { 0.0 }
+    // Coming down on ice he spreads at once. A gallop runs into it over a stride.
+    let settling = if ride < s.amount { if b.grounded { 12.0 } else { 17.0 } } else if b.airborne { 24.0 } else { 11.0 }
+    s.amount = near(s.amount, ride, settling, dt)
+    s.care = near(s.care, if on { soft(0.04, 0.3, b.speed) * (1.0 - ride) } else { 0.0 }, 9.0, dt)
+    s.brake = near(s.brake, if on { soft(2.2, 6.0, -s.along) * soft(0.8, 2.2, b.speed) } else { 0.0 }, 12.0, dt)
+    s.rush = near(s.rush, if on { soft(6.0, 11.0, b.speed) } else { 0.0 }, 5.0, dt)
+    s.lean = near(s.lean, if on { limit(std.f64.atan(s.across / 9.8) * 0.62, -0.44, 0.44) } else { 0.0 }, 9.0, dt)
+    let work = if on { bigger(soft(6.5, 13.0, size(s.across)), 0.8 * s.brake) * (1.0 - s.scramble) } else { 0.0 }
+    s.correct = near(s.correct, work, if work > s.correct { 15.0 } else { 6.0 }, dt)
+    s.paws = (s.paws + dt * SCRAMBLES) % 1.0
+    s.steps = (s.steps + dt * CORRECTS * (0.7 + 0.3 * s.correct)) % 1.0
+    s.time += dt
+    // Every second or so a paw slides away from him and he gathers it in again, sooner when he is fast.
+    s.since += dt * (0.8 + 0.5 * s.rush) * (1.0 - s.scramble)
+    if s.since > 1.0 {
+        s.since -= 1.0
+        s.slipping = (s.slipping + 3) % 4
+    }
+    s.slip = soft(0.0, 0.34, s.since) * (1.0 - soft(0.4, 0.62, s.since)) * s.amount
+    if !on && s.amount < 0.002 && s.care < 0.002 {
+        s = Slide { paws: s.paws, steps: s.steps, time: s.time, slipping: s.slipping, last_x: s.last_x, last_z: s.last_z, ..Slide {} }
+    }
+}

@@ -1,0 +1,62 @@
+/// The roots keep their spring even when the stream changes order.
+namespace flesh.growth
+
+const RELEASE: f32 = 0.095
+
+@repr(C) @derive(Copy)
+struct Spring {
+    bend: math.Vec2 = math.Vec2 {}
+    release: f32 = 0.0
+}
+
+fn ease(a: f32, b: f32, x: f32) -> f32 {
+    let t = std.num.clamp((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn brush(mut s: Spring, at: math.Vec3, beat: marrow.Beat) -> math.Vec2 {
+    if beat.calm { return math.Vec2.ZERO }
+    let time = beat.time.to_f32()
+    let delta = at.sub(beat.bun.at)
+    let offset = math.Vec2.new(delta.x, delta.z)
+    let d2 = offset.dot(offset)
+    let radius = 0.55f32
+    if d2 < radius * radius && d2 > 0.0001 && delta.y.abs() < 0.5 {
+        let d = d2.sqrt()
+        let force = (1.0 - d / radius) * (0.48 + std.num.min(beat.bun.speed * 0.086, 0.54))
+        if time > s.release || force * force > s.bend.dot(s.bend) {
+            s.bend = offset.scale(force / d)
+            s.release = time + RELEASE
+        }
+    }
+    let age = time - s.release
+    if age <= 0.0 { return s.bend }
+    if age > 0.85 { return math.Vec2.ZERO }
+    s.bend.scale(std.f32.exp(-age * 6.3) * std.f32.cos(age * 14.2))
+}
+
+@repr(C) @derive(Copy)
+struct Haven {
+    raised: bool = false
+    at: f32 = 0.0
+}
+
+fn open_bush(h: Haven, id: u32, beat: marrow.Beat) -> f32 {
+    if !h.raised { return if beat.run.haven == id + 1 { 0.0 } else { 1.0 } }
+    if beat.calm { return 0.0 }
+    let t = std.num.clamp((beat.time.to_f32() - h.at) * 2.3, 0.0, 1.0)
+    (1.0 - t) * (1.0 - t) * std.f32.cos(6.3 * t)
+}
+
+/// A restart unwinds every bend. Haven events count even behind the lens.
+fn remember(mut g: Growth, beat: marrow.Beat) {
+    if beat.time < g.last {
+        for s in mut g.springs { s = Spring {} }
+        if g.mountain { g.shaken = [0.0; 65536] }
+        g.havens = [Haven {}; 16]
+    }
+    g.last = beat.time
+    for d in beat.deeds[0..beat.deed_count.to_u64()] {
+        if d.what == .Haven { g.havens[d.id.to_u64()] = Haven { raised: true, at: beat.time.to_f32() } }
+    }
+}

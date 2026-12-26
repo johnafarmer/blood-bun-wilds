@@ -1,0 +1,104 @@
+/// Berries are happy things. Bun finds them, and Rahn gets them.
+namespace flesh.life
+
+/// One blue berry two meters ahead of the lens, and a golden one beside it.
+priv fn patch() -> Vec<marrow.Bones> {
+    let world: Vec<marrow.Bones> = [marrow.Bones { berry_count: 2 }]
+    world[0].berries[0] = marrow.Berry { at: math.Vec3.new(0.0, 0.0, -2.0) }
+    world[0].berries[1] = marrow.Berry { at: math.Vec3.new(0.3, 0.0, -2.0), golden: true }
+    world
+}
+
+priv fn punnet() -> Berries { Berries { near: 7.0, reach: 90.0 } }
+
+test "a berry leaps when Bun takes it, then it is his" {
+    let world = patch()
+    let b = punnet()
+    let film = flesh.Film.new()
+    let beat = marrow.Beat { time: 10.0 }
+    b.update(mut film, beat, world[0])
+    let resting = b.rows[3]
+    assert b.drawn[0] && b.drawn[1]
+    beat.run.taken[0] = true
+    beat.deeds[0] = marrow.Deed { what: .Berry, id: 0 }
+    beat.deed_count = 1
+    b.update(mut film, beat, world[0])
+    beat.deed_count = 0
+    beat.time = 10.1
+    b.update(mut film, beat, world[0])
+    assert b.drawn[0] && b.rows[3] > resting && b.rows[1] > 0.1
+    beat.time = 10.3
+    b.update(mut film, beat, world[0])
+    assert !b.drawn[0] && b.drawn[1]
+}
+
+test "a berry under the sand stays a secret until it flies" {
+    let world = patch()
+    let b = punnet()
+    let film = flesh.Film.new()
+    let beat = marrow.Beat {}
+    beat.run.hidden[0] = true
+    b.update(mut film, beat, world[0])
+    assert !b.drawn[0]
+    beat.dig.flying_count = 1
+    beat.dig.flying[0] = marrow.Flying { at: math.Vec3.new(-0.2, 0.5, -3.0), id: 0 }
+    b.update(mut film, beat, world[0])
+    assert b.drawn[0] && b.rows[0] == -0.2 && b.halos[5] == 1.0
+}
+
+test "a calm player sees berries that hold still and simply go" {
+    let world = patch()
+    let b = punnet()
+    let film = flesh.Film.new()
+    let beat = marrow.Beat { calm: true, time: 1.0 }
+    b.update(mut film, beat, world[0])
+    let first = [b.rows[1], b.rows[8]]
+    beat.time = 2.0
+    b.update(mut film, beat, world[0])
+    assert b.rows[1] == first[0] && b.rows[8] == first[1]
+    beat.run.taken[0] = true
+    b.update(mut film, beat, world[0])
+    assert !b.drawn[0]
+}
+
+test "nothing is drawn behind the lens or past the reach, and both looks share the change" {
+    let world = patch()
+    let b = punnet()
+    let film = flesh.Film.new()
+    world[0].berries[0].at.z = 3.0
+    world[0].berries[1].at.z = -95.0
+    b.update(mut film, marrow.Beat {}, world[0])
+    assert !b.drawn[0] && !b.drawn[1]
+    world[0].berries[0].at.z = -6.8
+    b.update(mut film, marrow.Beat {}, world[0])
+    let far = STARTS[2] * ROW
+    assert b.rows[3] > 0.0 && b.rows[far + 3] > 0.0 && b.rows[0] == b.rows[far]
+}
+
+test "Rahn's berry lies where it was put, and remembers where it came from" {
+    let b = Treats {}
+    let film = flesh.Film.new()
+    let quilt = math.Mat4.from_translation(math.Vec3.new(10.0, 1.0, 0.0))
+    let berry = dogs.Fruit { shown: true, place: math.Mat4.from_translation(math.Vec3.new(0.5, 0.0, 2.0)) }
+    b.update(mut film, quilt, [dogs.Fruit {}, berry])
+    assert b.rows[3] == 10.5 && b.rows[7] == 1.0 && b.rows[11] == 2.0 && b.rows[15] == 10.5
+    berry.place = math.Mat4.from_translation(math.Vec3.new(0.7, 0.0, 2.0))
+    b.update(mut film, quilt, [dogs.Fruit {}, berry])
+    assert b.rows[3] == 10.7 && b.rows[15] == 10.5
+    b.update(mut film, quilt, [dogs.Fruit {}, dogs.Fruit {}])
+    b.update(mut film, quilt, [dogs.Fruit {}, berry])
+    assert b.rows[15] == 10.7
+}
+
+test "a whole world's berries hang in front of the lens at once, and none is left out" {
+    let world: Vec<marrow.Bones> = [marrow.Bones {}]
+    let many = marrow.BERRIES
+    world[0].berry_count = many.to_u32()
+    for i in 0..many { world[0].berries[i].at = math.Vec3.new((i % 16).to_f32() * 0.1 - 0.8, 0.0, -3.0 - (i / 16).to_f32() * 0.1) }
+    let b = punnet()
+    assert b.drawn.len() >= many && STARTS[3] - STARTS[2] >= many && b.halos.len() / HALO_ROW >= many
+    b.update(mut flesh.Film.new(), marrow.Beat {}, world[0])
+    let there: u64 = 0
+    for i in 0..STARTS[4] { if b.rows[i * ROW + 3] > 0.0 { there += 1 } }
+    assert there == many
+}

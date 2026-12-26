@@ -1,0 +1,56 @@
+namespace dogs
+
+/// Bun, his beat and an outing to follow, from the fixtures.
+fn ready(name: str, mut bun: Bun, mut skeleton: Skeleton) -> Outing needs { std.sys.Fs } fails { std.sys.IoError, Torn } {
+    assert read_bones(std.sys.Fs.read("body/dogs/fixtures/bun.bones")?, mut skeleton)?
+    assert skeleton.is_bun()
+    let outing = Outing.read(std.sys.Fs.read("body/dogs/fixtures/$name.outing")?)?
+    bun.start(skeleton, outing.spawn, outing.score)
+    outing
+}
+
+/// The farthest any bone was from the first version's Bun in a whole outing.
+fn follow(name: str) -> Stray needs { std.sys.Fs } fails { std.sys.IoError, Torn } {
+    let bun = Bun {}
+    let skeleton = Skeleton {}
+    let outing = ready(name, mut bun, mut skeleton)?
+    let beat = marrow.Beat {}
+    let worst = Stray {}
+    for frame in 0..outing.frames {
+        outing.tell(frame, mut beat)
+        bun.update(beat, outing.low) { x, z => outing.floor(x, z) }
+        if outing.has_bones(frame) { worst.widen(outing.stray(frame, bun.pose, skeleton)) }
+    }
+    worst
+}
+
+@tag("native")
+test "Bun runs, jumps and lands all the way through the forest as he did in the first version" {
+    provide { std.sys.Host } { assert follow("forest")?.is_close() }
+}
+
+@tag("native")
+test "Bun digs on the coast, slides and shakes the snow off on the peaks, and waits at the title as he did in the first version" {
+    provide { std.sys.Host } { for name in ["coast", "peaks", "title"] { assert follow(name)?.is_close() } }
+}
+
+@tag("native")
+test "the lightest pictures leave out the same small movements" {
+    provide { std.sys.Host } { assert follow("low")?.is_close() }
+}
+
+@tag("native")
+test "a frame of Bun asks for no memory" {
+    provide { std.sys.Host } {
+        let bun = Bun {}
+        let skeleton = Skeleton {}
+        let outing = ready("forest", mut bun, mut skeleton)?
+        let beat = marrow.Beat {}
+        let before = std.perf.heap_allocs()
+        for frame in 0..600 {
+            outing.tell(frame, mut beat)
+            bun.update(beat, false) { x, z => outing.floor(x, z) }
+        }
+        assert std.perf.heap_allocs() == before
+    }
+}

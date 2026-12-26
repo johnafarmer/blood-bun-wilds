@@ -1,0 +1,163 @@
+/// The best bath of his life. When the foam has the board, he goes over once in bright froth and is up again, on his board and out in the
+/// open, before anybody could worry. He keeps every berry. Nothing hurts here, and nothing ever will.
+///
+/// Before that he feels it at his tail, and there is a moment in which a dash or a hard turn down the wall still gets him away.
+namespace rush
+
+/// Seconds between the foam at his tail and the bath.
+pub const GRACE: f64 = 0.8
+/// Seconds of the bath, and when he is up again in it.
+const BATH: f64 = 2.4
+priv const UP: f64 = 1.85
+/// When he goes over, and when he climbs back on his board, which has come up beside him by then.
+priv const OVER_FROM: f64 = 0.1
+priv const OVER_UNTIL: f64 = 1.25
+priv const CLIMBS_ON: f64 = 1.3
+/// How fast the froth carries him, and how low on the wall, in meters.
+priv const CARRIES: f64 = 6.6
+priv const LOW_DOWN: f64 = 0.7
+/// Meters the froth lifts him, meters from the board, how high he hops back on, and how deep the board goes under.
+priv const FLOATS_UP: f64 = 0.14
+priv const BESIDE_IT: f64 = 0.62
+priv const HOPS_ON: f64 = 0.34
+priv const UNDER: f64 = 0.24
+/// Where the mouth is after it, ahead of him, and how much peace there is before the foam may have him again.
+priv const DRAWS_BACK: f64 = -3.0
+const PEACE: f64 = 13.0
+/// No bath in the last meters before the sand.
+priv const DRY_LAND: f64 = 2020.0
+/// Seconds of the shake when he is up, and of the whole hello. The board slides round for it, so far, and he looks back at whoever rides
+/// behind him.
+const SHAKEN: f64 = 1.0
+const HELLO: f64 = 2.1
+const SIDEWAYS: f64 = -2.6
+
+/// What the foam is to him right now.
+@repr(C) @derive(Copy)
+struct Foam {
+    /// He knows that it is there. The seconds it has been at his tail, and how long he has been turning away from it.
+    warned: bool = false
+    near: f64 = 0.0
+    turning: f64 = 0.0
+    /// He got away from this one.
+    away: bool = false
+    /// Seconds into the bath, or 0, and where the mouth and the foam were then, ahead of him.
+    bath: f64 = 0.0
+    mouth: f64 = 0.0
+    end: f64 = 0.0
+    speed: f64 = 0.0
+    up: f64 = 0.0
+    /// Seconds in which it leaves him alone.
+    peace: f64 = 0.0
+}
+
+/// The foam has him, from the moment it takes the board until he is on his way again.
+pub fn Ride.is_washed(r: Ride) -> bool { r.wash.bath > 0.0 }
+
+/// The foam is at his tail, and he can still get away.
+pub fn Ride.feels_foam(r: Ride) -> bool { r.wash.warned && !r.wash.away && !r.is_washed() }
+
+/// Whether he feels it at his tail in this step, and gets away or not.
+fn Ride.mind_the_foam(mut r: Ride) {
+    r.wash.peace = std.f64.max(0.0, r.wash.peace - STEP)
+    let tail = r.along - r.foam
+    if tail > AWAY {
+        r.wash.warned = false
+        r.wash.away = false
+        r.wash.near = 0.0
+    }
+    if tail < AT_THE_TAIL && !r.wash.warned && r.can_be_washed() {
+        r.wash.warned = true
+        r.wash.near = 0.0
+        r.wash.turning = 0.0
+        r.did = .Warned
+    }
+    if !r.wash.warned || r.wash.away { return }
+    let turns = r.steer < -0.5 && r.turn.now < -0.2
+    if turns { r.wash.turning += STEP }
+    if r.dashing > 0.0 || r.wash.turning > 0.2 {
+        r.wash.away = true
+        r.wash.peace = 5.0
+        if r.dashing <= 0.0 { r.shot = 0.9 }
+        return
+    }
+    if !r.can_be_washed() { return }
+    r.wash.near += STEP
+    if r.wash.near >= GRACE { r.take_a_bath() }
+}
+
+/// Never in the air, never right after the last one, and never close to the sand.
+priv fn Ride.can_be_washed(r: Ride) -> bool { r.on == .Water && r.hop <= 0.0 && !r.poised && r.dunked <= 0.0 && r.wash.peace <= 0.0 && r.along < DRY_LAND }
+
+priv fn Ride.take_a_bath(mut r: Ride) {
+    r.wash = Foam { bath: STEP, mouth: r.front.now - r.along, end: r.foam - r.along, speed: r.speed, up: r.up, peace: BATH + PEACE }
+    r.washes += 1
+    r.washed_at = r.steps
+    r.shot = 0.0
+    r.whirl = Whirl {}
+    r.did = .Washed
+}
+
+/// One step of it. The froth has the board, and no hand counts.
+fn Ride.bathe(mut r: Ride) {
+    let t = r.wash.bath + STEP
+    let last = r.wash.bath
+    r.wash.bath = t
+    let _ = r.turn.to(0.0, 5.0, STEP)
+    r.spin.now = off_by(r.spin.now, std.f64.TAU)
+    let _ = r.spin.to(0.0, 7.0, STEP)
+    r.speed = mix(r.wash.speed, CARRIES, soft(0.0, 0.7, t)) + 1.6 * soft(UP, BATH, t)
+    r.along += r.speed * STEP
+    r.up = mix(r.wash.up, LOW_DOWN, soft(0.0, 0.9, t))
+    // The mouth comes back over him in one flowing move, and the tunnel lets him out into the light. The froth stays with him until then.
+    let mouth = mix(r.wash.mouth, DRAWS_BACK, flowing((t - 0.1) / (BATH - 0.1)))
+    let foam = mix(mix(r.wash.end, 2.2, soft(0.0, 0.5, t)), mouth - TUNNEL, soft(1.0, BATH, t))
+    r.front = Drawn { now: r.along + mouth, going: r.speed - 8.0 }
+    r.foam = r.along + foam
+    if last < UP && t >= UP {
+        r.did = .Popped
+        r.popped_at = r.steps
+        r.shakes = SHAKEN
+        r.bending -= 0.8
+    }
+    if t >= BATH {
+        r.wash.bath = 0.0
+        r.still = 0.0
+        r.resting = 0.0
+    }
+}
+
+/// From 0 to 1 at an even pace, and soft at both ends.
+priv fn flowing(share: f64) -> f64 {
+    let t = std.f64.clamp(share, 0.0, 1.0)
+    let ends: f64 = 0.16
+    let most = 1.0 / (1.0 - ends)
+    if t < ends { return 0.5 * most * t * t / ends }
+    if t > 1.0 - ends { return 1.0 - 0.5 * most * (1.0 - t) * (1.0 - t) / ends }
+    most * (t - 0.5 * ends)
+}
+
+/// How far over he is, once around, in radians, how high over the board and how far beside it, and how deep that lies in the froth.
+@derive(Copy)
+struct Toss { round: f64 = 0.0, high: f64 = 0.0, aside: f64 = 0.0, deep: f64 = 0.0 }
+
+fn Ride.toss(r: Ride) -> Toss {
+    let t = r.wash.bath
+    if t <= 0.0 { return Toss {} }
+    let q = std.f64.clamp((t - OVER_FROM) / (OVER_UNTIL - OVER_FROM), 0.0, 1.0)
+    let on = std.f64.clamp((t - CLIMBS_ON) / (UP - CLIMBS_ON), 0.0, 1.0)
+    // Down it goes, up again beside him, a little too far, and still.
+    let deep = UNDER * (soft(0.0, 0.3, t) - soft(0.55, 1.1, t)) - 0.05 * soft(0.9, 1.15, t) * (1.0 - soft(1.15, 1.7, t))
+    let lifted = FLOATS_UP * soft(0.0, 0.25, t) * (1.0 - soft(CLIMBS_ON, UP, t))
+    Toss {
+        round: if q >= 1.0 { 0.0 } else { std.f64.TAU * (0.5 * q + 0.5 * soft(0.0, 1.0, q)) }
+        high: lifted + HOPS_ON * 4.0 * on * (1.0 - on) + deep * (1.0 - on), aside: BESIDE_IT * soft(0.05, 0.6, t) * (1.0 - soft(CLIMBS_ON, UP - 0.1, t)), deep
+    }
+}
+
+/// How much of the hello there is right now, 0 to 1.
+fn Ride.greets(r: Ride) -> f64 {
+    if r.popped_at == 0 || r.is_spinning() || r.on != .Water { return 0.0 }
+    let t = r.since_popped().to_f64()
+    soft(0.0, 0.2, t) * (1.0 - soft(HELLO - 0.5, HELLO, t))
+}

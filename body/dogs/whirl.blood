@@ -1,0 +1,113 @@
+/// Once around to his left, for the joy of it. On the ground he does not jump for it, he runs it: a tight little circle, practically on the
+/// spot, bent into the turn like a comma and with all four paws busy. In the air he has nothing to run on, so it is looser and sillier: his
+/// legs paddle out of step, he wriggles, and he gathers himself again just before he lands.
+///
+/// There is one turn, and what is left of it is counted down. Where he is meanwhile, on the ground or off it, never breaks it. It comes on
+/// top of his real heading, so once nothing is left he looks exactly where he would have looked without it, whatever way he ran.
+///
+/// The circle is put into the moment before anything else sees it. His stride, his paws and his lean then work it out as they work out
+/// every other run. Outside a whirl every amount here rests at exactly 0.
+namespace dogs
+
+/// Radians a second he gets round with, how quickly he is up to that, and how quickly he comes out of it.
+const ROUND_PACE: f64 = 13.2
+const SETS_OFF: f64 = 190.0
+const COMES_OUT: f64 = 105.0
+/// Meters from the middle of his circle, on the ground and on something narrow.
+const CIRCLE: f64 = 0.11
+const NARROW: f64 = 0.07
+/// Strides a second on the way round.
+const SCURRY: f64 = 7.2
+/// Seconds before he lands that he gathers his legs, and how long he flails on once he is round, if there is air left for it.
+const GATHERS: f64 = 0.13
+const STILL_SILLY: f64 = 0.3
+const INSTANT: f64 = 1.0 / 480.0
+
+@repr(C) @derive(Copy)
+struct Whirl {
+    active: bool = false
+    /// Radians left to go, and how fast they go now.
+    left: f64 = 0.0
+    rate: f64 = 0.0
+    /// How far his movement was with it when he was last seen.
+    seen: f64 = 0.0
+    /// Running it, and flailing through it, 0 to 1 each.
+    run: f64 = 0.0
+    loose: f64 = 0.0
+    circle: f64 = 0.0
+    /// Seconds since he was round.
+    after: f64 = 0.0
+    /// Seconds since it began, for everything that paddles.
+    time: f64 = 0.0
+}
+
+/// Seconds until he is on the ground again. Long, when he is still on his way up.
+fn until_landing(b: Moment, gap: f64) -> f64 {
+    let v = b.velocity.y
+    if v > 0.0 || gap <= 0.0 { return 1.0 }
+    (std.f64.sqrt(v * v + 38.0 * gap) + v) / 19.0
+}
+
+/// `gap` is how high he is over the ground. Puts the circle into `b`.
+fn Whirl.lead(mut w: Whirl, mut b: Moment, first: bool, gap: f64) {
+    if first { w = Whirl {} }
+    if b.spin > 0.0 && (w.seen == 0.0 || b.spin < w.seen) {
+        if !w.active { w.time = 0.0 }
+        w.active = true
+        w.left += ROUND
+    }
+    w.seen = b.spin
+    if !w.active { return }
+    let dt = b.dt
+    w.time += dt
+    let steps = std.f64.ceil(dt / INSTANT)
+    for _ in 0..steps.to_u64() { w.go_round(dt / steps) }
+
+    let down = b.grounded && !b.dashing
+    let busy = soft(0.0, 0.5, w.left)
+    w.run = near(w.run, if down { busy } else { 0.0 }, if down { 42.0 } else { 30.0 }, dt)
+    w.after = if w.left > 0.0 { 0.0 } else { w.after + dt }
+    let flails = !b.grounded && !b.dashing && w.after < STILL_SILLY && until_landing(b, gap) > GATHERS
+    w.loose = near(w.loose, as_one(flails), if flails { 24.0 } else { 19.0 }, dt)
+    w.circle = near(w.circle, if down { if b.on_solid { NARROW } else { CIRCLE } } else { 0.0 }, 26.0, dt)
+    if w.left == 0.0 && w.run < 0.002 && w.loose < 0.002 && (b.grounded || w.after >= STILL_SILLY) {
+        w = Whirl { seen: w.seen }
+        return
+    }
+
+    // The circle goes through the place where he stands, and he runs along it nose first.
+    let turn = -w.left
+    let (sin, cos) = std.f64.sin_cos(b.heading)
+    let (sin_now, cos_now) = std.f64.sin_cos(b.heading + turn)
+    let x = w.circle * (cos - cos_now)
+    let z = w.circle * (sin_now - sin)
+    b.at.x += x
+    b.at.z += z
+    if b.grounded { b.at.y -= (x * b.normal.x + z * b.normal.z) / bigger(0.4, b.normal.y) }
+    b.velocity.x += w.circle * w.rate * sin_now
+    b.velocity.z += w.circle * w.rate * cos_now
+    b.speed = std.f64.sqrt(b.velocity.x * b.velocity.x + b.velocity.z * b.velocity.z)
+    b.heading += turn
+    b.turn_rate += w.rate
+}
+
+/// Up to his pace at once, and out of it softly, so the last of it takes him exactly round. Another one asked for meanwhile hurries him.
+fn Whirl.go_round(mut w: Whirl, dt: f64) {
+    if w.left == 0.0 { return }
+    let pace = ROUND_PACE * (1.0 + 0.4 * limit(w.left / ROUND - 1.0, 0.0, 1.0))
+    let want = smaller(pace, std.f64.sqrt(2.0 * COMES_OUT * w.left) + 0.5)
+    w.rate += limit(want - w.rate, -2.0 * COMES_OUT * dt, SETS_OFF * dt)
+    w.left -= w.rate * dt
+    if w.left < 0.0001 {
+        w.left = 0.0
+        w.rate = 0.0
+    }
+}
+
+/// One loose leg's paddling: no two of them keep time.
+fn Whirl.paddle(w: Whirl, front: bool, side: f64) -> Spot {
+    let own = (if front { 0.0 } else { 2.3 }) + (if side > 0.0 { 0.0 } else { 1.7 })
+    let pace = 30.0 + 4.0 * std.f64.sin(own * 2.1)
+    let (sin, cos) = std.f64.sin_cos(w.time * pace + own)
+    Spot { x: side * (0.16 + 0.12 * std.f64.sin(w.time * 21.0 + own)), y: 0.08 + 0.21 * cos, z: 0.48 * sin }.times(w.loose)
+}

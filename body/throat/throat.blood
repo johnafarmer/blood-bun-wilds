@@ -1,0 +1,440 @@
+/// The whole throat. Once a frame it listens to the beat and says what is heard: which sounds begin, and how loud everything that never
+/// stops is now. Whoever holds the speakers only has to do as it says.
+namespace throat
+
+/// Seconds of a pause and a long frame that count.
+priv const LONGEST: f64 = 0.1
+/// How far the sound sinks under a pause.
+priv const HUSHED: f64 = 0.14
+/// Quieter than this is not worth a breath.
+priv const FAINTEST: f64 = 0.001
+/// Bun brushes the undergrowth about this often, in meters.
+priv const BRUSH: f64 = 1.2
+priv const FRESH: u64 = 24
+/// Faster than this over ice, in m/s, his paws are braced and slide, and no longer fall.
+priv const GLIDES: f64 = 2.4
+
+/// The player's own levels, 0 to 1.
+@repr(C) @derive(Copy)
+pub struct Levels { pub master: f32 = 0.85, pub music: f32 = 0.36, pub effects: f32 = 0.82, pub ambience: f32 = 0.56 }
+
+/// A sound that goes round and round, as it is to be heard now.
+@repr(C) @derive(Copy)
+pub struct Drone { pub gain: f32 = 0.0, pub cutoff: f32 = 18000.0, pub pan: f32 = 0.0, pub rate: f32 = 1.0 }
+
+/// A sound that begins in this frame and ends by itself. It takes over its slot from whatever was there.
+@repr(C) @derive(Copy)
+pub struct Voice {
+    pub sound: u32 = HUSH
+    pub slot: u32 = 0
+    pub gain: f32 = 0.0
+    pub rate: f32 = 1.0
+    pub pan: f32 = 0.0
+    pub cutoff: f32 = 18000.0
+    /// It belongs to the place and not to what anybody does, so it follows the level of the beds.
+    pub ambient: bool = false
+}
+
+/// A note of a song, handed over a little before it is due.
+@repr(C) @derive(Copy)
+pub struct Strike {
+    /// When it begins, on the speakers' own clock.
+    pub when: f64 = 0.0
+    pub sound: u32 = HUSH
+    /// Its place among the layers, or 12 for the finale.
+    pub layer: u32 = 0
+    /// The reed it is played on, which has been still for the longest.
+    pub slot: u32 = 0
+    pub gain: f32 = 0.0
+    pub rate: f32 = 1.0
+    pub pan: f32 = 0.0
+    /// Seconds until it is let go, or -1 when it rings out.
+    pub held: f32 = -1.0
+}
+
+/// All there is to hear in one frame. `beds` and `layers` lie in the order of the plan.
+@repr(C)
+pub struct Mix {
+    pub levels: Levels = Levels {}
+    /// The player's master level, sunk under a pause.
+    pub master: f32 = 0.0
+    pub beds: [Drone; 16] = [Drone {}; 16]
+    pub layers: [f32; 12] = [0.0; 12]
+    /// How near all the music is, 1 where it always is.
+    pub near: f32 = 1.0
+    /// How loud the piece for the delivery is, and whether it begins now.
+    pub finale: f32 = 0.0
+    pub finale_begins: bool = false
+    /// Rahn's breathing.
+    pub breath: Drone = Drone {}
+    /// How much of what Bun does the room sends back.
+    pub room: f32 = 0.0
+    /// The note of a slide, and the spots in the world that never stop, in the order they were found.
+    pub slide: Drone = Drone {}
+    pub spots: [Drone; 4] = [Drone {}; 4]
+    pub struck: u32 = 0
+    pub notes: [Strike; 32] = [Strike {}; 32]
+    pub fresh: u32 = 0
+    pub voices: [Voice; 24] = [Voice {}; 24]
+}
+
+@repr(C)
+pub struct Throat {
+    priv plan: Plan = Plan {}
+    /// Seconds each sound lasts, and 0 for one that is not here yet.
+    priv lasts: [f64; 160] = [0.0; 160]
+    priv heard_until: f64 = 0.0
+    priv time: f64 = 0.0
+    priv hush: f64 = 1.0
+    priv beds: [f64; 16] = [0.0; 16]
+    priv cutoffs: [f64; 16] = [18000.0; 16]
+    priv layers: [f64; 12] = [0.0; 12]
+    /// How loud each layer is asked to be, the finale last.
+    priv asked: [f64; 13] = [0.0; 13]
+    priv finale: f64 = 0.0
+    priv finale_begun: bool = false
+    /// When the written finale began, and what is left of it.
+    priv finale_at: f64 = 0.0
+    priv finale_left: Span = Span {}
+    priv book: Songbook = Songbook {}
+    priv singing: Singing = Singing {}
+    /// When the music began, on the speakers' own clock.
+    priv music_at: f64 = 0.0
+    /// When each reed falls still.
+    priv reeds: [f64; 48] = [0.0; 48]
+    priv shore: Shore = Shore {}
+    priv room: f64 = 0.0
+    priv haunts: Haunts = Haunts {}
+    priv cabin: Cabin = Cabin {}
+    priv slide: Slide = Slide {}
+    priv flaps: Flaps = Flaps {}
+    priv stray: marrow.Seed = marrow.Seed.new(0)
+    priv brushed: f64 = 0.0
+    priv patter: marrow.Patter = marrow.Patter {}
+    priv flock: Flock = Flock {}
+    priv glad: bool = false
+    /// What the ride does in this frame, for whoever is out on the long wave.
+    pub surge: Surge = Surge {}
+    priv swell: Swell = Swell {}
+    priv curl: Curl = Curl {}
+    priv nap: Nap = Nap {}
+    priv pipe: Windpipe = Windpipe {}
+    pub mix: Mix = Mix {}
+}
+
+/// Clears the throat for a world. `now` is the speakers' own clock, and `pieces` are the names `Placed.piece` counts, which only the peaks
+/// ask for. Its sounds arrive one by one after this.
+pub fn Throat.start(mut t: Throat, world: World, bones: marrow.Bones, pieces: [str], now: f64) {
+    t.plan = Plan {}
+    t.book.seconds = 0.0
+    t.book.rounds = 0
+    t.book.count = 0
+    t.book.counts = [0; 36]
+    plan_world(world, mut t.plan, mut t.book)
+    walk_shore(mut t.shore, bones, t.plan.known.waves[0] != HUSH)
+    t.lasts = [0.0; 160]
+    t.heard_until = now
+    t.time = 0.0
+    t.hush = 1.0
+    t.beds = [0.0; 16]
+    t.cutoffs = [18000.0; 16]
+    t.layers = [0.0; 12]
+    t.asked = [0.0; 13]
+    t.finale = 0.0
+    t.finale_begun = false
+    t.finale_left = Span {}
+    t.singing = Singing { seed: marrow.Seed.new(bones.seed ^ 0x6d75) }
+    t.music_at = now + 0.08
+    t.reeds = [0.0; 48]
+    t.room = 0.0
+    t.haunts.count = 0
+    if world == .Peaks {
+        haunt_peaks(mut t.haunts, bones, pieces)
+        t.cabin = cabin_of(bones)
+    }
+    if world == .Swell { hang_wave(mut t.haunts) }
+    wind_up(mut t.haunts, bones.seed)
+    t.slide = Slide {}
+    t.flaps = Flaps {}
+    t.stray = marrow.Seed.new(bones.seed ^ 0x57a7)
+    t.brushed = 0.0
+    t.patter = marrow.Patter {}
+    t.flock = new_flock(bones.seed)
+    t.nap = new_nap(bones.seed)
+    t.surge = Surge {}
+    t.swell = Swell {}
+    t.curl = Curl {}
+    t.pipe = Windpipe {}
+    t.mix = Mix { levels: t.mix.levels }
+}
+
+/// A sound is here, and lasts this many seconds. One that never comes is silence. A loop fades in from nothing.
+pub fn Throat.arrive(mut t: Throat, sound: u32, seconds: f64) {
+    t.lasts[sound.to_u64()] = seconds
+    for i in 0..BEDS { if t.plan.beds[i] == sound { t.beds[i] = 0.0 } }
+    for i in 0..LAYERS { if t.plan.layers[i] == sound { t.layers[i] = 0.0 } }
+}
+
+/// Something lovely came up that is no deed of Bun's. The next frame rings as it does for a golden berry, if the page may make sound by then.
+pub fn Throat.cheer(mut t: Throat) { t.glad = true }
+
+/// One frame. `now` is the speakers' own clock in seconds, and `running` says whether the page may make sound at all.
+pub fn Throat.hear(mut t: Throat, beat: marrow.Beat, bones: marrow.Bones, now: f64, running: bool) {
+    t.mix.fresh = 0
+    t.mix.struck = 0
+    t.mix.finale_begins = false
+    let glad = t.glad
+    t.glad = false
+    let passed = std.f64.clamp(now - t.heard_until, 0.0, LONGEST)
+    t.heard_until = now
+    t.hush = if beat.paused { ease(t.hush, HUSHED, 11.0, passed) } else { ease(t.hush, 1.0, 3.5, passed) }
+    t.mix.master = (t.mix.levels.master.to_f64() * t.hush).to_f32()
+    if !running { return }
+    // Written music goes on under a pause, as the loops do.
+    if t.plan.rides {
+        if beat.time < t.time { t.swell.sings = false }
+        strike_up(mut t, now)
+    }
+    strike(mut t, now)
+    if beat.paused { return }
+
+    clear_pipe(mut t.pipe, now)
+    // Somebody started over, so the sea is listened to afresh, and every clock is set back.
+    if beat.time < t.time {
+        t.shore.heard = NEVER
+        t.flaps = Flaps {}
+        wind_up(mut t.haunts, bones.seed)
+    }
+    t.time = beat.time
+    let dt = beat.dt.to_f64()
+    // Inside the room the wind is outside.
+    let place = if t.plan.rides { swell_place(t.surge) } else if t.plan.snowy && is_indoors(t.cabin, beat.bun.at) { INDOORS.to_u32() } else { bones.zones[beat.zone.to_u64()].name }
+    let ear = ear_of(beat.lens)
+    let here = hears(ear, beat.bun.at)
+    let there = hears(ear, if t.plan.rides { t.surge.nap } else { bones.goal.at })
+    let sleeping = asleep(beat.run.phase)
+    if t.plan.rides { ride_along(mut t, beat, here, std.f64.clamp(dt, 0.0, LONGEST), now) }
+    else { soak(mut t, place.to_u64(), nearness(bones, beat.bun.at), beat.wind.gust.to_f64(), dt) }
+    play(mut t, place.to_u64(), beat.run.phase == .Delivery || beat.run.phase == .Done, dt, now)
+    if !t.plan.rides {
+        haunt(mut t, ear, beat.bun.at, dt, now)
+        t.room = ease(t.room, t.plan.places[place.to_u64()].room, 2.5, dt)
+    }
+    t.mix.room = t.room.to_f32()
+    let surf = t.plan.places[place.to_u64()].surf
+    if next_wave(mut t.shore, beat.along.to_f64(), beat.time) is .Some(wave) && surf > 0.0 {
+        let from = hears(ear, wave.at)
+        let sound = t.plan.known.waves[(wave.count % 3.0).to_u64()]
+        say(mut t, sound, surf * wave.size * from.gain, 1.06 - 0.1 * wave.size, from, now, true)
+    }
+    breathe(mut t.nap, sleeping, dt)
+    t.mix.breath = Drone { gain: (t.nap.breath * there.gain).to_f32(), cutoff: there.cutoff.to_f32(), pan: there.pan.to_f32() }
+
+    step(mut t, beat, here, now)
+    for i in 0..beat.deed_count.to_u64() {
+        let answer = answer_to(beat.deeds[i], t.plan.known, if t.plan.rides { t.surge.nap } else { bones.goal.at })
+        if answer.sound == HUSH { continue }
+        let from = hears(ear, answer.at)
+        let rate = if answer.stray > 0.0 { answer.rate * (1.0 + (t.stray.next() * 2.0 - 1.0) * answer.stray) } else { answer.rate }
+        say(mut t, answer.sound, answer.gain * within(answer.reach, away_from(ear, answer.at)) * from.gain * 0.86, rate, from, now)
+    }
+    if glad { say(mut t, t.plan.known.golden, 0.5, 1.0, here, now) }
+    let chorus = t.plan.places[place.to_u64()].chorus
+    if sing(mut t.flock, chorus, place, beat.bun.speed.to_f64(), std.f64.clamp(dt, 0.0, LONGEST)) is .Some(song) {
+        let from = heard_at(song.pan, song.distance)
+        say(mut t, song.sound, 0.95 * song.gain * from.gain, 1.0, from, now)
+    }
+    if snores(mut t.nap, sleeping, std.f64.clamp(dt, 0.0, LONGEST)) { say(mut t, t.plan.known.snore, 0.52 * there.gain, 1.0, there, now) }
+}
+
+/// The beds, each as loud and as bright as the place and the water ask.
+priv fn soak(mut t: Throat, place: u64, near: Nearness, gust: f64, dt: f64) {
+    for i in 0..t.plan.bed_count.to_u64() {
+        let gain = t.plan.places[place].beds[i] * (1.0 + t.plan.gusty[i] * gust)
+        let cutoff = 18000.0
+        if i == t.plan.stream.bed {
+            gain = t.plan.stream.gain * near.stream
+            cutoff = brightness(near.stream)
+        }
+        if i == t.plan.fall.bed {
+            gain = t.plan.fall.gain * near.fall
+            cutoff = brightness(near.fall)
+        }
+        t.beds[i] = if t.lasts[t.plan.beds[i].to_u64()] > 0.0 { ease(t.beds[i], gain, 2.0, dt) } else { 0.0 }
+        t.cutoffs[i] = ease(t.cutoffs[i], cutoff, 3.0, dt)
+        t.mix.beds[i] = Drone { gain: t.beds[i].to_f32(), cutoff: t.cutoffs[i].to_f32() }
+    }
+}
+
+/// The music of the place, or the one piece that is only for the two of them.
+priv fn play(mut t: Throat, place: u64, together: bool, dt: f64, now: f64) {
+    for i in 0..t.plan.layer_count.to_u64() {
+        t.asked[i] = if together { 0.0 } else { t.plan.places[place].layers[i] }
+        if t.plan.rides && i == LEAN { t.asked[i] = if together { 0.0 } else { leaning(t.curl) } }
+        let sound = t.plan.layers[i]
+        let here = sound == HUSH || t.lasts[sound.to_u64()] > 0.0
+        t.layers[i] = if here { ease(t.layers[i], t.asked[i], 1.55, dt) } else { 0.0 }
+        t.mix.layers[i] = t.layers[i].to_f32()
+    }
+    t.asked[LAYERS] = if together { 0.9 } else { 0.0 }
+    t.finale = ease(t.finale, t.asked[LAYERS], 1.55, dt)
+    t.mix.finale = t.finale.to_f32()
+    if !together {
+        t.finale_begun = false
+        t.finale_left = Span {}
+    } else if !t.finale_begun && t.plan.finale == HUSH {
+        t.finale_begun = true
+        t.finale_at = now + 0.1
+        t.finale_left = t.book.finale
+    } else if !t.finale_begun && t.lasts[t.plan.finale.to_u64()] > 0.0 {
+        t.finale_begun = true
+        t.mix.finale_begins = true
+    }
+}
+
+/// Notes are handed over this many seconds early, so a slow frame never delays one, and a layer quieter than this is not worth a voice.
+priv const AHEAD: f64 = 0.25
+priv const AUDIBLE: f64 = 0.004
+/// Room for this many notes at once, those still dying away included.
+priv const REEDS: u64 = 48
+
+/// Hands over every note that is due soon.
+priv fn strike(mut t: Throat, now: f64) {
+    if t.book.rounds == 0 { return }
+    // Off the top of the wave the music holds its breath with him. What has begun rings on, and nothing is late when he comes down.
+    let holds = t.plan.rides && t.surge.aloft
+    while next_note(mut t.singing, t.book, t.plan.layer_count, now + AHEAD - t.music_at) is .Some((layer, note, at)) {
+        let i = layer.to_u64()
+        if !holds && std.f64.max(t.layers[i], t.asked[i]) >= AUDIBLE { hand_over(mut t, layer, note, t.music_at + at, now) }
+    }
+    while t.finale_left.from < t.finale_left.to {
+        let note = t.book.notes[t.finale_left.from.to_u64()]
+        if t.finale_at + note.at >= now + AHEAD { break }
+        t.finale_left.from += 1
+        hand_over(mut t, LAYERS.to_u32(), note, t.finale_at + note.at, now)
+    }
+}
+
+/// Finds a note its reed. One that is late, after a stall, is left out: a handful of them at once would startle.
+priv fn hand_over(mut t: Throat, layer: u32, note: Written, at: f64, now: f64) {
+    if note.sound == HUSH || at < now - 0.05 || t.mix.struck.to_u64() == t.mix.notes.len() { return }
+    let lasts = t.lasts[note.sound.to_u64()]
+    let slot: u64 = 0
+    for i in 0..REEDS { if t.reeds[i] < t.reeds[slot] { slot = i } }
+    let when = std.f64.max(now, at)
+    if lasts == 0.0 || t.reeds[slot] > now { return }
+    let rings = lasts / note.rate
+    t.reeds[slot] = when + (if note.held < 0.0 { rings } else { std.f64.min(rings, note.held + RELEASE) })
+    t.mix.notes[t.mix.struck.to_u64()] = Strike {
+        when, sound: note.sound, layer, slot: slot.to_u32(), gain: note.gain.to_f32(), rate: note.rate.to_f32(), pan: note.pan.to_f32()
+        held: note.held.to_f32()
+    }
+    t.mix.struck += 1
+}
+
+/// Meters of loose snow from which a paw goes in and is not merely set down.
+priv const DEEP: f32 = 0.07
+
+/// The ground under him as the ear has it. By the sea, wading is water whatever lies under it, and low sand near the tide line is wet.
+priv fn ground_heard(t: Throat, beat: marrow.Beat) -> u64 {
+    let bun = beat.bun
+    if t.plan.snowy && bun.footing == .Snow && std.f32.max(bun.snow, bun.powder) > DEEP { return 13 }
+    if !t.plan.sandy { return footing_number(bun.footing) }
+    if bun.wade > 0.03 { return footing_number(.Water) }
+    if bun.footing != .Soil && bun.footing != .Sand { return footing_number(bun.footing) }
+    let near = t.shore.away[look_at(t.shore, beat.along.to_f64())] < BEACH
+    if bun.at.y.to_f64() < DAMP && near { 13 } else { footing_number(.Sand) }
+}
+
+/// His paws, and the leaves he runs through.
+priv fn step(mut t: Throat, beat: marrow.Beat, here: Heard, now: f64) {
+    let bun = beat.bun
+    let speed = bun.speed.to_f64()
+    let dt = beat.dt.to_f64()
+    t.patter.trot(beat)
+    let footing = ground_heard(t, beat)
+    let falling = if bun.sliding && speed > GLIDES { 0 } else { t.patter.count }
+    for k in 0..falling {
+        let way = step_way(footing, t.patter.steps - t.patter.count + k)
+        let left = t.patter.paws[k] % 2 == 1
+        let from = Heard { pan: std.f64.clamp(here.pan + (if left { -0.055 } else { 0.055 }), -1.0, 1.0), ..here }
+        let gain = step_gain(speed) * here.gain * 0.95 * (0.88 + 0.12 * t.patter.firmness[k])
+        say(mut t, t.plan.known.steps[footing * 4 + way], gain, 1.0, from, now)
+    }
+    if !t.plan.rides { slither(mut t, bun, here, dt, now) }
+    shake_off(mut t, bun, here, now)
+    if !bun.grounded || bun.footing != .Leaf || speed < 0.6 {
+        t.brushed = 0.0
+        return
+    }
+    t.brushed += speed * std.f64.clamp(dt, 0.0, LONGEST)
+    if t.brushed >= BRUSH {
+        t.brushed = t.brushed % BRUSH
+        say(mut t, t.plan.known.brush, 0.255 * here.gain, 1.0, here, now)
+    }
+}
+
+/// The spots in the world: how those that never stop are heard from here, and the ones that sound now.
+priv fn haunt(mut t: Throat, ear: Ear, bun: math.Vec3, dt: f64, now: f64) {
+    let endless: u64 = 0
+    for i in 0..t.haunts.count.to_u64() {
+        let one = t.haunts.each[i]
+        let due = is_due(mut t.haunts, i, bun, dt)
+        if !due && !is_endless(one) { continue }
+        let from = hears(ear, one.at)
+        let gain = one.gain * from.gain * within(one.reach, away_from(ear, one.at))
+        if due {
+            let rate = 1.0 + (t.stray.next() - 0.5) * 0.12
+            say(mut t, one.sound, gain, rate, from, now, true)
+        } else if endless < ENDLESS {
+            t.mix.spots[endless] = drone_of(t, one.sound, gain, from.cutoff, from.pan, 1.0)
+            endless += 1
+        }
+    }
+}
+
+/// A loop as it is heard now, silent while it is not here yet.
+priv fn drone_of(t: Throat, sound: u32, gain: f64, cutoff: f64, pan: f64, rate: f64) -> Drone {
+    let here = sound != HUSH && t.lasts[sound.to_u64()] > 0.0
+    Drone { gain: if here { gain.to_f32() } else { 0.0 }, cutoff: cutoff.to_f32(), pan: std.f64.clamp(pan, -1.0, 1.0).to_f32(), rate: rate.to_f32() }
+}
+
+/// The long note under his paws on ice, and the spray where it ends.
+priv fn slither(mut t: Throat, bun: marrow.Bun, here: Heard, dt: f64, now: f64) {
+    if t.plan.known.slide == HUSH { return }
+    let spray = glide(mut t.slide, bun, dt)
+    let s = t.slide
+    let from = Heard { pan: std.f64.clamp(here.pan + s.pan, -1.0, 1.0), ..here }
+    t.mix.slide = drone_of(t, t.plan.known.slide, s.amount * here.gain * 0.9, std.f64.min(s.cutoff, here.cutoff), from.pan, s.rate)
+    if spray > 0.0 { say(mut t, t.plan.known.spray, 0.6 * spray * here.gain * 0.86, 1.0, from, now) }
+}
+
+/// Snow coming off him, side by side.
+priv fn shake_off(mut t: Throat, bun: marrow.Bun, here: Heard, now: f64) {
+    if t.plan.known.shed == HUSH || !flap(mut t.flaps, bun.shake.to_f64(), bun.speed.to_f64()) { return }
+    let side = (t.flaps.swings & 1).to_u64()
+    let loud = 0.95 * here.gain * 0.86
+    let aside: f64 = if side == 1 { 0.16 } else { -0.16 }
+    let shaken: [(u32, f64, f64); 3] = [
+        (t.plan.known.ears[side], t.flaps.ear, aside), (t.plan.known.coats[side], t.flaps.coat, 0.0), (t.plan.known.shed, t.flaps.snow, 0.0)
+    ]
+    for (sound, share, pan) in shaken {
+        let rate = 1.0 + (t.stray.next() - 0.5) * 0.16
+        say(mut t, sound, share * loud, rate, Heard { pan: std.f64.clamp(here.pan + pan, -1.0, 1.0), ..here }, now)
+    }
+}
+
+/// Lets a sound out, if it is here, can be heard and there is room for it.
+priv fn say(mut t: Throat, sound: u32, gain: f64, rate: f64, from: Heard, now: f64, ambient: bool = false) {
+    if sound == HUSH || gain < FAINTEST || t.mix.fresh.to_u64() == FRESH { return }
+    let lasts = t.lasts[sound.to_u64()]
+    if lasts == 0.0 { return }
+    let safe = std.f64.clamp(rate, 0.5, 2.5)
+    if admit(mut t.pipe, sound, now, now + lasts / safe) is .Some(slot) {
+        t.mix.voices[t.mix.fresh.to_u64()] = Voice {
+            sound, slot, gain: gain.to_f32(), rate: safe.to_f32(), pan: from.pan.to_f32()
+            cutoff: std.f64.clamp(drowned(from.cutoff, t.curl.under), 250.0, 18000.0).to_f32(), ambient
+        }
+        t.mix.fresh += 1
+    }
+}

@@ -1,0 +1,49 @@
+namespace flesh.growth
+
+test "a spray turns as one on either side of the branch and keeps its wood" {
+    let a = bank.Scab { uv: [13136, 49185] }
+    let b = bank.Scab { uv: [26186, 49185] }
+    let c = bank.Scab { uv: [13136, 65502] }
+    let trunk = bank.Scab { uv: [135, 36000] }
+    let points = [a, b, c, trunk, trunk, trunk, a, b, c]
+    let corners = [0u32, 1, 2, 3, 4, 5, 6, 7, 8]
+    let parents = stems_of(points.len(), corners)
+    dress(mut points, parents, .Beech, false, .Forest)
+    assert points[3].uv == trunk.uv && points[3].at[3] == 0
+    assert points[0].at[3] > 0 && points[0].at[3] == points[2].at[3]
+    assert points[0].at[3] != points[6].at[3]
+    assert points[1].uv[1] == points[0].uv[1]
+    assert points[2].uv[0] == points[0].uv[0]
+    assert points[2].uv[1] > points[0].uv[1]
+}
+
+@tag("native")
+test "leaf shapes leave holes, catch light, and keep a clear rim" {
+    for kind in [Leaf.Beech, .Birch, .Oak, .Blueberry, .Sapling, .Heath] {
+        let shoot = spray_tile(kind, 1, 128)
+        let other = spray_tile(kind, 2, 128)
+        let gaps = 0u64
+        let blades = 0u64
+        let changed = 0u64
+        for i in 0..128u64*128 {
+            let a = shoot.color[i*4+3]
+            if i%128 == 0 || i%128 == 127 { assert a == 0 }
+            if a == 0 { gaps += 1 }
+            if a > 130 && shoot.relief[i*4+2] > 120 { blades += 1 }
+            if other.color[i*4+3] != a { changed += 1 }
+        }
+        assert gaps > 1000 && blades > 250 && changed > 500
+    }
+}
+
+test "a blueberry keeps its fruit on both sheets" {
+    for world in [skeleton.World.Coast, .Forest] {
+        let leaf = bank.Scab { uv: [6300, 30600] }
+        let berry = bank.Scab { uv: [50000, 18500] }
+        let points = [berry, berry, berry, leaf, leaf, leaf]
+        let indices = [0u32, 1, 2, 3, 4, 5]
+        let parents = stems_of(points.len(), indices)
+        dress(mut points, parents, .Blueberry, false, world)
+        assert points[1].uv == berry.uv && points[4].uv != leaf.uv
+    }
+}

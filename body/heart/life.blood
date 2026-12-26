@@ -1,0 +1,220 @@
+/// A world with Bun in it and somebody looking on: the clock, the run and the eye, without a page, a picture or a sound. The same
+/// presses at the same times give the same run, in a browser and on the bench.
+///
+/// The floor is what `skeleton` says of the ground under him. It owns its lists, so it is kept elsewhere and handed in each time.
+namespace heart
+
+/// A hair under a step still counts as one.
+priv const HAIR: f64 = 0.000000001
+/// A long frame drops the time past this many seconds.
+priv const LONGEST: f64 = 0.1
+priv const STEP: f64 = 1.0 / 120.0
+/// Seconds the delivery waits for Rahn at most. Then it goes on without him.
+priv const PATIENT: f64 = 4.0
+/// Seconds between two of his quiet shakes on the title, when the first comes, and how long one takes.
+priv const SHAKES_EVERY: f64 = 11.0
+priv const SHAKES_AT: f64 = 4.0
+priv const SHAKES_FOR: f64 = 0.45
+
+@repr(C)
+pub struct Life {
+    /// Laid in here as they were packed, before `open`.
+    pub bones: marrow.Bones = marrow.Bones {}
+    pub plan: marrow.LightPlan = marrow.LightPlan {}
+    /// What this frame looks like, for everybody who draws, sings or writes.
+    pub beat: marrow.Beat = marrow.Beat {}
+    /// `aspect` is set by whoever knows the shape of the page.
+    pub lens: marrow.Lens = marrow.Lens {}
+    pub stage: gaze.Staging
+    pub outing: pulse.Outing
+    pub gaze: gaze.Gaze
+    /// Rahn's picture is not there yet. The delivery waits for it, but not for long.
+    pub waits: bool = false
+    priv waited: f64 = 0.0
+    /// The camera was set down afresh in this frame.
+    pub cut: bool = false
+    priv yard: paws.Yard
+    priv visit: visit.Visit = visit.Visit.new()
+    /// The page's clock at the last frame, how long this one is, and the time no step has used yet.
+    priv last: f64 = 0.0
+    priv running: bool = false
+    priv dt: f64 = 0.0
+    priv budget: f64 = 0.0
+    priv hidden: bool = false
+}
+
+/// One with nothing in it, for the bench. The page lends zeroed memory, which is the same.
+fn Life.new() -> Life { Life { stage: gaze.Staging.forest(), outing: pulse.Outing.new(), gaze: gaze.Gaze.new(), yard: paws.Yard.new() } }
+
+/// What the camera may feel of the world.
+priv struct Whisker { yard: view paws.Yard, place: paws.Place }
+
+impl gaze.Feeler for Whisker {
+    fn room(w: Whisker, x: f64, y: f64, z: f64) -> f64 { w.yard.probe(w.place, x, y, z) }
+}
+
+/// Wakes a world whose bones are in place, at its title.
+pub fn Life.open(mut l: Life, floor: skeleton.Floor) {
+    // Zeroed memory is no lens to look through.
+    l.lens = marrow.Lens { far: l.plan.far }
+    l.beat = marrow.Beat {}
+    l.outing.open(l.bones, floor, mut l.yard)
+    l.gaze.start()
+    l.visit.learn()
+    l.settle(floor, true)
+}
+
+/// Leaves nothing of the world, as if none had ever been here. It is far too large to be laid aside, so it is emptied where it lies.
+/// `open` sees to the rest.
+fn Life.leave(mut l: Life) {
+    empty(mut l.bones)
+    l.plan = marrow.LightPlan {}
+    l.outing = pulse.Outing.new()
+    l.gaze = gaze.Gaze.new()
+    l.visit = visit.Visit.new()
+    l.waits = false
+    l.waited = 0.0
+    l.last = 0.0
+    l.dt = 0.0
+}
+
+/// As it was lent.
+priv fn empty(mut b: marrow.Bones) {
+    b.has_door = false
+    b.path_count = 0
+    b.zone_count = 0
+    b.tread_count = 0
+    b.view_count = 0
+    b.placed_count = 0
+    b.drifter_count = 0
+    b.solid_count = 0
+    b.water_count = 0
+    b.berry_count = 0
+    b.haven_count = 0
+    b.mound_count = 0
+    b.spout_count = 0
+    b.ground.count_x = 0
+    b.ground.count_z = 0
+    for p in mut b.path { p = math.Vec3 {} }
+    for z in mut b.zones { z = marrow.Zone {} }
+    for t in mut b.treads { t = marrow.Tread {} }
+    for v in mut b.views { v = marrow.View {} }
+    for p in mut b.placed { p = marrow.Placed {} }
+    for d in mut b.drifters { d = marrow.Drifter {} }
+    for s in mut b.solids { s = marrow.Solid {} }
+    for w in mut b.waters { w = marrow.Water {} }
+    for x in mut b.berries { x = marrow.Berry {} }
+    for h in mut b.havens { h = marrow.Haven {} }
+    for m in mut b.mounds { m = marrow.Mound {} }
+    for s in mut b.spouts { s = marrow.Spout {} }
+    for h in mut b.ground.heights { h = 0.0 }
+}
+
+/// Shows where he is now, once he was put there from outside.
+fn Life.settle(mut l: Life, floor: skeleton.Floor, from_the_start: bool) {
+    if from_the_start { l.beat.time = 0.0 }
+    l.budget = 0.0
+    l.running = false
+    l.show(floor, 0.0)
+    // Whoever draws has not seen this one, so the next one counts as a cut as well.
+    l.outing.set_down = true
+}
+
+/// Play, as the title's button says it, and once more after the end.
+pub fn Life.play(mut l: Life, floor: skeleton.Floor) {
+    l.set_paused(false)
+    if l.beat.run.phase == .Title { return l.outing.set_off(l.bones) }
+    l.outing.start(l.bones, floor)
+    l.settle(floor, true)
+}
+
+pub fn Life.to_title(mut l: Life, floor: skeleton.Floor) {
+    l.outing.to_title(l.bones, floor)
+    l.settle(floor, true)
+}
+
+/// Puts Bun somewhere, with the camera behind him. The run goes on as it was.
+pub fn Life.set_down(mut l: Life, floor: skeleton.Floor, at: math.Vec3, heading: f32) {
+    l.outing.set_him_down(floor, at, heading)
+    l.settle(floor, false)
+}
+
+pub fn Life.set_paused(mut l: Life, paused: bool) {
+    if paused != l.outing.paused { l.running = false }
+    l.outing.set_paused(paused)
+}
+
+/// The page is out of sight, or back. A hidden page owes no time, and finds the game paused.
+pub fn Life.set_hidden(mut l: Life, hidden: bool) {
+    l.hidden = hidden
+    l.running = false
+    let phase = l.outing.rules.run.phase
+    if hidden && phase != .Title && phase != .Done { l.set_paused(true) }
+}
+
+/// When each moment of the delivery comes, in seconds. Both dogs go by it.
+pub fn Life.score(l: Life) -> [f32; 9] { l.visit.score }
+
+pub fn Life.is_hidden(l: Life) -> bool { l.hidden }
+
+/// The hands belong to the game: he is running, or being carried back.
+pub fn Life.is_playing(l: Life) -> bool { !l.hidden && l.outing.is_playing() }
+
+/// A frame begins at `now`, in seconds. Says how long the devices have had since the last one.
+pub fn Life.tick(mut l: Life, now: f64) -> f64 {
+    let gone = if l.running { now - l.last } else { 0.0 }
+    l.last = now
+    l.running = true
+    l.dt = std.f64.clamp(gone, 0.0, LONGEST)
+    if l.outing.paused { 0.0 } else { l.dt }
+}
+
+/// The rest of the frame, once the devices have said what they want.
+pub fn Life.live(mut l: Life, floor: skeleton.Floor, wish: marrow.Wish) {
+    let was = l.outing.paused
+    l.outing.wish(wish, l.gaze.yaw)
+    l.beat.wish = wish
+    if was || l.outing.paused { return l.show(floor, 0.0) }
+    l.budget += l.dt
+    while l.budget >= STEP - HAIR {
+        l.budget = std.f64.max(0.0, l.budget - STEP)
+        if l.holds() { continue }
+        l.outing.step(l.bones, floor, l.yard)
+        l.visit.lead(l.bones.goal, mut l.outing)
+    }
+    l.show(floor, l.dt)
+}
+
+/// Whether this step is spent waiting for Rahn.
+fn Life.holds(mut l: Life) -> bool {
+    if l.outing.rules.run.phase != .Delivery {
+        l.waited = 0.0
+        return false
+    }
+    if !l.waits || l.waited >= PATIENT { return false }
+    l.waited += STEP
+    true
+}
+
+/// Writes down what the frame looks like, between the last two steps, and moves the camera.
+fn Life.show(mut l: Life, floor: skeleton.Floor, dt: f64) {
+    l.beat.time += dt
+    l.beat.dt = dt.to_f32()
+    l.beat.wind = pulse.wind_at(l.beat.time)
+    l.outing.show(l.bones, floor, l.beat.dt, std.f64.clamp(l.budget / STEP, 0.0, 1.0).to_f32(), mut l.beat)
+    l.visit.show(l.bones.goal, dt, mut l.beat)
+    l.cut = l.outing.set_down
+    l.outing.set_down = false
+    let whisker = Whisker { yard: l.yard, place: l.outing.place(l.bones) }
+    if l.cut { l.gaze.snap(mut l.lens, l.beat, l.bones, whisker, l.stage) } else { l.gaze.follow(mut l.lens, l.beat, l.bones, whisker, l.stage) }
+    l.beat.lens = l.lens
+    if l.beat.run.phase == .Title { wait_for_you(mut l.beat) }
+}
+
+/// At the title he looks at whoever is in front of the glass, and now and then he gives a small dry shake.
+priv fn wait_for_you(mut beat: marrow.Beat) {
+    beat.bun.glance = beat.lens.eye
+    beat.bun.glances = true
+    let since = beat.time % SHAKES_EVERY - SHAKES_AT
+    if !beat.calm && since >= 0.0 && since < SHAKES_FOR { beat.bun.wade = 0.02 }
+}

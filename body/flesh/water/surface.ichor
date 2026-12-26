@@ -1,0 +1,159 @@
+// The open sea: how high it stands, what it hides and shows of the bottom, what it mirrors, and where the sun breaks on it. It is one sheet
+// round the eye, from the lace on the sand to the horizon.
+use bottom
+use white
+use motion
+
+choice MIRRORS = false
+choice MOTION = false
+variants {
+    low: STEPS = 0
+    medium: SEES = true, FROTH = true, MOTION = true
+    high: SEES = true, FROTH = true, MOTION = true, MIRRORS = true, STEPS = 6
+    ultra: SEES = true, FROTH = true, MOTION = true, MIRRORS = true, STEPS = 9
+}
+
+const SHALLOW = vec3(0.004, 0.3, 0.33)
+const DEEP = vec3(0.004, 0.062, 0.17)
+
+// `way` and `ends` find a place on the chart of the bay.
+material {
+    way: vec4, ends: vec4
+    chart: texture, ripples: texture, foam: texture
+    behind: texture if SEES, depth: texture<depth> if SEES
+}
+
+// How far from the eye along x and z, and between them the gap to the next ring.
+input { ring: vec3 }
+// `wave` is how high the water stands, how it tilts along x and z, and how much of its shape is left. `bank` is how steep the sand is.
+varying { world: vec3, bank: f32, wave: vec4, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn here(at: vec2) -> Sounding { sounding(material.chart, material.way, material.ends, at) }
+
+fn height_over(s: Sounding, at: vec2) -> f32 { sea_height(at, frame.time, s.bed, s.arrival, s.open) }
+
+fn vertex() -> vec4 {
+    let at = frame.eye.xz + input.ring.xz
+    let s = here(at)
+    // Waves smaller than the gaps between rings would flicker. Beyond that the ripples in the picture carry them.
+    let step = max(input.ring.y * 0.5, 0.1)
+    let fade = 1 - smoothstep(70, 320, length(input.ring.xz))
+    let east = at + vec2(step, 0)
+    let south = at + vec2(0, step)
+    let height = height_over(s, at)
+    let tilt = (vec2(height_over(here(east), east), height_over(here(south), south)) - height) / step
+    // How steep the sand is, so that depth can be read as steps from the edge.
+    let rise = (vec2(here(at + vec2(0.7, 0)).bed, here(at + vec2(0, 0.7)).bed) - s.bed) / 0.7
+    let top = height * fade
+    // Above its own edge the sheet lies on the sand, to carry the foam a wave leaves there.
+    let world = vec3(at.x, if s.bed > top && s.bed < DAMP { s.bed + 0.006 } else { top }, at.y)
+    varying.world = world
+    varying.bank = clamp(length(rise), 0.03, 1)
+    varying.wave = vec4(top, tilt * fade, fade)
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(world, 1)
+    }
+    let clip = frame.clip * vec4(world, 1)
+    // It wins over the sand it lies on, by a hair that grows with the distance. And it goes on far past the last thing the lens draws, so
+    // it is kept on the far plane instead of being cut off there.
+    let nearer = clip.z - frame.near * frame.far / (frame.far - frame.near) * (1 / 0.9975 - 1)
+    vec4(clip.xy, min(nearer, clip.w * 0.99999), clip.w)
+}
+
+// The sun's road. Close by each facet throws its own spark. Farther off sparks are smaller than a pixel, so they are sown one to a cell of
+// the picture, and more of them are lit where the ripples there lean the right way.
+fn sparks(line: vec3, away: f32, facet: f32, road: f32) -> f32 {
+    let spark = pow(max(facet, 0), 1400) * 10 * (1 - smoothstep(10, 50, away))
+    // Cells are counted in pixels. A spark smaller than one would show as a hard square where nothing smooths it after.
+    let cell = vec2(line.x / max(abs(line.z) + abs(line.x), 0.01), line.y / away) * frame.size.y * vec2(0.15, 0.27)
+    let seed = scattered(dot(floor(cell), vec2(1, 811)) + 4096)
+    let lit = abs(fract(frame.time * (seed * 0.7 + 0.5) + seed * 37) - 0.5) * 2
+    let off = (fract(cell) - vec2(seed * 0.3 + 0.35, fract(seed * 7) * 0.3 + 0.35)) * vec2(0.75, 1.7)
+    let small = fract(seed * 13) * (if SEES { -110.0 } else { -30.0 }) - (if SEES { 45.0 } else { 26.0 })
+    let star = max(exp(dot(off, off) * small) - 0.02, 0)
+    let rare = 1 - road * (if SEES { 0.9 } else { 0.6 })
+    let glitter = star * smoothstep(rare, rare + 0.24, lit) * smoothstep(9, 40, away) * (smoothstep(120, 900, away) * -0.6 + 1)
+    spark + glitter * (if SEES { 4.0 } else { 2.0 }) + road * 0.05
+}
+
+fn fragment() {
+    let world = varying.world
+    let wave = varying.wave
+    let p = world.xz
+    let s = here(p)
+    let arrival = max(s.arrival, 0)
+    let line = frame.eye - world
+    let away = length(line)
+    let view = line / away
+    let depth = wave.x - s.bed
+    let far = smoothstep(14, 260, away)
+
+    // Three sizes of ripple, each going its own way. Broad patches of wind make some water rougher than other water.
+    let gust = material.ripples.sample(p * 0.0063 + frame.time * 0.0021).b
+    let broad = material.ripples.sample(vec2(p.x * 0.8 + p.y * 0.6, p.y * 0.8 - p.x * 0.6) * 0.047 + frame.time * vec2(0.012, 0.017)).rg
+    // The middle size grows with the distance, one doubling after the other, so there are waves to see up to the horizon.
+    let twice = log2(max(away / 16, 1))
+    let k = 0.187 / exp2(floor(twice))
+    let dx = dpdx(p)
+    let dy = dpdy(p)
+    let sway = broad * 0.09 + frame.time * vec2(-0.031, 0.022)
+    let near = material.ripples.sample_grad(p * k + sway, dx * k, dy * k).rg
+    let next = material.ripples.sample_grad(p * (k * 0.5) + sway, dx * (k * 0.5), dy * (k * 0.5)).rg
+    let slope = (broad - 0.5) * 0.36 + (mix(near, next, smoothstep(0.55, 1, fract(twice))) - 0.5) * (far * 0.4 + 0.38)
+    if SEES { slope += (material.ripples.sample(p.yx * 0.71 + frame.time * vec2(0.052, -0.043)).rg - 0.5) * 0.2 }
+    slope *= (smoothstep(0.3, 0.68, gust) * 0.6 + 0.55) * (s.open * 0.6 + 0.4) * (smoothstep(0, 0.35, depth) * 0.75 + 0.25)
+    let normal = normalize(vec3(slope.x - wave.y, 1, slope.y - wave.z))
+
+    // From afar the ripples blur into a flat sheet, yet every wave still turns its face to the eye. So a distant sea mirrors the sky higher
+    // up, and less of it, and keeps its own deep blue up to the horizon.
+    let blurred = smoothstep(1.5, 60, away)
+    let mirror = pow(1 - clamp(dot(normal, view) + blurred * 0.2, 0.02, 1), 5) * 0.94 + 0.022
+    let ray = reflect(-view, normal)
+    let up = normalize(vec3(ray.x, abs(ray.y) + blurred * 0.3, ray.z))
+    let sky = clear_sky(up)
+    let reflected = if MIRRORS { mirrored(material.behind, material.depth, world, up, sky) } else { sky }
+
+    let overhead = clear_sky(vec3(0, 1, 0))
+    // The bed of a level is flat a few steps out. Water farther from the sand passes for deeper, so the bay turns from turquoise to blue.
+    let fathoms = max(arrival - 2.5, 0) * 0.13 + 1
+    // A low sun glances off instead of shining in: then the water is slate rather than turquoise.
+    let inside = frame.sun_color * (smoothstep(0, 0.75, frame.sun.y) * 0.26) + overhead * 0.42
+    let own = mix(SHALLOW, DEEP, smoothstep(0.5, 6.5, depth * fathoms))
+    own = mix(own, vec3(own.y * 0.32) + vec3(0.012, 0.03, 0.05), evening() * 0.86)
+    // Light that comes back up from inside is stronger on the side of a ripple turned to the sun.
+    let turned = clamp(dot(normal.xz, frame.sun.xz) * 1.8 + dot(normal.xz, view.xz) * 1.3 + 1, 0.5, 1.7)
+    let body = own * inside * ((gust * 0.35 + 0.82) * turned)
+    let look = Look { line, away, view, depth, body, deeper: fathoms, day: daylight(overhead), mirror, slope, light: 0.62 }
+    let seen = if SEES { bottom_seen(look, material.behind, material.depth, material.ripples, world, pixel.at / frame.size) } else { bottom_painted(look) }
+
+    let half = normalize(view + frame.sun)
+    let lean = half.xz / max(half.y, 0.05) - slope * 0.8
+    let road = exp(dot(lean, lean) * -24)
+    // Each spark is an image of the sun. It is never brighter or whiter than the evening's gold disc.
+    let bright = frame.sun_color * sparks(line, away, dot(normal, half), road)
+    let sun = mix(bright, min(bright, vec3(1.95, 1.3, 0.2)), golden_sun())
+
+    // Sun behind a wave shines through its thin upper edge.
+    let through = max(-dot(view.xz, frame.sun.xz), 0) * smoothstep(0.14, 0.36, wave.x) * max(1 - smoothstep(0.6, 4, depth), 0.15)
+    let under = seen.under + vec3(0.02, 0.3, 0.24) * inside * (through * (evening() * -0.4 + 0.6) * (1 - road))
+
+    // So much light comes off the road that nothing is seen through it.
+    let water = mix(under * (road * -0.75 + 1), reflected, mirror) + sun
+    let white = white_water(
+        Swash { at: p, sun: frame.sun.xz, depth, edge: depth / varying.bank, arrival, open: s.open, rock: s.rock, gust, height: wave.x, away },
+        material.foam, material.ripples
+    )
+    // Foam stays white in any light: its hollows take the sky's color, and only the sides turned to the sun its gold.
+    let gray = vec3(0.3, 0.5, 0.2)
+    let shade = mix(vec3(dot(overhead, gray)), overhead, 0.45) * 0.62 + 0.16
+    let warm = mix(frame.sun_color, vec3(dot(frame.sun_color, gray)), 0.4) * 0.2
+    let froth = shade * (white.y * 0.5 + 0.62) + warm * (white.y * white.y)
+    // Where the foam ends on the sand it throws a small shadow.
+    let painted = mix(mix(water, froth, white.x), vec3(0.03, 0.022, 0.02), white.z)
+    let hazy = mix(painted, air_light(-view), smoothstep(150, 5000, away) * 0.42)
+    let opacity = max(mix(seen.cover, 1.0, white.x), white.z * 0.42)
+    output.color = vec4(hazy, opacity)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, opacity) }
+}

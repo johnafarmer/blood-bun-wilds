@@ -1,0 +1,130 @@
+/// Ways off the path: up a leaning trunk or into a tunnel for a golden berry, or a few steps aside for no reason at all.
+namespace friends
+
+/// The way to a golden berry. The last place on it is the berry.
+priv fn way_to_golden(land: Land, taken: [bool], which: u64) -> Vec<Spot> {
+    let bones = land.world()
+    let goal = Spot.of(bones.berries[which].at)
+    let way: Vec<Spot> = []
+    for trunk in land.trunks {
+        if apart(trunk.at, goal) > 30.0 || goal.y <= trunk.at.y + 2.0 || trunk.count == 0 { continue }
+        up_the_trunk(land, trunk, mut way)
+        break
+    }
+    if way.is_empty() && under_cover(bones, goal) {
+        if between_berries(land, taken, which) is .Some(middle) { way.push(middle) }
+    }
+    way.push(goal)
+    way
+}
+
+/// Which way a solid's long side points.
+priv fn long_way(solid: marrow.Solid) -> Spot { Spot.of(solid.axis_z) }
+
+/// Two places in front of its foot, one on it, and four up along it.
+priv fn up_the_trunk(land: Land, trunk: Trunk, mut way: Vec<Spot>) {
+    let solids = land.bones[0].solids[0..land.bones[0].solid_count.to_u64()]
+    let low = trunk.from.to_u64()
+    let high = low
+    for i in low..low + trunk.count.to_u64() {
+        if solids[i].center.y < solids[low].center.y { low = i }
+        if solids[i].center.y > solids[high].center.y { high = i }
+    }
+    let up = long_way(solids[low])
+    if up.y < 0.0 { up = Spot { x: -up.x, y: -up.y, z: -up.z } }
+    let foot = Spot.of(solids[low].center)
+    let half = solids[low].half.z.to_f64()
+    let round = solids[low].radius.to_f64()
+    let base_x = foot.x - up.x * (half + round)
+    let base_z = foot.z - up.z * (half + round)
+    let wide = flat(up.x, up.z)
+    if wide == 0.0 { wide = 1.0 }
+    for back in [3.2f64, 1.4] {
+        let x = base_x - up.x / wide * back
+        let z = base_z - up.z / wide * back
+        way.push(Spot { x, y: land.height(x, z), z })
+    }
+    let top = Spot.of(solids[high].center)
+    let reach = solids[high].half.z.to_f64()
+    let from = Spot { x: foot.x - up.x * half, y: foot.y - up.y * half, z: foot.z - up.z * half }
+    let to = Spot { x: top.x + up.x * reach, y: top.y + up.y * reach, z: top.z + up.z * reach }
+    way.push(Spot { x: from.x, y: from.y + round, z: from.z })
+    let lift = (round + solids[high].radius.to_f64()) * 0.5 * 1.1
+    for t in [0.25f64, 0.5, 0.75, 1.0] {
+        way.push(Spot { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t + lift, z: from.z + (to.z - from.z) * t })
+    }
+}
+
+/// Whether something solid is close over a point.
+priv fn under_cover(bones: marrow.Bones, point: Spot) -> bool {
+    for i in 0..bones.solid_count.to_u64() {
+        let s = bones.solids[i]
+        let middle = Spot.of(s.center)
+        if middle.y <= point.y || middle.y - point.y > 3.0 { continue }
+        let half = Spot.of(s.half)
+        let x = Spot.of(s.axis_x)
+        let y = Spot.of(s.axis_y)
+        let z = Spot.of(s.axis_z)
+        let wide = std.f64.abs(x.x) * half.x + std.f64.abs(y.x) * half.y + std.f64.abs(z.x) * half.z + s.radius.to_f64()
+        let deep = std.f64.abs(x.z) * half.x + std.f64.abs(y.z) * half.y + std.f64.abs(z.z) * half.z + s.radius.to_f64()
+        if std.f64.abs(point.x - middle.x) <= wide + 0.3 && std.f64.abs(point.z - middle.z) <= deep + 0.3 { return true }
+    }
+    false
+}
+
+/// The blue berries around a golden one show the way in.
+priv fn between_berries(land: Land, taken: [bool], which: u64) -> Option<Spot> {
+    let bones = land.world()
+    let goal = Spot.of(bones.berries[which].at)
+    let sum = Spot {}
+    let count: f64 = 0.0
+    for i in 0..bones.berry_count.to_u64() {
+        let berry = Spot.of(bones.berries[i].at)
+        if bones.berries[i].golden || taken[i] || far(berry, goal) > 6.0 { continue }
+        sum = Spot { x: sum.x + berry.x, y: sum.y + berry.y, z: sum.z + berry.z }
+        count += 1.0
+    }
+    if count == 0.0 { return .None }
+    let x = sum.x / count
+    let z = sum.z / count
+    let middle = Spot { x, y: std.f64.max(land.height(x, z), sum.y / count - 0.3), z }
+    if far(middle, goal) > 0.35 { .Some(middle) } else { .None }
+}
+
+/// Somewhere to wander off to: the nearest berry beside the path, or a safe spot a step or two from it.
+priv fn aside(land: Land, taken: [bool], at: Spot, nose: Nose, mut seed: marrow.Seed) -> Option<Spot> {
+    let bones = land.world()
+    let found: Option<Spot> = .None
+    let near: f64 = 12.01
+    for i in 0..bones.berry_count.to_u64() {
+        let berry = Spot.of(bones.berries[i].at)
+        if taken[i] || land.along(berry.x, berry.z).away < 0.8 { continue }
+        let ground = land.height(berry.x, berry.z)
+        if std.f64.abs(berry.y - (ground + 0.34)) > 1.2 || std.f64.abs(ground - at.y) > 1.6 { continue }
+        let d = far(berry, at)
+        if d <= 12.0 && d < near {
+            found = .Some(berry)
+            near = d
+        }
+    }
+    if found.is_some() { return found }
+    let last = land.points() - 1
+    let i = std.num.min(last, nose.cursor + 18)
+    let p = land.point(i)
+    let next = land.point(std.num.min(last, i + 1))
+    let long = flat(next.x - p.x, next.z - p.z)
+    if long < 0.0001 { return .None }
+    let tx = (next.x - p.x) / long
+    let tz = (next.z - p.z) / long
+    for _ in 0..3 {
+        let side = if seed.next() < 0.5 { -1.0 } else { 1.0 }
+        let off = 1.2 + seed.next() * 1.6
+        let x = p.x + tz * side * off
+        let z = p.z - tx * side * off
+        let y = land.height(x, z)
+        if std.f64.abs(y - at.y) > 1.3 { continue }
+        if pulse.water_at(bones, math.Vec3 { x: x.to_f32(), y: y.to_f32(), z: z.to_f32() }).deep { continue }
+        return .Some(Spot { x, y, z })
+    }
+    .None
+}

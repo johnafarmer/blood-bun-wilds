@@ -1,0 +1,151 @@
+/// A world as somebody knows it who is about to play in it: the way through, the ground, and what stands on it.
+namespace friends
+
+/// Points looked at first when somebody asks for the nearest part of the path.
+priv const COARSE: u64 = 16
+
+/// A leaning trunk Bun can run up: where it stands, and which of the solids are its own.
+@derive(Copy)
+pub struct Trunk { pub at: Spot, pub from: u32, pub count: u32 }
+
+pub struct Land {
+    /// One world and one yard. They are large, so they live on the heap.
+    priv bones: Vec<marrow.Bones>
+    priv yard: Vec<paws.Yard>
+    priv trunks: Vec<Trunk>
+    /// Meters along the path at each of its points, and between two of them.
+    priv miles: Vec<f64>
+    priv stride: f64
+    priv longest: f64
+    pub floor: skeleton.Floor
+    /// Whether there is ice or loose snow anywhere.
+    priv cold: bool
+}
+
+/// What is not made for friends to play in yet.
+@derive(std.Show)
+pub struct NoWay { pub why: str }
+
+/// The nearest part of the path: how far along it is, and how far away.
+@derive(Copy)
+pub struct Beside { pub s: f64, pub away: f64 }
+
+pub fn Land.of(move bones: Vec<marrow.Bones>, move floor: skeleton.Floor, move trunks: Vec<Trunk>) -> Land fails { NoWay } {
+    let count = bones[0].path_count.to_u64()
+    if count < 2 { fail NoWay { why: "There is no path to follow" } }
+    let miles: Vec<f64> = [0.0]
+    let longest: f64 = 0.0
+    for i in 1..count {
+        let long = apart(Spot.of(bones[0].path[i]), Spot.of(bones[0].path[i - 1]))
+        miles.push(miles[i - 1] + long)
+        longest = std.f64.max(longest, long)
+    }
+    let cold = floor is .Mountain(_)
+    let stride = bones[0].zones[bones[0].zone_count.to_u64() - 1].to.to_f64() / (count - 1).to_f64()
+    let yard: Vec<paws.Yard> = [paws.Yard.new()]
+    yard[0].learn(bones[0].solids[0..bones[0].solid_count.to_u64()])
+    Land { bones, yard, trunks, miles, stride, longest, floor, cold }
+}
+
+/// Raises a world and looks for the trunks in it.
+pub fn Land.raise(world: skeleton.World, kit: skeleton.Kit) -> Land fails { NoWay } {
+    let bones: Vec<marrow.Bones> = [marrow.Bones {}]
+    world.raise(kit, mut bones[0]) catch { _ => fail NoWay { why: "The world called ${world.id()} cannot be raised yet" } }
+    let trunks: Vec<Trunk> = []
+    let from: u32 = 0
+    for i in 0..bones[0].placed_count.to_u64() {
+        let placed = bones[0].placed[i]
+        let count = kit.pieces[placed.piece.to_u64()].lumps.len().to_u32()
+        if kit.pieces[placed.piece.to_u64()].name == "trunk-leaning" { trunks.push(Trunk { at: Spot.of(placed.at), from, count }) }
+        from += count
+    }
+    Land.of(move bones, world.floor(), move trunks)?
+}
+
+pub fn Land.point(l: Land, i: u64) -> Spot { Spot.of(l.bones[0].path[i]) }
+
+pub fn Land.points(l: Land) -> u64 { l.miles.len() }
+
+/// Its bones, read where they lie. By value they are two megabytes.
+pub fn Land.world(l: Land) -> view marrow.Bones from { l } { l.bones[0] }
+
+/// The point of the path this far along it.
+pub fn Land.on_path(l: Land, s: f64) -> Spot {
+    let last = l.points() - 1
+    let long = l.bones[0].zones[l.bones[0].zone_count.to_u64() - 1].to.to_f64()
+    l.point(std.num.min(last, std.num.max(0i64, round((s / long) * last.to_f64())).to_u64()))
+}
+
+/// How far along the path the nearest part of it is. Of parts exactly as near, the first wins.
+pub fn Land.along(l: Land, x: f64, z: f64) -> Beside {
+    let last = l.points() - 1
+    let path = l.bones[0].path[0..last + 1]
+    let near2 = std.f64.INFINITY
+    let i: u64 = 0
+    while i <= last {
+        let dx = x - path[i].x.to_f64()
+        let dz = z - path[i].z.to_f64()
+        near2 = std.f64.min(near2, dx * dx + dz * dz)
+        i += COARSE
+    }
+    // Nothing further off than this can be the nearest. The hair on top keeps rounding from leaving one out.
+    let near = std.f64.sqrt(near2) * 1.000000001 + 0.000000001
+    let best = Beside { s: 0.0, away: std.f64.INFINITY }
+    i = 0
+    while i < last {
+        let ax = path[i].x.to_f64()
+        let az = path[i].z.to_f64()
+        let dx = path[i + 1].x.to_f64() - ax
+        let dz = path[i + 1].z.to_f64() - az
+        let long = dx * dx + dz * dz
+        let u = if long > 0.0 { clamp(((x - ax) * dx + (z - az) * dz) / long, 0.0, 1.0) } else { 0.0 }
+        let ox = x - (ax + dx * u)
+        let oz = z - (az + dz * u)
+        let rough = std.f64.sqrt(ox * ox + oz * oz)
+        if rough > near {
+            // Each piece after this one comes nearer by its length at most, so those that stay too far are leapt over.
+            i += std.num.max(1, std.f64.floor((rough - near) / l.longest).to_u64())
+            continue
+        }
+        if rough < best.away {
+            best = Beside { s: (i.to_f64() + u) * l.stride, away: rough }
+            near = rough * 1.000000001 + 0.000000001
+        }
+        i += 1
+    }
+    best
+}
+
+/// The height of the ground, off the map too.
+pub fn Land.height(l: Land, x: f64, z: f64) -> f64 {
+    // Read where it lies. The whole ground is two megabytes.
+    let g = paws.Place.of(l.bones[0], [])
+    let most_x = g.count_x.to_f64() - 1.0
+    let most_z = g.count_z.to_f64() - 1.0
+    let fx = clamp((x - g.origin_x.to_f64()) / g.cell.to_f64(), 0.0, most_x)
+    let fz = clamp((z - g.origin_z.to_f64()) / g.cell.to_f64(), 0.0, most_z)
+    let ix = std.f64.floor(fx)
+    let iz = std.f64.floor(fz)
+    let tx = fx - ix
+    let tz = fz - iz
+    let row = g.count_x.to_u64()
+    let left = ix.to_u64()
+    let right = std.f64.min(ix + 1.0, most_x).to_u64()
+    let top = iz.to_u64() * row
+    let below = std.f64.min(iz + 1.0, most_z).to_u64() * row
+    let a = g.heights[top + left].to_f64()
+    let b = g.heights[top + right].to_f64()
+    let c = g.heights[below + left].to_f64()
+    let d = g.heights[below + right].to_f64()
+    (a + (b - a) * tx) * (1.0 - tz) + (c + (d - c) * tx) * tz
+}
+
+/// What the ground under him is made of. Only ice matters to his paws, so where it is never cold there is nothing to look up.
+pub fn Land.footing(l: Land, at: math.Vec3) -> marrow.Footing { if l.cold { l.floor.footing(at.x.to_f64(), at.z.to_f64()) } else { marrow.Footing.Grass } }
+
+/// The share of his run he has where he is.
+pub fn Land.pace(l: Land, stance: marrow.Stance) -> f32 {
+    let water = if l.bones[0].water_count > 0 { pulse.water_at(l.bones[0], stance.at).pace } else { 1.0 }
+    let snow: f32 = if l.cold { l.floor.snow(stance.at.x.to_f64(), stance.at.z.to_f64()).to_f32() } else { 0.0 }
+    pulse.pace_at(stance, water, snow)
+}

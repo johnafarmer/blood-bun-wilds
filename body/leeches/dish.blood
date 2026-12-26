@@ -1,0 +1,78 @@
+/// The dish: serves one built page from its folder, on this machine only, for as long as it is being fed on.
+namespace leeches
+
+/// The file a request means inside the folder, or nothing when it reaches for something outside the dish.
+pub fn morsel(path: str) -> Option<str> {
+    if !path.starts_with("/") { return .None }
+    for part in path.split("/") { if part == ".." || part == "." || part.contains("\\") || part.contains("%") { return .None } }
+    let file = path[1..path.len()].clone()
+    if file.is_empty() || file.ends_with("/") { file.push("index.html") }
+    .Some(file)
+}
+
+priv layer Dish(move folder: str): http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Get, "/", 0)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.head.method != .Get { return http.Response.status(405) }
+        let .Some(file) = morsel(std.bytes.to_str(req.path()) ?? "") else { return http.Response.status(404) }
+        let data = std.sys.Fs.read("$folder/$file") ?? return http.Response.status(404)
+        http.Response.bytes(200, data).with_content_type(std.mime.from_path(file) ?? "application/octet-stream")
+            .with_header("Cache-Control", "no-store")
+    }
+}
+
+/// Serves the folder until `done` is set.
+priv fn serve(listener: std.os.Fd, folder: str, done: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Clot } {
+    provide { Dish(folder.clone()) } {
+        http.serve_on(listener, http.ServeOptions { tick_ms: .Some(50), drain_ms: 100 }, { _ => if done.load(.Acquire) { .Stop } else { .Continue } }) catch {
+            std.sys.IoError { kind, .. } => fail Clot { why: "The dish cracked: $kind" }
+            _ => fail Clot { why: "Two ways lead to the same dish" }
+        }
+    }
+}
+
+priv fn cracked(e: std.sys.IoError) -> Clot { Clot { why: "No dish to be had: $e" } }
+
+/// What is done with a page while it lies in the dish.
+pub enum Meal { Smears { places: Vec<Place>, slide: Slide, grip: Grip }, Plays { turns: Vec<Turn>, tier: str }, Tours { tour: Tour }, Wanders { turns: Vec<Turn>, tier: str }, Waves { swim: Swim } }
+
+/// What came of it.
+pub struct Fill { pub smears: Vec<Smear> = [], pub reports: Vec<Report> = [], pub stays: Vec<Stay> = [], pub wanders: Vec<Wander> = [], pub swims: Vec<Swum> = [] }
+
+priv fn feast(page: Page, url: str, meal: Meal) -> Fill needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Clot } {
+    match meal {
+        .Smears { places, slide, grip } => Fill { smears: smear(page.name, url, places, slide, grip)? }
+        .Tours { tour } => Fill { stays: go_round(page, url, tour)? }
+        .Waves { swim } => Fill { swims: ride_along(url, swim)? }
+        .Wanders { turns, tier } => {
+            let fill = Fill {}
+            for turn in turns {
+                std.sys.Stdio.eprintln("${page.name}: he wanders about the ${turn.world.id()} by ${held_by(turn.device, turn.grip.mouse)}")
+                let went = in_turn(turn.turn) { wander(page, url, turn, tier)? }?
+                std.sys.Stdio.eprintln(read_strolls([went.clone()]))
+                fill.wanders.push(move went)
+            }
+            fill
+        }
+        .Plays { turns, tier } => Fill { reports: play_turns(page, url, turns, tier)? }
+    }
+}
+
+/// Feeds on a page that lies in a folder, served for as long as that takes, or on one that already has an address.
+pub fn feed_on(page: Page, meal: Meal) -> Fill needs { Wet, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Clot } {
+    let where = page.where
+    if where.starts_with("http://") || where.starts_with("https://") { return feast(page, where, meal)? }
+    if !(std.sys.Fs.exists("$where/index.html") ?? false) { fail Clot { why: "No built page in $where" } }
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 64 }) catch { e => fail cracked(e) }
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) catch { e => fail cracked(e) }
+    let done = std.sync.Atomic.new(false)
+    scope {
+        let dish = fork { serve(listener, where, done)? }
+        let fill = try feast(page, "http://127.0.0.1:$port/", meal)
+        done.store(true, .Release)
+        std.tasks.Task.join(move dish)?
+        fill?
+    }
+}

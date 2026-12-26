@@ -1,0 +1,28 @@
+/// The Snowy peaks: six places along one path, from the first bound in the powder to Rahn by the fire.
+namespace skeleton
+
+priv fn scaffold_peaks(m: Mountain) -> Scaffold {
+    let b = Scaffold.new(m.route.spine.clone(), m.soil())
+    build_powder(mut b)
+    build_icerun(mut b)
+    build_pinewood(mut b)
+    build_ledges_of_ice(mut b)
+    build_highlake(mut b, m.lake)
+    build_cabin(mut b, m.route)
+    grow_peaks(mut b, m)
+    b
+}
+
+priv fn peaks_ends(b: Scaffold, route: Route) -> Ends {
+    let quilt = route.cabin.put(CABIN_QUILT.x, CABIN_QUILT.y, CABIN_QUILT.z)
+    Ends {
+        seed: PEAKS_SEED
+        spawn: Rest { at: b.ground(b.beside(1.5)), heading: b.heading(1.5), radius: 0.0 }
+        nap: Rest { at: quilt, heading: route.cabin.yaw + CABIN_QUILT_TURN, radius: 1.45 }
+        floor: -18.0
+        ends: [90.0, 190.0, 280.0, 380.0, 490.0, route.spine.length]
+        // Ice, water and boards lie in it here and there. `Floor` knows where.
+        treads: [(0.0, .Snow)]
+        door: .Some(b.ground(b.beside(route.door)))
+    }
+}

@@ -1,0 +1,134 @@
+/// The far ridge, hanging ivy and broad clumps in the meadow share one
+/// picture and one draw. Walk whole stands, nearest first, on a turn.
+namespace flesh.growth
+
+@repr(C)
+pub struct Woodland {
+    flow: u32 = 0
+    first: u32 = 0
+    end: u32 = 0
+    used: u32 = 0
+    starts: [u32; 1024] = [0; 1024]
+    source: f64 = 0.0
+    keeps_rows: bool = false
+    reach: f32 = 0.0
+    order: [u32; 1024] = [0; 1024]
+    cards: [f32; 786432] = [0.0; 786432]
+    stream: veins.Tape = veins.Tape {}
+}
+
+pub fn Woodland.add(mut w: Woodland, mut t: flesh.Tray, profiles: arteries.Picture, stands: [marrow.Stand], cards: [marrow.Card])
+    needs { veins.Page } fails { bank.Spoiled } {
+    if stands.len() > w.order.len() || cards.is_empty() || cards.len() * 12 > w.cards.len() { fail .Torn }
+    let count = 0u64
+    for s in stands {
+        if s.from.to_u64() + s.count.to_u64() > cards.len() { fail .Torn }
+        count += s.count.to_u64()
+    }
+    if count > cards.len() { fail .Torn }
+    w.reach = t.budget.reach
+    w.flow = t.flow()
+    w.used = 0
+    w.stream.used = 0
+    let corners = t.surface.floats(.Vertex, [-0.5, 0.0, 0.5, 0.0, -0.5, 1.0, 0.5, 1.0])
+    let indices = t.surface.indices([0, 2, 1, 1, 2, 3])
+    let field = t.surface.buffer(.Vertex, cards.len().to_u32() * 48)
+    t.surface.stream(mut w.stream, field, w.cards[0..cards.len() * 12])
+    w.source = w.stream.words[w.stream.used - 2]
+    w.keeps_rows = t.surface.device != 0
+    let ink = skyline.pour(if t.budget.motion { .Moving } else { .Still })
+    let style = arteries.Style { depth: .Write, colors: t.colors() }
+    let p = t.surface.pipeline(ink, move style, move [
+        arteries.Layout { stride: 8, lanes: [arteries.Attribute { location: 0 }] }
+        arteries.Layout { stride: 48, instance: true, lanes: [
+            arteries.Attribute { location: 1 }, arteries.Attribute { location: 2, offset: 16 }, arteries.Attribute { location: 3, offset: 32 }
+        ] }
+    ])
+    let mesh = p.mesh(move [arteries.Stream { buffer: corners }, arteries.Stream { buffer: field }], .Some(indices))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Solid), p.group(1, move arteries.Paint { images: [profiles] })] }
+    let chunk = flesh.Chunk { flow: w.flow }
+    t.add(.Solid, move p, move [flesh.Drop { batch, chunk, draw: arteries.Draw { count: 6, instances: 0 } }])
+}
+
+priv fn pack(mut words: [f32], c: marrow.Card) {
+    words[0] = c.foot.x
+    words[1] = c.foot.y
+    words[2] = c.foot.z
+    words[3] = c.tile
+    words[4] = c.side.x
+    words[5] = c.side.y
+    words[6] = c.side.z
+    words[7] = c.light
+    words[8] = c.rise.x
+    words[9] = c.rise.y
+    words[10] = c.rise.z
+    words[11] = c.aspect
+}
+
+fn arrange(mut w: Woodland, lens: marrow.Lens, stands: [marrow.Stand], cards: [marrow.Card]) -> (u32, bool) {
+    let view = flesh.window(flesh.light.camera(lens))
+    let heads = [0u32; 24]
+    let next = [0u32; 1024]
+    for i in 0..stands.len() {
+        let s = stands[i]
+        let reach = w.reach + s.radius + (if s.near { 0.0 } else { 74.0 })
+        let d = s.middle.sub(lens.eye)
+        let d2 = d.dot(d)
+        if d2 > reach * reach || !flesh.admits(view, flesh.Chunk { center: s.middle, radius: s.radius }, lens.eye) { continue }
+        let bucket = std.num.min(23u64, (d2.sqrt() / marrow.BED).to_u64())
+        next[i] = heads[bucket]
+        heads[bucket] = i.to_u32() + 1
+    }
+    // Two stands can trade places and leave the rest of the ridge still.
+    // Keep both the stand and its offset, since their sizes vary.
+    let slot = 0u64
+    let count = 0u64
+    let changed = false
+    for head in heads {
+        let link = head
+        while link > 0 {
+            let i = link.to_u64() - 1
+            let s = stands[i]
+            if slot >= w.used.to_u64() || w.order[slot] != link || w.starts[slot] != count.to_u32() {
+                if !changed { w.first = count.to_u32() }
+                changed = true
+                w.end = count.to_u32() + s.count
+                let from = s.from.to_u64()
+                for j in 0..s.count.to_u64() {
+                    let k = (count + j) * 12
+                    pack(mut w.cards[k..k + 12], cards[from + j])
+                }
+                w.order[slot] = link
+                w.starts[slot] = count.to_u32()
+            }
+            slot += 1
+            count += s.count.to_u64()
+            link = next[i]
+        }
+    }
+    w.used = slot.to_u32()
+    (count.to_u32(), changed)
+}
+
+// Both writes end in the destination offset, memory, source offset and
+// byte count. WebGL gives us new storage, so refill even the rows that
+// held still. WebGPU can keep those on the card.
+fn upload_cards(mut w: Woodland, count: u32) {
+    let end = w.stream.used
+    let skip = if w.keeps_rows { w.first * 48 } else { 0 }
+    w.stream.words[end - 4] = skip.to_f64()
+    w.stream.words[end - 2] = w.source + skip.to_f64()
+    let until = if w.keeps_rows { w.end } else { count }
+    w.stream.words[end - 1] = (until * 48 - skip).to_f64()
+}
+
+@budget(max_heap_allocs: 0)
+pub fn Woodland.update(mut w: Woodland, mut film: flesh.Film, lens: marrow.Lens, stands: [marrow.Stand], cards: [marrow.Card]) -> u32 needs { veins.Page } {
+    let (count, changed) = arrange(mut w, lens, stands, cards)
+    if changed {
+        upload_cards(mut w, count)
+        assert w.stream.run()
+    }
+    film.instances(w.flow, count)
+    count * 2
+}

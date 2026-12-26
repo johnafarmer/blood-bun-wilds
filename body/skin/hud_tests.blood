@@ -1,0 +1,446 @@
+/// What shows while Bun runs, beat by beat, with no page under it.
+namespace skin
+
+priv const TENTH: f64 = 0.1
+
+/// Bun on the first zone of a world, standing on dry ground.
+priv fn outside() -> marrow.Beat {
+    let beat = marrow.Beat { dt: 0.1 }
+    beat.run.phase = .Playing
+    beat.bun.grounded = true
+    beat.bun.dash_ready = true
+    beat
+}
+
+priv fn did(mut beat: marrow.Beat, what: marrow.What) {
+    beat.deeds[0].what = what
+    beat.deed_count = 1
+}
+
+test "a prompt goes once it is done twice, and never comes back" {
+    let l = Lessons {}
+    for id in ["run", "look", "a prompt from another version"] { l.know(id) }
+    let beat = outside()
+    let now = 0.1
+    l.update(beat, School { first: true }, now)
+    assert l.current == .Jump
+    did(mut beat, .Jump)
+    for times in 1..=2u32 {
+        now += TENTH
+        l.update(beat, School { first: true }, now)
+        assert l.current == .Jump && l.times() == times
+    }
+    assert l.learned == 1 << 2
+    beat.deed_count = 0
+    for _ in 0..40 {
+        now += TENTH
+        l.update(beat, School { first: true }, now)
+    }
+    assert l.current == .Hop
+
+    beat.run.phase = .Title
+    l.update(beat, School { first: true }, now)
+    assert l.current == .None
+    beat.run.phase = .Playing
+    for _ in 0..40 {
+        now += TENTH
+        l.update(beat, School { first: true }, now)
+    }
+    assert l.current == .Hop
+}
+
+test "what a player already does is never taught" {
+    let l = Lessons {}
+    let beat = outside()
+    beat.bun.speed = 6.0
+    for i in 0..20u32 { l.update(beat, School {}, i.to_f64() * TENTH) }
+    assert l.current == .None
+    l.update(beat, School { first: true }, 10.0)
+    assert l.current == .Look
+}
+
+test "digging is taught on a mound, in any place, until two are dug" {
+    let l = Lessons {}
+    let beat = outside()
+    let now = 0.0
+    l.update(beat, School {}, now)
+    assert l.current == .None
+    for _ in 0..2 {
+        beat.dig.ready = 0
+        now += TENTH
+        l.update(beat, School {}, now)
+        assert l.current == .Dig
+        beat.dig.ready = -1
+        did(mut beat, .Dug)
+        now += TENTH
+        l.update(beat, School {}, now)
+        // It stays long enough to show the paw.
+        assert l.current == .Dig
+        beat.deed_count = 0
+        for _ in 0..12 {
+            now += TENTH
+            l.update(beat, School {}, now)
+        }
+        assert l.current == .None
+    }
+    beat.dig.ready = 2
+    l.update(beat, School {}, now + TENTH)
+    assert l.current == .None
+}
+
+test "spinning is taught in its own place: one paw for the spin in the air, one for the jump after it" {
+    let l = Lessons {}
+    let beat = outside()
+    let now = 0.0
+    l.update(beat, School {}, now)
+    assert l.current == .None
+    l.update(beat, School { spin: true }, now + TENTH)
+    assert l.current == .Spin && l.times() == 0
+    // A spin on the ground is for joy and teaches nothing.
+    did(mut beat, .Whirl)
+    l.update(beat, School { spin: true }, now + 0.2)
+    assert l.times() == 0
+    beat.bun.grounded = false
+    did(mut beat, .Extra)
+    l.update(beat, School { spin: true }, now + 0.3)
+    assert l.current == .Spin && l.times() == 1
+    // He came down without the jump, so it begins again.
+    beat.bun.grounded = true
+    did(mut beat, .Land)
+    l.update(beat, School { spin: true }, now + 0.4)
+    assert l.times() == 0 && l.learned == 0
+    beat.bun.grounded = false
+    did(mut beat, .Hop)
+    l.update(beat, School { spin: true }, now + 0.5)
+    assert l.times() == 0
+    did(mut beat, .Extra)
+    l.update(beat, School { spin: true }, now + 0.6)
+    did(mut beat, .Hop)
+    l.update(beat, School { spin: true }, now + 0.7)
+    assert l.current == .Spin && l.times() == 2 && l.learned & (1 << 6) > 0
+    beat.deed_count = 0
+    beat.bun.grounded = true
+    for i in 0..60u32 { l.update(beat, School { spin: true }, now + 1.0 + i.to_f64() * TENTH) }
+    assert l.current == .None && l.done[6] == TIMES
+    // Nobody who knows it already hears of it.
+    let knows = Lessons {}
+    knows.know("spin")
+    knows.update(beat, School { spin: true }, 1.0)
+    assert knows.current == .None
+}
+
+test "the spin waits its turn: what is being taught when he comes goes first, and the spin comes with the next visit" {
+    let l = Lessons {}
+    for id in ["run", "look", "jump", "hop"] { l.know(id) }
+    let beat = outside()
+    l.update(beat, School { first: true }, 0.1)
+    assert l.current == .Dash
+    let both = School { first: true, spin: true }
+    l.update(beat, both, 0.2)
+    did(mut beat, .Dash)
+    for i in 0..2u32 { l.update(beat, both, 0.3 + i.to_f64() * TENTH) }
+    beat.deed_count = 0
+    // Still the same visit, long after the dash is learned.
+    for i in 0..60u32 { l.update(beat, both, 0.5 + i.to_f64() * TENTH) }
+    assert l.current == .None
+    l.update(beat, School { first: true }, 7.0)
+    l.update(beat, both, 7.1)
+    assert l.current == .Spin
+    // Between two of the first prompts there is a quiet moment. That is no turn of its own.
+    let early = Lessons {}
+    early.update(beat, both, 0.1)
+    assert early.current == .Run || early.current == .None
+    early.update(beat, both, 3.0)
+    assert early.current == .Run
+}
+
+test "whoever spins and jumps by himself first is never taught" {
+    let l = Lessons {}
+    let beat = outside()
+    beat.bun.grounded = false
+    did(mut beat, .Extra)
+    l.update(beat, School {}, 1.0)
+    did(mut beat, .Hop)
+    l.update(beat, School {}, 1.1)
+    beat.deed_count = 0
+    beat.bun.grounded = true
+    for i in 0..30u32 { l.update(beat, School { spin: true }, 1.2 + i.to_f64() * TENTH) }
+    assert l.current == .None && l.learned & (1 << 6) > 0
+}
+
+test "the place where he is taught to spin has a soft rim, and most worlds have none" {
+    let here = math.Vec3 { x: 12.0, y: 30.0, z: -4.0 }
+    assert !is_near(SpinPlace {}, math.Vec3 {}, true)
+    let place = SpinPlace { x: 9.0, z: 0.0, reach: 6.0 }
+    assert is_near(place, here, false)
+    assert !is_near(SpinPlace { x: 9.0, z: 0.0, reach: 4.0 }, here, false)
+    assert is_near(SpinPlace { x: 9.0, z: 0.0, reach: 4.0 }, here, true)
+    let m = Mind {}
+    m.hud.spin_place = place
+    let beat = outside()
+    beat.bun.at = here
+    m.update(beat, Thumb {}, 1.0)
+    assert m.hud.lesson == .Spin && m.hud.is_lit(LESSON_LIT) && m.hud.told == .Lesson
+}
+
+test "out on the wave the same hands learn other things: to steer, to dash, to spin where it is calm, and to jump off the top" {
+    let l = Lessons {}
+    for id in ["run", "look", "jump", "hop", "dash"] { l.know(id) }
+    let wave = School { first: true, wave: true }
+    let open = School { first: true, wave: true, open: true }
+    let calm = School { first: true, wave: true, calm: true }
+    let beat = outside()
+    beat.bun.speed = 9.0
+    let now = 0.0
+    for _ in 0..30 {
+        now += TENTH
+        l.update(beat, wave, now)
+    }
+    // He goes fast all by himself. That is no steering.
+    assert l.current == .Steer && l.times() == 0
+    beat.wish.stick.x = -0.8
+    for _ in 0..17 {
+        now += TENTH
+        l.update(beat, wave, now)
+    }
+    assert l.times() == 2 && l.learned == 1 << 7
+    beat.wish.stick.x = 0.0
+    for (here, next, what) in [(wave, Lesson.Race, marrow.What.Dash), (calm, Lesson.Twirl, marrow.What.Whirl), (open, Lesson.Leap, marrow.What.Jump)] {
+        beat.deed_count = 0
+        for _ in 0..40 {
+            now += TENTH
+            l.update(beat, wave, now)
+        }
+        // Nobody is told to spin in the thick of it, or to jump off a top that is still closed.
+        assert l.current == (if next == .Race { Lesson.Race } else { Lesson.None })
+        l.update(beat, here, now)
+        assert l.current == next
+        did(mut beat, what)
+        l.update(beat, here, now)
+        // The board spins at once. The top takes two.
+        assert l.times() == 1
+        if next.takes() == 1 { continue }
+        // The second.
+        for _ in 0..1 {
+            now += TENTH
+            l.update(beat, here, now)
+        }
+        assert l.times() == 2
+    }
+    beat.deed_count = 0
+    for _ in 0..40 {
+        now += TENTH
+        l.update(beat, open, now)
+    }
+    assert l.current == .None
+    // What he does out there teaches nothing on land.
+    let land = Lessons {}
+    did(mut beat, .Dash)
+    for i in 0..3u32 { land.update(beat, wave, i.to_f64()) }
+    assert land.done[4] == 0 && land.done[8] == 2 && land.done[10] == 0
+}
+
+test "the curl goes before every other lesson, wherever it comes, and one dash is enough" {
+    let l = Lessons {}
+    let beat = outside()
+    let wave = School { first: true, wave: true }
+    let under = School { wave: true, curl: true }
+    l.update(beat, wave, 2.0)
+    assert l.current == .Steer
+    l.update(beat, under, 2.1)
+    assert l.current == .Escape && l.times() == 0 && l.current.takes() == 1
+    // It let him go by itself. That was no lesson, so it comes again with the next one.
+    l.update(beat, wave, 3.0)
+    assert l.current == .None
+    l.update(beat, under, 3.1)
+    assert l.current == .Escape
+    did(mut beat, .Dash)
+    l.update(beat, under, 3.2)
+    assert l.times() == 1 && l.learned == 1 << 10
+    beat.deed_count = 0
+    l.update(beat, wave, 3.3)
+    assert l.current == .Escape
+    l.update(beat, wave, 4.2)
+    l.update(beat, under, 6.0)
+    assert l.current != .Escape
+    // The plain one counts it, too, so there is nothing to learn twice.
+    assert l.done[8] == 1
+    // Whoever learned it in another ride is not told again, and a dash on calm water teaches nothing.
+    let knows = Lessons {}
+    knows.know("wave-escape")
+    knows.update(beat, under, 1.0)
+    assert knows.current != .Escape
+    let early = Lessons {}
+    did(mut beat, .Dash)
+    early.update(beat, wave, 1.0)
+    assert early.learned == 0
+}
+
+test "what is learned at once has one paw, and the button's own mark" {
+    let m = Mind { screen: .None, world: RIDE }
+    m.hud.lessons_in = 5
+    m.hud.water = .Curling
+    let beat = outside()
+    m.update(beat, Thumb {}, 1.0)
+    assert m.hud.lesson == .Escape && m.hud.is_lit(ONE_PAW) && !m.hud.is_lit(FIRST_PAW)
+    m.world = 0
+    m.hud.lessons = Lessons {}
+    m.hud.lessons_in = 0
+    m.update(beat, Thumb {}, 3.0)
+    assert m.hud.lesson == .Run && !m.hud.is_lit(ONE_PAW)
+}
+
+test "counts come up for a berry, for standing still and for a pause" {
+    let c = Counts {}
+    let beat = outside()
+    beat.bun.speed = 6.0
+    c.update(beat, 0.0)
+    assert !c.berries
+    did(mut beat, .Berry)
+    c.update(beat, 1.0)
+    assert c.berries && !c.golden
+    beat.deed_count = 0
+    c.update(beat, 9.0)
+    assert !c.berries
+    beat.bun.speed = 0.0
+    c.update(beat, 10.0)
+    assert !c.berries
+    c.update(beat, 14.0)
+    assert c.berries && c.golden
+    beat.bun.speed = 6.0
+    beat.paused = true
+    c.update(beat, 21.0)
+    assert c.berries && c.golden
+    beat.paused = false
+    beat.run.phase = .Delivery
+    c.update(beat, 22.0)
+    assert !c.berries && !c.golden
+}
+
+test "a happy note goes before a prompt, and the golden berries wait for the prompt" {
+    let m = Mind { golden_total: 5 }
+    m.hud.lessons_in = 0
+    let beat = outside()
+    m.update(beat, Thumb {}, 1.0)
+    assert m.hud.lesson == .Run && m.hud.is_lit(LESSON_LIT) && m.hud.told == .Lesson
+    did(mut beat, .Golden)
+    beat.run.golden = 1
+    m.update(beat, Thumb {}, 1.1)
+    beat.deed_count = 0
+    m.update(beat, Thumb {}, 1.2)
+    assert m.hud.is_lit(NOTE_LIT) && m.hud.is_lit(GOLDEN_LIT) && !m.hud.is_lit(LESSON_LIT)
+    assert note_words(m.hud) == GOLDEN_NOTE
+    assert told_words(m.hud) == "A golden berry. 1 of 5."
+    m.update(beat, Thumb {}, 4.6)
+    m.update(beat, Thumb {}, 4.7)
+    assert m.hud.is_lit(LESSON_LIT) && !m.hud.is_lit(NOTE_LIT) && !m.hud.is_lit(GOLDEN_LIT)
+}
+
+test "a prompt learned twice over is handed to the save" {
+    let m = Mind {}
+    let beat = outside()
+    did(mut beat, .Hop)
+    m.update(beat, Thumb {}, 1.0)
+    assert m.next() is .None
+    m.update(beat, Thumb {}, 1.1)
+    assert m.next() == Option.Some(Errand.Learned(.Hop))
+    m.update(beat, Thumb {}, 1.2)
+    assert m.next() is .None
+}
+
+test "Skip comes for a press during the delivery and goes before the card" {
+    let m = Mind {}
+    let beat = outside()
+    beat.run.phase = .Delivery
+    beat.run.phase_time = 3.0
+    m.update(beat, Thumb {}, 10.0)
+    assert !m.hud.is_lit(SKIP_LIT)
+    m.nudge(10.1)
+    m.update(beat, Thumb {}, 10.1)
+    assert m.hud.is_lit(SKIP_LIT)
+    beat.run.phase_time = 15.49
+    m.update(beat, Thumb {}, 10.2)
+    assert m.hud.is_lit(SKIP_LIT)
+    beat.run.phase_time = 15.5
+    m.update(beat, Thumb {}, 10.3)
+    assert !m.hud.is_lit(SKIP_LIT)
+}
+
+test "thumbs get a stick and three buttons, and a key puts them away" {
+    let m = Mind { hint: .Touch }
+    let beat = outside()
+    beat.bun.dash_ready = false
+    m.update(beat, Thumb {}, 1.0)
+    assert m.hud.is_lit(THUMBS_LIT) && m.hud.is_lit(PAUSE_LIT) && !m.hud.is_lit(DASH_READY)
+    // On a mound the dash button digs, ready or not.
+    beat.dig.ready = 2
+    m.update(beat, Thumb {}, 1.1)
+    assert m.hud.is_lit(DASH_DIGS) && m.hud.is_lit(DASH_READY)
+    assert !m.hud.is_lit(SPIN_DOWN) && !m.hud.is_lit(SPIN_TURNS)
+    beat.wish.spin = true
+    beat.bun.spin = 0.1
+    m.update(beat, Thumb {}, 1.15)
+    assert m.hud.is_lit(SPIN_DOWN) && m.hud.is_lit(SPIN_TURNS)
+    m.hint = .Keys
+    m.update(beat, Thumb {}, 1.2)
+    assert !m.hud.is_lit(THUMBS_LIT) && !m.hud.is_lit(PAUSE_LIT)
+}
+
+test "the paw on the stick stops at the ring, and goes home when the thumb lifts" {
+    let s = Stick { rest_x: 90.0, rest_y: 300.0 }
+    assert s.follow(Thumb {}) && !s.follow(Thumb {})
+    let far = Thumb { active: true, origin_x: 100.0, origin_y: 200.0, x: 160.0, y: 120.0 }
+    assert s.follow(far) && !s.follow(far)
+    // A thumb 100 away, on a stick that reaches 48.
+    assert std.f64.abs(s.paw_x - 128.8) < 1.0e-9 && std.f64.abs(s.paw_y - 161.6) < 1.0e-9
+    assert s.follow(Thumb {}) && s.paw_x == 90.0
+}
+
+test "it is darkest halfway back to a haven, and light at both ends" {
+    let run = marrow.Run { phase: .Returning }
+    assert dusk_of(run) == 0.0
+    run.phase_time = 0.35
+    assert std.f64.abs(dusk_of(run) - 1.0) < 1.0e-6
+    run.phase_time = 0.175
+    assert std.f64.abs(dusk_of(run) - 0.5) < 1.0e-6
+    run.phase_time = 0.7
+    assert dusk_of(run) < 1.0e-6
+    run.phase = .Playing
+    assert dusk_of(run) == 0.0
+}
+
+test "the card waits a moment, says how the trip went, and starts another" {
+    let trip = Trip { berries: 1, golden: 5, golden_total: 5, seconds: 61.0 }
+    let m = Mind {}
+    m.show_ending(trip, 10.0)
+    // A press meant for the delivery does not start a new run.
+    assert m.key(.Enter, false, 10.5)
+    assert !m.key(.Enter, false, 10.9)
+    m.go(.Accept, 11.0)
+    assert m.screen == .None && m.next() == Option.Some(Errand.Play)
+    assert ending_list(trip, false).contains("<span>1 blueberry</span>")
+    assert ending_list(trip, false).contains("<span>all 5 golden berries</span>")
+    for world in worlds() {
+        assert ending_words(world, trip).contains("brought the berries")
+        assert ending_words(world, Trip {}).contains("came to find Rahn")
+    }
+    // How often the wave took him is told with a smile, or not at all.
+    assert !ending_list(Trip {}, true).contains("foam")
+    assert ending_list(Trip { tumbles: 1 }, true).contains("<span>1 tumble in the foam</span>")
+    assert ending_list(Trip { tumbles: 3 }, true).contains("<span>3 tumbles in the foam</span>")
+}
+
+test "a pad's prompt shows the button in its place, whoever made the pad" {
+    assert lesson_marks(.Jump, .Pad, .Xbox).contains(">A<")
+    assert lesson_marks(.Jump, .Pad, .Nintendo).contains(">B<")
+    assert lesson_marks(.Spin, .Pad, .Xbox).contains(">B<")
+    assert lesson_marks(.Spin, .Pad, .Nintendo).contains(">A<")
+    assert lesson_marks(.Spin, .Keys, .Other).contains(">Q<")
+    assert lesson_spoken(.Spin, .Pad, .PlayStation, false) == "Press the circle button in the air to spin. Then Bun can jump once more."
+    assert lesson_marks(.Steer, .Keys, .Other).contains(">A<") && lesson_marks(.Steer, .Pad, .Xbox).contains(">L<")
+    assert lesson_marks(.Escape, .Keys, .Other).contains(">Shift<") && lesson_marks(.Twirl, .Keys, .Other).contains(">X<") && lesson_marks(.Twirl, .Pad, .Xbox).contains(">B<")
+    assert lesson_marks(.Twirl, .Touch, .Other) == lesson_marks(.Spin, .Touch, .Other) && lesson_marks(.Leap, .Pad, .Nintendo).contains(">B<")
+    assert lesson_words(.Steer, .Touch, true) == "Slide on the right to steer"
+    assert lesson_spoken(.Dash, .Pad, .PlayStation, false) == "Press the square button to dash."
+    assert lesson_spoken(.Run, .Touch, .Other, true) == "Slide your right thumb to run."
+}

@@ -1,0 +1,54 @@
+/// Counts what is alive in a page. Whoever changes worlds should leave as much behind the third time as the second.
+namespace leeches
+
+/// One thing to count: a name for the table, the browser's class for it, and what to say of all there are.
+priv struct Kin { name: str, class: str, tally: str, only: str = "" }
+
+priv const HOW_MANY: str = "this.length"
+priv const FLESH_MB: str = "Math.round(this.reduce((sum, b) => sum + b.size, 0) / 1e5) / 10"
+
+/// The needle's tray holds every handle Blood has asked for, and is known by its first two places.
+priv const KINS: [Kin; 17] = [
+    Kin { name: "handles", class: "Array", tally: "(this.find(a => a[0] === null && a[1] === globalThis) ?? []).length" }
+    Kin { name: "Blood MB", class: "WebAssembly.Memory", tally: "Math.round(this.reduce((sum, m) => sum + m.buffer.byteLength, 0) / 1e5) / 10" }
+    Kin { name: "canvases", class: "HTMLCanvasElement", tally: HOW_MANY }
+    Kin { name: "nodes", class: "Document", tally: "document.getElementsByTagName('*').length" }
+    Kin { name: "pictures", class: "ImageBitmap", tally: HOW_MANY }
+    Kin { name: "audio contexts", class: "AudioContext", tally: HOW_MANY }
+    Kin { name: "sounds", class: "AudioBuffer", tally: HOW_MANY }
+    Kin { name: "sound parts", class: "AudioNode", tally: HOW_MANY }
+    Kin { name: "sound loops", class: "AudioBufferSourceNode", tally: "this.filter(s => s.loop).length" }
+    Kin { name: "devices", class: "GPUDevice", tally: HOW_MANY, only: "webgpu" }
+    Kin { name: "buffers", class: "GPUBuffer", tally: HOW_MANY, only: "webgpu" }
+    Kin { name: "buffers MB", class: "GPUBuffer", tally: FLESH_MB, only: "webgpu" }
+    Kin { name: "textures", class: "GPUTexture", tally: HOW_MANY, only: "webgpu" }
+    Kin { name: "pipelines", class: "GPURenderPipeline", tally: HOW_MANY, only: "webgpu" }
+    Kin { name: "contexts", class: "WebGL2RenderingContext", tally: HOW_MANY, only: "webgl2" }
+    Kin { name: "buffers", class: "WebGLBuffer", tally: HOW_MANY, only: "webgl2" }
+    Kin { name: "textures", class: "WebGLTexture", tally: HOW_MANY, only: "webgl2" }
+]
+
+pub struct Head { pub name: str, pub count: f64 }
+
+/// Everybody who is alive, after the browser has cleared away whoever is not.
+pub fn Leech.census(mut l: Leech, artery: Artery) -> Vec<Head> needs { Wet } fails { Clot } {
+    // What let go of something else may only be cleared away once that is gone.
+    for _ in 0..3 { l.tell("HeapProfiler.collectGarbage", "{}")? }
+    let out: Vec<Head> = []
+    for kin in KINS {
+        if kin.only.is_empty() || kin.only == artery.name() { out.push(Head { name: kin.name.clone(), count: l.count_kin(kin)? }) }
+    }
+    l.tell("Runtime.releaseObjectGroup", "{\"objectGroup\":\"census\"}")?
+    out
+}
+
+priv fn Leech.count_kin(mut l: Leech, kin: Kin) -> f64 needs { Wet } fails { Clot } {
+    let first = object_id(l.draw("Runtime.evaluate", "{\"expression\":\"${kin.class}.prototype\",\"objectGroup\":\"census\"}")?, "result")?
+    let all = object_id(l.draw("Runtime.queryObjects", "{\"prototypeObjectId\":${quoted(first)},\"objectGroup\":\"census\"}")?, "objects")?
+    let counted = l.draw("Runtime.callFunctionOn", "{\"objectId\":${quoted(all)},\"functionDeclaration\":${quoted("function () { return ${kin.tally}; }")},\"returnByValue\":true}")?
+    try { std.json.Cursor.new(counted).field("result")?.field("value")?.as_f64()? } catch { e => fail Clot { why: "Nobody could count the ${kin.name}: $e" } }
+}
+
+priv fn object_id(answer: str, key: str) -> str fails { Clot } {
+    try { std.json.Cursor.new(answer).field(key)?.field("objectId")?.as_str()? } catch { e => fail Clot { why: "The census was turned away: $e" } }
+}

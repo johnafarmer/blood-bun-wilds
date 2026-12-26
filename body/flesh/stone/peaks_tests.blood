@@ -1,0 +1,54 @@
+namespace flesh.stone
+
+priv fn point(x: f32, y: f32, z: f32, normal: math.Vec3, kind: f32) -> Loose {
+    Loose { at: math.Vec3.new(x, y, z), normal, uv: math.Vec2 {}, tone: math.Vec2 { x: kind, y: 1.0 } }
+}
+
+/// A shelf 6 m long and 1 m high that looks south, with a round belly in its middle. Its top is made of `kind`.
+priv fn shelf(kind: f32) -> (Vec<Loose>, Vec<u32>) {
+    let points: Vec<Loose> = []
+    let corners: Vec<u32> = []
+    for i in 0..13 {
+        let x = i.to_f32() * 0.5
+        let z = if i >= 4 && i <= 8 { std.f32.sin((x - 2.0) * 1.5708) * 0.5 } else { 0.0 }
+        points.push(point(x, 1.0, z - 1.0, math.Vec3.Y, kind))
+        points.push(point(x, 1.0, z, math.Vec3.Y, kind))
+        for down in 0..3 { points.push(point(x, 1.0 - down.to_f32() * 0.25, z, math.Vec3.Z, 0.0)) }
+        if i == 0 { continue }
+        let a = (i.to_u32() - 1) * 5
+        for (p, q) in [(0u32, 1u32), (2, 3), (3, 4)] { for c in [a + p, a + q, a + p + 5, a + p + 5, a + q, a + q + 5] { corners.push(c) } }
+    }
+    (points, corners)
+}
+
+test "every point of a face knows how far below the lip it lies" {
+    let (points, corners) = shelf(0.0)
+    mark_lips(mut points, corners)
+    for i in 0u64..13 {
+        assert points[i * 5].uv.x == NO_LIP && points[i * 5 + 2].uv.x == 0.0
+        assert points[i * 5 + 3].uv.x == 0.25 && points[i * 5 + 4].uv.x == 0.5
+        // Whatever hangs from the lip above it hangs from it too.
+        assert points[i * 5 + 4].uv.y == points[i * 5 + 2].uv.y
+    }
+}
+
+test "snow hangs from the belly of a rock and draws back into its folds" {
+    let (points, corners) = shelf(0.0)
+    mark_lips(mut points, corners)
+    let belly = points[6 * 5 + 2].uv.y
+    let fold = points[4 * 5 + 2].uv.y
+    assert belly > 0.25 && fold < belly * 0.5
+}
+
+test "no snow spills over a lip of ice" {
+    let (points, corners) = shelf(0.75)
+    mark_lips(mut points, corners)
+    for i in 0u64..13 { assert points[i * 5 + 4].uv.x == NO_LIP }
+}
+
+test "the ground keeps its banks of snow, and every other piece is stone or wood" {
+    assert peaks_trait("snow-bank-a").stuff == .None && peaks_trait("fir-snow-a").stuff == .None && peaks_trait("quilt").stuff == .None
+    for name in ["crag-b", "icefall", "blue-room"] { assert peaks_trait(name).stuff == .Wall && peaks_trait(name).lipped }
+    for name in ["snow-boulder-a", "ledge-ice-c", "island-b", "icicle-curtain"] { assert peaks_trait(name).stuff == .Rock }
+    for name in ["log-snow-a", "cabin", "stump-lantern", "basket"] { assert peaks_trait(name).stuff == .Wood }
+}

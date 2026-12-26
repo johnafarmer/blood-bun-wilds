@@ -1,0 +1,68 @@
+/// Takes a picture apart: its colors stay the very bytes the art tools wrote, its veil is squeezed on its own.
+namespace bank
+
+pub struct Negative {
+    pub name: str
+    pub width: u32
+    pub height: u32
+    pub film: Vec<u8>
+    pub veil: Option<Veil>
+}
+
+/// The bytes of a WebP's color stream, or nothing when it holds none by itself.
+priv fn color_stream(webp: [u8]) -> Option<[u8]> {
+    let at: u64 = 12
+    while at + 8 <= webp.len() {
+        let size = std.bytes.load_u32_le(webp, at + 4).to_u64()
+        if at + 8 + size > webp.len() { return .None }
+        if webp[at..at + 4] == b"VP8 " { return .Some(webp[at + 8..at + 8 + size]) }
+        at += 8 + size + size % 2
+    }
+    .None
+}
+
+/// Whether a WebP keeps its veil apart from its colors. Only then can one be changed without the other.
+priv fn has_veil(webp: [u8]) -> bool { webp.len() > 21 && webp[12..16] == b"VP8X" && webp[20] & 16 != 0 && color_stream(webp).is_some() }
+
+/// `exact` is for the dogs: nothing about them is rounded.
+pub fn negative(name: str, webp: [u8], exact: bool) -> Negative fails { Refused } {
+    let was = decoded(name, webp)?
+    if was.w > MOST_ACROSS || was.h > MOST_ACROSS { fail Refused { why: "$name is larger than a bag is made for" } }
+    let beach = name == "coast-ground/dry-sand" || name == "coast-ground/dry-sand-n"
+    if beach {
+        if was.w != 768 || was.h != 768 || has_veil(webp) { fail Refused { why: "$name needs a bare sheet 768 pixels across" } }
+        wind_pockets(mut was.pixels, name.ends_with("-n"))
+    } else if !has_veil(webp) { return Negative { name: name.clone(), width: was.w, height: was.h, film: webp.to_vec(), veil: .None } }
+    let bare = [was.pixels[4 * i + 3] for i in 0..was.w.to_u64() * was.h.to_u64()]
+    let .Some(veil) = squeeze_veil(bare, was.w.to_u64(), exact) else { fail Refused { why: "$name has a veil with too many shades" } }
+    let .Some(colors) = color_stream(webp) else { fail Refused { why: "$name lost its colors" } }
+    let n = Negative { name: name.clone(), width: was.w, height: was.h, film: colors.to_vec(), veil: .Some(move veil) }
+    check_developed(n, was)?
+    n
+}
+
+priv fn decoded(name: str, webp: [u8]) -> image.Image fails { Refused } {
+    image.decode(webp, image.Caps.default()) catch { _ => fail Refused { why: "$name is a picture that cannot be opened" } }
+}
+
+/// Develops it the way the page will and holds it against what it was: the same colors, pixel for pixel, and a veil
+/// that is one of the shades picked for it.
+priv fn check_developed(n: Negative, was: image.Image) fails { Refused } {
+    let f = Filling.new(false)
+    f.add_picture(n)
+    let bytes = f.close()
+    let sheet: Vec<u8> = []
+    let bag = open(bytes) catch { _ => fail Refused { why: "${n.name} did not fit in a bag" } }
+    bag.develop(bag.picture(0), mut sheet) catch { _ => fail Refused { why: "${n.name} did not come back out" } }
+    let now = decoded(n.name, sheet)?
+    if now.w != was.w || now.h != was.h { fail Refused { why: "${n.name} came back in another size" } }
+    let off: f64 = 0.0
+    for i in 0..was.w.to_u64() * was.h.to_u64() {
+        for k in 4 * i..4 * i + 3 { if now.pixels[k] != was.pixels[k] { fail Refused { why: "${n.name} came back in other colors" } } }
+        let d = now.pixels[4 * i + 3].to_f64() - was.pixels[4 * i + 3].to_f64()
+        off += d * d
+    }
+    let kept = if n.veil is .Some(v) { v.kept } else { std.f64.INFINITY }
+    let truly = if off == 0.0 { std.f64.INFINITY } else { 10.0 * (65025.0 * (was.w.to_u64() * was.h.to_u64()).to_f64() / off).log10() }
+    if truly < kept - 0.001 { fail Refused { why: "${n.name} kept less of its veil than it says" } }
+}

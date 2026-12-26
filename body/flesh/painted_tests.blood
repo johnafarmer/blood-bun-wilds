@@ -1,0 +1,19 @@
+namespace flesh
+
+test "a smaller picture keeps its color, down to the last drop" {
+    let red: Vec<u8> = []
+    for i in 0u64..15 { for byte in [200u8, (i * 10).to_u8(), 0, 255] { red.push(byte) } }
+    let below = halved(red, 5, 3)
+    assert below.len() == 2 * 1 * 4 && below[0] == 200 && below[1] == 30 && below[3] == 255
+    let last = halved(below, 2, 1)
+    assert last.len() == 4 && last[0] == 200 && last[1] == 40
+}
+
+test "a painting ends at one texel, like the pictures the card makes smaller itself" {
+    let p = Painting.of(5, 3, [7 for _ in 0u64..60])
+    let steps: u64 = 0
+    while !p.step() { steps += 1 }
+    assert steps == 2 && p.levels.len() == 3
+    assert p.levels[1].len() == 2 * 1 * 4 && p.levels[2].len() == 4 && p.levels[2][0] == 7
+    assert p.step() && p.levels.len() == 3
+}

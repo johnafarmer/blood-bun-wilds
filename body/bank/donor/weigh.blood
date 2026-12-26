@@ -1,0 +1,120 @@
+/// Weighs what comes out of a bag against what went in. It runs on every shape of every build, so a bag that is
+/// wrong is never tied shut.
+namespace bank
+
+/// The furthest any point is from where it was.
+@derive(Copy, Show)
+pub struct Drift {
+    /// Meters, in a straight line, folded places included.
+    pub place: f64 = 0.0
+    /// Degrees.
+    pub turn: f64 = 0.0
+    /// Shares of the whole picture.
+    pub uv: f64 = 0.0
+    /// Shares of one, for tones, snow, slack and how far along a lock.
+    pub tone: f64 = 0.0
+}
+
+pub fn Drift.worst(a: Drift, b: Drift) -> Drift {
+    Drift { place: std.f64.max(a.place, b.place), turn: std.f64.max(a.turn, b.turn), uv: std.f64.max(a.uv, b.uv), tone: std.f64.max(a.tone, b.tone) }
+}
+
+/// What the bank promises. For the dogs every place is kept to the bit, and this only allows for a float's last one.
+/// A place on a picture may be off by half a step of the shape's own grid. The widest grid here belongs to the cabin,
+/// whose planks repeat more than 32 times, and half a step of it is a fifth of a texel on its tiles.
+pub fn allowed(s: Shape) -> Drift {
+    if s.make == .Fluff { return Drift { place: 0.0000001, turn: 1.0, uv: 0.0000001, tone: 0.0002 } }
+    let half_step = std.f64.max(s.uv_span[0].to_f64(), s.uv_span[1].to_f64()) / 65535.0 * 0.505
+    Drift { place: 0.001, turn: 1.0, uv: std.f64.min(half_step, 0.0005), tone: 0.0002 }
+}
+
+/// Compares a shape in the tray with the node it came from. `order` says which old point each new one was.
+pub fn Glb.weigh(g: Glb, node: GltfNode, s: Shape, tray: Tray, order: [u32]) -> Drift fails { Refused } {
+    let p = g.json.meshes[node.mesh ?? 0].primitives[0]
+    let list = g.numbers(p.indices ?? 0)?
+    if !same_triangles(list, tray, order) { fail g.refuse("got the triangles of ${node.name} back in another order") }
+    let d = Drift {}
+    let places = g.wanted(p, "POSITION")?
+    let normals = g.wanted(p, "NORMAL")?
+    let uv = g.wanted(p, "TEXCOORD_0")?
+    let fluffy = s.make == .Fluff
+    for i in 0..order.len() {
+        let old = order[i].to_u64()
+        let (at, normal, spot) = if fluffy { (tray.fluff[i].at, tray.fluff[i].normal, tray.fluff[i].uv) } else { (tray.scabs[i].at, tray.scabs[i].normal, tray.scabs[i].uv) }
+        d.place = std.f64.max(d.place, apart(s, at) { k => placed(node, places, old, k) })
+        d.turn = std.f64.max(d.turn, angle([normal[0].to_f64(), normal[1].to_f64(), normal[2].to_f64()], [normals.at(old, 0), normals.at(old, 1), normals.at(old, 2)]))
+        for k in 0u64..2 { d.uv = std.f64.max(d.uv, (s.uv_from[k].to_f64() + spot[k].to_f64() / 65535.0 * s.uv_span[k].to_f64() - uv.at(old, k)).abs()) }
+    }
+    if fluffy { g.weigh_fluff(p, tray, order, mut d)? } else { g.weigh_scab(p, node, s, tray, order, mut d)? }
+    d
+}
+
+/// Meters between a packed place and a true one.
+priv fn apart(s: Shape, at: [i16; 4], truth: u64 -> f64) -> f64 {
+    let sum: f64 = 0.0
+    for k in 0u64..3 {
+        let off = s.from[k].to_f64() + at[k].to_f64() / 32767.0 * s.span.to_f64() - truth(k)
+        sum += off * off
+    }
+    sum.sqrt()
+}
+
+/// Degrees between two directions.
+pub fn angle(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let c: [f64; 3] = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    let side = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt()
+    let along = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    if side == 0.0 && along >= 0.0 { return 0.0 }
+    std.f64.atan2(side, along) * 180.0 / std.f64.PI
+}
+
+/// The same triangles, facing the same way, one after the other. Which corner comes first does not matter.
+priv fn same_triangles(list: Numbers, tray: Tray, order: [u32]) -> bool {
+    let wide = tray.wide_corners.len() > 0
+    if list.rows() != (if wide { tray.wide_corners.len() } else { tray.corners.len() }) { return false }
+    for t in 0..list.rows() / 3 {
+        let now: [u32; 3] = [0; 3]
+        for k in 0u64..3 { now[k] = order[if wide { tray.wide_corners[3 * t + k].to_u64() } else { tray.corners[3 * t + k].to_u64() }] }
+        let same = false
+        for turn in 0u64..3 {
+            if list.values[3 * t] == now[turn].to_f64() && list.values[3 * t + 1] == now[(turn + 1) % 3].to_f64() && list.values[3 * t + 2] == now[(turn + 2) % 3].to_f64() { same = true }
+        }
+        if !same { return false }
+    }
+    true
+}
+
+priv fn Glb.weigh_scab(g: Glb, p: GltfPrimitive, node: GltfNode, s: Shape, tray: Tray, order: [u32], mut d: Drift) fails { Refused } {
+    let tone = g.wanted(p, "TEXCOORD_1")?
+    for i in 0..order.len() {
+        for k in 0u64..2 { d.tone = std.f64.max(d.tone, (tray.scabs[i].tone[k].to_f64() / 65535.0 - tone.at(order[i].to_u64(), k)).abs()) }
+    }
+    for name in ["_SNOW", "TEXCOORD_2"] {
+        let .Some(at) = p.attributes.lookup(name) else { continue }
+        let extra = g.numbers(at)?
+        for i in 0..order.len() { d.tone = std.f64.max(d.tone, (tray.scabs[i].at[3].to_f64() / 32767.0 - extra.at(order[i].to_u64(), 0)).abs()) }
+    }
+    if s.make == .Folding {
+        let shut = g.wanted(p, "_CLOSED")?
+        for i in 0..order.len() { d.place = std.f64.max(d.place, apart(s, tray.folds[i]) { k => placed(node, shut, order[i].to_u64(), k) }) }
+    }
+}
+
+/// Every color, joint and weight of the dogs has to be the very same number.
+priv fn Glb.weigh_fluff(g: Glb, p: GltfPrimitive, tray: Tray, order: [u32], mut d: Drift) fails { Refused } {
+    let color = g.wanted(p, "COLOR_0")?
+    let joints = g.wanted(p, "JOINTS_0")?
+    let weights = g.wanted(p, "WEIGHTS_0")?
+    for i in 0..order.len() {
+        let old = order[i].to_u64()
+        let f = tray.fluff[i]
+        for k in 0u64..4 {
+            if f.color[k].to_f64() != color.values[4 * old + k] || f.joints[k].to_f64() != joints.values[4 * old + k] || f.weights[k].to_f64() != weights.values[4 * old + k] {
+                fail g.refuse("got a point of the coat back with another color, joint or weight")
+            }
+        }
+    }
+    let .Some(at) = p.attributes.lookup("_STRAND") else { return }
+    let along = g.numbers(at)?
+    for i in 0..order.len() { d.tone = std.f64.max(d.tone, (tray.fluff[i].at[3].to_f64() / 32767.0 - along.at(order[i].to_u64(), 0)).abs()) }
+}

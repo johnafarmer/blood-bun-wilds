@@ -1,0 +1,91 @@
+/// One gull by herself, far off over a shore. She keeps ahead of whoever comes along, in long lazy bends, goes through the
+/// door he is about to go through, and in the end she stays.
+namespace flesh.life
+
+/// Meters she keeps ahead of the lens.
+priv const AHEAD: f64 = 64.0
+/// She looks a little larger than life, or nobody would find her out there.
+priv const LONER_SIZE: f64 = 3.0
+
+/// Keep it in the lent memory.
+@repr(C)
+pub struct Loner {
+    priv herd: Herd = Herd {}
+    /// How far along she is, how fast, and the clock of the last beat.
+    priv along: f64 = 0.0
+    priv pace: f64 = 0.0
+    priv ready: bool = false
+}
+
+pub fn Loner.add(mut l: Loner, mut t: flesh.Tray, mut tape: veins.Tape) needs { veins.Page } {
+    l.ready = false
+    l.herd.open_stable(t, mut tape)
+    l.herd.lead_in(mut t, Breed { form: gull_shape(step_of(t.budget) > 0), room: 1, still: .Gull, moving: .GullMoving })
+}
+
+/// Where she flies. `over` is the middle of her bends, as x and height, and its z is as far as she goes. `door` is a point she passes
+/// through on her way.
+@repr(C) @derive(Copy)
+pub struct Haunt { pub over: math.Vec3 = math.Vec3 {}, pub door: math.Vec3 = math.Vec3 {} }
+
+/// Where her bends take her, `along` being their middle. It is one long loop, so she never stands still in the air.
+priv fn Haunt.bend(h: Haunt, along: f64, t: f64) -> [f64; 3] {
+    let z = along + 14.0 * std.f64.sin(t * 0.16)
+    let through = 1.0 - soft(35.0, 170.0, std.f64.abs(z - h.door.z.to_f64()))
+    let x = h.over.x.to_f64() + 5.0 * std.f64.cos(t * 0.16)
+    let y = h.over.y.to_f64() + 2.0 * std.f64.sin(t * 0.23 + 1.0)
+    [x + (h.door.x.to_f64() - x) * through, y + (h.door.y.to_f64() - y) * through, z]
+}
+
+/// Before `Film.update`.
+@budget(max_heap_allocs: 0)
+pub fn Loner.update(mut l: Loner, mut film: flesh.Film, beat: marrow.Beat, haunt: Haunt) {
+    let goal = std.f64.min(beat.lens.eye.z.to_f64() + AHEAD, haunt.over.z.to_f64())
+    if !l.ready || std.f64.abs(goal - l.along) > 60.0 {
+        l.along = goal
+        l.pace = 0.0
+        l.ready = true
+    }
+    let dt = if beat.paused { 0.0 } else { beat.dt.to_f64() }
+    if dt > 0.0 {
+        let next = l.along + (goal - l.along) * (1.0 - std.f64.exp(-0.8 * dt))
+        l.pace = (next - l.along) / dt
+        l.along = next
+    }
+    let t = beat.time
+    let step = l.pace * 0.5
+    let (was, at, soon) = (haunt.bend(l.along - step, t - 0.5), haunt.bend(l.along, t), haunt.bend(l.along + step, t + 0.5))
+    let yaw = std.f64.atan2(soon[0] - at[0], soon[2] - at[2])
+    let before = std.f64.atan2(at[0] - was[0], at[2] - was[2])
+    // Mostly she glides. Now and then a few slow beats.
+    let effort = soft(0.55, 0.9, std.f64.sin(t * 0.37))
+    let stroke = t * 7.5
+    let arm = 0.17 + 0.05 * std.f64.sin(t * 1.3) + effort * std.f64.sin(stroke) * 0.5
+    let hand = -0.24 + 0.06 * std.f64.sin(t * 2.3 + 1.0) + effort * (std.f64.sin(stroke - 1.1) * 0.45 + 0.1)
+    clear_stalls(mut l.herd)
+    // She rocks from wing to wing on the wind, and that is what one sees of her from behind.
+    let lean = held(-2.0 * round_to(before, yaw), -0.3, 0.3) + 0.42 * std.f64.sin(t * 0.55)
+    stand(mut l.herd, 0, Stance { who: 0, at, size: LONER_SIZE, yaw, roll: lean, own: [arm, hand, 0.2 * std.f64.sin(t * 0.4), 0.0] })
+    drive(l.herd, mut film)
+}
+
+test "she keeps ahead, flies through the door, and never turns sharply" {
+    let l = Loner {}
+    l.herd.kinds = 1
+    l.herd.stalls[0] = Stall { room: 1 }
+    let film = flesh.Film.new()
+    let beat = marrow.Beat { dt: 0.02 }
+    let yaw: Option<f32> = .None
+    for i in 0..4000 {
+        beat.time = i.to_f64() * 0.02
+        beat.lens.eye = math.Vec3.new(0.0, 3.0, i.to_f32() * 0.2)
+        l.update(mut film, beat, Haunt { over: math.Vec3.new(-6.0, 9.5, 760.0), door: math.Vec3.new(3.0, 12.0, 400.0) })
+        let row = l.herd.rows
+        assert row[0] < 4.0 && row[1] > 6.0 && row[2] < 780.0
+        if std.f32.abs(row[2] - 400.0) < 25.0 { assert std.f32.abs(row[0] - 3.0) < 1.0 && std.f32.abs(row[1] - 12.0) < 1.0 }
+        if i.to_f32() * 0.2 < 600.0 { assert row[2] > beat.lens.eye.z + 25.0 }
+        // For the first seconds she is still getting up to speed.
+        if i > 150 { if yaw is .Some(y) { assert std.f32.abs(marrow.turn(y, row[4])) < 0.02 } }
+        yaw = .Some(row[4])
+    }
+}

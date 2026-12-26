@@ -1,0 +1,275 @@
+// The mountains' ground: loose powder, the packed track, slate where it is too steep for snow to lie, and ice. All of it is told apart by
+// pictures of the ground and not by its mesh, whose triangles would cut every edge into teeth.
+use ice
+
+choice MOTION = false
+// The coarse sheet of the hills beyond. Its last stretch is drawn a second time over the sky behind it, thinner and thinner.
+choice HILLS = false
+choice THIN = false
+// The fine patch round Bun, where his furrow and his prints are real dents. The wide ground ducks out of its way.
+choice FINE = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true, UNDER_LANTERNS = true, GROUND_SHADE = true
+    hills_still: HILLS = true
+    hills_moving: HILLS = true, MOTION = true
+    thin_still: HILLS = true, THIN = true
+    thin_moving: HILLS = true, THIN = true, MOTION = true
+    fine_still: FINE = true
+    fine_moving: FINE = true, MOTION = true, UNDER_LANTERNS = true, GROUND_SHADE = true
+}
+
+// Meters from the lens between which the hills rise to where the ground is, and between which they melt away.
+const RISES = vec2(60, 105)
+const MELTS = vec2(190, 222)
+// Meters outside open water that the picture of it knows.
+const REACH = 1.5
+// Meters across the picture of Bun's trail, and between two looks at it for the slope of a dent.
+const SPAN = 64.0
+const STEP = 0.034
+
+input { at: vec4 if !FINE, height: f32 if !FINE, lean: vec2 if !FINE, deep: f32 if HILLS }
+material {
+    zenith: vec3, stars: f32
+    horizon: vec3, lights: f32
+    glow: vec3
+    // The grid's first corner, a half step of it, then where its pictures begin and one over their size.
+    from: vec2, side: f32
+    map_from: vec2, map_size: vec2
+    // The middle of the fine patch, half its width or below zero without one, and its points along a side.
+    middle: vec2, half: f32, across: f32
+    // How the drawn ground leans east and south, loose snow in meters, and meters from the way.
+    slopes: texture
+    // Ice, open water, meters from the shore over five, and how much sky each point sees.
+    footing: texture
+    powder: texture, grain: texture, packed: texture
+    slate: texture, marks: texture
+    // What Bun pressed down, pushed up and cut. It wraps with SPAN.
+    trail: texture
+    // The very height of the drawn ground, in two parts that together are as fine as it is.
+    heights: texture<raw> if FINE
+}
+varying { world: vec3, normal: vec3, far: f32 if HILLS, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+// How far a point is pressed, or raised, in meters. Packed snow gives way a finger's breadth.
+fn press(marks: vec4, loose: f32) -> f32 { marks.g * (loose * 0.2) - marks.r * max(loose * 1.15, 0.028) }
+
+fn height_at(p: vec2) -> f32 {
+    let at = clamp((p - material.from) / (material.side / 65535 * 2), vec2(0), 1 / material.map_size / (material.side / 65535 * 2) - 1.001)
+    let low = ivec2(floor(at))
+    let part = at - floor(at)
+    let a = material.heights.load(low, 0).xy
+    let b = material.heights.load(low + ivec2(1, 0), 0).xy
+    let c = material.heights.load(low + ivec2(0, 1), 0).xy
+    let d = material.heights.load(low + ivec2(1, 1), 0).xy
+    mix(mix(a.x + a.y, b.x + b.y, part.x), mix(c.x + c.y, d.x + d.y, part.x), part.y)
+}
+
+fn vertex() -> vec4 {
+    let world = vec3(0)
+    if FINE {
+        let across = u32(material.across)
+        let local = (vec2(f32(vertex.index % across), f32(vertex.index / across)) / (material.across - 1) * 2 - 1) * material.half
+        let p = local + material.middle
+        let slope = material.slopes.sample_level((p - material.map_from) * material.map_size, 0)
+        let inner = 1 - smoothstep(0.8, 0.96, max(abs(local.x), abs(local.y)) / material.half)
+        let dent = press(material.trail.sample_level(p / SPAN, 0), slope.b) * inner
+        world = vec3(p.x, height_at(p) + dent, p.y)
+        varying.normal = vec3(slope.r, sqrt(max(1 - dot(slope.rg, slope.rg), 0.01)), slope.g)
+    } else {
+        let flat = material.from + input.at.xy * material.side
+        world = vec3(flat.x, input.height, flat.y)
+        varying.normal = vec3(input.lean.x, sqrt(max(1 - dot(input.lean, input.lean), 0)), input.lean.y)
+        let gap = abs(flat - material.middle)
+        if !HILLS && max(gap.x, gap.y) < material.half - 0.8 { world.y -= 0.7 }
+    }
+    let far = 0.0
+    if HILLS {
+        far = distance(world.xz, frame.eye.xz)
+        varying.far = far
+        world.y = mix(input.deep, input.height, smoothstep(RISES.x, RISES.y, far))
+    }
+    varying.world = world
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(world, 1)
+    }
+    let clip = frame.clip * vec4(world, 1)
+    if HILLS {
+        // Each square on the hills is four meters across. Keep a whole diagonal around the fade so no triangle
+        // that meets it moves. Clip the rest of the hidden sheet before any frost or stone is read.
+        let margin = 6.0
+        if THIN {
+            if far < MELTS.x - margin || far > MELTS.y + margin { clip.z = abs(clip.w) + 1 }
+        } else if far > MELTS.x + margin { clip.z = abs(clip.w) + 1 }
+    }
+    clip
+}
+
+// Snow. The track is pressed smooth and a little bluer than the powder beside it.
+fn drifts(world: vec3, dx: vec2, dy: vec2, eye: f32, track: f32, roll: f32, pressed: f32) -> vec3 {
+    let p = world.xz
+    let soft = vec3(0.697, 0.747, 0.826)
+    if eye < 12 { soft = mix(material.powder.sample_grad(p / 1.38, dx / 1.38, dy / 1.38).rgb, soft, smoothstep(5, 12, eye)) }
+    let snow = soft * mix(vec3(0.71, 0.82, 0.96), vec3(1.27, 1.17, 1.045), roll)
+    if track > 0 {
+        let worn = mix(material.packed.sample_grad(p / 4.3, dx / 4.3, dy / 4.3).rgb, soft, 0.62) * vec3(0.86, 0.92, 1.02)
+        snow = mix(snow, worn, track * 0.88)
+    }
+    let glint = if eye < 9 { sparkle(p, 1 - smoothstep(1.5, 9, eye), 83, world) * (max(track, pressed) * -0.75 + 1) } else { 0.0 }
+    snow * mix(vec3(1), vec3(0.6, 0.71, 0.93), pressed) * (glint * 7 + 1)
+}
+
+// What the sun alone adds to a surface when nothing stands before it.
+fn sunlight(s: Surface) -> vec3 {
+    let v = normalize(frame.eye - s.world)
+    let h = normalize(frame.sun + v)
+    let nl = saturate(dot(s.normal, frame.sun))
+    let nv = saturate(dot(s.normal, v))
+    let fresnel = schlick(saturate(dot(v, h)))
+    let r = clamp(s.rough, 0.045, 1)
+    let pair = frame.gloss.sample_level(vec2(r, nv), 0).rg
+    let gleam = (0.04 + 0.96 * fresnel) * ggx(nl, nv, saturate(dot(s.normal, h)), r) * (1 + 0.04 * (1 / (pair.x + pair.y) - 1))
+    frame.sun_color * nl * (s.tint * (0.96 * (1 - fresnel) / PI) + gleam)
+}
+
+// 1 where the shadow maps reach, easing to 0 at the end of the last.
+fn shaded_reach(world: vec3) -> f32 {
+    let far = frame.ends[i32(frame.cascades) - 1] - frame.near
+    saturate((far - ((frame.steady * vec4(world, 1)).w - frame.near)) / (far * 0.25))
+}
+
+fn fragment() {
+    let world = varying.world
+    let p = world.xz
+    let n = normalize(varying.normal)
+    let map = (p - material.map_from) * material.map_size
+    let under = material.footing.sample(map)
+    let slope = material.slopes.sample(map)
+    let sky = under.a
+    let eye = distance(world, frame.eye)
+    let close = 1 - smoothstep(3, 20, eye)
+    let wide = material.marks.sample(p / 33.7).b
+    let rime = material.marks.sample(p / 2.74).b
+    // The softest part of the frost picture runs long with the wind. The way flattens it.
+    let wind = vec2(p.x + p.y * 0.42, p.y - p.x * 0.42) / vec2(83, 23)
+    let drift = material.marks.sample_level(wind, 5.7).b
+    let roll = smoothstep(0.18, 0.53, drift)
+    let track = 1 - smoothstep(0.55, 1.95, slope.a + (drift - 0.32) * 2)
+    // Powder in the distance reflects as a single matt surface. Its fine grain only turns the light close up.
+    let powder_dx = dpdx(p) / 1.38
+    let powder_dy = dpdy(p) / 1.38
+    let pile = if close > 0 { material.grain.sample_grad(p / 1.38, powder_dx, powder_dy).rgb } else { vec3(0.5, 0.5, 1) }
+    // Only the nearby powder turns toward the low sun. The distant slope keeps its own normal.
+    let bump = (vec2(-0.42, 1) * ((drift - 0.32) * (1 - track * 0.72) * 0.87) + (pile.xy - 0.5) * ((track * -0.55 + 1) * 0.42)) * close
+
+    // What Bun pressed. The picture wraps, so it counts only as far as it reaches from him.
+    let here = vec4(0)
+    let dug = vec2(0)
+    if !HILLS {
+        let off = abs(p - frame.bun.xz)
+        let fresh = 1 - smoothstep(29, 31.5, max(off.x, off.y))
+        here = material.trail.sample(p / SPAN) * fresh
+        if here.a > 0 {
+            let level = press(here, slope.b)
+            let east = press(material.trail.sample_level((p + vec2(STEP, 0)) / SPAN, 0) * fresh, slope.b)
+            let south = press(material.trail.sample_level((p + vec2(0, STEP)) / SPAN, 0) * fresh, slope.b)
+            dug = clamp((level - vec2(east, south)) / STEP, vec2(-1.3), vec2(1.3))
+        }
+    }
+    let pressed = min(here.r * (slope.b * 3 + 0.35), 1)
+
+    // Slate shows where the slope is too steep for snow.
+    let past = (under.g * 2 - 1) * REACH
+    let upright = sqrt(max(1 - dot(slope.rg, slope.rg), 0))
+    let face = face_of(world)
+    let dry = 1 - smoothstep(-1.2, -0.7, past)
+    // Wind scours long shelves on high slopes. Leave the low banks and the line of the path buried.
+    let shelf = vec2((world.x - world.z) / 108, (world.y + wide * 1.6) / 26)
+    let high = smoothstep(1, 13, world.y) * smoothstep(0.1, 0.32, 1 - upright)
+    let ledge = if high > 0 { material.marks.sample_level(shelf, 5).b } else { 0.0 }
+    let laid_bare = 1 - smoothstep(0.36, 0.52, upright + (wide - 0.5) * 0.2 + (rime - 0.5) * 0.16 - high * ledge * 0.53)
+    // The picture of the slope is soft and lets snow climb the foot and the rim of a sheer face. The face itself does not.
+    let bare = max(laid_bare, 1 - smoothstep(0.3, 0.42, face.y)) * dry
+    // The rounded slope runs over the sharp edge of a shelf. The face itself says which way the stone looks there, or the scan would be
+    // pulled into planks.
+    let world_dx = dpdx(world)
+    let world_dy = dpdy(world)
+    let patch_at = vec2(world.x + world.z, world.y * 1.6) / 23
+    let beds_at = vec2((world.x - world.z) / 61, (world.y + wide * 2) / 9.3)
+    let dxs = vec4(dpdx(patch_at), dpdx(beds_at))
+    let dys = vec4(dpdy(patch_at), dpdy(beds_at))
+    let dx = dpdx(p)
+    let dy = dpdy(p)
+    let deep = depths(material.marks, world, wide)
+    let shine = curl(n)
+
+    // Only the fading end of the hills belongs on the second sheet. Its near part has already been drawn opaque.
+    if HILLS {
+        if THIN { if varying.far < MELTS.x || varying.far >= MELTS.y { discard } }
+        else if varying.far >= MELTS.x { discard }
+    }
+
+    // Even the largest chip only reaches 0.81 m inland.
+    let chips = if past > -0.81 { material.marks.sample_grad(p / 1.13, dx / 1.13, dy / 1.13).b } else { 0.5 }
+    // Ice. The shore wanders a little with the frost, less than a paw's width.
+    let reach = under.r + (rime - 0.5) * 0.08
+    let frozen = smoothstep(0.46, 0.54, reach)
+    let rock = vec3(0)
+    // Solid ice hides even a steep shelf of slate.
+    if bare > 0 && frozen < 1 {
+        let s = Side { at: world, dx: world_dx, dy: world_dy, pick: if MOTION { by_chance(face, pixel.at) } else { by_side(face) } }
+        // Tall faces show many repeats. A second, larger reading takes over in patches, and beds of darker stone run through.
+        let part = smoothstep(0.35, 0.62, material.marks.sample_grad(patch_at, dxs.xy, dys.xy).b)
+        let beds = material.marks.sample_grad(beds_at, dxs.zw, dys.zw).b
+        rock = stone_tone(mix(around(material.slate, s, 2.7, 1, 0), around(material.slate, s, 7.3, 1, 0.31), part)) * (beds * 0.75 + 0.6)
+    }
+    let snow = vec3(0)
+    if bare < 1 && frozen < 1 { snow = drifts(world, dx, dy, eye, track, roll, pressed) }
+    let ice = vec3(0)
+    if frozen > 0 { ice = ice_body(material.marks, deep, p, wide, rime, 1 - smoothstep(0.5, 0.995, reach), under.b * 5, here.b, material.stars) }
+
+    // The steep outside of a bend catches powder in broad, uneven sweeps. Leave the flat run and its mirror clear.
+    let bank = frozen * smoothstep(0.055, 0.21, 1 - upright) * smoothstep(1.15, 2.45, slope.a)
+    if bank > 0 {
+        let sweep = sin(world.y * 5.3 + dot(p, vec2(0.36, 0.48)) + wide * 2.7)
+        let blown = smoothstep(0.35, 0.68, rime * 0.64 + wide * 0.41 + sweep * 0.13)
+        let drifted = vec3(0.54, 0.69, 0.8) * (rime * 0.39 + 0.75)
+        ice = mix(ice, drifted, bank * blown * 0.69)
+    }
+
+    // The rim of open water: a broken crust of pale ice, wet and dark where the water licks it, black below.
+    let crust = smoothstep(-0.5, -0.3, past + (chips - 0.5) * 0.62)
+    let wet = smoothstep(-0.12, 0.08, past + (chips - 0.5) * 0.34)
+    let dry_land = mix(mix(snow, rock, bare), ice, frozen)
+    let rimmed = mix(dry_land, vec3(0.42, 0.62, 0.74) * (chips * 0.55 + 0.62), crust * (frozen * 0.5 + 0.35))
+    // Shade in snow is blue, never gray.
+    let tint = mix(rimmed, vec3(0.045, 0.11, 0.15), wet * 0.86) * mix(vec3(0.18, 0.26, 0.44), vec3(1), sky)
+    // What is mirrored is a sheet of its own. What is left here is light in the ice, flat and without shine.
+    let tilt = (bump + dug) * ((1 - bare) * (1 - frozen))
+    let normal = normalize(n + vec3(tilt.x, 0, tilt.y))
+    // Dry powder scatters sunlight. Its own grains sparkle up close. Gloss belongs to the wet rim and the stream.
+    let color = vec3(0)
+    if frozen == 0 && crust == 0 {
+        let sky_light = blurred(normal, 1) + northern(normal, frame.north)
+        if frame.home.w > 0 {
+            let warm = gather(world, normal)
+            sky_light = sky_light * (1 - warm.shut) + warm.diffuse / PI
+        }
+        let sun = saturate(dot(normal, frame.sun))
+        let direct = frame.sun_color * (sun * smoothstep(0, 0.29, sun) * visibility(world, normal) / PI)
+        color = tint * (sky_light + direct)
+    } else {
+        let rough = mix(mix(mix(mix(0.96, pile.z * 0.3 + 0.62, close), 0.82, bare), 0.85, frozen), 0.24, crust)
+        let skin = Surface { world: world, normal: normal, tint: tint, rough: rough + shine, metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0 }
+        color = shade(skin)
+        // Sun between the boughs would lie on a steep bank of ice like scraps of paper. Ice carries light on, so there it spreads.
+        let spread = frozen * (1 - smoothstep(0.93, 0.99, upright)) * 0.8
+        if spread > 0 && dot(normal, frame.sun) > 0 { color += sunlight(skin) * ((shaded_reach(world) * -0.6 + 1 - visibility(world, normal)) * spread) }
+    }
+    let left = 1.0
+    if THIN { left = 1 - smoothstep(MELTS.x, MELTS.y, varying.far) }
+    output.color = vec4(fog(color, world), left)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, left) }
+}

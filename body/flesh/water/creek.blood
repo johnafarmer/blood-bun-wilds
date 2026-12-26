@@ -1,0 +1,108 @@
+/// All the fresh water of a world. The creek, its pools and its fall are poured once while loading. Then only the floating logs move under
+/// it, the pebbles near the lens are picked, and the paws leave their rings.
+namespace flesh.water
+
+@repr(C) @derive(Copy)
+pub struct Log { drifter: u32 = 0, x: f32 = 0.0, z: f32 = 0.0, half: f32 = 0.0, radius: f32 = 0.0 }
+
+@repr(C)
+pub struct Creek {
+    priv logs: [Log; 8] = [Log {}; 8]
+    priv log_count: u32 = 0
+    /// What the shaders read: for each log where and how thick, then which way and how long. Behind them how thick the mist is.
+    priv block: [f32; 68] = [0.0; 68]
+    priv bed: Bed = Bed {}
+    priv wake: Wake = Wake {}
+}
+
+/// Before `Film.update`. The logs lie where the drifters are, for the picture and for his paws alike.
+@budget(max_heap_allocs: 0)
+pub fn Creek.update(mut c: Creek, mut film: flesh.Film, beat: marrow.Beat, bones: marrow.Bones) {
+    for i in 0..c.log_count.to_u64() {
+        let log = c.logs[i]
+        let at = beat.drifters[log.drifter.to_u64()]
+        let row = [at.x, at.y, at.z, log.radius, log.x, log.z, log.half, 0.0]
+        for k in 0u64..8 { c.block[i * 8 + k] = row[k] }
+    }
+    pick_stones(mut c.bed, beat.lens.eye)
+    if c.bed.flow > 0 { film.instances(c.bed.flow, c.bed.there) }
+    update_wake(mut c.wake, mut film, c.logs[0..c.log_count.to_u64()], beat, bones)
+}
+
+/// The drifters that float, by name: half their length along z, and how thick they are.
+priv fn find_logs(mut logs: [Log; 8], bones: marrow.Bones, pieces: bank.Bag, floats: [(str, f64, f64)]) -> u32 {
+    let count: u32 = 0
+    for i in 0..bones.drifter_count {
+        let p = bones.drifters[i.to_u64()].placed
+        for (name, half, radius) in floats {
+            if count == 8 || pieces.piece_named(name) != .Some(p.piece.to_u64()) { continue }
+            logs[count.to_u64()] = Log {
+                drifter: i, x: std.f32.sin(p.yaw), z: std.f32.cos(p.yaw), half: half.to_f32() * p.scale, radius: radius.to_f32() * p.scale
+            }
+            count += 1
+        }
+    }
+    count
+}
+
+/// Low, medium, high or ultra, by how far a tier lets anybody see.
+priv fn step_of(b: flesh.Budget) -> u64 { if b.reach < 50.0 { 0 } else if b.reach < 75.0 { 1 } else if b.reach < 115.0 { 2 } else { 3 } }
+
+/// The course of all slow water in a world and the picture of its ripples, worked out before they go on a card.
+pub struct Spring { ribbon: Option<Ribbon> = .None, tier: u64 = 0, rippling: Option<Rippling> = .None, ripples: flesh.Painting = flesh.Painting {} }
+
+/// One piece of it, for the budget it will be drawn with. True once it is whole.
+pub fn Spring.step(mut s: Spring, bones: marrow.Bones, pieces: bank.Bag, plan: Plan, budget: flesh.Budget) -> bool {
+    let tier = step_of(budget)
+    if s.ribbon is .None || s.tier != tier {
+        let known: Vec<(u32, f64)> = []
+        for (name, size) in plan.stones { if pieces.piece_named(name) is .Some(i) { known.push((i.to_u32(), size)) } }
+        s.ribbon = .Some(ribbon(bones, stones_of(bones, known), tier))
+        s.tier = tier
+        return false
+    }
+    if s.ripples.is_blank() {
+        let r = std.mem.replace(mut s.rippling, .None) ?? Rippling.new(bones.seed)
+        if r.step() { s.ripples = flesh.Painting.of(RIPPLE_SIDE, RIPPLE_SIDE, std.mem.take(mut r.pixels)) } else { s.rippling = .Some(r) }
+        return false
+    }
+    s.ripples.step()
+}
+
+/// `pieces` is the bag the world is put together from. It knows them by name. Add the water before other clear things: they float in front
+/// of it. `spring` has to be whole, for the same budget as the tray.
+pub fn Creek.add(mut c: Creek, mut t: flesh.Tray, mut tape: veins.Tape, bones: marrow.Bones, pieces: bank.Bag, plan: Plan, spring: Spring) needs { veins.Page } {
+    c.block = [0.0; 68]
+    c.log_count = find_logs(mut c.logs, bones, pieces, plan.floats)
+    let tier = step_of(t.budget)
+    let .Some(r) = spring.ribbon else { return }
+    if r.order.is_empty() { return }
+    let s = t.surface
+    let map = spring.ripples.hang(s, true)
+    let behind = t.behind_water()
+    let block = s.buffer(.Uniform, c.block.len().to_u32() * 4)
+    s.stream(mut tape, block, c.block)
+    c.block[64] = (0.3 / std.f64.sqrt(SPRAY[tier])).to_f32()
+    let depth = arteries.Picture { texture: behind.depth, sampler: s.sampler(arteries.Filter { smooth: false }) }
+    let pool = Pool { block, map, behind: t.picture(behind.color), depth }
+    add_bed(mut c.bed, mut t, mut tape, bones, plan, map, tier)
+    let cut = if !t.budget.motion { creek.Cut.Low } else if tier < 2 { creek.Cut.Medium } else if tier == 2 { creek.Cut.High } else { creek.Cut.Ultra }
+    let style = arteries.Style { depth: .Read, blend: .Over, colors: t.colors() }
+    let p = s.pipeline(creek.pour(cut), move style, move [arteries.Layout { stride: 60, lanes: [
+        arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 12 }, arteries.Attribute { location: 2, offset: 16 }
+        arteries.Attribute { location: 3, offset: 32 }, arteries.Attribute { location: 4, offset: 48 }
+    ] }])
+    let mesh = p.mesh(move [arteries.Stream { buffer: s.floats(.Vertex, r.points) }], .Some(s.indices(r.order)))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Clear), wet_group(p, pool)] }
+    let drops: Vec<flesh.Drop> = []
+    for reach in r.reaches {
+        drops.push(flesh.Drop { batch: batch.clone(), draw: reach.draw, chunk: flesh.Chunk { reach: t.budget.reach, through: true, ..reach.chunk } })
+    }
+    t.add(.Clear, move p, move drops)
+    let waters = bones.waters[0..bones.water_count.to_u64()]
+    let anvils: Vec<(u32, (f64, f64, f64))> = []
+    for (name, size) in plan.anvils { if pieces.piece_named(name) is .Some(i) { anvils.push((i.to_u32(), size)) } }
+    let falls: Vec<Descent> = [descent(w, waters) for w in waters if is_fall(w)]
+    add_falls(mut t, pool, bones, falls, anvils_of(bones, anvils), tier)
+    add_wake(mut c.wake, mut t, mut tape, bones.seed)
+}

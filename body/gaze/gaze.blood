@@ -1,0 +1,154 @@
+/// `gaze`: the eye that follows Bun. It hangs on an arm behind him, feels its way round whatever is there, and never lets him out of
+/// sight for longer than a blink. It reads the beat, the bones and one distance, and writes the lens. It is not bloodshot.
+namespace gaze
+
+/// All the camera remembers from one frame to the next. Lend it zeroed, call `start` once, then `snap` or `follow` once a frame.
+@repr(C)
+pub struct Gaze {
+    /// The heading the camera looks along, in radians, for turning the stick into the world.
+    pub yaw: f64 = 0.0
+    priv pitch: f64 = 0.0
+    priv ready: bool = false
+    /// Seconds since the player last turned the camera, and into a recenter, or -1.
+    priv look_idle: f64 = 0.0
+    priv recenter: f64 = 0.0
+    priv recenter_yaw: f64 = 0.0
+    priv recenter_pitch: f64 = 0.0
+    /// Height of the ground Bun last stood on.
+    priv base_y: f64 = 0.0
+    priv lead: Trail = Trail {}
+    priv glance: Trail = Trail {}
+    priv boost: Trail = Trail {}
+    priv shoulder: Trail = Trail {}
+    /// How far the look goes down at an edge, and how far the arm goes out over a big arc.
+    priv down_look: Spring = Spring {}
+    priv edge: f64 = 0.0
+    priv air_pull: Spring = Spring {}
+    priv tip: Spring = Spring {}
+    priv arc: Arc = Arc {}
+    priv ice: Slide = Slide {}
+    priv rise: Rise = Rise {}
+    priv tunnel: Tunnel = Tunnel {}
+    priv burrow: Burrow = Burrow {}
+    priv vista: Vista = Vista {}
+    priv placer: Placer = Placer {}
+    priv shot: Shot = Shot {}
+    priv title: Title = Title {}
+    priv delivery: Delivery = Delivery {}
+}
+
+/// Something that trails a target, with where the target was last frame.
+@repr(C) @derive(Copy)
+priv struct Trail { now: Spot = Spot {}, before: Spot = Spot {} }
+
+priv fn trail_step(mut t: Trail, target: Spot, rate: f64, dt: f64, fastest: f64) {
+    if dt > 0.0 {
+        t.now.x = trail(t.now.x, t.before.x, target.x, rate, dt, fastest)
+        t.now.y = trail(t.now.y, t.before.y, target.y, rate, dt, fastest)
+        t.now.z = trail(t.now.z, t.before.z, target.z, rate, dt, fastest)
+    }
+    t.before = target
+}
+
+/// Bun, as the camera sees him.
+@derive(Copy)
+priv struct Him {
+    at: Spot = Spot {}
+    velocity: Spot = Spot {}
+    speed: f64 = 0.0
+    heading: f64 = 0.0
+    grounded: bool = false
+    dashing: bool = false
+    sliding: bool = false
+}
+
+priv fn him_of(b: marrow.Bun) -> Him {
+    Him {
+        at: spot_of(b.at)
+        velocity: spot_of(b.velocity)
+        speed: b.speed.to_f64()
+        heading: b.heading.to_f64()
+        grounded: b.grounded
+        dashing: b.dashing
+        sliding: b.sliding
+    }
+}
+
+/// One that is still shut. Zeroed memory is the same.
+pub fn Gaze.new() -> Gaze { Gaze {} }
+
+/// Opens the eye on freshly lent memory.
+pub fn Gaze.start(mut g: Gaze) {
+    reset(mut g, Him {})
+    delivery_reset(mut g.delivery)
+}
+
+/// Jumps to the resting place behind Bun: at the start, and after he was carried back.
+pub fn Gaze.snap<F: Feeler>(
+    mut g: Gaze, mut lens: marrow.Lens, beat: marrow.Beat, bones: marrow.Bones, feeler: F, stage: Staging,
+) {
+    look(mut g, mut lens, beat, bones, feeler, stage, true)
+}
+
+/// One drawn frame. `lens.aspect` is read, everything else about the picture is written.
+pub fn Gaze.follow<F: Feeler>(
+    mut g: Gaze, mut lens: marrow.Lens, beat: marrow.Beat, bones: marrow.Bones, feeler: F, stage: Staging,
+) {
+    look(mut g, mut lens, beat, bones, feeler, stage, false)
+}
+
+/// Follows Bun, unless a shot of the delivery or the title has the picture.
+priv fn look<F: Feeler>(
+    mut g: Gaze, mut lens: marrow.Lens, beat: marrow.Beat, bones: marrow.Bones, feeler: F, stage: Staging, fresh: bool,
+) {
+    let held: view F = feeler
+    let s: Sense<F> = Sense { feeler: held, bones, sure: false }
+    let him = him_of(beat.bun)
+    let dt = std.f64.max(beat.dt.to_f64(), 0.0)
+    let aspect = if lens.aspect > 0.0 && std.f32.is_finite(lens.aspect) { lens.aspect.to_f64() } else { 16.0 / 9.0 }
+    delivery_step(mut g.delivery, mut g.shot, s, dt, beat, stage, aspect, him.at)
+    if fresh || !g.ready {
+        reset(mut g, him)
+        g.ready = true
+    }
+    let pose = Pose {}
+    if fresh {
+        pose = step(mut g, s, beat, him, 0.0, false, aspect)
+        show_at_once(mut g.shot, pose)
+    } else {
+        pose = step(mut g, s, beat, him, dt, true, aspect)
+        pose = shot_step(mut g.shot, dt, pose)
+    }
+    lens.closeness = closeness(him.at, pose.eye).to_f32()
+    let tall = aspect < 1.0
+    pose = title_step(mut g.title, stage, beat, him, tall, dt, pose)
+    lens.crop = if beat.run.phase == .Title && tall { math.Vec4 { y: TITLE_LIFT.to_f32(), z: 1.0, w: 1.0 } } else { crop_now(g.delivery) }
+    lens.eye = math.Vec3 { x: pose.eye.x.to_f32(), y: pose.eye.y.to_f32(), z: pose.eye.z.to_f32() }
+    lens.look = look_from(pose.eye, pose.look)
+    lens.fov = (pose.fov * DEG).to_f32()
+}
+
+priv fn reset(mut g: Gaze, him: Him) {
+    g.ready = false
+    g.yaw = him.heading
+    g.pitch = BASE_PITCH
+    g.look_idle = 0.0
+    g.recenter = -1.0
+    g.recenter_yaw = g.yaw
+    g.recenter_pitch = BASE_PITCH
+    g.base_y = him.at.y
+    g.lead = Trail {}
+    g.glance = Trail {}
+    g.boost = Trail {}
+    g.shoulder = Trail {}
+    rest(mut g.down_look, 0.0)
+    g.edge = 0.0
+    rest(mut g.air_pull, 0.0)
+    rest(mut g.tip, 0.0)
+    arc_reset(mut g.arc, him.at.y)
+    slide_reset(mut g.ice)
+    rise_reset(mut g.rise)
+    tunnel_reset(mut g.tunnel)
+    vista_reset(mut g.vista)
+    place_reset(mut g.placer)
+}

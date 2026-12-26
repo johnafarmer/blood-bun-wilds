@@ -1,0 +1,248 @@
+// From the shore, up the face, over the lip and away down the far side, one sheet.
+use sheet
+use motion
+use fog
+use shallows
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+input { place: vec2 }
+varying { world: vec4, glass: vec4, wash: vec4, fold: vec4, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+// Where this column of the sheet crossed the tail. The two banks roll back
+// together. Never join the ends of a leap with a furrow through the water.
+fn trace(along: f32) -> vec3 {
+    let a = material.track[0]
+    if along > a.y || along < material.track[15].y { return vec3(a.z, 0, 0) }
+    for i in 1..16 {
+        let b = material.track[i]
+        if along >= b.y {
+            let t = (a.y - along) / max(a.y - b.y, 0.0001)
+            let age = material.tide.x - mix(a.x, b.x, t)
+            let wet = if min(a.w, b.w) > 0 && a.x - b.x < 0.15 { saturate(1 - age) } else { 0.0 }
+            return vec3(mix(a.z, b.z, t), wet, age)
+        }
+        a = b
+    }
+    vec3(a.z, 0, 1)
+}
+
+@both fn rings(away: f32, age: f32) -> f32 {
+    let d = away - age * 2.7
+    let fade = smoothstep(0, 0.09, age) * (1 - smoothstep(0.23, 1.32, age))
+    fade * cos(d * 16) * exp(-d * d * 4.6)
+}
+
+// Across the tube the two shoulders lead the trough. A crest runs up the face,
+// folds forward under its own weight, then settles back onto the sheet.
+@both fn fold(up: f32, ahead: f32, clock: f32) -> vec3 {
+    let shoulder = smoothstep(0.43, 1.46, abs(up - 1.13))
+    let roll = sin(3.7 * up - 5.3 * clock) * 0.34 + sin(6.1 * up - 3.8 * clock) * 0.15
+    let finger = smoothstep(1.32, 3.8, abs(up - 1.13))
+    let front = ahead - shoulder * (3.31 + roll) - (0.21 + 1.26 * finger) * sin(up * 1.7 - 3.7 * clock)
+    let high = smoothstep(-1.65, -0.56, front) * (1 - smoothstep(-0.71, 0.62, front))
+    let height = shoulder * high * (0.116 + 0.072 * roll)
+    vec3(front, height, height * 0.75)
+}
+
+// Most of the white water is under the curl. Fingers of it stretch up the face
+// and run out a little way toward the beach.
+@both fn reaches(up: f32, clock: f32) -> f32 {
+    let drift = sin(up * 2.28 - clock * 3.1) * 0.68 + sin(up * 4.1 - clock * 2.2) * 0.32
+    let shore = smoothstep(-9.6, -0.75, up)
+    let wall = 1 - smoothstep(2, 7.2, up)
+    let spread = smoothstep(1.2, 3.24, abs(up - 1.13))
+    shore * wall * (1 - spread * smoothstep(-0.62, 0.61, drift))
+}
+
+fn vertex() -> vec4 {
+    let along = floor(material.deck[3].z * 4) * 0.25 + input.place.x
+    let cut = slice(along, sea(material.tide, material.clock))
+    let q = input.place.y
+    let up = if q < 0 { q } else { q * cut.long }
+    let past = abs(up - cut.long)
+    let here = face(min(up, cut.long), cut)
+    let outside = back(past, cut)
+    let p = if q > 1 { outside } else { here }
+    let tilt = steepness(min(up, cut.long), cut)
+    let trail = trace(along)
+    let across = up - trail.x
+    let foam = trail.y * (1 - smoothstep(0.82, 1, q))
+    let wet = smoothstep(0.54, 0.96, foam)
+    let ring = 0.0
+    if material.impact.w > 0 && q <= 1 {
+        let radius = distance(vec2(along, up), material.impact.yz)
+        ring = material.impact.w * rings(radius, material.tide.x - material.impact.x)
+    }
+    let hollow = across / (0.08 + 0.145 * wet)
+    let depth = wet * (0.067 * exp(-hollow * hollow) - 0.032 * exp(-9 * pow(abs(abs(hollow) - 1.25), 2))) - ring * 0.052
+    let world = vec3(p.x + cut.aside, p.y + cut.lift, along) + vec3(sin(tilt), -cos(tilt), 0) * depth
+    let ribbon = if q < 0 { q } else { q * SHEET }
+    let ahead = along - material.tide.z
+    let crest_at = vec4(ahead, 3, 0, 0)
+    if ahead < 7.5 && ribbon > -10 && ribbon < SHEET {
+        let crest = fold(ribbon, ahead, material.clock.x)
+        let width = reaches(ribbon, material.clock.x)
+        let fade = width * (1 - 0.55 * frame.reduced)
+        world += vec3(-sin(tilt) * crest.y, cos(tilt) * crest.y, crest.z) * fade
+        crest_at.x = crest.x + (1 - width) * 1.35
+        crest_at.w = width
+    }
+    let coat = carried(material.breakers.y, material.breakers.z)
+    if coat > 0 && q <= 1 {
+        // The sheet rolls through. A white collar rides with him after the wall has withdrawn.
+        crest_at.x = max(crest_at.x, -crest_at.x - 2.65 - 9 * (1 - smoothstep(0, 0.36, material.breakers.y)))
+        let reach = length(vec2(up - material.track[0].z, (along - material.deck[3].z) * 0.68))
+        crest_at.y = (reach - 1.17) * 2.26
+        crest_at.z = coat
+    }
+    varying.fold = crest_at
+    varying.world = vec4(world, trail.z)
+    varying.glass = vec4(ribbon, distance(here, outside), tilt, cut.long - up)
+    let wall = smoothstep(0.1, 0.84, cut.roll) * (1 - smoothstep(1.5, 3.2, q))
+    varying.wash = vec4(across, foam, ring, wall)
+    if MOTION {
+        let old = slice(along, sea(material.earlier, material.last_clock))
+        // Follow the same little fold through both the water's flow and the bend of the wall.
+        let start = ribbon - (material.clock.x - material.last_clock.x) * 0.67
+        let was = if start < 0 { start } else { start * old.long / SHEET }
+        let point = if was > old.long { back(was - old.long, old) } else { face(was, old) }
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(point.x + old.aside, point.y + old.lift, along, 1)
+    }
+    // The last rows reach the horizon even when the eye rises above the lip.
+    let clip = frame.clip * vec4(world, 1)
+    vec4(clip.xy, min(clip.z, clip.w * 0.99999), clip.w)
+}
+
+// Deep red looking straight in, sunset and a strip of blue at a shallow angle.
+fn reflection(eye: vec3, normal: vec3, rim: f32, ripple: vec2, fine: f32, gold: vec3) -> vec3 {
+    let reflected = reflect(-eye, normal)
+    let sky = mix(vec3(0.86, 0.42, 0.29), frame.zenith, smoothstep(0, 0.52, reflected.y))
+    let haze = exp(-12 * abs(reflected.y))
+    let sun = saturate(dot(reflected, frame.sun))
+    let gloss = pow(sun, 62)
+    let fleck = pow(gloss, 9) * (1 - frame.reduced)
+    let slope = reflected.y + 0.18 * ripple.x
+    let glimmer = smoothstep(0.15, 0.35, slope) * (1 - smoothstep(0.37, 0.69, slope))
+    let glinting = smoothstep(0.26, 0.52, ripple.y + 0.38 * fine)
+    let shine_back = sky * ((0.19 + haze * 0.97) * rim + (rim + 0.14) * glimmer * (0.61 + 0.65 * glinting))
+    shine_back + gold * (gloss * 0.15 + fleck * 1.15 + 0.14 * glinting * glinting * glimmer)
+}
+
+fn fragment() {
+    let world = varying.world.xyz
+    let eye = normalize(frame.eye - world)
+    let up = varying.glass.x
+    let thick = varying.glass.y
+    let steep = varying.glass.z
+    let lip = varying.glass.w
+    let rising = smoothstep(0.2, 2.9, up)
+    let clock = material.clock.x
+    // A long swell runs up the face. Little cross waves ride it and break up its reflection.
+    let path = vec2(up - clock * 0.67, world.z)
+    let curl = material.eddies.sample(path * vec2(0.031, 0.057)).rg - 0.5
+    let eddy = material.eddies.sample(vec2(up * 0.086 - clock * 0.112, world.z * 0.13 + clock * 0.027) + curl * 0.022).rg - 0.5
+    let roll = material.eddies.sample(path * vec2(0.066, 0.29) + eddy * 0.051).rg
+    let ripples = material.eddies.sample(path * vec2(0.44, 0.76) + curl * 0.16).rg - 0.5
+    let roof = smoothstep(1.1, 2.4, steep)
+    // Only the thin water overhead and the wall far ahead run in long ribbons.
+    let runs = max(roof, smoothstep(5, 15, distance(frame.eye, world)))
+    let tuft = path + vec2(curl.y * 0.24 + eddy.x * 0.35, curl.x * 0.19 + eddy.y * 0.24)
+    let streak = material.eddies.sample(tuft * vec2(0.102, 1.61)).rg
+    let thread = material.eddies.sample(tuft * vec2(0.24, 4.15) + vec2(0, streak.x * 0.009)).rg
+    let glaze = mix(0.5 + 0.29 * curl.y + 0.18 * eddy.x + 0.25 * (roll.y - 0.5), roll.x * 0.44 + streak.x * 0.33 + thread.x * 0.23, runs)
+    let edge = exp(-abs(lip) * 8)
+    let see = saturate(dot(-eye, frame.sun))
+    let window = pow(see, 6)
+    let shine = window * window
+    let gold = vec3(3.6, 1.13, 0.31)
+    let sparkle = 1 - frame.reduced
+    let ripple = (roll - 0.5 + ripples * 0.79) * sparkle
+    let angle = steep + 0.29 * curl.x + 0.21 * eddy.y + 0.16 * ripple.x
+    let normal = normalize(vec3(-sin(angle), cos(angle), 0.29 * curl.y + 0.21 * eddy.x + 0.19 * ripple.y))
+    let facing = saturate(abs(dot(eye, normal)))
+    let rim = pow(1 - facing, 3)
+    let clear = exp(-thick * (2.25 - 1.7 * glaze))
+    let light = clear * (0.19 + 0.38 * roof + 0.42 * shine) + 0.165 * (1 - smoothstep(0.16, 0.85, facing)) * rising * shine
+    let color = vec3(0.098, 0.012, 0.023) * (0.36 + 1.6 * glaze * glaze)
+    color += vec3(1, 0.017, 0.006) * ((0.023 + light + 0.038 * shine) * (0.09 + 3.2 * glaze * glaze) + edge * 0.12)
+    let ribbon = smoothstep(0.46, 0.9, glaze + (thread.y - 0.5) * 0.16)
+    let flash = smoothstep(0.68, 0.965, streak.x * 0.43 + thread.x * 0.51 + roll.x * 0.2)
+    let glint = 0.035 + 0.8 * light + 0.056 * roof + 0.111 * shine + 0.18 * rising * pow(see, 3)
+    color += gold * ((ribbon * ribbon * 0.22 + flash * flash * 1.25 * sparkle) * glint * runs + edge * glaze * glaze * 0.4)
+    let backlight = smoothstep(0, 0.91, -lip) * (0.29 + 0.71 * glaze)
+    color += mix(vec3(0.41, 0.086, 0.092), frame.zenith, 0.24) * backlight * (0.56 + 0.34 * rim)
+    let flat = open_sea(world, eye, clock, material.eddies, roll, streak)
+    let wall = varying.wash.w * smoothstep(-0.35, 2.3, up)
+    color = mix(flat, color, wall)
+    let inside = smoothstep(3, 19, material.tide.y - world.z)
+    color *= 1 - inside * (0.63 - 0.48 * window)
+    color += vec3(1.35, 0.24, 0.052) * roof * clear * (0.21 + 0.93 * window) * smoothstep(0.17, 0.84, glaze + eddy.x * 0.6)
+    if wall > 0 && runs < 1 {
+        color += reflection(eye, normal, rim, ripple, ripples.x, gold) * wall * (1 - runs) * (1 - inside * 0.72)
+    }
+    color += vec3(0.45, 0.35, 0.56) * rim * smoothstep(0.53, 0.89, streak.x * 0.6 + thread.y * 0.4 + eddy.y * 0.36) * runs
+    // Close to the surface the last thin fold shows the sea through it.
+    color = mix(color, flat, edge * (1 - smoothstep(0.42, 1.74, world.y)))
+    let foam = varying.wash.y
+    let wet = smoothstep(0.54, 0.96, foam)
+    let groove = abs(varying.wash.x) / (0.08 + 0.145 * wet)
+    color *= 1 - 0.31 * wet * (1 - smoothstep(0.5, 1.2, groove))
+    let froth = 0.0
+    if foam > 0 && abs(varying.wash.x) < 1.8 {
+        // The board throws foam to both sides. It travels with the water after the groove has closed.
+        let age = varying.world.w
+        let pool = material.eddies.sample_level(path * 0.39, 0).rg - 0.5
+        let lace = material.eddies.sample_level(path * 1.89 + pool * 0.092, 0).rgb
+        let side = varying.wash.x - age * 0.67 + pool.x * (0.09 + 0.62 * age)
+        let bank = abs(abs(side) - (0.11 + 0.46 * age)) / (0.06 + 0.56 * age)
+        let bubbles = 1 - smoothstep(0.07, 0.22, abs(lace.x - 0.49))
+        let broken = pool.y * 0.82 + lace.y * 0.42 + bubbles * 0.32
+        froth += smoothstep(0.14, 0.75, broken + 0.215 - bank * 0.59) * foam * (0.13 + bubbles * 0.37 + lace.z * 0.35)
+    }
+    color += vec3(1.52, 1.04, 0.77) * froth
+    // The broken rim runs into clear water. A thin web trails the foam on either side.
+    let collar = varying.fold.y
+    let coat = varying.fold.z
+    let front = min(varying.fold.x, collar)
+    if front < 2.7 && (varying.fold.w > 0 || coat > 0) {
+        let here = (1 - smoothstep(-0.43, 1.72, collar)) * coat
+        let along = world.z - mix(material.tide.z, material.deck[3].z, coat)
+        let path = vec2(up - clock * 1.25, along - clock * 1.7)
+        // Broad rolls catch the sun, then the water shows through the gaps between bubbles.
+        let roll = material.eddies.sample_level(path * vec2(0.11, 0.086), 0).rg - 0.5
+        let wake = path * vec2(0.39, 0.31) + roll * 0.066
+        let lace = material.eddies.sample_level(wake, 0).rg - 0.5
+        let fine = material.eddies.sample_level(wake * 2.58 + lace * 0.031, 0).rg - 0.5
+        let pool = smoothstep(0, 1.36, varying.fold.x - collar)
+        let width = mix(varying.fold.w, coat, pool)
+        let edge = front - 1.97 * roll.x - 0.83 * lace.y - 0.26 * fine.x + 1.43 * (1 - width)
+        let line = 1 - smoothstep(0.035, 0.18, abs(lace.x + 0.42 * fine.y))
+        let bubbles = 1 - smoothstep(0.014, 0.13, abs(fine.x + 0.23 * lace.y))
+        let body = 1 - smoothstep(-1.28, 0.34, edge)
+        let web = (1 - smoothstep(-0.18, 1.27, edge)) * (line * 0.62 + bubbles * 0.39)
+        let crest = 0.16 + here * 0.25 - abs(front + 0.45) * (0.39 - 0.34 * here)
+        let top = smoothstep(-0.45, 0.48, crest + roll.y * 1.32 + lace.x * 0.43)
+        let foam = mix(vec3(0.25, 0.285, 0.37), vec3(1.46, 1.18, 0.73), top)
+        let cream = foam * (0.73 + 0.49 * lace.y + 0.19 * bubbles + 0.21 * fine.y) + vec3(0.43, 0.39, 0.26) * line * (0.29 + top)
+        let cover = saturate(body + web) * width
+        color = mix(color, cream, cover)
+    }
+    // The ring lifts the foam as well as the clear water between its banks.
+    color *= 1 + min(0, varying.wash.z) * 0.29
+    color += vec3(1.52, 1.04, 0.77) * max(0, varying.wash.z) * (0.18 + 0.35 * roll.x)
+    let rail = transpose(mat3(material.deck)) * (world - material.deck[3].xyz)
+    let under = rail.xz / vec2(0.295, 0.78)
+    let near = dot(under, under)
+    let shade = exp(-near * 0.72 - abs(rail.y) * 3)
+    let waterline = (1 - smoothstep(0.94, 1.2, near)) * (1 - smoothstep(0.045, 0.1, abs(rail.y)))
+    color *= 1 - (0.56 * shade + 0.28 * waterline) * (1 - coat * 0.82)
+    output.color = vec4(fog(color, world), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

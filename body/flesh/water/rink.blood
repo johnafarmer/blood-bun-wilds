@@ -1,0 +1,166 @@
+/// A thin sheet over the mountains' ice and open water, for what they mirror. The ice itself is drawn with the ground.
+namespace flesh.water
+
+/// Rows of the grid drawn or left out together.
+priv const BAND: u64 = 24
+/// Meters to the last ice that mirrors.
+priv const RINK_REACH: f32 = 135.0
+/// A place, which way is up, meters to the shore, and 1 for open water.
+priv const RINK_ROW: u64 = 8
+/// Water this close under the ice is drawn level with it.
+priv const BRIM_LEVEL: f64 = 0.3
+/// Points of the ground looked at in one step.
+priv const PACE_ASHORE: u64 = 40000
+
+/// The sheet on its way, or whole. It is laid once, while the world loads.
+pub struct Rink {
+    points: Vec<f32> = []
+    corners: Vec<u32> = []
+    bands: Vec<Reach> = []
+    /// Meters from each point of the ground to the shore.
+    shore: Vec<f32> = []
+    /// The number of a point that is there already, counted from 1: on the ice, and on open water.
+    ice: Vec<u32> = []
+    water: Vec<u32> = []
+    at: u64 = 0
+    row: u64 = 0
+}
+
+priv fn is_frozen(b: flesh.ground.Blanket, k: u64) -> bool { b.ice[k] && b.inside[k] <= 0.2 }
+
+/// A little more of it. True once it is whole.
+pub fn Rink.step(mut r: Rink, b: flesh.ground.Blanket) -> bool {
+    let count = b.soil.count_x * b.soil.count_z
+    if r.shore.is_empty() {
+        r.shore = [if is_frozen(b, k) { 1000.0f32 } else { 0.0 } for k in 0..count]
+        r.ice = [0 for _ in 0..count]
+        r.water = [0 for _ in 0..count]
+        return false
+    }
+    if r.at < count * 2 {
+        let end = std.num.min(count * 2, r.at + PACE_ASHORE)
+        b.walk_ashore(mut r.shore, r.at, end)
+        r.at = end
+        return false
+    }
+    if r.row + 1 >= b.soil.count_z { return true }
+    let end = std.num.min(b.soil.count_z - 1, r.row + BAND)
+    let start = r.corners.len()
+    for j in r.row..end { for i in 0..b.soil.count_x - 1 { r.lay_square(b, j * b.soil.count_x + i) } }
+    if r.corners.len() > start { r.bands.push(r.band(start)) }
+    r.row = end
+    if end + 1 < b.soil.count_z { return false }
+    r.shore = []
+    r.ice = []
+    r.water = []
+    true
+}
+
+priv fn Rink.lay_square(mut r: Rink, b: flesh.ground.Blanket, k: u64) {
+    let corners = [k, k + 1, k + b.soil.count_x, k + b.soil.count_x + 1]
+    let wet = true
+    let frozen = false
+    let low = std.f32.INFINITY
+    let high = -std.f32.INFINITY
+    for c in corners {
+        // The water runs on a little under the rim, which bends down into it.
+        if b.inside[c] <= -0.9 { wet = false }
+        if is_frozen(b, c) { frozen = true }
+        low = std.f32.min(low, b.soil.heights[c])
+        high = std.f32.max(high, b.soil.heights[c])
+    }
+    if wet { r.square(b, corners, true) }
+    // Drawn a cell past the edge, where the shared picture of the shore lets it fade.
+    if frozen && high - low < 0.6 { r.square(b, corners, false) }
+}
+
+priv fn Rink.square(mut r: Rink, b: flesh.ground.Blanket, corners: [u64; 4], open: bool) {
+    let n: [u32; 4] = [0; 4]
+    for i in 0u64..4 { n[i] = r.point(b, corners[i], open) }
+    for c in [n[0], n[2], n[1], n[1], n[2], n[3]] { r.corners.push(c) }
+}
+
+priv fn Rink.point(mut r: Rink, b: flesh.ground.Blanket, k: u64, open: bool) -> u32 {
+    let known = if open { r.water[k] } else { r.ice[k] }
+    if known > 0 { return known - 1 }
+    let wide = b.soil.count_x
+    let i = k % wide
+    let j = k / wide
+    let here = b.soil.heights[k].to_f64()
+    let level = b.water[k].to_f64()
+    let up = math.Vec3.Y
+    // Ice at the edge of brimful water lies as flat as the water. The bed that drops away beside it would tilt it, and a tilted corner mirrors
+    // the whole sky in a ring.
+    if !open && !(b.inside[k].to_f64() > -flesh.ground.REACH && std.f64.abs(here - level) < BRIM_LEVEL) {
+        let step = std.f64.floor(1.0 / b.soil.cell + 0.5).to_u64()
+        let west = b.soil.heights[j * wide + if i >= step { i - step } else { 0u64 }].to_f64()
+        let east = b.soil.heights[j * wide + std.num.min(wide - 1, i + step)].to_f64()
+        let north = b.soil.heights[(if j >= step { j - step } else { 0u64 }) * wide + i].to_f64()
+        let south = b.soil.heights[std.num.min(b.soil.count_z - 1, j + step) * wide + i].to_f64()
+        up = math.Vec3.new((west - east).to_f32(), 2.0, (north - south).to_f32()).normalize_or_zero()
+    }
+    let number = (r.points.len() / RINK_ROW).to_u32()
+    for v in [
+        (b.soil.origin.x + i.to_f64() * b.soil.cell).to_f32(), (if open { level } else { here }).to_f32(), (b.soil.origin.z + j.to_f64() * b.soil.cell).to_f32()
+        up.x, up.y, up.z, if open { 3.0 } else { r.shore[k] }, if open { 1.0 } else { 0.0 }
+    ] { r.points.push(v) }
+    if open { r.water[k] = number + 1 } else { r.ice[k] = number + 1 }
+    number
+}
+
+priv fn Rink.place(r: Rink, corner: u64) -> math.Vec3 {
+    let at = r.corners[corner].to_u64() * RINK_ROW
+    math.Vec3.new(r.points[at], r.points[at + 1], r.points[at + 2])
+}
+
+/// The ball round the squares laid from `start` on.
+priv fn Rink.band(r: Rink, start: u64) -> Reach {
+    let end = r.corners.len()
+    let low = r.place(start)
+    let high = low
+    for i in start..end {
+        low = low.min(r.place(i))
+        high = high.max(r.place(i))
+    }
+    let center = low.add(high).scale(0.5)
+    // Room for the hair it is lifted by.
+    Reach { draw: arteries.Draw { first: start.to_u32(), count: (end - start).to_u32() }, chunk: flesh.Chunk { center, radius: center.distance(high) + 0.3 } }
+}
+
+/// Both repeat.
+pub const RINK_PAINT: [flesh.ground.Daub; 2] = [flesh.ground.Daub { name: "peaks-ground/ice-marks" }, flesh.ground.Daub { name: "peaks-ground/ice-n" }]
+
+/// What the ground and the sky lend the mirror. `footing` and `trail` come from `Land.step_peaks`, `lights` from
+/// `PeaksSky.add`. `marks` and `ripple` are the two pictures of `RINK_PAINT`.
+@derive(Copy)
+pub struct Lent { pub footing: arteries.Picture, pub marks: arteries.Picture, pub ripple: arteries.Picture, pub trail: arteries.Picture, pub lights: arteries.Picture }
+
+/// Lays the mirror, once it is whole, beneath everything clear that is there already. So it can come last, after the sky and the ground. It has
+/// nothing to do from beat to beat.
+pub fn Rink.add(r: Rink, mut t: flesh.Tray, b: flesh.ground.Blanket, lent: Lent) needs { veins.Page } {
+    if r.bands.is_empty() { return }
+    let s = t.surface
+    let cell = b.soil.cell
+    let chart = [
+        (b.soil.origin.x - cell / 2.0).to_f32(), (b.soil.origin.z - cell / 2.0).to_f32()
+        (1.0 / (b.soil.count_x.to_f64() * cell)).to_f32(), (1.0 / (b.soil.count_z.to_f64() * cell)).to_f32()
+    ]
+    let images: Vec<arteries.Picture> = [lent.footing, lent.marks, lent.ripple, lent.trail, lent.lights]
+    let sees = t.budget.motion
+    if sees {
+        let behind = t.behind_water()
+        images.push(t.picture(behind.color))
+        images.push(arteries.Picture { texture: behind.depth, sampler: s.sampler(arteries.Filter { smooth: false }) })
+    }
+    let tier = step_of(t.budget)
+    let cut = if !sees { rink.Cut.Low } else if tier < 2 { rink.Cut.Medium } else if tier == 2 { rink.Cut.High } else { rink.Cut.Ultra }
+    let p = s.pipeline(rink.pour(cut), move arteries.Style { depth: .Read, blend: .Over, cull: true, colors: t.colors() }, move [
+        arteries.Layout { stride: 32, lanes: [arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 12 }, arteries.Attribute { location: 2, offset: 24 }] }
+    ])
+    let mesh = p.mesh(move [arteries.Stream { buffer: s.floats(.Vertex, r.points) }], .Some(s.indices(r.corners)))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Clear), p.group(1, move arteries.Paint { blocks: [s.floats(.Uniform, chart)], images: images })] }
+    let drops: Vec<flesh.Drop> = [
+        flesh.Drop { batch: batch.clone(), draw: band.draw, chunk: flesh.Chunk { reach: RINK_REACH, through: sees, ..band.chunk } } for band in r.bands
+    ]
+    t.add_under(.Clear, move p, move drops)
+}

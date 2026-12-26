@@ -1,0 +1,313 @@
+/// One walk through everything flat a world is made of. The same steps write it down and read it back, so the two can
+/// never disagree about what comes next. Only the entries in use are visited. The rest stay as they were lent.
+///
+/// Each field is guessed from the same field of the entry before it, since most of what lies in a row is alike.
+namespace bank
+
+pub struct Walk {
+    /// Reading fills what it is shown. Writing copies it down.
+    reading: bool
+    d: Drip
+    habits: Habits
+    /// What each field held last, and how many bits its last miss took.
+    last: Vec<i32>
+    sizes: Vec<u32>
+    /// The field at hand, and the first nobody has used yet. Every kind of entry has its own to be guessed from.
+    field: u64
+    free: u64
+    words: Vec<u32>
+    fields: Vec<u16>
+    /// A count that does not fit where it goes. Everything read after it is nothing.
+    burst: bool
+}
+
+/// More fields than all the shapes below have together.
+pub const FIELDS: u64 = 160
+
+pub fn Walk.writing() -> Walk {
+    Walk { reading: false, d: Drip.open(b"", b""), habits: Habits.new(1), last: [], sizes: [], field: 0, free: 0, words: [], fields: [], burst: false }
+}
+
+pub fn Walk.over(words: [u8], spill: [u8]) -> Walk {
+    Walk {
+        reading: true, d: Drip.open(words, spill), habits: Habits.new(FIELDS * LONG_CELLS)
+        last: Vec.filled(FIELDS, 0i32), sizes: Vec.filled(FIELDS, 0u32), field: 0, free: 0, words: [], fields: [], burst: false
+    }
+}
+
+@overflow(wrap)
+priv fn Walk.word(mut w: Walk, mut bits: u32) {
+    let f = w.field
+    w.field = f + 1
+    if w.field > w.free { w.free = w.field }
+    if !w.reading {
+        w.words.push(bits)
+        w.fields.push(f.to_u16())
+        return
+    }
+    let (miss, size) = w.d.long(mut w.habits, f * LONG_CELLS, w.sizes[f].to_u64())
+    let place = w.last[f] + miss
+    w.last[f] = place
+    w.sizes[f] = size
+    bits = bits_at(place)
+}
+
+priv fn Walk.float(mut w: Walk, mut x: f32) {
+    let bits = x.to_bits()
+    w.word(mut bits)
+    if w.reading { x = std.f32.from_bits(bits) }
+}
+
+priv fn Walk.whole(mut w: Walk, mut x: i32) {
+    let bits = x.to_u32()
+    w.word(mut bits)
+    x = bits.to_i32()
+}
+
+priv fn Walk.flag(mut w: Walk, mut x: bool) {
+    let bits: u32 = if x { 1 } else { 0 }
+    w.word(mut bits)
+    x = bits == 1
+}
+
+/// How many entries follow, at most `most`.
+priv fn Walk.count(mut w: Walk, mut n: u32, most: u64) -> u64 {
+    w.word(mut n)
+    if n.to_u64() > most || w.burst {
+        w.burst = true
+        n = 0
+    }
+    n.to_u64()
+}
+
+priv fn Walk.spot(mut w: Walk, mut v: math.Vec3) {
+    w.float(mut v.x)
+    w.float(mut v.y)
+    w.float(mut v.z)
+}
+
+priv fn Walk.placed(mut w: Walk, mut p: marrow.Placed) {
+    w.spot(mut p.at)
+    w.float(mut p.yaw)
+    w.float(mut p.pitch)
+    w.float(mut p.roll)
+    w.float(mut p.scale)
+    w.word(mut p.piece)
+}
+
+priv fn Walk.solid(mut w: Walk, mut s: marrow.Solid) {
+    w.spot(mut s.center)
+    w.float(mut s.radius)
+    w.spot(mut s.half)
+    w.float(mut s.bounce)
+    w.spot(mut s.axis_x)
+    w.spot(mut s.axis_y)
+    w.spot(mut s.axis_z)
+    w.spot(mut s.velocity)
+    w.whole(mut s.id)
+    w.footing(mut s.footing)
+}
+
+priv fn Walk.footing(mut w: Walk, mut f: marrow.Footing) {
+    let number = footing_number(f)
+    w.word(mut number)
+    if w.reading { f = footing_of(number) }
+}
+
+priv fn Walk.haven(mut w: Walk, mut h: marrow.Haven) {
+    w.spot(mut h.at)
+    w.float(mut h.heading)
+    w.float(mut h.radius)
+}
+
+/// In the order `marrow.Footing` lists them.
+priv const FOOTINGS: [marrow.Footing; 13] = [.Grass, .Soil, .Moss, .Rock, .Wood, .Leaf, .Mushroom, .Gravel, .Water, .Quilt, .Ice, .Snow, .Sand]
+
+priv fn footing_of(number: u32) -> marrow.Footing { if number < 13 { FOOTINGS[number.to_u64()] } else { .Rock } }
+
+priv fn footing_number(f: marrow.Footing) -> u32 {
+    for i in 0u64..13 { if FOOTINGS[i] == f { return i.to_u32() } }
+    0
+}
+
+/// Everything but the heights, which are too many to go one by one and have a guess of their own.
+pub fn Walk.bones(mut w: Walk, mut b: marrow.Bones) {
+    w.word(mut b.seed)
+    w.float(mut b.floor)
+    w.haven(mut b.spawn)
+    w.haven(mut b.goal)
+    w.spot(mut b.door)
+    w.flag(mut b.has_door)
+    let paths = w.count(mut b.path_count, marrow.PATH)
+    let zones = w.count(mut b.zone_count, marrow.FEW)
+    let treads = w.count(mut b.tread_count, marrow.FEW)
+    let views = w.count(mut b.view_count, marrow.FEW)
+    let placed = w.count(mut b.placed_count, marrow.PLACED)
+    let drifters = w.count(mut b.drifter_count, marrow.FEW)
+    let solids = w.count(mut b.solid_count, marrow.SOLIDS)
+    let waters = w.count(mut b.water_count, marrow.WATERS)
+    let berries = w.count(mut b.berry_count, marrow.BERRIES)
+    let havens = w.count(mut b.haven_count, marrow.FEW)
+    let mounds = w.count(mut b.mound_count, marrow.FEW)
+    let spouts = w.count(mut b.spout_count, marrow.FEW)
+    w.float(mut b.ground.origin_x)
+    w.float(mut b.ground.origin_z)
+    w.float(mut b.ground.cell)
+    w.word(mut b.ground.count_x)
+    w.word(mut b.ground.count_z)
+    let at = w.free
+    for i in 0..paths {
+        w.field = at
+        w.spot(mut b.path[i])
+    }
+    at = w.free
+    for i in 0..zones {
+        w.field = at
+        w.word(mut b.zones[i].name)
+        w.float(mut b.zones[i].from)
+        w.float(mut b.zones[i].to)
+    }
+    at = w.free
+    for i in 0..treads {
+        w.field = at
+        w.float(mut b.treads[i].from)
+        w.footing(mut b.treads[i].footing)
+    }
+    at = w.free
+    for i in 0..views {
+        w.field = at
+        w.float(mut b.views[i].from)
+        w.float(mut b.views[i].to)
+        w.spot(mut b.views[i].look)
+        w.float(mut b.views[i].distance)
+        w.float(mut b.views[i].up)
+        w.float(mut b.views[i].left)
+        w.flag(mut b.views[i].holds_up)
+    }
+    at = w.free
+    for i in 0..placed {
+        w.field = at
+        w.placed(mut b.placed[i])
+    }
+    at = w.free
+    for i in 0..drifters {
+        w.field = at
+        w.placed(mut b.drifters[i].placed)
+        w.spot(mut b.drifters[i].to)
+        w.float(mut b.drifters[i].period)
+        w.float(mut b.drifters[i].phase)
+        w.word(mut b.drifters[i].solids_from)
+        w.word(mut b.drifters[i].solids)
+    }
+    // What drifts has its solids right behind the ones that are counted.
+    for i in 0..drifters { solids = std.num.max(solids, b.drifters[i].solids_from.to_u64() + b.drifters[i].solids.to_u64()) }
+    if solids > marrow.SOLIDS {
+        w.burst = true
+        solids = 0
+    }
+    at = w.free
+    for i in 0..solids {
+        w.field = at
+        w.solid(mut b.solids[i])
+    }
+    at = w.free
+    for i in 0..waters {
+        w.field = at
+        w.water(mut b.waters[i])
+    }
+    at = w.free
+    for i in 0..berries {
+        w.field = at
+        w.spot(mut b.berries[i].at)
+        w.flag(mut b.berries[i].golden)
+    }
+    at = w.free
+    for i in 0..havens {
+        w.field = at
+        w.haven(mut b.havens[i])
+    }
+    at = w.free
+    for i in 0..mounds {
+        w.field = at
+        w.spot(mut b.mounds[i].at)
+        w.float(mut b.mounds[i].radius)
+        w.word(mut b.mounds[i].count)
+        let first = w.field
+        for k in 0u64..8 {
+            w.field = first
+            w.word(mut b.mounds[i].berries[k])
+        }
+    }
+    at = w.free
+    for i in 0..spouts {
+        w.field = at
+        w.spot(mut b.spouts[i].at)
+        w.float(mut b.spouts[i].radius)
+        w.float(mut b.spouts[i].height)
+        w.float(mut b.spouts[i].period)
+        w.float(mut b.spouts[i].phase)
+    }
+}
+
+priv fn Walk.water(mut w: Walk, mut x: marrow.Water) {
+    let flow: u32 = match x.flow {
+        .Stream => 0
+        .Pool => 1
+        .Fall => 2
+    }
+    w.word(mut flow)
+    if w.reading {
+        x.flow = match flow {
+            1 => .Pool
+            2 => .Fall
+            _ => .Stream
+        }
+    }
+    w.flag(mut x.deep)
+    w.float(mut x.speed)
+    w.word(mut x.bends)
+    let at = w.field
+    for k in 0..marrow.BENDS {
+        w.field = at
+        w.float(mut x.line[k].x)
+        w.float(mut x.line[k].y)
+        w.float(mut x.line[k].z)
+        w.float(mut x.line[k].w)
+    }
+}
+
+/// Sun, sky and air of every place.
+pub fn Walk.light(mut w: Walk, mut p: marrow.LightPlan) {
+    let places = w.count(mut p.place_count, 16)
+    let lifts = w.count(mut p.lift_count, 16)
+    w.flag(mut p.open_air)
+    w.float(mut p.far)
+    let at = w.free
+    for i in 0..places {
+        w.field = at
+        w.float(mut p.places[i].azimuth)
+        w.float(mut p.places[i].elevation)
+        w.word(mut p.places[i].sun)
+        w.float(mut p.places[i].strength)
+        w.word(mut p.places[i].zenith)
+        w.word(mut p.places[i].horizon)
+        w.word(mut p.places[i].bounce)
+        w.float(mut p.places[i].sky_light)
+        w.word(mut p.places[i].haze)
+        w.float(mut p.places[i].density)
+        w.float(mut p.places[i].haze_most)
+        w.float(mut p.places[i].mist_level)
+        w.float(mut p.places[i].exposure)
+        w.float(mut p.places[i].coat)
+        w.float(mut p.places[i].motes)
+    }
+    at = w.free
+    for i in 0..lifts {
+        w.field = at
+        w.float(mut p.lifts[i].in_from)
+        w.float(mut p.lifts[i].in_to)
+        w.float(mut p.lifts[i].out_from)
+        w.float(mut p.lifts[i].out_to)
+        w.float(mut p.lifts[i].amount)
+    }
+}

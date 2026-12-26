@@ -1,0 +1,123 @@
+/// What grows wild on the coast, and where. Marram stands in deep drifts that all lean with the wind, thrift in carpets on the cliff top.
+/// The dice fall in the order they first fell. Move no throw past another.
+namespace skeleton
+
+@derive(Copy, Eq)
+pub enum Shoot { MarramTall, MarramShort, SeaPink, SeaHolly, SeaLavender, Sandwort, Scallop, Cockle, Whelk }
+
+const SHOOTS: [str; 9] = ["marram-tall", "marram-short", "sea-pink", "sea-holly", "sea-lavender", "sandwort", "scallop", "cockle", "whelk"]
+
+pub fn Shoot.number(shoot: Shoot) -> u64 {
+    match shoot {
+        .MarramTall => 0
+        .MarramShort => 1
+        .SeaPink => 2
+        .SeaHolly => 3
+        .SeaLavender => 4
+        .Sandwort => 5
+        .Scallop => 6
+        .Cockle => 7
+        .Whelk => 8
+    }
+}
+
+/// Clumps to a square meter in the heart of a drift. Fewer stand open enough to see the sand between.
+const THICK: f64 = 6.5
+
+/// A square meter of sand or turf that something is sown on, and how thin it is sown there.
+@derive(Copy)
+struct Turf { x: f64, z: f64, y: f64, thin: f64 }
+
+/// How many of a plant to sow, how large, and how thick such plants stand. A tall one keeps farther off the path.
+@derive(Copy)
+struct Sowing { shoot: Shoot, count: f64, low: f64, high: f64, tall: bool = false, common: f64 = 0.0 }
+
+priv fn sow_cove_row(field: Field, mut tray: Tray, row: u64) {
+    let soil = field.soil
+    let z = tray.corner.z + row.to_f64()
+    if z < std.f64.ceil(soil.origin.z) + 1.0 || z >= field.high.z - 1.0 { return }
+    for column in 0..ROWS {
+        let x = tray.corner.x + column.to_f64()
+        if x < std.f64.ceil(soil.origin.x) + 1.0 || x >= field.high.x - 1.0 { continue }
+        sow_sand(field, mut tray, x, z)
+    }
+}
+
+/// Everything that may come up on the square meter whose corner is at `x0`, `z0`.
+priv fn sow_sand(field: Field, mut tray: Tray, x0: f64, z0: f64) {
+    let soil = field.soil
+    let near = tray.along(field, x0 + 0.5, z0 + 0.5)
+    if near.away > 40.0 { return }
+    let y0 = soil.height(x0 + 0.5, z0 + 0.5)
+    if y0 < 0.9 { return }
+    let climb_x = std.f64.abs(soil.height(x0 + 1.0, z0 + 0.5) - soil.height(x0, z0 + 0.5))
+    let climb_z = std.f64.abs(soil.height(x0 + 0.5, z0 + 1.0) - soil.height(x0 + 0.5, z0))
+    if std.f64.max(climb_x, climb_z) > 0.95 { return }
+    let place = place_at(field.bag.ends, near.s)
+    let deep = drift_depth(field, x0 + 0.5, z0 + 0.5, y0, near, place)
+    let bloom = Grain { seed: field.bag.seed + 77, scale: 4.2, layers: 2 }.at(x0 + 0.5, z0 + 0.5)
+    let turf = Turf { x: x0, z: z0, y: y0, thin: 1.0 - 0.55 * smoothstep(12.0, 36.0, near.away) }
+
+    if deep > 0.0 {
+        let heart = smoothstep(0.0, 0.32, deep)
+        let count = THICK * (0.35 + 0.65 * heart) * smoothstep(0.02, 0.12, deep)
+        turf.sow(field, mut tray, Sowing { shoot: .MarramTall, count, low: 0.6 + 0.4 * heart, high: 0.95 + 0.5 * heart, tall: true })
+        turf.sow(field, mut tray, Sowing { shoot: .MarramShort, count: 2.4 * (1.0 - heart) + 0.5, low: 0.9, high: 1.5, common: 0.2 })
+        if deep < 0.18 && bloom > 0.0 { turf.sow(field, mut tray, Sowing { shoot: .SeaPink, count: 4.5, low: 1.0, high: 1.7, common: 0.1 }) }
+        if deep < 0.2 { turf.sow(field, mut tray, Sowing { shoot: .SeaHolly, count: if place == 2 { 0.6 } else { 0.14 }, low: 0.9, high: 1.5 }) }
+        if place == 1 { turf.sow(field, mut tray, Sowing { shoot: .SeaLavender, count: 0.7, low: 1.0, high: 1.6, common: 0.1 }) }
+    } else if deep > -0.1 {
+        turf.sow(field, mut tray, Sowing { shoot: .MarramShort, count: 0.9, low: 0.7, high: 1.2, common: 0.2 })
+        turf.sow(field, mut tray, Sowing { shoot: .Sandwort, count: 0.35, low: 1.0, high: 1.8, common: 0.3 })
+        if bloom > 0.28 { turf.sow(field, mut tray, Sowing { shoot: .SeaLavender, count: 1.1, low: 1.0, high: 1.5, common: 0.1 }) }
+    }
+    if place == 5 && y0 < 1.9 && near.away < 6.0 {
+        // The tide leaves shells by the way, none of them underfoot.
+        turf.sow(field, mut tray, Sowing { shoot: .Scallop, count: 0.05, low: 0.9, high: 1.4 })
+        turf.sow(field, mut tray, Sowing { shoot: .Cockle, count: 0.07, low: 0.9, high: 1.4 })
+        turf.sow(field, mut tray, Sowing { shoot: .Whelk, count: 0.03, low: 0.9, high: 1.3 })
+    }
+    if place == 3 || (place == 4 && y0 > 13.4) {
+        // Thrift crowds to the very lip, where nothing else holds.
+        if overhangs(soil, x0 + 0.5, z0 + 0.5, y0) { turf.sow(field, mut tray, Sowing { shoot: .SeaPink, count: 6.0, low: 1.1, high: 2.0 }) }
+        // Whole cushions run together. Turf shows in the lanes between them.
+        if bloom > -0.04 { turf.sow(field, mut tray, Sowing { shoot: .SeaPink, count: 13.0 * smoothstep(-0.04, 0.2, bloom), low: 1.1, high: 2.0 }) }
+        else if deep <= 0.0 { turf.sow(field, mut tray, Sowing { shoot: .MarramShort, count: 1.1, low: 0.6, high: 1.25, common: 0.2 }) }
+        turf.sow(field, mut tray, Sowing { shoot: .Sandwort, count: 0.25, low: 1.0, high: 1.7, common: 0.3 })
+    }
+}
+
+pub fn Turf.sow(turf: Turf, field: Field, mut tray: Tray, sowing: Sowing) {
+    let soil = field.soil
+    let marram = sowing.shoot is .MarramTall | .MarramShort
+    let ragged = Grain { seed: field.bag.seed + 5, scale: 3.5, layers: 1 }
+    for _ in 0..(tray.dice.next() + sowing.count * turf.thin).to_u64() {
+        let x = turf.x + tray.dice.next()
+        let z = turf.z + tray.dice.next()
+        let turn = tray.dice.next() - 0.5
+        let size = sowing.low + tray.dice.next() * (sowing.high - sowing.low)
+        let density = sowing.common + tray.dice.next() * (1.0 - sowing.common)
+        let y = soil.height(x, z)
+        // A meter to the side can already be over the edge.
+        if y < 0.9 || std.f64.abs(y - turf.y) > 0.75 { continue }
+        let off = COAST_VERGE + (if sowing.tall { 0.6 + 1.5 * std.f64.max(0.0, ragged.at(x, z)) } else { 0.0 })
+        if tray.along(field, x, z).away < off { continue }
+        if field.bag.cove.keeps_clear(x, z, if sowing.tall { 0.45 } else { 0.2 }, marram) || tray.is_open(x, y, z) { continue }
+        let dx = soil.height(x + 0.4, z) - soil.height(x - 0.4, z)
+        let dz = soil.height(x, z + 0.4) - soil.height(x, z - 0.4)
+        let yaw = if marram { MARRAM_LEAN + turn * 0.8 } else { turn * 6.28 }
+        let tip = if sowing.tall { 0.45 } else { 0.9 }
+        let (sin, cos) = sin_cos(yaw)
+        let tint = tray.dice.next()
+        let at = Point { x, y: y - 0.03, z }
+        tray.touched = true
+        tray.stretch(at.y)
+        if field.now.at(at, 0.2) { continue }
+        tray.order.push((density, tray.wild.len().to_u32()))
+        tray.wild.push(marrow.Sprig {
+            at: at.to_vec3(), yaw: yaw.to_f32(), size: size.to_f32(), tint: tint.to_f32(), density: density.to_f32()
+            pitch: (-std.f64.atan((dx * sin + dz * cos) / 0.8) * tip).to_f32(), roll: (std.f64.atan((dx * cos - dz * sin) / 0.8) * tip).to_f32()
+            piece: field.bag.herbs[sowing.shoot.number()]
+        })
+    }
+}

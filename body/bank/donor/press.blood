@@ -1,0 +1,110 @@
+/// The other half of `flow`: squeezes numbers together. It learns the same habits in the same order as the drip that
+/// lets them out, then lays the words down back to front, because that is the way this coder runs.
+namespace bank
+
+/// What one kind took: where its share began and how wide it was.
+@derive(Copy)
+priv struct Dose { from: u16, wide: u16 }
+
+pub struct Press {
+    pub habits: Habits
+    doses: Vec<Dose>
+    spill: Vec<u8>
+    held: u64
+    held_bits: u32
+    /// What it has cost so far, in bits. For trying things and keeping the cheapest.
+    pub cost: f64
+}
+
+pub struct Pressed { pub words: Vec<u8>, pub spill: Vec<u8> }
+
+pub fn Press.new(cells: u64) -> Press {
+    Press { habits: Habits.new(cells), doses: [], spill: [], held: 0, held_bits: 0, cost: 0.0 }
+}
+
+pub fn Press.kind(mut p: Press, cell: u64, kind: u64) {
+    let at = cell * KINDS
+    let from = p.habits.shares[at + kind].to_u32()
+    let to = if kind == 15 { WHOLE } else { p.habits.shares[at + kind + 1].to_u32() }
+    p.doses.push(Dose { from: from.to_u16(), wide: (to - from).to_u16() })
+    p.cost += 15.0 - (to - from).to_f64().log2()
+    p.habits.learn(cell, kind)
+}
+
+pub fn Press.plain(mut p: Press, count: u32, bits: u32) {
+    p.held |= bits.to_u64() << p.held_bits.to_u64()
+    p.held_bits += count
+    p.cost += count.to_f64()
+    while p.held_bits >= 8 {
+        p.spill.push((p.held & 255).to_u8())
+        p.held = p.held >> 8
+        p.held_bits -= 8
+    }
+}
+
+/// How many bits a number takes without its sign.
+pub fn size_of_number(value: i32) -> u32 { 32 - value.unsigned_abs().leading_zeros() }
+
+/// The mirror of `Drip.number`. Gives back the size, which the next number leans on.
+pub fn Press.number(mut p: Press, first: u64, seen: u64, value: i32) -> u32 {
+    let whole = value.unsigned_abs()
+    let size = size_of_number(value)
+    p.kind(first + seen, std.num.min(size, 15).to_u64())
+    if size == 0 { return 0 }
+    if size >= 15 { p.kind(first + SIZE_CELLS, (size - 15).to_u64()) }
+    let known = std.num.min(size - 1, 2)
+    let rest = size - 1 - known
+    let sign: u32 = if value < 0 { 1 } else { 0 }
+    p.kind(first + SIZE_CELLS + 1 + std.num.min(size, 19).to_u64(), (sign << known | whole >> rest & ((1 << known) - 1)).to_u64())
+    p.plain(rest, whole & ((1 << rest) - 1))
+    size
+}
+
+/// The mirror of `Drip.long`.
+pub fn Press.long(mut p: Press, first: u64, seen: u64, value: i32) -> u32 {
+    let whole = value.unsigned_abs()
+    let size = size_of_number(value)
+    let top: u32 = if size > 1 { 1 } else { 0 }
+    let rest = if size > 1 { size - 2 } else { 0 }
+    let sign: u32 = if value < 0 { 1 } else { 0 }
+    p.kind(first + seen, (size / 3).to_u64())
+    p.kind(first + LONG_SIZES + (size / 3).to_u64(), (size % 3 + 3 * sign + 6 * (whole >> rest & top)).to_u64())
+    p.plain(rest, whole & ((1 << rest) - 1))
+    size
+}
+
+/// A mark to come back to after trying something.
+pub struct Mark { habits: Habits, doses: u64, spill: u64, held: u64, held_bits: u32, cost: f64 }
+
+pub fn Press.mark(p: Press) -> Mark {
+    Mark { habits: p.habits.clone(), doses: p.doses.len(), spill: p.spill.len(), held: p.held, held_bits: p.held_bits, cost: p.cost }
+}
+
+pub fn Press.back_to(mut p: Press, m: Mark) {
+    p.habits = m.habits.clone()
+    p.doses.truncate(m.doses)
+    p.spill.truncate(m.spill)
+    p.held = m.held
+    p.held_bits = m.held_bits
+    p.cost = m.cost
+}
+
+pub fn Press.close(move p: Press) -> Pressed {
+    if p.held_bits > 0 { p.spill.push((p.held & 255).to_u8()) }
+    let state: u64 = CALM.to_u64()
+    let back: Vec<u16> = []
+    for i in 0..p.doses.len() {
+        let d = p.doses[p.doses.len() - 1 - i]
+        let wide = d.wide.to_u64()
+        if state >= wide << 17 {
+            back.push((state & 0xffff).to_u16())
+            state = state >> 16
+        }
+        state = (state / wide << 15) + state % wide + d.from.to_u64()
+    }
+    back.push((state & 0xffff).to_u16())
+    back.push((state >> 16).to_u16())
+    let words: Vec<u8> = []
+    for i in 0..back.len() { words.push_u16_le(back[back.len() - 1 - i]) }
+    Pressed { words: move words, spill: move p.spill }
+}

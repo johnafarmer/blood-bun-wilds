@@ -1,0 +1,90 @@
+/// A map of a world to take along to the first version of the game, so that somebody can play there on exactly this ground. Everything is a
+/// word of 32 bits, the lowest byte first, in the order written here.
+namespace friends
+
+priv const FOOTINGS: [marrow.Footing; 13] = [.Grass, .Soil, .Moss, .Rock, .Wood, .Leaf, .Mushroom, .Gravel, .Water, .Quilt, .Ice, .Snow, .Sand]
+
+priv fn put(mut out: std.bytes.Bytes, x: f32) { out.push_u32_le(x.to_bits()) }
+
+priv fn put_vec3(mut out: std.bytes.Bytes, v: math.Vec3) { for x in [v.x, v.y, v.z] { put(mut out, x) } }
+
+priv fn put_haven(mut out: std.bytes.Bytes, h: marrow.Haven) {
+    put_vec3(mut out, h.at)
+    put(mut out, h.heading)
+    put(mut out, h.radius)
+}
+
+priv fn put_footing(mut out: std.bytes.Bytes, footing: marrow.Footing) {
+    for i in 0..FOOTINGS.len() { if FOOTINGS[i] == footing { out.push_u32_le(i.to_u32()) } }
+}
+
+priv fn put_solid(mut out: std.bytes.Bytes, s: marrow.Solid) {
+    for v in [s.center, s.half, s.axis_x, s.axis_y, s.axis_z] { put_vec3(mut out, v) }
+    put(mut out, s.radius)
+    put(mut out, s.bounce)
+    put_footing(mut out, s.footing)
+}
+
+pub fn Land.map(l: Land) -> std.bytes.Bytes {
+    let b = l.world()
+    let out = std.bytes.Bytes.new()
+    put(mut out, b.floor)
+    put_haven(mut out, b.spawn)
+    put_haven(mut out, b.goal)
+    out.push_u32_le(b.path_count)
+    for i in 0..b.path_count.to_u64() { put_vec3(mut out, b.path[i]) }
+    out.push_u32_le(b.zone_count)
+    for i in 0..b.zone_count.to_u64() { put(mut out, b.zones[i].to) }
+    for x in [b.ground.origin_x, b.ground.origin_z, b.ground.cell] { put(mut out, x) }
+    out.push_u32_le(b.ground.count_x)
+    out.push_u32_le(b.ground.count_z)
+    for i in 0..(b.ground.count_x * b.ground.count_z).to_u64() { put(mut out, b.ground.heights[i]) }
+    out.push_u32_le(b.solid_count)
+    for i in 0..b.solid_count.to_u64() { put_solid(mut out, b.solids[i]) }
+    out.push_u32_le(b.drifter_count)
+    for i in 0..b.drifter_count.to_u64() {
+        let log = b.drifters[i]
+        for v in [log.placed.at, log.to] { put_vec3(mut out, v) }
+        put(mut out, log.period)
+        put(mut out, log.phase)
+        out.push_u32_le(log.solids)
+        for k in 0..log.solids.to_u64() { put_solid(mut out, b.solids[log.solids_from.to_u64() + k]) }
+    }
+    l.map_things(mut out)
+    out
+}
+
+pub fn Land.map_things(l: Land, mut out: std.bytes.Bytes) {
+    let b = l.world()
+    out.push_u32_le(b.water_count)
+    for i in 0..b.water_count.to_u64() {
+        out.push_u32_le(if b.waters[i].deep { 1u32 } else { 0u32 })
+        out.push_u32_le(b.waters[i].bends)
+        for k in 0..b.waters[i].bends.to_u64() { for x in [b.waters[i].line[k].x, b.waters[i].line[k].y, b.waters[i].line[k].z, b.waters[i].line[k].w] { put(mut out, x) } }
+    }
+    out.push_u32_le(b.berry_count)
+    for i in 0..b.berry_count.to_u64() {
+        put_vec3(mut out, b.berries[i].at)
+        out.push_u32_le(if b.berries[i].golden { 1u32 } else { 0u32 })
+    }
+    out.push_u32_le(b.haven_count)
+    for i in 0..b.haven_count.to_u64() { put_haven(mut out, b.havens[i]) }
+    out.push_u32_le(b.mound_count)
+    for i in 0..b.mound_count.to_u64() {
+        put_vec3(mut out, b.mounds[i].at)
+        put(mut out, b.mounds[i].radius)
+        out.push_u32_le(b.mounds[i].count)
+        for k in 0..b.mounds[i].count.to_u64() { out.push_u32_le(b.mounds[i].berries[k]) }
+    }
+    out.push_u32_le(b.spout_count)
+    for i in 0..b.spout_count.to_u64() {
+        put_vec3(mut out, b.spouts[i].at)
+        for x in [b.spouts[i].radius, b.spouts[i].height, b.spouts[i].period, b.spouts[i].phase] { put(mut out, x) }
+    }
+    out.push_u32_le(l.trunks.len().to_u32())
+    for trunk in l.trunks {
+        put_vec3(mut out, math.Vec3 { x: trunk.at.x.to_f32(), y: trunk.at.y.to_f32(), z: trunk.at.z.to_f32() })
+        out.push_u32_le(trunk.from)
+        out.push_u32_le(trunk.count)
+    }
+}

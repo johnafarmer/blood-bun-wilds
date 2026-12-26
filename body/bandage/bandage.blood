@@ -1,0 +1,157 @@
+/// Seal the page and all that goes with it. Everything in it is relative to the page itself, and only the arcade's says where that is.
+///
+/// Nothing asked for: the ordinary build in `out/`, with the words behind `?tools=1`. `arcade` packs for the arcade into `dist/`, always
+/// without them. Both have the page of the long wave beside them in `gills/`, which takes its bags from theirs. `gills` packs only that page
+/// again, into the ordinary build.
+namespace bandage
+
+priv const POLICY: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'"
+/// A page that says where it lies has to be allowed to.
+priv const PLACED_POLICY: str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'"
+
+/// The dish itself: as big as the window, never scrolling, the leaf shade of the menus until there is a picture. A finger on it is for the game.
+priv const FIELD: str = "html,body{margin:0;height:100%;overflow:hidden;background:#1a3023;color:#eef2e8}canvas{display:block;width:100vw;height:100dvh;touch-action:none}\n"
+
+/// How the page's own words look, for when no module comes: hidden, and there after half a minute, or at once when the needle knows. The
+/// menus take them away as soon as they are up.
+priv const DRY: str = r#"#dry { visibility: hidden; position: fixed; inset: 50% 0 auto; z-index: 20; box-sizing: border-box; width: min(560px, 88vw); margin: 0 auto; padding: 14px 20px; color: #fdf3c4; font: 700 19px/1.4 ui-rounded, "Segoe UI", system-ui, sans-serif; text-align: center; transform: translateY(-50%); animation: speak 0s 30s forwards; }
+#dry.now { animation-delay: 0s; }
+#dry p { margin: 0 0 18px; }
+#dry a { display: inline-block; padding: 10px 22px; border: 1px solid rgba(207, 224, 184, 0.55); border-radius: 8px; background: rgba(32, 46, 36, 0.95); color: #f2f6ec; text-decoration: none; }
+@keyframes speak { to { visibility: visible; } }
+"#
+
+/// Which organ the page comes in through.
+@derive(Copy, Eq)
+priv enum Mouth { Tongue, Lips, Conch, Clam }
+
+priv fn organ_of(m: Mouth) -> str { match m { .Tongue => "tongue", .Lips => "lips", .Conch => "conch", .Clam => "clam" } }
+
+/// Where the page lies, for the arcade alone. It opens `/bun-wilds` as well, and without the slash at the end everything a page asks for by
+/// `./` would be looked for one folder too high.
+priv fn place_of(m: Mouth) -> str { match m { .Lips => "/bun-wilds/", .Clam => "/bun-wilds/gills/", .Tongue | .Conch => "" } }
+
+/// The page itself. The first thing in it is for anybody who looks behind it. It asks for everything that has to fit together by one `mark`,
+/// which changes when any of it does. So nobody, on the way or in the browser, can keep one part of an older game for a newer one. The
+/// needle passes it on when it asks for the module.
+priv fn dish(greeting: str, place: str, mark: str) -> str {
+    let page = "<!doctype html>\n<!--\n\n$greeting"
+    page.push(r#"
+-->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+"#)
+    page.push("<meta http-equiv=\"Content-Security-Policy\" content=\"${if place.is_empty() { POLICY } else { PLACED_POLICY }}\">\n")
+    // The title asks whether somebody comes back from the wave, which only the wave's own page can tell it. Nobody else hears where from.
+    page.push("<meta name=\"referrer\" content=\"same-origin\">\n")
+    if !place.is_empty() { page.push("<base href=\"$place\">\n") }
+    page.push("<title>Bun Wilds</title>\n<link rel=\"icon\" href=\"./golden-berry.svg\">\n")
+    page.push("<link rel=\"stylesheet\" href=\"./field.css?$mark\">\n<link rel=\"stylesheet\" href=\"./skin.css?$mark\">\n")
+    page.push("<!-- One drop of JavaScript. The rest is Blood. -->\n<script type=\"module\" src=\"./needle.js?$mark\"></script>\n")
+    page.push(r#"<body><div id="dish"><canvas aria-label="Bun Wilds game"></canvas></div>
+"#)
+    // A link to the page itself is a button that tries again without anybody's help.
+    page.push("<div id=\"dry\" role=\"alert\"><p>${skin.sorry_words(.Missing)}</p><a href=\"\">${skin.TRY_AGAIN}</a></div></body>\n</html>\n")
+    page
+}
+
+/// The module, the page around it and what the menus wear. Only the bags are missing.
+priv fn seal(mouth: Mouth, out: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Unfit } {
+    std.sys.Fs.make_dir_all(out)?
+    let cmd = std.sys.command("env")
+    cmd.args = [
+        "-u", "BLOOD_TOOLCHAIN_ACTIVE", "BLOOD_WASM_LD=body/bandage/link.sh", "blood", "build", organ_of(mouth), "--target",
+        "wasm32-unknown-unknown", "--emit", "cdylib", "--opt", "2", "-o", "$out/heart.wasm"
+    ]
+    try {
+        let _ = std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.Nonzero { output } => {
+            std.sys.Stdio.eprintln("${output.stdout}${output.stderr}")
+            return false
+        }
+        _ => ?
+    }
+    let script = std.sys.Fs.read("body/veins/needle.js")?
+    std.sys.Fs.write("$out/needle.js", script)?
+    std.sys.write_text("$out/golden-berry.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="gold"/></svg>"#)?
+    std.sys.write_text("$out/field.css", "$FIELD$DRY")?
+    dress(out, mouth)?
+    let parts: Vec<u8> = []
+    for name in ["heart.wasm", "needle.js", "field.css", "skin.css"] { parts.append_move(std.sys.Fs.read("$out/$name")?) }
+    // `heart` reads the greeting out in the console.
+    std.sys.write_text("$out/index.html", dish(std.sys.Fs.read_text("body/bandage/greeting.txt")?, place_of(mouth), mark_of(parts)))?
+    true
+}
+
+/// Twelve letters and digits that stand for all of it.
+priv fn mark_of(parts: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(parts))[0..12].clone() }
+
+/// The game and the ride beside it. The ordinary build is swabbed as well, or nobody would notice when the words change.
+priv fn build(arcade: bool, out: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Unfit } {
+    if !seal(if arcade { .Lips } else { .Tongue }, out)? || !fill(out)? || !build_gills(arcade, out)? { return false }
+    if arcade { check_sealed(out)? } else { check_loose(out, .Tongue)? }
+    std.sys.Stdio.eprintln("Bandage sealed around $out/. Needle ${std.sys.Fs.read("$out/needle.js")?.len()} bytes, heart ${std.sys.Fs.read("$out/heart.wasm")?.len()} bytes. No leaks.")
+    true
+}
+
+/// A page of its own that takes its bags from the build it lies beside.
+priv fn build_gills(arcade: bool, out: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Unfit } {
+    let page = "$out/gills"
+    if !seal(if arcade { .Clam } else { .Conch }, page)? { return false }
+    if !arcade { check_loose(page, .Conch)? }
+    std.sys.Stdio.eprintln("Gills sealed around $page/. Module ${std.sys.Fs.read("$page/heart.wasm")?.len()} bytes.")
+    true
+}
+
+priv fn parcel(path: str) -> Option<(str, str)> {
+    if path.ends_with("/") || path.ends_with("/index.html") { return .Some(("index.html", "text/html")) }
+    if path.ends_with("/golden-berry.svg") { return .Some(("golden-berry.svg", "image/svg+xml")) }
+    if path.ends_with("/field.css") { return .Some(("field.css", "text/css")) }
+    if path.ends_with("/skin.css") { return .Some(("skin.css", "text/css")) }
+    if path.ends_with("/needle.js") { return .Some(("needle.js", "text/javascript")) }
+    if path.ends_with("/heart.wasm") { return .Some(("heart.wasm", "application/wasm")) }
+    for (name, mime) in FINERY { if path.ends_with("/ui/$name") { return .Some(("ui/$name", mime.clone())) } }
+    // A bag's name is letters, digits, a dash and an end, so nothing outside the folder can be meant.
+    if path.contains("/bags/") {
+        let at = path.rfind("/bags/") ?? return .None
+        let name = path[at + 1..path.len()]
+        for c in std.bytes.of_str(name[5..name.len()]) { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.') { return .None } }
+        if !name.contains("..") { return .Some((name.clone(), if name.ends_with(".txt") { "text/plain" } else { "application/octet-stream" })) }
+    }
+    .None
+}
+
+priv layer Drip: http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Get, "/", 0)? }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.head.method != .Get { return http.Response.status(405) }
+        let .Some((name, mime)) = parcel(std.bytes.to_str(req.path()) ?? "") else { return http.Response.status(404) }
+        let data = std.sys.Fs.read("out/$name") ?? return http.Response.status(404)
+        http.Response.bytes(200, data).with_content_type(mime)
+            .with_header("Content-Security-Policy", POLICY)
+            .with_header("Cache-Control", "no-store")
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, Unfit, http.RouteConflict } {
+    provide { std.sys.Host, Drip } {
+        let args = std.os.args()
+        if args.is_empty() { return if build(false, "out")? { 0 } else { 1 } }
+        if args[0] == "arcade" {
+            // Every file in there is public, so it begins with an empty folder.
+            std.sys.Fs.remove_tree("dist")?
+            return if build(true, "dist")? { 0 } else { 1 }
+        }
+        if args[0] == "gills" { return if (std.sys.Fs.exists("out/bags/ledger.txt")? || fill("out")?) && build_gills(false, "out")? { 0 } else { 1 } }
+        if args[0] != "serve" { return 1 }
+        let port = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 0 } else { 8147 }
+        if port < 1 || port > 65535 { return 1 }
+        std.sys.Stdio.eprintln("Dripping at http://127.0.0.1:$port/")
+        http.serve(port.to_u16())?
+        0
+    }
+}

@@ -1,0 +1,60 @@
+/// What every place of the peaks uses to set things down. `side` is always meters to Bun's left.
+namespace skeleton
+
+/// How high a berry floats over what Bun stands on here.
+const PEAKS_BERRY: f64 = 0.32
+
+/// Sets a piece beside the path with its foot at `y`, turned from the path's own heading.
+pub fn Scaffold.set(mut b: Scaffold, piece: str, s: f64, side: f64, y: f64, pose: Pose = Pose {}) {
+    b.place(piece, b.beside(s, side).at(y), Pose { yaw: b.heading(s) + pose.yaw, ..pose })
+}
+
+/// The same, on the ground or `sunk` meters into it.
+pub fn Scaffold.rest(mut b: Scaffold, piece: str, s: f64, side: f64, pose: Pose = Pose {}, sunk: f64 = 0.0) {
+    b.set(piece, s, side, b.height(b.beside(s, side)) - sunk, pose)
+}
+
+/// The path is this high all the way from one mark to another.
+pub fn Scaffold.level(mut b: Scaffold, from: f64, y: f64, to: f64) { b.bridge(from, y, to, y) }
+
+/// A berry over the ground beside the path.
+pub fn Scaffold.snow_berry(mut b: Scaffold, s: f64, side: f64 = 0.0) { b.berry(b.ground(b.beside(s, side)).up(PEAKS_BERRY)) }
+
+/// Berries along the path, one every `step` meters, each as far to its left as `side` says.
+priv fn berry_line(mut b: Scaffold, from: f64, to: f64, step: f64, side: f64 -> f64) {
+    for i in 0..((to - from) / step + 1.000001).to_u64() {
+        let s = from + i.to_f64() * step
+        b.snow_berry(s, side(s))
+    }
+}
+
+/// Every second berry of a held jump from `s`, where the ground is `y` high, down to `end`.
+pub fn Scaffold.berry_hop(mut b: Scaffold, s: f64, y: f64, end: f64) {
+    let flight = leap(b.beside(s).at(y), b.heading(s), end, 0.9)
+    for i in 0..flight.len() { if i % 2 == 0 { b.berry(flight[i]) } }
+}
+
+/// So many berries along a held jump out of a slide, at the speed of the slide.
+pub fn Scaffold.berry_glide(mut b: Scaffold, s: f64, y: f64, speed: f64, count: u64) {
+    let top = JUMP_SPEED / GRAVITY_UP
+    for i in 0..count {
+        let t = 0.14 + i.to_f64() * 0.46 / (count - 1).to_f64()
+        let fall = std.f64.max(0.0, t - top)
+        let rise = std.f64.min(t, top)
+        let up = JUMP_SPEED * rise - 0.5 * GRAVITY_UP * rise * rise - 0.5 * GRAVITY_DOWN * fall * fall
+        b.berry(b.beside(s + speed * t).at(y + up + BODY))
+    }
+}
+
+/// Deep open water through these places beside the path: meters along, meters to the left, and half its width there.
+pub fn Scaffold.open_water(mut b: Scaffold, y: f64, speed: f64, places: [(f64, f64, f64)]) {
+    let line: Vec<(Point, f64)> = []
+    for (s, side, half) in places { line.push((b.beside(s, side).at(y), half)) }
+    b.waters.push(Pour { flow: .Stream, deep: true, speed, line })
+}
+
+/// A place to come back to on the path, with its berry bush `bush` meters to the left.
+pub fn Scaffold.snow_haven(mut b: Scaffold, s: f64, radius: f64, bush: f64) {
+    b.havens.push(Rest { at: b.ground(b.beside(s)), heading: b.heading(s), radius })
+    b.rest("berry-bush", s + 0.4, bush)
+}

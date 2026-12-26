@@ -1,0 +1,275 @@
+/// How the page sows a world: from a small bag of seeds, bed by bed. What decides where a plant may stand is sorted so that it can be
+/// found without a search. One bed can be sown before another, because every row of it knows which die it begins with.
+namespace skeleton
+
+/// Rows of 1 m in a bed.
+const ROWS: u64 = 16
+
+/// A sprig that was set down by hand, as it is packed.
+@derive(Copy, bind.Pack)
+struct SetDown { x: f32, y: f32, z: f32, yaw: f32, pitch: f32, roll: f32, size: f32, piece: u32, berry: i32, haven: i32, mound: i32 }
+
+pub fn SetDown.of(s: marrow.Sprig) -> SetDown {
+    let math.Vec3 { x, y, z } = s.at
+    SetDown { x, y, z, yaw: s.yaw, pitch: s.pitch, roll: s.roll, size: s.size, piece: s.piece, berry: s.berry, haven: s.haven, mound: s.mound }
+}
+
+pub fn SetDown.sprig(s: SetDown) -> marrow.Sprig {
+    let at = math.Vec3 { x: s.x, y: s.y, z: s.z }
+    marrow.Sprig { at, yaw: s.yaw, pitch: s.pitch, roll: s.roll, size: s.size, piece: s.piece, berry: s.berry, haven: s.haven, mound: s.mound }
+}
+
+/// A wild plant that is packed and not sown, because it comes from no square of its own. It stands upright, `SeedBag.sunk` meters in the
+/// ground, so its height is not packed.
+@derive(Copy, bind.Pack)
+struct Sprout { x: f32, z: f32, yaw: f32, size: f32, tint: f32, density: f32, piece: u32 }
+
+pub fn Sprout.sprig(s: Sprout, field: Field) -> marrow.Sprig {
+    let y = field.soil.height(s.x.to_f64(), s.z.to_f64()) - field.bag.sunk
+    let at = math.Vec3 { x: s.x, y: y.to_f32(), z: s.z }
+    marrow.Sprig { at, yaw: s.yaw, size: s.size, tint: s.tint, density: s.density, piece: s.piece }
+}
+
+/// A stand of cards as it is packed, and the patch of the hillside it grows on.
+@derive(Copy, bind.Pack)
+struct Clump { x: f32, y: f32, z: f32, radius: f32, near: bool, from: u32, count: u32, patch: u32 }
+
+pub fn Clump.stand(c: Clump) -> marrow.Stand {
+    marrow.Stand { middle: math.Vec3 { x: c.x, y: c.y, z: c.z }, radius: c.radius, near: c.near, from: c.from, count: c.count }
+}
+
+/// A shrub as it is packed.
+@derive(Copy, bind.Pack)
+struct Bush { x: f32, y: f32, z: f32, yaw: f32, size: f32, shade: f32, along: f32, tree: bool }
+
+pub fn Bush.of(s: marrow.Shrub) -> Bush {
+    let math.Vec3 { x, y, z } = s.at
+    Bush { x, y, z, yaw: s.yaw, size: s.size, shade: s.shade, along: s.along, tree: s.tree }
+}
+
+pub fn Bush.shrub(b: Bush) -> marrow.Shrub {
+    marrow.Shrub { at: math.Vec3 { x: b.x, y: b.y, z: b.z }, yaw: b.yaw, size: b.size, shade: b.shade, along: b.along, tree: b.tree }
+}
+
+/// A picture of a grove that turns to the lens, as it is packed.
+@derive(Copy, bind.Pack)
+struct Grove { x: f32, y: f32, z: f32, high: f32, tile: f32, light: f32 }
+
+/// A card with no side of its own. Whoever draws it makes it as wide as it is high.
+pub fn Grove.card(g: Grove) -> marrow.Card {
+    marrow.Card { foot: math.Vec3 { x: g.x, y: g.y, z: g.z }, tile: g.tile, light: g.light, rise: math.Vec3 { y: g.high } }
+}
+
+/// All that is packed with a world so that the page can sow it. The plants themselves would weigh twenty times as much.
+@derive(bind.Pack)
+pub struct SeedBag {
+    pub world: World
+    /// The path, and its length from the first point to the last.
+    path: Vec<Spot>
+    length: f64
+    ends: Vec<f64>
+    seed: u32
+    /// How many pieces the world's list had when the bag was packed. The list the plants are drawn from has to be as long.
+    pub pieces: u32 = 0
+    /// Solids that lie where they first fell, those that have stood aside since, and where they stood before.
+    stones: Vec<Weight> = []
+    came: Vec<Weight> = []
+    went: Vec<Weight> = []
+    /// Numbers of the herbs in the world's list of pieces.
+    herbs: Vec<u32> = []
+    pub beds: Vec<marrow.Bed> = []
+    /// What the dice stand at before each row of each bed. None for a world whose plants are all packed.
+    marks: Vec<u32> = []
+    /// What was set down by hand, bed by bed.
+    set: Vec<SetDown> = []
+    /// Wild plants that are packed as they stand, bed by bed, how many of them each bed has, and how deep they stand in the ground.
+    sprouts: Vec<Sprout> = []
+    sprouted: Vec<u32> = []
+    sunk: f64 = 0.0
+    pub clumps: Vec<Clump> = []
+    /// What stands on hills too far off to walk on.
+    pub shrubs: Vec<Bush> = []
+    pub groves: Vec<Grove> = []
+    /// Rock that is only looked at, where nobody can go. It has no solids.
+    pub dressing: Vec<SetDown> = []
+    wood: Wood = Wood {}
+    cove: Cove = Cove {}
+}
+
+/// The bag, opened over the ground it is sown on.
+pub struct Field {
+    pub bag: SeedBag
+    spine: Spine
+    soil: Soil
+    high: Spot
+    /// What lay on the ground when it was first sown, and what lies there now.
+    before: Crush
+    now: Crush
+}
+
+pub fn Field.open(move bag: SeedBag, move soil: Soil) -> Field {
+    let path: Vec<Point> = [p.at(0.0) for p in bag.path]
+    let spine = Spine.over(move path, bag.length)
+    let before = Crush.new(soil)
+    let now = Crush.new(soil)
+    for w in bag.stones {
+        before.lay(w)
+        now.lay(w)
+    }
+    for w in bag.went { before.lay(w) }
+    for w in bag.came { now.lay(w) }
+    before.sort()
+    now.sort()
+    let high = soil.far_corner()
+    Field { bag, spine, soil, high, before, now }
+}
+
+/// The bag as it is packed.
+pub fn SeedBag.to_bytes(bag: SeedBag) -> Vec<u8> {
+    let out: Vec<u8> = []
+    bag.pack(mut out.items)
+    out
+}
+
+/// Opens a bag as it came in the pack.
+pub fn Field.unpack(bytes: [u8], ground: marrow.Ground) -> Field fails { std.Malformed, bind.TooLarge } {
+    let reader = bind.reader(bytes)?
+    let bag: SeedBag = bind.Pack.unpack(bytes, mut reader)?
+    bind.finished(bytes, reader)?
+    let soil = Soil.from_ground(ground)
+    if !bag.is_whole(soil) { fail std.Malformed { at: bytes.len() } }
+    Field.open(move bag, soil)
+}
+
+/// Squares of 16 m from the land's corner, side by side and one behind another.
+pub fn Soil.across(soil: Soil) -> u64 { std.f64.ceil((soil.far_corner().x - soil.origin.x) / BED).to_u64() }
+
+pub fn Soil.down(soil: Soil) -> u64 { std.f64.ceil((soil.far_corner().z - soil.origin.z) / BED).to_u64() }
+
+/// How many sprigs and cards there will be once everything is up.
+pub fn SeedBag.sprigs(bag: SeedBag) -> u64 {
+    if bag.beds.len() == 0 { return 0 }
+    let last = bag.beds[bag.beds.len() - 1]
+    (last.from + last.set + last.wild).to_u64()
+}
+
+pub fn SeedBag.cards(bag: SeedBag) -> u64 {
+    if bag.clumps.len() == 0 { return 0 }
+    let last = bag.clumps[bag.clumps.len() - 1]
+    (last.from + last.count).to_u64()
+}
+
+/// What one pair of hands holds while it sows: room for one bed, used again for the next.
+pub struct Tray {
+    dice: marrow.Seed
+    /// The corner of the bed.
+    corner: Spot = Spot {}
+    /// The piece of the path that was nearest last. The next one is not far from it.
+    last: u64 = 0
+    /// The pieces of the path that can be nearest to anything in the bed.
+    from: u64 = 0
+    to: u64 = 0
+    perches: Vec<Perch> = []
+    berries: Vec<Point> = []
+    openings: Vec<(Point, f64)> = []
+    wild: Vec<marrow.Sprig> = []
+    order: Vec<(f64, u32)> = []
+    low: f64 = std.f64.INFINITY
+    high: f64 = std.f64.NEG_INFINITY
+    cards: Vec<marrow.Card> = []
+    understory: Vec<marrow.Card> = []
+    /// How far the cards reach out past the patch.
+    reach: f64 = 0.0
+    /// Something could have stood here.
+    touched: bool = false
+}
+
+pub fn Tray.new() -> Tray { Tray { dice: marrow.Seed.new(0) } }
+
+pub fn Tray.stretch(mut tray: Tray, y: f64) {
+    tray.low = std.f64.min(tray.low, y)
+    tray.high = std.f64.max(tray.high, y)
+}
+
+/// Gets ready for the square of land round `middle`, `half` meters to each side.
+pub fn Tray.lay(mut tray: Tray, field: Field, middle: Spot, half: f64) {
+    let round = half * 1.4142135623730951 + 0.5
+    tray.corner = Spot { x: middle.x - half, z: middle.z - half }
+    tray.wild.clear()
+    tray.order.clear()
+    tray.cards.clear()
+    tray.understory.clear()
+    tray.reach = 0.0
+    tray.low = std.f64.INFINITY
+    tray.high = std.f64.NEG_INFINITY
+    tray.touched = false
+    let (from, to) = field.spine.pieces_near(middle, round)
+    tray.from = from
+    tray.to = to
+    tray.last = from
+    match field.bag.world {
+        .Forest => tray.lay_wood(field.bag.wood, middle, half)
+        .Coast => tray.lay_cove(field.bag.cove, middle, half)
+        .Peaks => {}
+    }
+}
+
+/// The nearest place on the path.
+pub fn Tray.along(mut tray: Tray, field: Field, x: f64, z: f64) -> Beside {
+    let near = field.spine.along_within(x, z, field.spine.guess(x, z, tray.last), tray.from, tray.to)
+    tray.last = near.piece
+    near
+}
+
+/// Sows one bed into the long list of sprigs, those set down by hand before the wild ones.
+pub fn Tray.sow(mut tray: Tray, field: Field, bed: u64, mut sprigs: [marrow.Sprig]) {
+    let b = field.bag.beds[bed]
+    tray.lay(field, Spot { x: b.x.to_f64(), z: b.z.to_f64() }, BED / 2.0)
+    if field.bag.marks.len() > 0 {
+        for row in 0..ROWS {
+            tray.dice = marrow.Seed.new(field.bag.marks[bed * ROWS + row])
+            tray.sow_row(field, row)
+        }
+    }
+    let sprouts = before(field.bag.sprouted, bed)
+    for i in sprouts..sprouts + field.bag.sprouted[bed].to_u64() {
+        let sprig = field.bag.sprouts[i].sprig(field)
+        tray.order.push((sprig.density.to_f64(), tray.wild.len().to_u32()))
+        tray.wild.push(sprig)
+    }
+    // The lowest densities go first, and of two that are alike the one that was sown first.
+    tray.order.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    let from = b.from.to_u64()
+    let set = b.set.to_u64()
+    // What was set down lies in its own list as it does in the long one, only without the wild ones between.
+    let first: u64 = 0
+    for other in field.bag.beds[0..bed] { first += other.set.to_u64() }
+    for i in 0..set { sprigs[from + i] = field.bag.set[first + i].sprig() }
+    // Never more than the bed has room for, whatever its count says.
+    for i in 0..std.num.min(tray.order.len(), b.wild.to_u64()) { sprigs[from + set + i] = tray.wild[tray.order[i].1.to_u64()] }
+}
+
+/// How many there are in all the beds before this one.
+priv fn before(counts: [u32], bed: u64) -> u64 {
+    let sum: u64 = 0
+    for count in counts[0..bed] { sum += count.to_u64() }
+    sum
+}
+
+/// Sows the squares of one bed that lie in one of its rows, and leaves the dice where the next bed takes them up.
+pub fn Tray.sow_row(mut tray: Tray, field: Field, row: u64) {
+    match field.bag.world {
+        .Forest => sow_wood_row(field, mut tray, row)
+        .Coast => sow_cove_row(field, mut tray, row)
+        .Peaks => {}
+    }
+}
+
+/// Grows one stand of cards into the long list of them.
+pub fn Tray.grow(mut tray: Tray, field: Field, clump: u64, mut cards: [marrow.Card]) {
+    let s = field.bag.clumps[clump]
+    let _ = grow_thicket(field, mut tray, s.patch.to_u64())
+    let from = s.from.to_u64()
+    let grown = if s.near { tray.understory.view_of() } else { tray.cards.view_of() }
+    for i in 0..std.num.min(grown.len(), s.count.to_u64()) { cards[from + i] = grown[i] }
+}

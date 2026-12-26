@@ -1,0 +1,30 @@
+/// Loops that are here before the sound runs. A browser never clears away a loop that was told to stop while its sound slept, so none begins
+/// until it runs, and then only those the world of that moment asks for.
+namespace throat
+
+@repr(C) @derive(Copy)
+priv struct Latecomers {
+    waits: [bool; 160] = [false; 160]
+    any: bool = false
+}
+
+/// Whether this loop may begin now. If not, it waits for its turn.
+priv fn may_begin(mut l: Latecomers, sound: u64, flowing: bool) -> bool {
+    if !flowing {
+        l.waits[sound] = true
+        l.any = true
+    }
+    flowing
+}
+
+/// The next one that waited, once the sound runs. Each comes once.
+priv fn next_late(mut l: Latecomers) -> Option<u64> {
+    if !l.any { return .None }
+    for i in 0..SOUNDS {
+        if !l.waits[i] { continue }
+        l.waits[i] = false
+        return .Some(i)
+    }
+    l.any = false
+    .None
+}

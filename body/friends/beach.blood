@@ -1,0 +1,363 @@
+/// What a friend does by the sea besides following the path: digs up a soft mound, waits on a ring for the beat and rides the water up. The
+/// walking and jumping in between is the same as anywhere.
+namespace friends
+
+/// How far off a mound or a golden ride catches his eye, and how long a mound is worth, in seconds.
+priv const SEES: f64 = 6.0
+priv const SEES_RING: f64 = 3.2
+priv const MOUND_SECONDS: f64 = 9.0
+/// Rides worth trying for a golden berry before he gives it up.
+priv const RIDES: u32 = 4
+/// Slower than this, in m/s, he can dig.
+priv const DIG_SPEED: f64 = 1.5
+/// A spout rumbles this long before it opens, and a jump at the right moment adds this many meters to the ride.
+priv const RUMBLES: f64 = 1.0
+priv const BOOST: f64 = 1.0
+/// Above a plain ride by this much, it takes a hop or a jump as well.
+priv const EASY: f64 = 0.3
+/// On the high way he leaps where the path goes on this much higher, that far ahead, and the stone he is on ends.
+priv const LEAP_LEAST: f64 = 0.6
+priv const LEAP_MOST: f64 = 1.35
+priv const LEAP_AHEAD: f64 = 2.6
+priv const LEAP_EDGE: f64 = 0.55
+
+@derive(Copy, Eq)
+priv enum Doing { Path, ToMound, Digging, Back, ToRing, Waiting, Riding, Leaping }
+
+/// A spout, where to come down from it, and the golden berry it is for, or -1 where the path itself goes up it.
+@derive(Copy)
+priv struct Ride { spout: marrow.Spout, exit: Spot, golden: i64 }
+
+/// Which mounds he digs, as one bit each, and whether he keeps to the high way over the bridge.
+@derive(Copy)
+pub struct Plans { pub mounds: u32 = 4294967295, pub high: bool = false }
+
+pub struct Beach {
+    priv limits: Limits
+    priv golden: bool
+    priv plans: Plans
+    priv seed: marrow.Seed
+    priv rides: Vec<Ride>
+    priv doing: Doing = .Path
+    priv mound: u64 = 0
+    priv skipped: [bool; 16] = [false; 16]
+    priv ride: Option<Ride> = .None
+    priv rode: [u32; 128] = [0; 128]
+    /// The way he walked since he left the path, to go back by.
+    priv trail: Vec<Spot> = []
+    priv since: f64 = 0.0
+    priv react: f64 = 0.0
+    priv still: f64 = 0.0
+    priv hold: f64 = 0.0
+    priv last: f64 = 0.0
+    priv off: Spot = Spot {}
+    priv leans: bool = false
+    priv jumps: bool = false
+    priv slips: bool = false
+    /// What his hands do in this step.
+    priv x: f64 = 0.0
+    priv z: f64 = 0.0
+    priv dash: bool = false
+    /// Berries he need not bother to walk to: taken, under the sand, or only to be had by a ride.
+    pub known: [bool; 128] = [false; 128]
+}
+
+pub fn Beach.new(land: Land, skill: Skill, seed: u32, golden: bool, plans: Plans) -> Beach {
+    Beach { limits: skill.limits(), golden, plans, seed: marrow.Seed.new(seed + 501), rides: rides_of(land) }
+}
+
+/// For every ring the path climbs from, where it goes on above. Then the golden berries that hang over one.
+priv fn rides_of(land: Land) -> Vec<Ride> {
+    let bones = land.world()
+    let rides: Vec<Ride> = []
+    let count = land.points()
+    for k in 0..bones.spout_count.to_u64() {
+        let ring = Spot.of(bones.spouts[k].at)
+        let wall = count
+        for i in 0..count { if apart(land.point(i), ring) < bones.spouts[k].radius.to_f64() { wall = i } }
+        while wall < count && apart(land.point(wall), ring) < 4.0 && land.point(wall).y < ring.y + 1.0 { wall += 1 }
+        if wall >= count || land.point(wall).y < ring.y + 1.0 { continue }
+        let exit = wall
+        while exit < count - 1 && apart(land.point(exit), land.point(wall)) < 0.9 { exit += 1 }
+        rides.push(Ride { spout: bones.spouts[k], exit: land.point(exit), golden: -1 })
+    }
+    for i in 0..bones.berry_count.to_u64() {
+        if !bones.berries[i].golden || buried(bones, i.to_u32()) { continue }
+        let berry = Spot.of(bones.berries[i].at)
+        for k in 0..bones.spout_count.to_u64() {
+            let ring = Spot.of(bones.spouts[k].at)
+            if berry.y - ring.y > 2.0 && apart(berry, ring) < 4.0 {
+                rides.push(Ride { spout: bones.spouts[k], exit: berry, golden: i.to_i64() })
+                break
+            }
+        }
+    }
+    rides
+}
+
+priv fn buried(bones: marrow.Bones, berry: u32) -> bool {
+    for m in 0..bones.mound_count.to_u64() {
+        for k in 0..bones.mounds[m].count.to_u64() { if bones.mounds[m].berries[k] == berry { return true } }
+    }
+    false
+}
+
+/// Seconds since the spout opened in this beat, below zero while it only rumbles.
+priv fn since_open(spout: marrow.Spout, time: f64) -> f64 {
+    let round = time / spout.period.to_f64() + spout.phase.to_f64()
+    (round - std.f64.floor(round)) * spout.period.to_f64() - RUMBLES
+}
+
+/// Set down somewhere else. Whatever he was up to is over.
+pub fn Beach.wake(mut b: Beach) {
+    b.doing = .Path
+    b.ride = .None
+    b.hold = 0.0
+    b.trail.clear()
+}
+
+pub fn Beach.is_walking(b: Beach) -> bool { b.doing == .Path }
+
+pub fn Beach.is_waiting(b: Beach) -> bool { b.doing == .Waiting }
+
+priv fn Beach.turn_to(mut b: Beach, next: Doing) {
+    b.doing = next
+    b.since = 0.0
+    b.still = 0.0
+    b.last = std.f64.INFINITY
+    b.react = (b.limits.reaction / 1000.0) * (0.5 + 0.5 * b.seed.next())
+}
+
+/// Back on the path, by the way he came if it is worth it.
+priv fn Beach.finish(mut b: Beach, home: bool) {
+    b.ride = .None
+    if home && b.trail.len() > 1 { return b.turn_to(.Back) }
+    b.doing = .Path
+}
+
+/// Marks what the walker should not go for.
+pub fn Beach.learn(mut b: Beach, run: marrow.Run) {
+    for i in 0..128 { b.known[i] = run.taken[i] || run.hidden[i] }
+    for ride in b.rides { if ride.golden >= 0 { b.known[ride.golden.to_u64()] = true } }
+}
+
+/// Something to walk on all the way there, without a drop.
+priv fn clear_way(seen: Seen, to: Spot) -> bool {
+    let from = Spot.of(seen.bun.stance.at)
+    let steps = std.num.max(1i64, std.f64.ceil(apart(from, to) / 0.25).to_i64())
+    let y = from.y
+    for i in 1..=steps {
+        let share = i.to_f64()
+        let x = from.x + ((to.x - from.x) * share) / steps.to_f64()
+        let z = from.z + ((to.z - from.z) * share) / steps.to_f64()
+        let found = false
+        let up: f64 = 0.3
+        while up >= -0.45 {
+            if seen.probe(x, y + up, z) <= 0.08 {
+                y += up
+                found = true
+                break
+            }
+            up -= 0.15
+        }
+        // Something in the way is walked around or jumped. Nothing underfoot is not.
+        if !found { return false }
+    }
+    std.f64.abs(y - to.y) < 0.8
+}
+
+/// How far it is from a point to the nearest thing he could stand on or run into.
+pub fn Seen.probe(s: Seen, x: f64, y: f64, z: f64) -> f64 {
+    let place = paws.Place.of(s.land.bones[0], s.logs)
+    s.land.yard[0].probe(place, x, y, z)
+}
+
+/// True where the path climbs from an edge onto the next stone, over ground he could also walk on.
+priv fn climbs(seen: Seen) -> bool {
+    let at = Spot.of(seen.bun.stance.at)
+    let here = seen.land.along(at.x, at.z)
+    let to = seen.land.on_path(here.s + LEAP_AHEAD)
+    let up = to.y - at.y
+    if here.away > 1.0 || up < LEAP_LEAST || up > LEAP_MOST { return false }
+    let d = apart(at, to)
+    if d == 0.0 { d = 1.0 }
+    seen.probe(at.x + ((to.x - at.x) / d) * LEAP_EDGE, at.y - 0.3, at.z + ((to.z - at.z) / d) * LEAP_EDGE) > 0.1
+}
+
+/// Looks for something better to do than walk on.
+pub fn Beach.look_around(mut b: Beach, seen: Seen, dig: marrow.Dig, taken: [bool]) {
+    if !seen.bun.stance.grounded { return }
+    if b.plans.high && climbs(seen) {
+        b.turn_to(.Leaping)
+        b.hold = 0.4
+        return
+    }
+    let at = Spot.of(seen.bun.stance.at)
+    for i in 0..b.rides.len() {
+        let ride = b.rides[i]
+        let bonus = ride.golden >= 0
+        if bonus && (!b.golden || taken[ride.golden.to_u64()] || b.rode[ride.golden.to_u64()] >= RIDES) { continue }
+        let ring = Spot.of(ride.spout.at)
+        let d = apart(ring, at)
+        if std.f64.abs(ring.y - at.y) > 0.7 || d > (if bonus { SEES } else { SEES_RING }) { continue }
+        if d > ride.spout.radius.to_f64() && !clear_way(seen, ring) { continue }
+        b.ride = .Some(ride)
+        b.trail.clear()
+        return b.begin(ride)
+    }
+    let bones = seen.land.world()
+    for i in 0..bones.mound_count.to_u64() {
+        let mound = Spot.of(bones.mounds[i].at)
+        if dig.dug[i] >= 1.0 || b.skipped[i] || (b.plans.mounds >> i.to_u32()) & 1 == 0 || std.f64.abs(mound.y - at.y) > 1.2 { continue }
+        if apart(mound, at) > SEES || !clear_way(seen, mound) { continue }
+        b.mound = i
+        b.trail.clear()
+        b.slips = b.seed.next() < b.limits.short_jump * 2.0
+        return b.turn_to(.ToMound)
+    }
+}
+
+/// Goes and stands on the ring, not quite in the middle.
+priv fn Beach.begin(mut b: Beach, ride: Ride) {
+    let angle = b.seed.next() * PI * 2.0
+    let off = b.seed.next() * ride.spout.radius.to_f64() * std.f64.min(1.0, b.limits.wobble * 3.0)
+    b.off = Spot { x: std.f64.sin(angle) * off, z: std.f64.cos(angle) * off }
+    b.leans = b.seed.next() < b.limits.wobble * 2.0
+    let extra = ride.exit.y - ride.spout.at.y.to_f64() - ride.spout.height.to_f64()
+    // Some time a jump just because it is fun, and some press it far too early.
+    b.jumps = b.seed.next() < if extra > EASY { 0.4 } else { 0.25 }
+    b.turn_to(.ToRing)
+}
+
+/// Walks toward a point and slows down for it. Jumps when something holds him up. Says whether he is there.
+priv fn Beach.walk(mut b: Beach, at: Spot, to: Spot, near: f64) -> bool {
+    let d = apart(to, at)
+    if d < near { return true }
+    let wobble = (b.seed.next() - 0.5) * b.limits.wobble
+    let angle = std.f64.atan2(to.x - at.x, to.z - at.z) + wobble
+    let pace = clamp(d / 1.1, 0.3, 1.0)
+    b.x = std.f64.sin(angle) * pace
+    b.z = std.f64.cos(angle) * pace
+    b.still = if b.last - d < 0.2 * STEP { b.still + STEP } else { 0.0 }
+    b.last = d
+    if b.still > 0.3 {
+        b.still = 0.0
+        b.hold = 0.3
+    }
+    false
+}
+
+priv fn Beach.steer(mut b: Beach, at: Spot, to: Spot) {
+    let d = apart(to, at)
+    if d == 0.0 { d = 1.0 }
+    let pace = clamp(d / 0.5, 0.0, 1.0)
+    b.x = ((to.x - at.x) / d) * pace
+    b.z = ((to.z - at.z) / d) * pace
+}
+
+priv fn Beach.on_ring(mut b: Beach, seen: Seen, ride: Ride, taken: [bool]) {
+    let stance = seen.bun.stance
+    let at = Spot.of(stance.at)
+    let ring = Spot.of(ride.spout.at)
+    let radius = ride.spout.radius.to_f64()
+    let up = at.y - ring.y
+    let open = since_open(ride.spout, seen.step.to_f64() * STEP)
+    if b.doing == .ToRing {
+        let spot = Spot { x: ring.x + b.off.x, y: ring.y, z: ring.z + b.off.z }
+        if b.walk(at, spot, 0.15) || (apart(at, ring) < radius * 0.6 && b.since > 1.5) { b.turn_to(.Waiting) }
+        else if b.since > 5.0 { b.finish(false) }
+        return
+    }
+    if b.doing == .Waiting {
+        if b.leans && apart(at, ring) < radius - 0.1 { b.steer(at, ride.exit) }
+        if b.jumps && open < -0.05 && open > -0.2 - b.limits.spread / 1000.0 * b.seed.next() { b.hold = 0.35 }
+        if !stance.grounded && up > 0.5 && open > 0.2 { b.turn_to(.Riding) }
+        // Pushed off, or left by the water. Outside the ring it would never lift him.
+        else if apart(at, ring) > radius { b.turn_to(.ToRing) }
+        return
+    }
+    b.go_up(stance, at, ring, ride, taken)
+}
+
+/// Going up. Over the edge of the shelf he makes for it, with a hop when the water alone is not enough.
+priv fn Beach.go_up(mut b: Beach, stance: marrow.Stance, at: Spot, ring: Spot, ride: Ride, taken: [bool]) {
+    let up = at.y - ring.y
+    let over = ride.exit.y - ring.y
+    let top = ride.spout.height.to_f64() + if b.jumps { BOOST } else { 0.0 }
+    if over > top + EASY - 0.1 && up > top - 0.35 && stance.velocity.y < 1.0 && stance.hops_left > 0 && b.react <= 0.0 { b.hold = 0.3 }
+    if (up > over - 0.35 && b.react <= 0.0) || b.leans { b.steer(at, ride.exit) }
+    if !stance.grounded { return }
+    if up > over - 0.6 {
+        if ride.golden >= 0 && !taken[ride.golden.to_u64()] && b.since < 6.0 { return b.steer(at, ride.exit) }
+        return b.finish(false)
+    }
+    if ride.golden >= 0 {
+        b.rode[ride.golden.to_u64()] += 1
+        if b.rode[ride.golden.to_u64()] >= RIDES { return b.finish(false) }
+    }
+    if std.f64.abs(ring.y - at.y) <= 0.7 { b.begin(ride) } else { b.finish(false) }
+}
+
+priv fn Beach.at_mound(mut b: Beach, seen: Seen, dig: marrow.Dig) {
+    let stance = seen.bun.stance
+    let at = Spot.of(stance.at)
+    let mound = seen.land.bones[0].mounds[b.mound]
+    let middle = Spot.of(mound.at)
+    if b.doing == .ToMound {
+        if b.since > MOUND_SECONDS {
+            b.skipped[b.mound] = true
+            return b.finish(true)
+        }
+        let there = b.walk(at, middle, std.f64.min(0.3, mound.radius.to_f64() * 0.4))
+        if there && stance.grounded && speed_of(stance) < DIG_SPEED { b.turn_to(.Digging) }
+        return
+    }
+    if dig.dug[b.mound] >= 1.0 {
+        // He waits for the berries, then goes on.
+        if dig.flying_count == 0 { b.finish(true) }
+        return
+    }
+    if apart(middle, at) > mound.radius.to_f64() { return b.turn_to(.ToMound) }
+    if b.slips && dig.dug[b.mound] > 0.4 {
+        b.slips = false
+        b.hold = 0.15
+        b.react = 0.6
+        return
+    }
+    // Presses, lets go, and presses again if nothing came of it.
+    if dig.digging < 0 && b.react <= 0.0 && stance.grounded {
+        b.dash = true
+        b.react = 0.4
+    }
+}
+
+priv fn Beach.go_back(mut b: Beach, at: Spot) {
+    let to = b.trail[b.trail.len() - 1]
+    if b.walk(at, to, 0.5) || b.since > 3.0 {
+        b.trail.truncate(b.trail.len() - 1)
+        b.since = 0.0
+    }
+    if b.trail.is_empty() { b.finish(false) }
+}
+
+/// What he wants in the next step while he is busy with something other than the path.
+pub fn Beach.next(mut b: Beach, seen: Seen, dig: marrow.Dig, taken: [bool]) -> marrow.Intent {
+    let stance = seen.bun.stance
+    let at = Spot.of(stance.at)
+    b.x = 0.0
+    b.z = 0.0
+    b.dash = false
+    b.since += STEP
+    b.react -= STEP
+    if b.doing == .ToMound && stance.grounded && (b.trail.is_empty() || apart(b.trail[b.trail.len() - 1], at) > 0.8) { b.trail.push(at) }
+    if b.doing == .Back { b.go_back(at) }
+    else if b.doing == .Leaping {
+        b.steer(at, seen.land.on_path(seen.land.along(at.x, at.z).s + 1.6))
+        if stance.grounded && b.since > 0.45 { b.finish(false) }
+    }
+    else if b.ride is .Some(ride) { b.on_ring(seen, ride, taken) }
+    else { b.at_mound(seen, dig) }
+    let jump = b.hold > 0.0
+    if jump { b.hold -= STEP }
+    marrow.Intent { x: b.x.to_f32(), z: b.z.to_f32(), jump, dash: b.dash, pace: seen.land.pace(stance) }
+}

@@ -1,0 +1,83 @@
+namespace flesh.light
+
+pub fn camera(lens: marrow.Lens) -> math.Mat4 {
+    let turn = math.Mat4.from_quat(lens.look.conjugate())
+    let projection = math.Mat4.perspective_rh_zo(lens.fov, lens.aspect, lens.near, lens.far)
+    let crop = lens.crop
+    projection.x_axis.x /= crop.z
+    projection.y_axis.y /= crop.w
+    projection.z_axis.x = (2.0 * crop.x + crop.z - 1.0) / crop.z
+    projection.z_axis.y = (1.0 - 2.0 * crop.y - crop.w) / crop.w
+    projection.mul(turn.mul(math.Mat4.from_translation(lens.eye.neg())))
+}
+
+/// A centered Halton sequence. Shift only the picture, never the shadow fit or velocity.
+pub fn jitter(steady: math.Mat4, phase: u64, width: u32, height: u32) -> math.Mat4 {
+    let sx: [f32; 8] = [0.0, -0.25, 0.25, -0.375, 0.125, -0.125, 0.375, -0.4375]
+    let sy: [f32; 8] = [-3.0, 3.0, -7.0, -1.0, 5.0, -5.0, 1.0, 7.0]
+    let rows = steady.transpose()
+    rows.x_axis = rows.x_axis.sub(rows.w_axis.scale(sx[phase] * 2.0 / width.to_f32()))
+    rows.y_axis = rows.y_axis.sub(rows.w_axis.scale(sy[phase] / (9.0 * height.to_f32())))
+    rows.transpose()
+}
+
+/// Fit the eight corners in sunlight. Use a rotation-independent diagonal for the
+/// width, so that turning the lens cannot pump the size of a shadow texel.
+pub fn cascade(lens: marrow.Lens, sun: math.Vec3, near: f32, far: f32, size: f32) -> math.Mat4 {
+    let up = if std.f32.abs(sun.y) > 0.999 { math.Vec3.Z } else { math.Vec3.Y }
+    let turn = math.Mat4.look_to_rh(math.Vec3.ZERO, sun.neg(), up)
+    let space = turn.mul(math.Mat4.from_rotation_translation(lens.look, lens.eye))
+    let y = std.f32.tan(lens.fov * 0.5)
+    let x = y * lens.aspect
+    let crop = lens.crop
+    let mid = math.Vec3.new(x * (2.0 * crop.x + crop.z - 1.0), y * (1.0 - 2.0 * crop.y - crop.w), -1.0)
+    let half = math.Vec3.new(x * crop.z, y * crop.w, 0.0)
+    let diagonal = mid.abs().scale(far - near).add(half.scale(far + near))
+    let width = std.num.max(diagonal.length(), half.length() * 2.0 * far)
+        + 0.25 * far * far / (lens.far - lens.near)
+    let lo = space.transform_point3(mid.scale(far))
+    let hi = lo
+    for z in [near, far] {
+        for dx in [mid.x - half.x, mid.x + half.x] {
+            for dy in [mid.y - half.y, mid.y + half.y] {
+                let point = space.transform_point3(math.Vec3.new(dx * z, dy * z, -z))
+                lo = lo.min(point)
+                hi = hi.max(point)
+            }
+        }
+    }
+    let center = lo.add(hi).scale(0.5)
+    let step = width / size
+    let left = std.f32.floor(center.x / step) * step - width * 0.5
+    let bottom = std.f32.floor(center.y / step) * step - width * 0.5
+    // At sunset a fir can shade snow several tree lengths away. Give the
+    // spare depth to the sunward side. Keep the eye and all receivers,
+    // with room for the 19 m mist ray and the overlap between maps.
+    let back = std.num.min(lo.z, space.w_axis.z) - 20.0
+    let z = std.num.max(hi.z + 45.0, back + 260.0)
+    math.Mat4.orthographic_rh_zo(left, left + width, bottom, bottom + width, 0.5 - z, 260.0 - z).mul(turn)
+}
+
+/// The eye and the four far corners enclose every receiver. Trim the drawing,
+/// keeping the same grid and every caster between that patch and the sun.
+pub fn footprint(clip: math.Mat4, lens: marrow.Lens, far: f32, side: f32, width: u32, height: u32) -> math.Vec4 {
+    let space = clip.mul(math.Mat4.from_rotation_translation(lens.look, lens.eye))
+    let y = std.f32.tan(lens.fov * 0.5) * far
+    let x = y * lens.aspect
+    let c = lens.crop
+    let center = space.transform_point3(math.Vec3.new(x * (2.0 * c.x + c.z - 1.0), y * (1.0 - 2.0 * c.y - c.w), -far))
+    // Allow half a picture pixel of jitter at either edge.
+    let dx = x * c.z * (1.0 + 1.0 / width.to_f32())
+    let dy = y * c.w * (1.0 + 1.0 / height.to_f32())
+    let half = space.x_axis.truncate().abs().scale(dx).add(space.y_axis.truncate().abs().scale(dy))
+    let eye = space.w_axis.truncate()
+    let lo = center.sub(half).min(eye)
+    let hi = center.add(half).max(eye)
+    // Leave room for the normal offset and the outer taps of the soft shadow.
+    let r = side * 0.5
+    let left = std.num.max(0.0, std.f32.floor((1.0 + lo.x) * r - 5.0))
+    let top = std.num.max(0.0, std.f32.floor((1.0 - hi.y) * r - 5.0))
+    let right = std.num.min(side, std.f32.ceil((1.0 + hi.x) * r + 5.0))
+    let bottom = std.num.min(side, std.f32.ceil((1.0 - lo.y) * r + 5.0))
+    math.Vec4.new(left, top, right - left, bottom - top)
+}

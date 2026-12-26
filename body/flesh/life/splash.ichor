@@ -1,0 +1,36 @@
+// Fine bright drops where a dolphin breaks the water. They only add light.
+use fog
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// Where it is, and meters across. Then where it was a beat ago.
+input { drop: vec4, last: vec3 }
+varying { world: vec3, corner: vec2, now: vec4 if MOTION, before: vec4 if MOTION, stood: vec4 if MOTION }
+output { color: vec4, velocity: vec4 if MOTION }
+
+fn vertex() -> vec4 {
+    let corner = vec2(f32(vertex.index & 1), f32(vertex.index >> 1)) * 2 - 1
+    let look = normalize(frame.eye - input.drop.xyz)
+    let side = normalize(cross(vec3(0, 1, 0), look))
+    let world = input.drop.xyz + (side * corner.x + cross(look, side) * corner.y) * (input.drop.w * 0.5)
+    varying.world = world
+    varying.corner = corner
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(world - input.drop.xyz + input.last, 1)
+        varying.stood = frame.clip_before * vec4(world, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let opacity = (1 - smoothstep(0.1, 1, length(varying.corner))) * 0.6
+    output.color = vec4(fog(frame.sun_color * 0.1 + vec3(0.16, 0.19, 0.22), varying.world), opacity)
+    // Its light is added to what lies behind, and so is its motion: only what it has more of than something that stands still.
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before) - motion(varying.now, varying.stood), 0, opacity) }
+}

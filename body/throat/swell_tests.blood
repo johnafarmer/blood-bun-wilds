@@ -1,0 +1,248 @@
+/// What is heard out on the long wave, and when.
+namespace throat
+
+struct Board { bones: Vec<marrow.Bones>, throats: Vec<Throat>, beat: marrow.Beat, now: f64 = 0.0, surge: Surge = Surge { afloat: true, speed: 9.0, rears: 0.8, height: 0.4 } }
+
+/// Every sound of the wave is here, and Bun is on his board.
+fn Board.new() -> Board {
+    let b = Board { bones: [marrow.Bones {}], throats: [Throat {}], beat: marrow.Beat { dt: 0.016666668 } }
+    b.throats[0].start(.Swell, b.bones[0], [], 0.0)
+    let sounds = World.Swell.sounds()
+    for i in 0..sounds.len() { b.throats[0].arrive(i.to_u32(), if sounds[i].to > 0.0 { sounds[i].to } else { 1.0 }) }
+    b.beat.run.phase = .Playing
+    b.beat.bun = marrow.Bun { grounded: true, sliding: true, footing: .Ice, speed: 9.0 }
+    b
+}
+
+/// So many seconds of it. Gives the names of all that began.
+fn Board.go(mut b: Board, seconds: f64) -> Vec<str> {
+    let began: Vec<str> = []
+    let sounds = World.Swell.sounds()
+    for _ in 0..(seconds * 60.0 + 0.5).to_u64() {
+        b.now += b.beat.dt.to_f64()
+        b.beat.time += b.beat.dt.to_f64()
+        b.throats[0].surge = b.surge
+        b.throats[0].hear(b.beat, b.bones[0], b.now, true)
+        for i in 0..b.throats[0].mix.fresh.to_u64() { began.push(sounds[b.throats[0].mix.voices[i].sound.to_u64()].name.clone()) }
+        // Whatever comes in one picture is over with it.
+        b.surge = Surge { lands: 0.0, warned: false, washed: false, popped: false, spun: false, ..b.surge }
+        b.beat.deed_count = 0
+    }
+    began
+}
+
+/// So many seconds of the music alone: which layers struck a note, in the order they first did.
+fn Board.play(mut b: Board, seconds: f64) -> Vec<u32> {
+    let layers: Vec<u32> = []
+    for _ in 0..(seconds * 60.0 + 0.5).to_u64() {
+        let _ = b.go(1.0 / 60.0)
+        for i in 0..b.throats[0].mix.struck.to_u64() { if !layers.contains(b.throats[0].mix.notes[i].layer) { layers.push(b.throats[0].mix.notes[i].layer) } }
+    }
+    layers.sort()
+    layers
+}
+
+fn Board.rail(b: Board) -> f32 { b.throats[0].mix.slide.gain }
+fn Board.spot(b: Board, i: u64) -> Drone { b.throats[0].mix.spots[i] }
+fn Board.bed(b: Board, i: u64) -> Drone { b.throats[0].mix.beds[i] }
+
+test "a glide whispers, and a hard turn at speed tears the water open" {
+    let b = Board.new()
+    let _ = b.go(2.0)
+    let glide = b.rail()
+    assert glide > 0.0 && glide < 0.05
+    b.surge.turning = 2.2
+    let _ = b.go(0.5)
+    assert b.rail() > glide * 10.0
+    // The same turn at a crawl is less, and it leans to the side he turns to.
+    let left = b.throats[0].mix.slide.pan
+    b.surge.turning = -2.2
+    b.surge.speed = 3.0
+    let _ = b.go(1.5)
+    assert b.throats[0].mix.slide.pan > left && b.rail() < 0.5
+}
+
+test "the wave grows as it rears up, and the lip is only heard near by" {
+    let b = Board.new()
+    b.surge.rears = 0.1
+    let _ = b.go(4.0)
+    let (low, dull) = (b.spot(BODY).gain, b.spot(BODY).cutoff)
+    assert b.spot(LIP).gain < 0.01
+    b.surge.rears = 1.0
+    b.surge.height = 0.95
+    let _ = b.go(4.0)
+    assert b.spot(BODY).gain > low * 2.5 && b.spot(BODY).cutoff > dull * 2.0 && b.spot(LIP).gain > 0.15
+    // It stands to his left.
+    assert b.spot(BODY).pan < -0.3 && b.spot(LIP).pan < -0.3
+}
+
+test "in the air nearly all of it falls away, and comes back with the water" {
+    let b = Board.new()
+    b.surge.rears = 1.0
+    b.surge.turning = 2.0
+    let _ = b.go(3.0)
+    let (body, weight) = (b.spot(BODY).gain, b.bed(WEIGHT).gain)
+    b.surge.afloat = false
+    let _ = b.go(0.4)
+    // A hop on the wall is not the sky.
+    assert b.spot(BODY).gain > body * 0.6
+    b.surge.aloft = true
+    let up = b.go(0.4)
+    assert up.is_empty()
+    assert b.rail() < 0.02 && b.spot(BODY).gain < body * 0.2 && b.bed(WEIGHT).gain < weight * 0.2 && b.spot(WIND).gain > 0.0
+    let _ = b.go(0.8)
+    b.surge.afloat = true
+    b.surge.aloft = false
+    b.surge.lands = 7.0
+    let down = b.go(0.05)
+    for name in ["splash", "slide-spray", "wave-2"] { assert down.contains(name) }
+    // A happy breath after a good long one.
+    assert b.go(1.0).contains("bun-huff") && b.spot(BODY).gain > body * 0.9
+}
+
+test "a small landing is small, and one he goes in with is no reason to breathe out happily" {
+    let b = Board.new()
+    b.surge.afloat = false
+    let _ = b.go(0.3)
+    b.surge.afloat = true
+    b.surge.lands = 1.5
+    let small = b.go(1.5)
+    assert small.contains("splash") && !small.contains("wave-2") && !small.contains("slide-spray") && !small.contains("bun-huff")
+    b.surge.afloat = false
+    let _ = b.go(1.4)
+    b.surge.afloat = true
+    b.surge.dunks = true
+    b.surge.lands = 3.0
+    let wet = b.go(1.5)
+    assert wet.contains("splash") && wet.contains("wave-2") && !wet.contains("bun-huff")
+}
+
+test "under the roof the world is round and close, and outside it opens again" {
+    let b = Board.new()
+    b.surge.rears = 1.0
+    let _ = b.go(3.0)
+    let (sea, side) = (b.bed(SEA), b.spot(BODY).pan)
+    assert b.bed(CAVE).gain < 0.01 && b.throats[0].mix.room < 0.01
+    b.surge.inside = 1.0
+    let _ = b.go(4.0)
+    assert b.bed(CAVE).gain > 0.5 && b.throats[0].mix.room > 0.4
+    assert b.bed(SEA).gain < sea.gain * 0.4 && b.bed(SEA).cutoff < 700.0
+    assert std.f32.abs(b.spot(BODY).pan) < std.f32.abs(side) * 0.1
+    b.surge.inside = 0.0
+    assert b.go(1.0).contains("wave-1")
+    assert b.bed(SEA).gain > sea.gain * 0.9 && b.bed(CAVE).gain < 0.02
+    // Once for each time.
+    assert !b.go(3.0).contains("wave-1")
+}
+
+test "home on the sand the wave is gone, and somebody sleeps" {
+    let b = Board.new()
+    let _ = b.go(1.0)
+    b.surge = Surge { ashore: true, speed: 6.0 }
+    let _ = b.go(0.5)
+    assert b.rail() > 0.1
+    b.surge.speed = 0.0
+    b.beat.run.phase = .Done
+    let _ = b.go(6.0)
+    assert b.rail() < 0.01 && b.spot(BODY).gain < 0.03 && b.bed(SEA).gain > 0.3
+    assert b.go(9.0).contains("rahn-snore")
+}
+
+@tag("native")
+test "what is brewed goes round without a seam, and is as loud as it says" {
+    for (what, seconds) in [(Brew.Deep, 11.0f64), (Brew.Hiss, 5.3), (Brew.Roar, 9.3), (Brew.Trickle, 7.7)] {
+        let drops = brew(what, seconds, 8000.0)
+        let (energy, step, top) = (0.0f64, 0.0f64, 0.0f64)
+        for i in 0..drops.len() {
+            let x = drops[i].to_f64()
+            energy += x * x
+            top = std.f64.max(top, std.f64.abs(x))
+            if i > 0 { step = std.f64.max(step, std.f64.abs(x - drops[i - 1].to_f64())) }
+        }
+        assert std.f64.abs(std.f64.sqrt(energy / drops.len().to_f64()) - STRENGTH) < 0.001 && top < 0.95
+        assert std.f64.abs(drops[0].to_f64() - drops[drops.len() - 1].to_f64()) <= step
+    }
+}
+
+/// Pulse, tune, soar, close, gold and lean, and what is only for the two of them.
+priv const LAYER_NAMES: [str; 6] = ["pulse", "tune", "soar", "close", "gold", "lean"]
+
+@tag("native")
+test "each part of the way has its own music, and under the roof only a part of it stays" {
+    assert swell_menu().layers == LAYER_NAMES.to_vec()
+    let b = Board.new()
+    assert b.play(24.0) == [0, 1]
+    b.surge.reach = .Flying
+    let _ = b.play(5.0)
+    assert b.play(22.0) == [0, 2]
+    b.surge.inside = 1.0
+    let _ = b.play(5.0)
+    assert b.play(20.0) == [3]
+    b.surge.inside = 0.0
+    b.surge.reach = .Homeward
+    let _ = b.play(5.0)
+    assert b.play(20.0) == [0, 4]
+    b.beat.run.phase = .Done
+    b.surge = Surge { ashore: true }
+    let _ = b.play(4.0)
+    assert b.play(12.0) == [LAYERS.to_u32()]
+}
+
+@tag("native")
+test "off the top the music holds its breath with him, and comes in again where it would have been" {
+    let (flies, stays) = (Board.new(), Board.new())
+    let _ = flies.play(6.0)
+    let _ = stays.play(6.0)
+    flies.surge.afloat = false
+    flies.surge.aloft = true
+    assert flies.play(1.8).is_empty() && !stays.play(1.8).is_empty()
+    flies.surge = stays.surge
+    // Note for note, as if nobody had been away.
+    for _ in 0..600 {
+        let _ = flies.go(1.0 / 60.0)
+        let _ = stays.go(1.0 / 60.0)
+        let count = stays.throats[0].mix.struck
+        assert flies.throats[0].mix.struck == count
+        for i in 0..count.to_u64() { assert std.f64.abs(flies.throats[0].mix.notes[i].when - stays.throats[0].mix.notes[i].when) < 0.000001 }
+    }
+    // A hop on the wall is no reason to stop.
+    let hops = Board.new()
+    let _ = hops.play(6.0)
+    hops.surge.afloat = false
+    assert !hops.play(1.8).is_empty()
+}
+
+@tag("native")
+test "the music begins with the first wave, however long it took to get there, and begins again with another ride" {
+    let b = Board.new()
+    b.now = 40.0
+    let first = b.play(2.0)
+    assert !first.is_empty() && b.throats[0].singing.round == 0 && b.throats[0].music_at < 40.2
+    let _ = b.play(30.0)
+    b.beat.time = 0.0
+    let _ = b.play(1.0)
+    assert b.throats[0].singing.round == 0 && b.throats[0].music_at > 71.0
+}
+
+/// The same tune in three books, written with marks of another length.
+@tag("native")
+test "at the quilt it is the end the coast has, note for note" {
+    let books: Vec<Songbook> = [Songbook {}, Songbook {}]
+    write_song(coast_quill(), COAST_SONG, SWASH * 4.0, mut books[0])
+    write_song(swell_quill(), SWELL_SONG, ROUND, mut books[1])
+    let (coast, swell) = (books[0].finale, books[1].finale)
+    assert coast.to - coast.from == swell.to - swell.from && swell.to > swell.from + 30
+    let names = (coast_menu().sounds, swell_menu().sounds)
+    let (then, now): (Vec<str>, Vec<str>) = ([], [])
+    for i in 0..(coast.to - coast.from).to_u64() {
+        let a = books[0].notes[coast.from.to_u64() + i]
+        let b = books[1].notes[swell.from.to_u64() + i]
+        // It runs on for as long, give or take a breath.
+        assert std.f64.abs(a.at - b.at) < 1.0
+        then.push("${names.0[a.sound.to_u64()].name} ${a.rate}")
+        now.push("${names.1[b.sound.to_u64()].name} ${b.rate}")
+    }
+    then.sort()
+    now.sort()
+    assert then == now
+}

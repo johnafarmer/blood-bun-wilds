@@ -1,0 +1,113 @@
+// Logs, stumps, roots and shelf mushrooms, with the banks of soil and pebbles that some of them grow out of.
+use growth
+use pose
+use sheet
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true, SIDE_LIGHT = true
+}
+
+input {
+    at: vec4, normal: vec4, uv: vec2, tone: vec2
+    foot: vec4, turn: vec4, sheet: vec4, before: vec4, corner: vec4
+}
+material {
+    shore_from: vec2, shore_size: vec2
+    // The one opening in a tunnel of roots: where the tunnel stands, one over its size, and the sine and cosine of its turn.
+    // A size of zero is no tunnel.
+    tunnel: vec4, tunnel_turn: vec2
+    shore: texture
+    bark: texture, flakes: texture
+    ends: texture, rings: texture, heart: texture
+    moss: texture, velvet: texture
+    soil: texture, patches: texture
+}
+varying { world: vec3, normal: vec3, uv: vec2, tone: vec2, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+@invariant fn vertex() -> vec4 {
+    let p = turned(input.turn.xyz, input.corner.xyz + input.at.xyz * input.turn.w)
+    let world = input.foot.xyz + squash(p, input.before.w)
+    varying.world = world
+    varying.normal = turned(input.turn.xyz, input.normal.xyz)
+    varying.uv = input.sheet.xy + input.uv * input.sheet.zw
+    varying.tone = input.tone
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(input.before.xyz + squash(p, input.corner.w), 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+// Sky from the ends of a tunnel of roots, and a single shaft of sun, so it does not repeat down the passage.
+fn tunnel_light(p: vec3, noise: f32) -> vec3 {
+    let sky = frame.haze * vec3(0.62, 0.61, 0.52) + vec3(0.13, 0.10, 0.09)
+    let d = (p - material.tunnel.xyz) * material.tunnel.w
+    let s = material.tunnel_turn.x
+    let c = material.tunnel_turn.y
+    let y = d.y - 0.46
+    let hole = vec3((d.x * c - d.z * s - 0.43) * 3, y * 5.5, (d.z * c + d.x * s - 0.63 + y * 1.1) * 2.37)
+    let sun = 1 - smoothstep(0.98, 1.58, length(hole) + noise * 0.86)
+    sky + frame.sun_color * (if material.tunnel.w > 0 { sun * 0.62 } else { 0 })
+}
+
+fn fragment() {
+    let p = varying.world
+    let n = normalize(varying.normal)
+    let kind = varying.tone.x
+    let open = varying.tone.y
+    let uv = varying.uv
+    let banked = near(kind, 0.595, 0.065)
+    let hollow = near(kind, 0.79, 0.07)
+
+    let cut = if banked || hollow { 0 } else { smoothstep(0.1, 0.4, kind) }
+    let fungus = smoothstep(0.89, 0.93, kind)
+    let face = vec2((uv.x + fungus) * 0.5, uv.y)
+    let threads = material.bark.sample(if hollow { uv * vec2(6, 1.9) } else { uv * 2.75 }).r
+    let fibers = mix(threads * 2.85 + 0.52, 1, fungus)
+    // A band of finer ridges follows the grain around the log. They run right up to the cut end.
+    let bark = material.bark.sample(uv).rgb * (threads * 1.62 + 0.79) * vec3(1.15, 1.03, 0.94)
+    let grain = mix(bark, material.ends.sample(face).rgb * fibers, cut)
+    let heart = material.heart.sample(uv).rgb * (threads * 1.72 + 0.74)
+    if hollow { grain = heart }
+    let detail = mix(material.flakes.sample(if hollow { uv * vec2(5, 0.71) } else { uv }).rgb, material.rings.sample(face).rgb, cut)
+    let bare = if hollow { 1 } else { fungus }
+    let depth = if hollow { 0.54 } else { mix(1.34, 0.61, fungus) }
+
+    let level = material.shore.sample((p.xz - material.shore_from) * material.shore_size)
+    let w = weather(p, n, open, level, 0.13, material.patches, material.moss, material.velvet)
+    let grown = smoothstep(1.41, 1.62, n.y * 0.76 + w.height + (threads - 0.15) * 0.27) * (1 - bare)
+    // Damp lower lips catch moss. The strip in the middle, where feet run, stays bare.
+    if near(kind, 0.74, 0.02) { grown = smoothstep(0.97, 1.22, abs(uv.y - 0.5) * 2 + w.fine.r * 0.3 + n.y * 0.12) }
+    if banked { grown = if kind > 0.64 { 0.96 } else { smoothstep(1.33, 1.78, w.height + n.y * 0.51 + open * 0.59) } }
+    let cover = if near(kind, 0.68, 0.02) { smoothstep(-0.62, -0.17, n.y) } else { grown }
+    cover *= 1 - w.wet * 0.46
+
+    let earth = material.soil.sample(if banked { uv } else { (p.xz + p.y * vec2(0.32, 0.21)) * 0.54 }).rgb
+    let foot = mix(grain, earth, w.contact * mix(0.76, 0.16, bare))
+    // A bank runs from root to soil to pebbles.
+    if banked { foot = if kind < 0.56 { grain } else if kind < 0.6 { earth } else { vec3(earth.r * 0.56 + 0.033) * vec3(1.13, 0.98, 0.79) } }
+    let shade = open * (w.patches.y * 0.43 + 0.79) * (1 - w.contact * 0.4) * (1 - w.wet * 0.49)
+    let tint = mix(foot, w.tufts, cover) * shade
+
+    // Inside a log sky comes in from both ends, and the brightest flecks of the far wall borrow the sun.
+    let glow = vec3(0)
+    let sky = frame.haze * 0.81 + vec3(0.61, 0.43, 0.29)
+    if hollow { glow = sky + frame.sun_color * (smoothstep(0.36, 0.71, grain.g) * (if kind < 0.77 { 0.21 } else { 0.016 })) }
+    else if near(kind, 0.94, 0.02) { glow = sky * 0.32 }
+    if banked { glow = tunnel_light(p, w.fine.g) }
+
+    let rough = mix(mix(clamp(detail.b, 0.49, 0.96), 0.93, cover), w.patches.g * 0.24 + 0.21, w.wet * 0.84)
+    let normal = normalize(mix(laid_on(n, p, uv, (detail.rg * 2 - 1) * depth), w.pile, cover))
+    let ambient = 1.0
+    if MOTION { ambient -= w.contact * w.contact * 0.38 }
+    let color = shade(Surface {
+        world: p, normal: normal, tint: tint, rough: rough + curl(n), metal: 0, shade: ambient, through: 0, coat: 0, coat_rough: 0
+    })
+    if MOTION { color += tint * water_light(p.y, n.y, level.ga) }
+    output.color = vec4(fog(color + tint * glow, p), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

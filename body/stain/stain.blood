@@ -1,0 +1,81 @@
+/// One compiled shader, flat enough to build a pipeline from without reading its text.
+///
+/// Bindings follow WebGPU: group 0 is the frame, group 1 the material, group 2 the object, whose block is bound with a moving offset.
+/// In GLSL, blocks and samplers are found by name, so each carries the name it was given there.
+/// Every binding a shader declares is listed, read or not, so shaders that declare a group alike can share it. In GLSL an unread one is
+/// not there to be found.
+namespace stain
+
+@derive(Copy, Eq)
+pub enum Stage { Vertex, Fragment, Both }
+
+/// One uniform block. Its bytes are laid out the same for both kinds of graphics.
+pub struct Block {
+    pub name: str
+    pub group: u32
+    pub binding: u32
+    /// In bytes, rounded up to 16.
+    pub size: u32
+    pub stage: Stage
+}
+
+@repr(u8) @derive(Copy, Eq)
+pub enum Shape { Flat, Layers, Cube, Volume }
+
+@derive(Copy, Eq)
+pub enum Sample {
+    /// Read through a filtering sampler.
+    Smooth
+    /// Fetched texel by texel, as a format that cannot be filtered must be.
+    Raw
+    /// A depth picture read as numbers, through a sampler that does not filter.
+    Depth
+    /// A depth picture asked "nearer than this?".
+    Compare
+    /// Whole numbers.
+    Whole
+}
+
+/// One texture. Two may share a sampler by naming the same `sampler` binding.
+pub struct Texture {
+    pub name: str
+    pub group: u32
+    pub binding: u32
+    /// The binding of its sampler in the same group. `.None` when it is only fetched.
+    pub sampler: Option<u32> = .None
+    pub shape: Shape = .Flat
+    pub sample: Sample = .Smooth
+    pub stage: Stage = .Fragment
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Float, Int, Uint }
+
+/// One number, or up to four together, on its way into a stage or out of it. How it lies in a buffer is up to whoever fills the buffer.
+pub struct Lane {
+    pub name: str
+    pub location: u32
+    pub kind: Kind = .Float
+    pub width: u32 = 4
+}
+
+pub struct Stain {
+    pub name: str
+    /// Both stages, entered at `vs` and `fs`.
+    pub wgsl: str
+    /// GLSL ES 3.00. It draws upside down, so that the first row of a drawn texture is its top one, as in WebGPU, and every place, slope
+    /// and texel means the same in both. So with WebGL2 a front turns clockwise, unless `canvas` is set.
+    /// `frag` still stands when nothing but depth is drawn, because WebGL2 wants one.
+    pub vert: str
+    pub frag: str
+    pub blocks: Vec<Block> = []
+    pub textures: Vec<Texture> = []
+    pub inputs: Vec<Lane> = []
+    /// Empty when only depth is drawn: then WebGPU gets no fragment stage unless `cuts` is set.
+    pub outputs: Vec<Lane> = []
+    /// It throws pixels away, so a depth pass needs its fragment stage too.
+    pub cuts: bool = false
+    /// It draws straight to the canvas, the last pass of a frame. Its GLSL draws the right way up, and with WebGL2 a front turns
+    /// counterclockwise as everywhere else. It is of no use on a texture.
+    pub canvas: bool = false
+}

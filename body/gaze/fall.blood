@@ -1,0 +1,69 @@
+/// Where Bun will land, and how far the picture tips down to show it. He always lands on his paws.
+namespace gaze
+
+/// His own flight, as `paws` flies it.
+priv const RISE_GRAVITY: f64 = 19.4
+priv const FALL_GRAVITY: f64 = 26.2
+priv const FALL_TOP_SPEED: f64 = 18.0
+priv const TOUCH_R: f64 = 0.2
+/// Seconds of flight looked ahead.
+priv const LAND_TIME: f64 = 1.8
+
+/// Follows his present flight to the first ground under it. On the ground this is his own place.
+priv fn landing_of<F: Feeler>(s: Sense<F>, him: Him) -> Spot {
+    let p = him.at
+    if him.grounded { return p }
+    let vx = him.velocity.x
+    let vz = him.velocity.z
+    let vy = him.velocity.y
+    let t = 0.0
+    while t < LAND_TIME {
+        let free = room(s, above(p, PIVOT_Y)) - TOUCH_R
+        if free <= 0.0 && vy <= 0.0 { break }
+        let pace = std.f64.sqrt(vx * vx + vy * vy + vz * vz) + 1.0
+        let dt = clamp(free / pace, 0.008, 0.12)
+        let next = std.f64.max(-FALL_TOP_SPEED, vy - (if vy > 0.0 { RISE_GRAVITY } else { FALL_GRAVITY }) * dt)
+        p.x += vx * dt
+        p.y += (vy + next) * 0.5 * dt
+        p.z += vz * dt
+        vy = next
+        t += dt
+    }
+    p
+}
+
+priv const TIP_RATE: f64 = 10.4
+/// Radians a second. A tip that would pass this starts more slowly.
+priv const TIP_FAST: f64 = 1.28
+/// Places in the picture run from -1 at the bottom to 1 at the top; these are distances from the middle. The landing spot is kept
+/// above this far down, and Bun above that, on an ordinary drop and on a long one.
+priv const LAND_LOWEST: f64 = 0.85
+priv const LAND_LOWEST_DEEP: f64 = 0.7
+priv const BUN_LOWEST: f64 = 0.63
+priv const BUN_LOWEST_DEEP: f64 = 0.36
+/// Above this the picture tips up after him, and this far up he may go to show the landing.
+priv const BUN_HIGH: f64 = 0.38
+priv const BUN_HIGHEST: f64 = 0.6
+priv const BUN_MIDDLE: f64 = 0.315
+
+/// A height some way off, in meters along the view.
+@derive(Copy)
+priv struct Mark { y: f64 = 0.0, flat: f64 = 0.0 }
+
+/// The height to look at in place of `look`, from a camera at `eye`, so that both Bun and his landing stay in the picture.
+priv fn tip_look(mut tip: Spring, dt: f64, eye: f64, look: Mark, bun: Mark, land: Mark, fov: f64, deep: f64) -> f64 {
+    let half = std.f64.tan((fov * DEG) / 2.0)
+    let flat = std.f64.max(0.1, look.flat)
+    let level = std.f64.atan2(look.y - eye, flat)
+    let him = std.f64.atan2(bun.y + BUN_MIDDLE - eye, std.f64.max(0.1, bun.flat))
+    let down = std.f64.atan2(land.y - eye, std.f64.max(0.1, land.flat))
+    let lowest = BUN_LOWEST + (BUN_LOWEST_DEEP - BUN_LOWEST) * deep
+    let place = LAND_LOWEST + (LAND_LOWEST_DEEP - LAND_LOWEST) * deep
+    // Tip up only to keep Bun off the top, and down to show the landing or to keep him off the bottom.
+    let want = std.f64.min(0.0, level - him + std.f64.atan(BUN_HIGH * half))
+    want = std.f64.max(want, std.f64.min(level - down - std.f64.atan(place * half), level - him + std.f64.atan(BUN_HIGHEST * half)))
+    want = std.f64.max(want, level - him - std.f64.atan(lowest * half))
+    let rate = std.f64.min(TIP_RATE, (TIP_FAST * std.f64.E) / std.f64.abs(want - tip.value))
+    let now = pull(mut tip, want, rate, dt, 0.0)
+    eye + std.f64.tan(level - now) * flat
+}

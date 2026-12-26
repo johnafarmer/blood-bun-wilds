@@ -1,0 +1,114 @@
+/// What they do all day: hop, preen and look about, dance and bask on a flower, hang over the water. When Bun comes too close they move
+/// off a little, and come back.
+namespace flesh.life
+
+priv fn easing(from: f64, to: f64, rate: f64, dt: f64) -> f64 { to + (from - to) * std.f64.exp(-rate * dt) }
+
+/// The shorter way round from one heading to another.
+priv fn round_to(from: f64, to: f64) -> f64 {
+    let whole = std.f64.PI * 2.0
+    let d = (to - from) % whole
+    if d > std.f64.PI { d - whole } else if d < -std.f64.PI { d + whole } else { d }
+}
+
+priv fn share_of(x: f64) -> f64 { x - std.f64.floor(x) }
+
+priv fn live(mut a: Animal, beat: marrow.Beat, ground: marrow.Ground) {
+    if beat.paused { return }
+    let dt = beat.dt.to_f64()
+    let bun = beat.bun.at
+    let time = beat.time * a.speed + a.phase
+    let dx = a.at[0] - bun.x.to_f64()
+    let dz = a.at[2] - bun.z.to_f64()
+    let dy = a.at[1] - bun.y.to_f64() - 0.32
+    let bird = a.kind == .Bird
+    let range = (if bird { 1.8 } else { 0.67 }) + std.f64.min(beat.bun.speed.to_f64() * 0.16, 1.0)
+    if !a.crossing && dx * dx + dz * dz + dy * dy < range * range && a.startled <= 0.0 {
+        a.startled = if bird { 5.0 } else { 2.0 }
+        a.away = std.f64.atan2(dx, dz)
+    }
+    a.startled -= dt
+    a.escape = if a.startled > 0.0 { easing(a.escape, 1.0, if bird { 1.42 } else { 2.4 }, dt) } else { easing(a.escape, 0.0, 1.23, dt) }
+    let old = a.at
+    if a.crossing { cross_over(mut a, time) } else {
+        match a.kind {
+            .Bird => hop_about(mut a, time, ground)
+            .Butterfly => flutter_by(mut a, time, beat, ground)
+            .Dragonfly => hover(mut a, time)
+        }
+    }
+    if bird { a.flap = std.f64.sin(time * 45.0) * if a.crossing && std.f64.sin(time * 1.73) < -0.28 { 0.07 } else { 0.94 } }
+    let mx = a.at[0] - old[0]
+    let mz = a.at[2] - old[2]
+    if (!a.perches || a.flight > 0.05) && std.f64.abs(mx) + std.f64.abs(mz) > 0.0003 {
+        a.yaw += round_to(a.yaw, std.f64.atan2(mx, mz)) * (1.0 - std.f64.exp(-dt * if bird { 14.0 } else { 9.0 }))
+    }
+}
+
+priv fn cross_over(mut a: Animal, time: f64) {
+    let arc = time * 0.27
+    a.at = [a.home[0] + 26.0 * std.f64.sin(arc), a.home[1] + 1.56 * std.f64.sin(time * 0.76), a.home[2] + 7.0 * std.f64.cos(arc)]
+    a.flight = 1.0
+    a.roll = 0.18 * std.f64.sin(arc)
+}
+
+priv fn hop_about(mut a: Animal, time: f64, ground: marrow.Ground) {
+    let t = time % 8.6
+    let jump = held((t - 1.5) * 5.0, 0.0, 1.0)
+    let back = held((t - 3.4) * 4.7, 0.0, 1.0)
+    let hop = 0.24 * (jump - back)
+    a.at[0] = a.home[0] + std.f64.sin(a.heading) * hop + std.f64.sin(a.away) * a.escape * 7.0
+    a.at[2] = a.home[2] + std.f64.cos(a.heading) * hop + std.f64.cos(a.away) * a.escape * 7.0
+    let lift = a.escape * (1.87 - 0.87 * a.escape)
+    let floor = flesh.ground_height(ground, a.at[0], a.at[2])
+    a.at[1] = std.f64.max(floor, mixed(floor, a.home[1], a.escape)) + 0.24 * (jump * (1.0 - jump) + back * (1.0 - back)) + lift * 4.9
+    a.flight = soft(0.0, 0.14, a.escape)
+    let preen = soft(5.4, 5.72, t) * (1.0 - soft(6.48, 6.69, t))
+    let rest = 1.0 - a.flight
+    let peek = std.f64.tanh(std.f64.sin(time * 3.1) * 5.0)
+    a.glance = mixed(peek * 0.78 * std.f64.sin(time * 1.21), 2.32, preen) * rest
+    a.tilt = (peek * 0.27 * std.f64.cos(time * 2.72) + preen * 0.24) * rest
+    a.nod = (preen * (0.72 + std.f64.sin(time * 23.0) * 0.21) + 0.13 * std.f64.tanh(std.f64.sin(time * 4.0) * 3.0)) * rest
+    let flick = share_of(time * 0.63)
+    a.tail = (0.38 * std.f64.exp(-flick * 15.0) * std.f64.sin(flick * 34.0) + 0.05 * std.f64.sin(time * 3.0)) * rest
+    a.pitch = (if a.startled > 0.0 { -0.5 } else { 0.21 }) * a.flight
+}
+
+priv fn flutter_by(mut a: Animal, time: f64, beat: marrow.Beat, ground: marrow.Ground) {
+    let lift = if a.perches { soft(-0.54, 0.39, std.f64.sin(time * 0.62)) } else { 0.7 + 0.3 * std.f64.sin(time * 0.62) }
+    a.flight = std.f64.max(lift, soft(0.0, 0.24, a.escape))
+    a.at[0] = a.home[0] + lift * (std.f64.cos(time * 1.85) * 0.48 + std.f64.sin(time * 3.09) * 0.16) + std.f64.sin(a.away) * a.escape
+    a.at[2] = a.home[2] + lift * std.f64.sin(time * 1.41) * 0.64 + std.f64.cos(a.away) * a.escape
+    let low = std.f64.max(a.home[1], flesh.ground_height(ground, a.at[0], a.at[2]) + 0.032)
+    a.at[1] = low + lift * (0.48 + std.f64.sin(time * 2.49) * 0.19 + std.f64.sin(time * 8.3) * 0.048) + a.escape * 0.88
+    if a.perches && a.flight < 1.0 && !beat.calm { ride_stem(mut a, beat) }
+    a.roll = std.f64.sin(time * 3.1) * a.flight * 0.35
+    let bask = 0.16 + 1.21 * soft(-0.68, 0.91, std.f64.sin(time * 1.93))
+    a.flap = mixed(bask, 0.38 + std.f64.sin(time * 56.0) * 0.98, a.flight)
+}
+
+/// While its feet touch the flower it goes with the stem, through the same gust.
+priv fn ride_stem(mut a: Animal, beat: marrow.Beat) {
+    let speed = beat.wind.speed.to_f64()
+    let x = beat.wind.toward.x.to_f64() * speed
+    let z = beat.wind.toward.z.to_f64() * speed
+    let h = a.home
+    let phase = (h[0] * x + h[2] * z) * 0.36
+    let wave = (std.f64.sin(phase - beat.time * 1.93) * 0.53 + 0.7) * (beat.wind.gust.to_f64() + 0.46)
+    let flutter = std.f64.sin(h[0] * 6.7 + h[1] * 3.2 + h[2] * 5.1 + beat.time * 9.6)
+    let still = 1.0 - a.flight
+    let bend = (std.f64.min(1.0, a.stem) * wave * 0.043 + flutter * 0.0036) * still
+    a.at[0] += x * bend
+    a.at[2] += z * bend
+    a.at[1] += std.f64.sin(h[0] * 0.91 + h[1] * 0.35 + h[2] * 0.64 - beat.time * 2.48) * std.f64.min(speed, 2.0) * 0.011 * still
+}
+
+priv fn hover(mut a: Animal, time: f64) {
+    a.at = [
+        a.home[0] + std.f64.tanh(std.f64.sin(time * 1.01) * 3.3) * 0.56 + std.f64.sin(a.away) * a.escape
+        a.home[1] + 0.14 * std.f64.sin(time * 2.14) + 0.045 * std.f64.cos(time * 7.59) + a.escape * 0.5
+        a.home[2] + std.f64.tanh(std.f64.cos(time * 1.52) * 2.54) * 0.64 + std.f64.cos(a.away) * a.escape
+    ]
+    a.flap = std.f64.sin(time * 164.0) * 0.49
+    a.flight = 1.0
+}

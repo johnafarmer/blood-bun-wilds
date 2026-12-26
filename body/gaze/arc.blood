@@ -1,0 +1,93 @@
+/// The height the camera follows. It holds still over jumps and small drops, and rides down a long one to its landing.
+namespace gaze
+
+/// Spring rates: on steps, slopes and ordinary drops, while Bun rises past the lead, and on a long drop.
+priv const HEIGHT_RATE: f64 = 8.0
+priv const RISE_RATE: f64 = 14.0
+priv const FALL_RATE: f64 = 10.0
+/// How quickly the faster rates let go.
+priv const RATE_EASE: f64 = 4.0
+/// How quickly a step in the height, such as a landing, is made up.
+priv const CARRY_RATE: f64 = 6.0
+/// A rise past this pulls the height up. A full jump from level ground stays about inside it.
+priv const RISE_LEAD: f64 = 1.05
+/// Seconds ahead of a rising and of a falling Bun the height aims.
+priv const RISE_AHEAD: f64 = 0.12
+priv const FALL_AHEAD: f64 = 0.1
+/// Width of the smooth start to following up.
+priv const RISE_SMOOTH: f64 = 0.4
+/// On the way down the height levels off this far above the landing.
+priv const DROP_HOLD: f64 = 0.6
+/// Meters down to the landing at which a drop begins to count as a long one, and at which it fully does.
+priv const FALL_SHALLOW: f64 = 1.5
+priv const FALL_DEEP: f64 = 4.0
+/// Speed in m/s, Bun's own and all, at which the camera comes down once the ground between is past.
+priv const LIFT_FALL: f64 = 12.0
+priv const LIFT_LEAST: f64 = 2.0
+
+@repr(C)
+priv struct Arc {
+    /// The ground line Bun is framed against, and how fast it goes up.
+    height: Spring = Spring {}
+    rate: f64 = 0.0
+    /// 0 in ordinary jumps and drops, 1 on the way down a long one.
+    deep: f64 = 0.0
+    /// The line in force when Bun left the ground.
+    held: f64 = 0.0
+    line: f64 = 0.0
+    /// What is left to make up of a step in the line.
+    carry: f64 = 0.0
+    /// How far the ground between holds the camera up.
+    lift: f64 = 0.0
+}
+
+priv fn arc_reset(mut a: Arc, y: f64) {
+    a.deep = 0.0
+    rest(mut a.height, y)
+    a.rate = HEIGHT_RATE
+    a.held = y
+    a.line = y
+    a.carry = 0.0
+    a.lift = 0.0
+}
+
+/// `land` is the height where the fall will end, and `least` the lowest that keeps the camera over the ground under it.
+priv fn arc_step(mut a: Arc, dt: f64, him: Him, land: f64, least: f64) {
+    let y = him.at.y
+    let vy = him.velocity.y
+    let next = y
+    let wanted = HEIGHT_RATE
+    a.deep = if him.grounded { 0.0 } else { smooth(FALL_SHALLOW, FALL_DEEP, std.f64.max(a.held, y) - land) }
+    if !him.grounded {
+        next = a.held
+        let up = y + (if vy > 0.0 { vy * RISE_AHEAD } else { 0.0 }) - RISE_LEAD - a.held
+        if up > 0.0 {
+            next += if up < RISE_SMOOTH { (up * up) / (2.0 * RISE_SMOOTH) } else { up - RISE_SMOOTH / 2.0 }
+            wanted = RISE_RATE
+        } else {
+            // Level off before Bun lands, so the landing does not stop the camera short.
+            let over = std.f64.max(0.0, y + (if vy < 0.0 { vy * FALL_AHEAD } else { 0.0 }) - land)
+            next = std.f64.min(a.held, land + std.f64.sqrt(over * over + DROP_HOLD * DROP_HOLD))
+        }
+        wanted = std.f64.max(wanted, HEIGHT_RATE + a.deep * (FALL_RATE - HEIGHT_RATE))
+    }
+    // A landing changes the line at once. The camera gets there drip by drip.
+    let sinking = 0.0
+    if std.f64.abs(next - a.line) > HEIGHT_PACE * dt {
+        a.carry += a.line - next
+    } else if dt > 0.0 {
+        sinking = std.f64.max(0.0, (a.line - next) / dt)
+    }
+    a.line = next
+    if dt > 0.0 { a.carry *= std.f64.exp(-CARRY_RATE * dt) }
+    if him.grounded { a.held = next }
+    if wanted > a.rate {
+        a.rate = wanted
+    } else if dt > 0.0 {
+        a.rate = wanted + (a.rate - wanted) * std.f64.exp(-RATE_EASE * dt)
+    }
+    // Over the ground between, the line stays up, and comes down once that is past.
+    a.lift -= std.f64.min(std.f64.max(LIFT_LEAST, LIFT_FALL - sinking), a.lift * CARRY_RATE) * dt
+    a.lift = std.f64.max(a.lift, least - next - a.carry)
+    let _ = pull(mut a.height, next + a.carry + a.lift, a.rate, dt, HEIGHT_PACE)
+}

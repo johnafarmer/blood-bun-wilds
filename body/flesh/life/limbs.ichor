@@ -1,0 +1,49 @@
+// How something small and alive bends: wings open, fold and beat, a head turns, tilts and nods, a tail flicks. All of it follows from
+// eleven numbers an animal, so nothing is sent to the card for its bones.
+choice BIRD = false
+choice DRAGON = false
+
+// `fold` is where the point lies with the wings shut, how far it goes with the head, and which wing it is on. `detail` is tail, feet, down.
+// `pose` is the beat, how far the wings are open and the turn of the head.
+fn opened(p: vec3, fold: vec4, detail: vec3, pose: vec4) -> vec3 {
+    let wing = saturate(fold.w)
+    let swing = if DRAGON { pose.x * (1 - (fold.w - 1) * 1.6) } else { pose.x }
+    let beat = swing * wing * pose.y
+    let span = max(abs(p.x) - if BIRD { 0.022 } else { 0.00155 }, 0)
+    let tuck = detail.y * pose.y * (1 - p.y)
+    vec3(
+        mix(fold.x, p.x + span * (cos(beat) - 1) * sign(p.x), pose.y),
+        p.y + span * sin(beat) + tuck * 0.019,
+        mix(fold.y, p.z, pose.y) - tuck * 0.027
+    )
+}
+
+// `whole` is 1 for a place and 0 for a direction, which turns the same way but has nowhere to be.
+fn oriented(q: vec3, fold: vec4, detail: vec3, heading: vec4, pose: vec4, posture: vec4, whole: f32) -> vec3 {
+    let p = q
+    if BIRD {
+        let curve = detail.x * posture.z
+        let dz = p.z + 0.045 * whole
+        let dy = p.y - 0.058 * whole
+        p.y = dy * cos(curve) - dz * sin(curve) + 0.058 * whole
+        p.z = dz * cos(curve) + dy * sin(curve) - 0.045 * whole
+        let tilt = posture.x * fold.z
+        let nod = posture.y * fold.z
+        let turn = pose.z * fold.z
+        let h = p.y - 0.093 * whole
+        let neck = p.z - 0.033 * whole
+        let side = p.x * cos(tilt) - h * sin(tilt)
+        let high = h * cos(tilt) + p.x * sin(tilt)
+        let nose = neck * cos(nod) + high * sin(nod)
+        p = vec3(
+            side * cos(turn) + nose * sin(turn),
+            high * cos(nod) - neck * sin(nod) + 0.093 * whole,
+            nose * cos(turn) - side * sin(turn) + 0.033 * whole
+        )
+    }
+    let right = p.x * cos(heading.z) - p.y * sin(heading.z)
+    let up = p.y * cos(heading.z) + p.x * sin(heading.z)
+    let nose = p.z * cos(heading.w) + up * sin(heading.w)
+    let high = up * cos(heading.w) - p.z * sin(heading.w)
+    vec3(right * heading.x + nose * heading.y, high, nose * heading.x - right * heading.y)
+}

@@ -1,0 +1,67 @@
+/// Pictures the page paints for itself. Each smaller size is the plain average of the one above, so nothing far away sparkles.
+namespace flesh
+
+priv fn halved(above: [u8], width: u64, height: u64) -> Vec<u8> {
+    let w = std.num.max(1, width / 2)
+    let h = std.num.max(1, height / 2)
+    let below = Vec.with_capacity<u8>(w * h * 4)
+    for y in 0..h {
+        let high = y * 2 * width
+        let low = std.num.min(y * 2 + 1, height - 1) * width
+        for x in 0..w {
+            let left = x * 2
+            let right = std.num.min(left + 1, width - 1)
+            for k in 0u64..4 {
+                let sum = above[(high + left) * 4 + k].to_u32() + above[(high + right) * 4 + k].to_u32()
+                    + above[(low + left) * 4 + k].to_u32() + above[(low + right) * 4 + k].to_u32()
+                below.push(((sum + 2) / 4).to_u8())
+            }
+        }
+    }
+    below
+}
+
+/// Four bytes to a texel, the first row at the top. Ask for `mipmaps` in the filter to use the smaller sizes.
+pub fn painted(s: arteries.Surface, width: u32, height: u32, bytes: [u8], filter: arteries.Filter) -> arteries.Picture needs { veins.Page } {
+    let levels: u32 = 1
+    if filter.mipmaps { while std.num.max(width, height) >> levels > 0 { levels += 1 } }
+    let texture = s.texture(arteries.Image { width, height, levels })
+    s.fill(texture, 0, 0, bytes)
+    let above: Vec<u8> = []
+    for level in 1..levels {
+        let w = std.num.max(1, width >> (level - 1)).to_u64()
+        let h = std.num.max(1, height >> (level - 1)).to_u64()
+        above = if level == 1 { halved(bytes, w, h) } else { halved(above, w, h) }
+        s.fill(texture, 0, level, above)
+    }
+    arteries.Picture { texture, sampler: s.sampler(filter) }
+}
+
+/// A picture with its smaller sizes, made one after the other before there is a card to put it on. Keep it for the next device.
+pub struct Painting { width: u32 = 0, height: u32 = 0, levels: Vec<Vec<u8>> = [] }
+
+pub fn Painting.of(width: u32, height: u32, move bytes: Vec<u8>) -> Painting { Painting { width, height, levels: [move bytes] } }
+
+/// Nothing is painted yet.
+pub fn Painting.is_blank(p: Painting) -> bool { p.levels.is_empty() }
+
+/// One smaller size. True once there is none left to make.
+pub fn Painting.step(mut p: Painting) -> bool {
+    let done = p.levels.len().to_u32()
+    if std.num.max(p.width, p.height) >> done == 0 { return true }
+    let w = std.num.max(1, p.width >> (done - 1)).to_u64()
+    let h = std.num.max(1, p.height >> (done - 1)).to_u64()
+    p.levels.push(halved(p.levels[p.levels.len() - 1], w, h))
+    false
+}
+
+/// Puts all sizes on the card.
+pub fn Painting.hang(p: Painting, s: arteries.Surface, repeat: bool) -> arteries.Picture needs { veins.Page } {
+    p.hang_as(s, arteries.Filter { repeat, mipmaps: true })
+}
+
+pub fn Painting.hang_as(p: Painting, s: arteries.Surface, filter: arteries.Filter) -> arteries.Picture needs { veins.Page } {
+    let texture = s.texture(arteries.Image { width: p.width, height: p.height, levels: p.levels.len().to_u32() })
+    for i in 0..p.levels.len() { s.fill(texture, 0, i.to_u32(), p.levels[i]) }
+    arteries.Picture { texture, sampler: s.sampler(filter) }
+}

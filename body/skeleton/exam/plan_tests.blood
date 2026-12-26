@@ -1,0 +1,74 @@
+/// Holds the drawings of the levels against those the first version drew: `fixtures/plans.svgs`.
+namespace skeleton
+
+/// Reads a line as its words and its numbers, one after another. A digit inside a color or a name counts as part of a word.
+priv fn is_same_line(a: str, b: str) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        if starts_number(a, i) && starts_number(b, j) {
+            let (x, next_i) = read_number(a, i)
+            let (y, next_j) = read_number(b, j)
+            // Places are packed in fewer digits now, so the last digit drawn may round the other way.
+            if std.f64.abs(x - y) > 0.1001 { return false }
+            i = next_i
+            j = next_j
+        } else if a.byte(i) != b.byte(j) { return false } else {
+            i += 1
+            j += 1
+        }
+    }
+    i == a.len() && j == b.len()
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn starts_number(line: str, i: u64) -> bool {
+    let before = if i == 0 { ' ' } else { line.byte(i - 1) }
+    (before == '"' || before == ' ' || before == ',') && (is_digit(line.byte(i)) || line.byte(i) == '-')
+}
+
+priv fn read_number(line: str, from: u64) -> (f64, u64) {
+    let to = from + 1
+    while to < line.len() && (is_digit(line.byte(to)) || line.byte(to) == '.') { to += 1 }
+    (std.num.parse_f64(line[from..to]) ?? std.f64.INFINITY, to)
+}
+
+@tag("native")
+test "the drawing of a level is the one it always was" {
+    provide { std.sys.Host } {
+        let packed = std.sys.Fs.read("body/skeleton/fixtures/plans.svgs")?
+        let text = std.text.from_utf8(std.compress.gzip.decompress(packed, 20_000_000)?)?
+        let drawn: Vec<str> = []
+        let title = ""
+        let at: u64 = 0
+        let wrong: Vec<str> = []
+        for line in text.lines() {
+            if line.starts_with("plan ") {
+                assert at == drawn.len()
+                title = line.clone()
+                at = 0
+                let words = line.split(" ")
+                let bones = Box.new(marrow.Bones {})
+                let room = bones.view_of_mut()
+                let _ = raise_level(words[1], mut room[0])?
+                let places = match words[1] { "coast" => World.Coast.places(), "peaks" => World.Peaks.places(), _ => World.Forest.places() }
+                let place: Option<u64> = if words[2] == "-1" { .None } else { .Some(std.num.parse_u64(words[2])?) }
+                let sheet = Exam.new(move bones).plan(places, place)
+                drawn = [l.clone() for l in sheet.lines()]
+                continue
+            }
+            if line == "" { continue }
+            // The path bends round a pillar of the grey course so evenly that the way in is as near to it as the way out. Either is right.
+            let is_tied = title == "plan grey -1" && line.contains("height=\"40.2\"")
+            if at >= drawn.len() || (!is_same_line(line, drawn[at]) && !is_tied) { wrong.push("$title, line $at: ${if at < drawn.len() { drawn[at] } else { "" }}\nand it was $line") }
+            at += 1
+        }
+        assert at == drawn.len() && at > 50
+        if wrong.len() > 0 { std.test.fail_msg("${wrong.len()} lines, the first ${wrong[0]}") }
+    }
+}
+
+test "numbers on a drawing are as short as they can be" {
+    assert short(12.04) == "12" && short(12.05) == "12.1" && short(-0.04) == "0" && short(-3.26) == "-3.3"
+}

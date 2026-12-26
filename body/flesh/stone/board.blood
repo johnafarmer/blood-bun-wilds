@@ -1,0 +1,118 @@
+/// A board by the boat. Its tip peeks out from under the coil of rope that lies beside the hull.
+namespace flesh.stone
+
+/// Meters of it that show, from the tip to where it goes under the sand, half its width there, and how thick it is.
+priv const SHOWS: f32 = 0.62
+priv const HALF: f32 = 0.2
+priv const THICK: f32 = 0.045
+/// How far it is pushed out from the middle of the coil, and how high its tip stands over the sand.
+priv const AHEAD: f32 = 0.88
+priv const LIFT: f32 = 0.13
+/// Steps along it and across it.
+priv const LENGTHS: u32 = 12
+priv const STRIPS: u32 = 10
+/// Meters to where nobody would make it out.
+priv const SEEN_FROM: f32 = 45.0
+
+/// Eight numbers to a point: where it is, which way it looks, then meters across from its middle line and along from its tip.
+pub struct Board { points: Vec<f32> = [], corners: Vec<u32> = [], middle: math.Vec3 = math.Vec3 {} }
+
+/// Half the width so far from the tip: a full round nose that runs out into straight sides.
+priv fn wide(along: f32) -> f32 {
+    let t = std.num.min(along / 0.5, 1.0)
+    HALF * std.f32.pow(1.0 - (1.0 - t) * (1.0 - t), 0.6)
+}
+
+/// Lays it down. Without a boat and a rope beside it there is none.
+fn board_of(bones: marrow.Bones, bag: bank.Bag) -> Board {
+    let boat: Option<marrow.Placed> = .None
+    for p in bones.placed[0..bones.placed_count.to_u64()] { if std.slice.eq(bag.piece_name(p.piece.to_u64()), "boat-upturned") { boat = .Some(p) } }
+    let .Some(hull) = boat else { return Board {} }
+    let near: f32 = 6.0
+    let rope: Option<math.Vec3> = .None
+    for p in bones.placed[0..bones.placed_count.to_u64()] {
+        if !std.slice.eq(bag.piece_name(p.piece.to_u64()), "rope-coil") || p.at.distance(hull.at) >= near { continue }
+        near = p.at.distance(hull.at)
+        rope = .Some(p.at)
+    }
+    let .Some(coil) = rope else { return Board {} }
+    // It points back to where Bun comes from, a little in toward the hull.
+    let (sin, cos) = std.f32.sin_cos(hull.yaw + std.f32.PI)
+    let way = math.Vec3.new(sin, 0.0, cos)
+    let in = hull.at.sub(coil)
+    let side = math.Vec3.new(way.z, 0.0, -way.x)
+    let turn = if side.dot(in) > 0.0 { 0.42f32 } else { -0.42 }
+    let ahead = way.scale(std.f32.cos(turn)).add(side.scale(std.f32.sin(turn)))
+    let tip = coil.add(ahead.scale(AHEAD))
+    tip.y = flesh.ground_height(bones.ground, tip.x.to_f64(), tip.z.to_f64()).to_f32() + LIFT
+    lay_board(tip, ahead)
+}
+
+/// `ahead` is the way its tip points, level. The rest slopes down into the sand behind it.
+fn lay_board(tip: math.Vec3, ahead: math.Vec3) -> Board {
+    let b = Board {}
+    let back = ahead.neg().add(math.Vec3 { y: -0.24 }).normalize_or_zero()
+    let right = math.Vec3.new(-ahead.z, 0.0, ahead.x)
+    let up = back.cross(right).normalize_or_zero()
+    // The deck is a little domed, and its rail is round.
+    let at: Vec<math.Vec3> = []
+    let flat: Vec<math.Vec2> = []
+    for i in 0..=LENGTHS {
+        // Closer steps toward the tip, where it is rounder.
+        let t = i.to_f32() / LENGTHS.to_f32()
+        let along = SHOWS * t * t * 0.7 + SHOWS * t * 0.3
+        for j in 0..=STRIPS {
+            let turn = (j.to_f32() / STRIPS.to_f32() * 2.0 - 1.0) * std.f32.PI * 0.5
+            let across = wide(along) * std.f32.sin(turn)
+            let rise = THICK * (std.f32.sqrt(std.f32.cos(turn).abs()) - 0.5)
+            // The tip turns up.
+            let scoop = 0.05 * (1.0 - t) * (1.0 - t)
+            at.push(tip.add(back.scale(along)).add(right.scale(across)).add(up.scale(rise + scoop)))
+            flat.push(math.Vec2.new(across, along))
+        }
+    }
+    for i in 0..LENGTHS {
+        for j in 0..STRIPS {
+            let a = i * (STRIPS + 1) + j
+            let c = a + STRIPS + 1
+            for k in [a, c, a + 1, a + 1, c, c + 1] { b.corners.push(k) }
+        }
+    }
+    // The rail closes underneath from side to side, so its shadow has no gap.
+    for i in 0..LENGTHS {
+        let a = i * (STRIPS + 1)
+        let c = a + STRIPS + 1
+        for k in [a, a + STRIPS, c, c, a + STRIPS, c + STRIPS] { b.corners.push(k) }
+    }
+    let looks = [math.Vec3 {} for _ in 0..at.len()]
+    for t in 0..(LENGTHS * STRIPS * 2).to_u64() {
+        let k = [b.corners[t * 3 + n].to_u64() for n in 0u64..3]
+        let face = at[k[1]].sub(at[k[0]]).cross(at[k[2]].sub(at[k[0]]))
+        for n in k { looks[n] = looks[n].add(face) }
+    }
+    for i in 0..at.len() {
+        let n = looks[i].normalize_or_zero()
+        for v in [at[i].x, at[i].y, at[i].z, n.x, n.y, n.z, flat[i].x, flat[i].y] { b.points.push(v) }
+    }
+    b.middle = tip.add(back.scale(SHOWS * 0.5))
+    b
+}
+
+/// Offers the board and its shadow. `noise` is the stone's, and gives the wood its grain.
+fn offer_board(mut t: flesh.Tray, b: Board, noise: arteries.Picture) needs { veins.Page } {
+    if b.points.is_empty() { return }
+    let points = t.surface.floats(.Vertex, b.points)
+    let chunk = flesh.Chunk { center: b.middle, radius: SHOWS, reach: SEEN_FROM }
+    for pass in [flesh.Pass.Shadow, .Solid] {
+        let lit = pass == .Solid
+        let style = arteries.Style { depth: .Write, cull: true }
+        if lit { style.colors = t.colors() }
+        let layout = arteries.Layout { stride: 32, lanes: [arteries.Attribute { location: 0 }] }
+        if lit { for k in 1u32..3 { layout.lanes.push(arteries.Attribute { location: k, offset: k * 12 }) } }
+        let p = t.surface.pipeline(if lit { board.pour(if t.budget.motion { .Moving } else { .Still }) } else { slate.pour() }, move style, move [layout])
+        let groups: Vec<arteries.Group> = [t.group(p, pass)]
+        if lit { groups.push(p.group(1, move arteries.Paint { images: [noise] })) }
+        let batch = arteries.Batch { mesh: p.mesh(move [arteries.Stream { buffer: points }], .Some(t.surface.indices(b.corners))), groups }
+        t.add(pass, move p, move [flesh.Drop { batch, chunk, draw: arteries.Draw { count: b.corners.len().to_u32() } }])
+    }
+}

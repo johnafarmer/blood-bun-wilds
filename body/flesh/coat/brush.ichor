@@ -1,0 +1,60 @@
+use fleece_math
+use pose
+use light
+use motion
+
+input { at: vec4, joints: uvec4, weights: vec4, normal: vec4, uv: vec2, tint: vec4 }
+varying {
+    world: vec3, normal: vec3, rest: vec4, uv: vec2, pigment: vec3
+    now: vec4 if MOTION, before: vec4 if MOTION
+}
+
+fn placed(which: u32, n: vec3, height: f32, time: f32, wind: vec3, gust: f32) -> vec3 {
+    let rest = input.at.xyz
+    let p = carry(vec4(rest, 1), which * 56)
+    if SHELL { p += n * height * depth_of_down(rest.y / size()) * (0.01 * size()) }
+    let world = (material.place[which] * vec4(p, 1)).xyz
+    if LOCKS {
+        let sway = sin(time * 3.1 + rest.z * 31 + rest.x * 12)
+        let drift = wind * (sway * 0.23 + 0.45 + gust) * 0.002
+        let fan = vec3(0)
+        if !on_quilt() { fan = ear_fan(rest, material.ear.xyz, material.fold.xyz, material.fringe[which].xy) }
+        world += (drift + material.lean[which].xyz + mat3(material.place[which]) * fan) * (height * height)
+    }
+    if on_quilt() { world = vec3(world.x, max(world.y, material.place[which][3].y - 0.007), world.z) }
+    world
+}
+
+fn vertex() -> vec4 {
+    let height = input.at.w
+    if SHELL { height = (f32(vertex.instance) + 1) / material.lean[0].w }
+    let n = carry(vec4(input.normal.xyz, 0), 0)
+    let p = placed(0, n, height, frame.time, frame.wind, frame.gust)
+    varying.world = p
+    varying.normal = mat3(material.place[0]) * n
+    varying.rest = vec4(input.at.xyz, height)
+    varying.uv = input.uv
+    varying.pigment = input.tint.rgb
+    if MOTION {
+        let old_n = vec3(0)
+        if SHELL { old_n = carry(vec4(input.normal.xyz, 0), 56) }
+        let old = placed(1, old_n, height, frame.time_before, frame.wind_before, frame.gust_before)
+        varying.now = frame.steady * vec4(p, 1)
+        varying.before = frame.clip_before * vec4(old, 1)
+    }
+    frame.clip * vec4(p, 1)
+}
+
+// The same holes through every layer, including the eyes.
+fn thinning() -> f32 {
+    let away = distance(frame.eye, frame.bun.xyz + vec3(0, 0.31, 0))
+    (1 - smoothstep(0.49, 0.86, away)) * material.fringe[0].z
+}
+
+fn finish(n: vec3, tint: vec3, rough: f32, metal: f32, glow: vec3) -> vec3 {
+    let color = shade(Surface {
+        world: varying.world, normal: n, tint: tint
+        rough: rough, metal: metal, shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    fog(color + glow, varying.world)
+}

@@ -1,0 +1,12 @@
+// The same wave in a blade, its shadow and the previous picture.
+fn sway(p: vec3, height: f32, flex: f32, tree: bool, air: vec3, gust: f32, time: f32) -> vec3 {
+    let phase = dot(p.xz, air.xz) * 0.36
+    let wave = (sin(phase - time * 1.93) * 0.53 + 0.7) * (gust + 0.46)
+    let slow = sin(dot(p.xz, vec2(0.24, 0.13)) - time * 0.78) * 0.38 + 0.62
+    let limb = sin(dot(p, vec3(0.91, 0.35, 0.64)) - time * 2.48)
+    let flutter = sin(dot(p, vec3(6.7, 3.2, 5.1)) + time * 9.6)
+    let crown = height * 0.003 * (slow + gust * 0.44) + flex * limb * 0.015
+    let blade = min(height, 1) * wave * 0.043
+    let move = air.xz * ((if tree { crown } else { blade }) + flex * flutter * 0.0036)
+    vec3(move.x, flex * limb * min(length(air), 2) * 0.011, move.y)
+}

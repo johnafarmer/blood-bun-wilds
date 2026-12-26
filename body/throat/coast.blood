@@ -1,0 +1,100 @@
+/// What the coast sounds like: the sea is never out of hearing, and each place has its own way with it.
+namespace throat
+
+priv fn coast_menu() -> Menu {
+    let s = shared_sounds(["sand", "sand-wet", "wood", "rock", "grass", "gravel", "water", "quilt"])
+    for name in ["harp-a2", "harp-e3", "harp-b3", "harp-f4", "harp-c5", "harp-g5"] { add_once(mut s, "note-$name") }
+    for name in ["piano-g3", "piano-c4", "piano-g4", "piano-c5", "piano-g5"] { add_once(mut s, "note-$name") }
+    for name in ["marimba-f4", "marimba-c5", "marimba-g5", "cello-e2", "cello-b2", "cello-f3", "cello-c4"] { add_once(mut s, "note-$name") }
+    add_wide_bed(mut s, "bed-dune-wind", 23.0)
+    add_wide_bed(mut s, "bed-surf", 33.0)
+    for name in ["wave-1", "wave-2", "wave-3"] { add_once(mut s, name) }
+    for name in ["lark", "gull"] { add_bird(mut s, name) }
+    for name in ["scoop-left", "scoop-right", "dug"] { add_once(mut s, name) }
+    add_wide_bed(mut s, "bed-pools", 29.0)
+    add_wide_bed(mut s, "bed-under-wood", 27.0)
+    add_wide_bed(mut s, "bed-high-wind", 31.0)
+    add_wide_bed(mut s, "bed-cave", 26.0)
+    for name in ["spout-warning", "spout-open", "spout-calm", "ride", "ride-boosted"] { add_once(mut s, name) }
+    for name in ["sandpiper", "oystercatcher"] { add_bird(mut s, name) }
+    Menu { sounds: move s, layers: ["sway", "tune", "drops", "wide", "deep", "gold"] }
+}
+
+/// What the recordings need to stand beside the forest's music. The marimba is the shortest, and so the faintest.
+priv fn coast_quill() -> Quill {
+    let band: Vec<Player> = [
+        Player { name: "harp", pan: -0.22, notes: [("a2", 45.0), ("e3", 52.0), ("b3", 59.0), ("f4", 65.0), ("c5", 72.0), ("g5", 79.0)] }
+        Player { name: "piano", pan: 0.12, notes: [("g3", 55.0), ("c4", 60.0), ("g4", 67.0), ("c5", 72.0), ("g5", 79.0)] }
+        Player { name: "marimba", pan: 0.3, loud: 1.2, notes: [("f4", 65.0), ("c5", 72.0), ("g5", 79.0)] }
+        Player { name: "cello", pan: -0.05, notes: [("e2", 40.0), ("b2", 47.0), ("f3", 53.0), ("c4", 60.0)] }
+    ]
+    Quill { menu: coast_menu(), band: move band, step: SWASH / 12.0, loud: 2.1 }
+}
+
+/// The places, by their numbers in the world's own list.
+priv const DUNES: u64 = 0
+priv const POOLS: u64 = 1
+priv const DRIFTWOOD: u64 = 2
+priv const HEADLAND: u64 = 3
+priv const SEACAVE: u64 = 4
+priv const SANDS: u64 = 5
+
+priv fn plan_coast(mut p: Plan) {
+    let m = coast_menu()
+    know(mut p, m, "sand-wet")
+    lay(mut p, m, "")
+    p.sandy = true
+    p.known.scoops = [number_of(m.sounds, "scoop-right"), number_of(m.sounds, "scoop-left")]
+    p.known.dug = number_of(m.sounds, "dug")
+    p.known.spouts = [number_of(m.sounds, "spout-warning"), number_of(m.sounds, "spout-open"), number_of(m.sounds, "spout-calm")]
+    p.known.rides = [number_of(m.sounds, "ride"), number_of(m.sounds, "ride-boosted")]
+    p.known.waves = [number_of(m.sounds, "wave-1"), number_of(m.sounds, "wave-2"), number_of(m.sounds, "wave-3")]
+    p.gusty[bed_of(p, m, "bed-dune-wind").to_u64()] = 0.5
+    p.gusty[bed_of(p, m, "bed-high-wind").to_u64()] = 0.45
+
+    let poured: [(u64, str, f64); 25] = [
+        (DUNES, "bed-dune-wind", 0.68), (DUNES, "bed-surf", 0.32), (DUNES, "sway", 0.5), (DUNES, "tune", 0.8)
+        (POOLS, "bed-pools", 0.8), (POOLS, "bed-surf", 0.4), (POOLS, "bed-dune-wind", 0.16)
+        (POOLS, "sway", 0.32), (POOLS, "drops", 0.85), (POOLS, "tune", 0.2)
+        (DRIFTWOOD, "bed-under-wood", 0.7), (DRIFTWOOD, "bed-surf", 0.34), (DRIFTWOOD, "bed-dune-wind", 0.2)
+        (DRIFTWOOD, "sway", 0.5), (DRIFTWOOD, "drops", 0.5), (DRIFTWOOD, "tune", 0.45)
+        (HEADLAND, "bed-high-wind", 0.68), (HEADLAND, "bed-surf", 0.44), (HEADLAND, "sway", 0.28), (HEADLAND, "wide", 0.9)
+        // Nothing but water in here.
+        (SEACAVE, "bed-cave", 0.7), (SEACAVE, "deep", 1.0)
+        (SANDS, "bed-surf", 0.3), (SANDS, "bed-dune-wind", 0.24), (SANDS, "sway", 0.3)
+    ]
+    for (place, name, gain) in poured { pour(mut p, m, place, name, gain) }
+    pour(mut p, m, SANDS, "gold", 0.85)
+    for (place, surf) in [(DUNES, 0.8f64), (POOLS, 1.1), (DRIFTWOOD, 0.8), (HEADLAND, 0.5), (SANDS, 1.6)] { p.places[place].surf = surf }
+    p.places[SEACAVE].room = 0.2
+
+    // A few gulls close by, and more of them far out.
+    let near = Singer { weight: 0.3, near: 9.0, far: 18.0, gain: 0.8 }
+    let far = Singer { weight: 0.7, near: 30.0, far: 60.0, gain: 1.1 }
+    let peep = Singer { weight: 0.9, near: 8.0, far: 22.0, gain: 0.8 }
+    let piper = Singer { weight: 0.22, near: 18.0, far: 40.0, gain: 0.9, alone: true }
+
+    p.places[DUNES].chorus = Chorus { min_gap: 4.0, max_gap: 9.0, answered: 0.25, answer_min: 1.0, answer_max: 2.6 }
+    seat(mut p, m, DUNES, "lark", Singer { weight: 0.75, near: 14.0, far: 34.0, gain: 0.8 })
+    seat(mut p, m, DUNES, "gull", near)
+    seat(mut p, m, DUNES, "gull", far)
+
+    p.places[POOLS].chorus = Chorus { min_gap: 5.0, max_gap: 11.0, answered: 0.4, answer_min: 0.8, answer_max: 2.0 }
+    seat(mut p, m, POOLS, "sandpiper", peep)
+    seat(mut p, m, POOLS, "oystercatcher", piper)
+    seat(mut p, m, POOLS, "gull", near)
+    seat(mut p, m, POOLS, "gull", far)
+
+    p.places[DRIFTWOOD].chorus = Chorus { min_gap: 7.0, max_gap: 14.0, answered: 0.3, answer_min: 1.0, answer_max: 2.4 }
+    seat(mut p, m, DRIFTWOOD, "oystercatcher", piper)
+    seat(mut p, m, DRIFTWOOD, "gull", near)
+    seat(mut p, m, DRIFTWOOD, "gull", far)
+
+    p.places[HEADLAND].chorus = Chorus { min_gap: 3.0, max_gap: 7.0, answered: 0.6, answer_min: 0.7, answer_max: 2.0 }
+    seat(mut p, m, HEADLAND, "gull", near)
+    seat(mut p, m, HEADLAND, "gull", far)
+
+    p.places[SANDS].chorus = Chorus { min_gap: 12.0, max_gap: 24.0, answered: 0.25, answer_min: 1.4, answer_max: 3.0 }
+    seat(mut p, m, SANDS, "sandpiper", Singer { gain: 0.6, ..peep })
+    seat(mut p, m, SANDS, "gull", Singer { weight: 0.4, gain: 0.8, ..far })
+}

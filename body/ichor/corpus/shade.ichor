@@ -1,0 +1,24 @@
+// Only depth, for a shadow map: whole things, and leaves with holes in them.
+use lens
+
+choice HOLES = false
+
+variants {
+    whole: HOLES = false
+    with_holes: HOLES = true
+}
+
+material { cutoff: f32, leaf: texture if HOLES }
+
+input { at: vec3, uv: vec2 if HOLES }
+
+varying { uv: vec2 if HOLES }
+
+@invariant(HOLES) fn vertex() -> vec4 {
+    if HOLES { varying.uv = input.uv }
+    seen(input.at)
+}
+
+fn fragment() {
+    if HOLES { if material.leaf.sample(varying.uv).a < material.cutoff { discard } }
+}

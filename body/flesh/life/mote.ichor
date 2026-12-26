@@ -1,0 +1,48 @@
+// What drifts in the forest's air: fluff and gnats, and now and then a leaf. Flat little things that turn their faces to the sun.
+use light
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// `paint` is a leaf's own color, and 1 in its last place for a leaf. `now` is a place and a size, `tilt` two turns and how pale it is.
+input { at: vec3, paint: vec4, now: vec4, tilt: vec4, before: vec4 }
+varying { world: vec3, paint: vec4, high: f32, pale: f32, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let p = input.at
+    let roll = vec2(cos(input.tilt.x), sin(input.tilt.x))
+    let turn = vec2(cos(input.tilt.y), sin(input.tilt.y))
+    let x = p.x * roll.x - p.y * roll.y
+    let y = p.x * roll.y + p.y * roll.x
+    let place = vec3(x * turn.x + p.z * turn.y, y, p.z * turn.x - x * turn.y) * input.now.w
+    let world = place + input.now.xyz
+    varying.world = world
+    varying.paint = input.paint
+    varying.high = p.y
+    varying.pale = input.tilt.z
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(place + input.before.xyz, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let world = varying.world
+    let normal = normalize(cross(dpdx(world), -dpdy(world)))
+    let fluff = mix(vec3(0.07, 0.039, 0.018), vec3(0.93, 0.8, 0.52), varying.pale)
+    let tint = mix(fluff * (smoothstep(0.32, 0.64, varying.high) * 2.4 + 0.83), varying.paint.rgb, varying.paint.w)
+    let color = shade(Surface {
+        world: world, normal: normal, tint: tint
+        rough: 0.79, metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    // Only pale down glows in the shade. Wings stay in the light that falls on them.
+    let glow = fluff * frame.sun_color * (max(frame.sun.y, 0.1) * smoothstep(0.7, 0.84, varying.pale) * 0.044 * (1 - varying.paint.w))
+    output.color = vec4(fog(color + glow, world), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

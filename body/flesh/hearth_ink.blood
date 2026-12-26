@@ -1,0 +1,32 @@
+/// Poured by ichor from `hearth.ichor`. Change the source, never this file: it heals over.
+namespace flesh.hearth
+
+// `frame` is filled by the struct poured from `frame.ichor`.
+
+/// `northern`, as the card works it out.
+@overflow(wrap)
+pub fn northern(n: math.Vec3, north: math.Vec4) -> math.Vec3 {
+    let part: math.Vec3 = math.Vec3 { x: north.x, y: north.y, z: north.z }
+    let part_2: f32 = (north.w * (0.675 + (0.325 * (n.x * part.x + n.y * part.y + n.z * part.z))))
+    math.Vec3 { x: (0.01 * part_2), y: (0.085 * part_2), z: (0.027 * part_2) }
+}
+
+/// `opening`, as the card works it out.
+@overflow(wrap)
+pub fn opening(q: math.Vec3, lamp: math.Vec3, hole: math.Vec4, wide: f32) -> f32 {
+    let fraction: f32 = (std.f32.max((q.z - 2.58), 0.02) / (q.z - lamp.z))
+    let part: f32 = fraction
+    let part_2: f32 = fraction
+    let gap: math.Vec2 = math.Vec2 { x: (std.f32.abs(((q.x * (1.0 - part) + lamp.x * part) - hole.x)) - hole.z), y: (std.f32.abs(((q.y * (1.0 - part_2) + lamp.y * part_2) - hole.y)) - hole.w) }
+    let soft: f32 = ((fraction * wide) + 0.03)
+    (((1.0 - std.f32.smoothstep((-soft), soft, gap.x)) * (1.0 - std.f32.smoothstep((-soft), soft, gap.y))) * std.f32.smoothstep(2.58, 2.68, q.z))
+}
+
+/// `shelter`, as the card works it out.
+@overflow(wrap)
+pub fn shelter(q: math.Vec3) -> f32 {
+    let under: f32 = (1.0 - std.f32.smoothstep((-0.06), 0.06, (q.y - (4.32 - (0.442 * std.f32.abs((q.x + 0.75)))))))
+    let sides: f32 = (1.0 - std.f32.smoothstep(4.03, 4.13, std.f32.abs((q.x + 0.75))))
+    let ends: f32 = (std.f32.smoothstep((-2.63), (-2.53), q.z) * (1.0 - std.f32.smoothstep(2.48, 2.7, q.z)))
+    (((under * sides) * ends) * std.f32.smoothstep((-0.12), (-0.05), q.y))
+}

@@ -1,0 +1,44 @@
+/// What a dog's coat asks for beside his bones, and what every number means. Whoever writes the coat's shader needs nothing but this file.
+///
+/// **From here, new in every frame:** the fields of `Coat` below.
+///
+/// **From the beat, the same for everything that grows or hangs in the world:**
+/// * `wind.toward` times `wind.speed`: meters a second along the world's axes, 0.8 to 1.6 long. None at all when the player asks for
+///   calm. It moves a tip by `wind * (0.45 + gust + 0.23 * sin(3.1 * time + 31.0 * z + 12.0 * x)) * 0.002` meters, with the hair's own
+///   `x` and `z` in the model at rest, so that neighbors never move as one.
+/// * `wind.gust`, 0 calm to 1 for the strongest gust passing now. None when the player asks for calm.
+/// * `time`, in seconds. It stops while the game is paused.
+///
+/// **From the light of the place he is in:**
+/// * The way to the sun, or to the moon at night, one meter long.
+/// * Its color times its strength, linear: about 1 under the moon, 5 to 10 in the sun.
+/// * A glow for Bun's coat alone, 0 in daylight, 0.5 in a cave and up to 1 on a clear night, so he stays the warmest thing in a dark
+///   place. Rahn has none: he sleeps by a fire or in the sun.
+///
+/// **Speed, landings and a wet coat have no numbers of their own.** They are in the bones and in `lean` already: speed lays the hair back,
+/// a landing presses it down, and Bun out of the water shakes. His coat does not turn darker when it is wet, and the look keeps
+/// it so.
+///
+/// All of these move only the hair. How much is set by how far along a hair a point is, 0 at the root to 1 at the tip, times itself: the
+/// root stays put, half way up gets a quarter, the tip gets all of it.
+namespace dogs
+
+@repr(C) @derive(Copy)
+pub struct Coat {
+    /// How far the tips lean from their roots, in meters along the world's axes. At a gallop about a centimeter, straight back. At most
+    /// 3.5 centimeters, in a shake. Up and down it stays between 1.5 centimeters below, after a hard landing, and 0.8 above. The
+    /// undercoat and the skin do not lean.
+    pub lean: math.Vec3 = math.Vec3 {}
+    /// How far the feathering at the end of each ear fans out from his head, in meters: 0 hanging still, up to 0.036. It also rises, by
+    /// 0.36 of that. Left moves along the model's `+x` and right along `-x`.
+    pub fringe_left: f32 = 0.0
+    pub fringe_right: f32 = 0.0
+    /// Where his left ear begins and where it folds, in the model at rest. They say which hairs belong to the ears, the same on both
+    /// sides. The fan is the product of three soft steps on a hair's place at rest: its distance from the middle, from `ear.x` to
+    /// `ear_fold.x`; its height, from 0.64 to 0.8 of `ear_fold.y`; and how far forward it is, from 0 to `ear_fold.z`.
+    pub ear: math.Vec3 = math.Vec3 {}
+    pub ear_fold: math.Vec3 = math.Vec3 {}
+    /// 0 for a lens 0.7 m or more from Bun, up to 1 against his coat. The hair, the skin and the face thin out in front of such a lens:
+    /// fully below 0.49 m from a point 0.31 m over his paws, not at all from 0.86 m, softly between, and times this number.
+    pub near: f32 = 0.0
+}

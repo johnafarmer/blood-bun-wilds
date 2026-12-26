@@ -1,0 +1,186 @@
+/// A row of small wounds, each cut on purpose. What matters is that the compiler finds the place.
+namespace ichor
+
+priv const PATIENT: str = """
+material { tint: vec3, map: texture, deep: texture<depth>, many: i32, dark: u32 }
+input { at: vec3, uv: vec2 }
+varying { uv: vec2 }
+output { color: vec4 }
+fn vertex() -> vec4 {
+    varying.uv = input.uv
+    vec4(input.at, 1)
+}
+fn fragment() {
+    let uv = varying.uv
+    output.color = vec4(1)
+HERE
+}
+"""
+
+/// Where a line hurts in the middle of a healthy fragment stage: its line, counted from the cut, and its column. (0, 0) is healthy.
+priv fn stab(line: str) -> (u64, u64) { feel(PATIENT.replace("HERE", line), 11) }
+
+/// The same for something at the top of the file.
+priv fn stab_top(line: str) -> (u64, u64) { feel("$line\n${PATIENT.replace("HERE", "")}", 0) }
+
+priv fn feel(source: str, above: u64) -> (u64, u64) {
+    match move (try compile(Source { file: "patient.ichor", text: source.clone() }, Shelf {})) { .Ok(_) => (0, 0), .Err(w) => (w.line - above, w.column) }
+}
+
+priv const HEALTHY: (u64, u64) = (0, 0)
+
+test "a healthy shader has no wounds" {
+    assert stab("") == HEALTHY
+    assert stab("let a = if uv.x > 0 { vec3(1) } else { material.tint }") == HEALTHY
+    assert stab("let a = 1 +\n    2") == HEALTHY
+    assert stab("let a = 1\n    - 2") == HEALTHY
+    assert stab("let a = (1\n-2)") == HEALTHY
+}
+
+test "types that do not mix bleed at the operator" {
+    assert stab("let a = uv + material.tint") == (1, 12)
+    assert stab("let a = 1 / 3") == (1, 11)
+    assert stab("let a = material.many * 0.5") == (1, 25)
+    assert stab("let a = uv < material.tint.xy") == (1, 12)
+    assert stab("let a = uv.x < uv.y < 1") == (1, 21)
+    assert stab("let a = material.many & material.dark") == (1, 23)
+}
+
+test "a value of the wrong type bleeds where it stands" {
+    assert stab("let a: i32 = 1.5") == (1, 14)
+    assert stab("let a: u32 = -1") == (1, 14)
+    assert stab("let a = 1e60") == (1, 9)
+    assert stab("let a = 3000000000") == (1, 9)
+    assert stab("let a = uv.x > 0.5 && 1") == (1, 23)
+    assert stab("let a = vec3(1, 2)") == (1, 9)
+    assert stab("let a = [1, 2][2]") == (1, 16)
+    assert stab("let a = 5 % 0") == (1, 13)
+    assert stab("let a = smoothstep(1, 0, uv.x)") == (1, 20)
+    assert stab("uv.x + 1") == (1, 6)
+}
+
+test "names that mean nothing bleed" {
+    assert stab("let a = nope") == (1, 9)
+    assert stab("let a = lerp(1, 2, 3)") == (1, 9)
+    assert stab("let a = uv.z") == (1, 12)
+    assert stab("output.colr = 1") == (1, 8)
+    assert stab("let a = material") == (1, 9)
+    assert stab("if uv.x > 0 { let b = 1 }\nlet a = b") == (2, 9)
+}
+
+test "a texture is never read where neighbours may be missing" {
+    assert stab("let a = if uv.x > 0 { material.map.sample(uv) } else { vec4(0) }") == (1, 36)
+    assert stab("let a = if material.dark != 0 { material.map.sample(uv) } else { vec4(0) }") == HEALTHY
+    assert stab("let a = if uv.x > 0 { material.map.sample_level(uv, 0) } else { vec4(0) }") == HEALTHY
+    assert stab("if uv.x > 0 { return }\nlet a = material.map.sample(uv)") == (2, 22)
+    // Whoever is thrown away still helps the others.
+    assert stab("if uv.x > 0 { discard }\nlet a = material.map.sample(uv)") == HEALTHY
+    assert stab("let on = 0\nfor i in 0..3 {\nif on > 1 { let c = dpdx(uv) }\non += i32(uv.x)\n}") == (3, 21)
+    assert stab("for i in 0..3 {\nlet c = dpdx(uv)\nif uv.x > f32(i) { return }\n}") == (2, 9)
+}
+
+test "every stage keeps to its own" {
+    assert stab("let a = input.at") == (1, 15)
+    assert stab("let a = vertex.index") == (1, 16)
+    assert stab("let a = output.color") == (1, 9)
+    assert stab("varying.uv = uv") == (1, 1)
+    assert stab("material.tint = vec3(1)") == (1, 1)
+    assert compile_lines("fn vertex() -> vec4 { dpdx(vec4(1)) }") == 1
+    assert compile_lines("output { a: vec4, b: vec4 }\nfn vertex() -> vec4 { vec4(1) }\nfn fragment() { output.a = vec4(1) }") == 1
+    assert compile_lines("varying { a: f32 }\nfn vertex() -> vec4 {\nif vertex.index > 1 { varying.a = 1 }\nvec4(1)\n}") == 1
+    assert compile_lines("fn fragment() {}") == 1
+}
+
+priv fn compile_lines(source: str) -> u64 { feel(source, 0).0 }
+
+test "only what may be written is written" {
+    assert stab("for i in 0..4 { i = 2 }") == (1, 17)
+    assert stab("uv.xy = uv") == (1, 4)
+    assert stab("a = 1") == (1, 1)
+    assert stab("let b = 0\nlet a = (if uv.x > 0 { b = 1; 2 } else { 3 }) + b") == (2, 10)
+}
+
+test "only a position can ask to match another pass and the choice is made before drawing" {
+    assert compile_lines("@invariant fn vertex() -> vec4 { vec4(1) }") == 0
+    assert compile_lines("fn vertex() -> vec4 { vec4(1) }\n@invariant fn fragment() {}") == 2
+    assert compile_lines("@invariant fn elsewhere() {}") == 1
+    assert compile_lines("@invariant(3) fn vertex() -> vec4 { vec4(1) }") == 1
+    assert compile_lines("frame { size: f32 }\n@invariant(frame.size > 0) fn vertex() -> vec4 { vec4(1) }") == 2
+}
+
+test "the canvas has one mark, one place for it, and no agreed first row" {
+    assert compile_lines("@canvas fn vertex() -> vec4 { vec4(1) }") == 0
+    assert compile_lines("fn vertex() -> vec4 { vec4(1) }\n@canvas fn a() {}") == 2
+    assert compile_lines("@screen fn vertex() -> vec4 { vec4(1) }") == 1
+    assert compile_lines("output { a: vec2 }\n@canvas fn vertex() -> vec4 { vec4(1) }\nfn fragment() { output.a = pixel.at }") == 3
+}
+
+test "a function for both sides only sees what it is handed" {
+    assert stab_top("@both fn a(p: vec2) -> f32 { length(p) }") == HEALTHY
+    assert stab_top("@both fn a() -> f32 {\nf32(material.many)\n}") == (2, 14)
+    assert stab_top("fn b() -> vec3 {\ndpdx(material.tint)\n}\n@both fn a() -> f32 { b().x }") == (2, 1)
+    assert stab_top("@both fn a(m: mat3) -> f32 { m[0].x }") == (1, 12)
+    assert stab_top("struct Frame { x: f32 }\n@both fn a(p: Frame) -> f32 { p.x }") == (1, 8)
+    assert stab_top("@both fn vertex() -> vec4 { vec4(1) }") == (1, 2)
+    assert feel_both("choice N = 1\nvariants {\na: N = 1\nb: N = 2\n}\n@both fn c() -> f32 { f32(N) }", "") == "leaf.ichor b 4"
+}
+
+test "what is left open bleeds" {
+    assert stab("let a = @") == (1, 9)
+    assert stab("let a = 0x") == (1, 9)
+    assert stab("while true {}") == (1, 1)
+    assert stab_top("object { a: f32") == (2, 10)
+}
+
+test "the top of a file is looked over too" {
+    assert stab_top("fn dot() -> f32 { 1 }") == (1, 4)
+    assert stab_top("struct A { a: A }") == (1, 8)
+    assert stab_top("object { on: bool }") == (1, 10)
+    assert stab_top("object { row: [f32; 4] }") == (1, 10)
+    assert stab_top("object { big: [mat4; 300] }") == (1, 1)
+    assert stab_top("const A = B\nconst B = A\nobject { r: [vec4; A] }") == (2, 11)
+    assert stab_top("object { a: f32\na: f32 }") == (2, 1)
+    assert compile_lines("fn a() -> f32 { b() }\nfn b() -> f32 { a() }\nfn vertex() -> vec4 { vec4(a()) }") == 2
+    assert compile_lines("fn a() -> f32 {\nlet b = 1.0\n}\nfn vertex() -> vec4 { vec4(a()) }") == 3
+}
+
+/// Where a shader that uses `air` hurts, by file, variant and line.
+priv fn feel_both(shader: str, air: str) -> str {
+    let shelf = Shelf { sources: [Source { file: "air.ichor", text: air.clone() }] }
+    match move (try compile(Source { file: "leaf.ichor", text: "$shader\nfn vertex() -> vec4 { vec4(1) }" }, shelf)) {
+        .Ok(_) => "healthy"
+        .Err(w) => "${w.file} ${w.cut} ${w.line}"
+    }
+}
+
+test "a wound in a shared file is found in that file" {
+    assert feel_both("use air", "use leaf\nconst A = 1") == "healthy"
+    assert feel_both("use air\nuse air", "const A = 1") == "healthy"
+    assert feel_both("use air", "\nfrane { a: f32 }") == "air.ichor  2"
+    assert feel_both("use air\nconst A = 1", "const A = 1") == "air.ichor  1"
+    assert feel_both("use water", "") == "leaf.ichor  1"
+}
+
+test "a variant says which one hurts" {
+    let three = "variants {\na: N = 1\nb: N = 2\n}\n"
+    assert feel_both("choice N = 1\n${three}object { a: f32 }", "") == "healthy"
+    assert feel_both("choice N = 1\n${three}object { a: [vec4; N] }", "") == "leaf.ichor b 6"
+    assert feel_both("choice N = 1.5\n${three}object { a: f32 }", "") == "healthy"
+    assert feel_both("choice N = true\n${three}object { a: f32 }", "") == "leaf.ichor a 3"
+    assert feel_both("const N = 1\n$three", "") == "leaf.ichor a 3"
+    assert feel_both("choice N = 1\nobject { a: f32 if N == 1 }", "") == "leaf.ichor  2"
+    assert feel_both("object { a: texture if object.b, b: bool }", "") == "leaf.ichor  1"
+}
+
+test "no source makes the compiler itself bleed" (seed: u64) {
+    // Cuts pieces out of a healthy shader and sews them back in the wrong place.
+    let rng = std.rand.seeded(seed)
+    for _ in 0..25 {
+        let from = rng.below(PATIENT.len())
+        let to = from + rng.below(PATIENT.len() - from)
+        let at = rng.below(PATIENT.len())
+        let _ = feel("${PATIENT[0..at]}${PATIENT[from..to]}${PATIENT[at..PATIENT.len()]}", 0)
+        let _ = feel(PATIENT[0..at], 0)
+    }
+    assert true
+}

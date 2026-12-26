@@ -1,0 +1,158 @@
+/// The delivery, as the camera tells it: Bun arrives, their noses meet, and they fall asleep in the sun. Three calm shots, and no cuts
+/// but one through a wall that would be in the way.
+namespace gaze
+
+/// Seconds to come in through a door and round to the first shot, to the other shots, and to a shot when the screen changes its shape.
+priv const WAY_IN_TIME: f64 = 3.6
+priv const ARRIVAL_TIME: f64 = 0.9
+priv const HEADS_TIME: f64 = 1.4
+priv const RISE_TIME: f64 = 3.0
+priv const RESIZE_TIME: f64 = 0.4
+/// The same for the last shot and for the room it makes for the words, when the player skips ahead, and with less motion.
+priv const SKIP_RISE_TIME: f64 = 0.75
+priv const SKIP_CROP_TIME: f64 = 0.6
+priv const CALM_CROP_TIME: f64 = 0.3
+/// Seconds before the last beat from which an end counts as its own, and not as skipped.
+priv const DONE_MARGIN: f64 = 0.1
+
+@repr(C)
+priv struct Delivery {
+    pictures: Pictures = Pictures {}
+    arrived: bool = false
+    met: bool = false
+    rising: bool = false
+    /// The shape of the screen the shot in force was made for, or 0.
+    shaped: f64 = 0.0
+    /// Seconds into the delivery at which a camera on its way in through a door comes to rest.
+    in_at: f64 = 0.0
+    /// How far the picture has made room for the words.
+    room_made: f64 = 0.0
+    /// The last moment of the delivery that was seen, or minus infinity.
+    last: f64 = 0.0
+    done: bool = false
+    easing: bool = false
+    eased: f64 = 0.0
+    eased_from: f64 = 0.0
+}
+
+/// Forgets a delivery. The pictures stay, since they only change with the screen.
+priv fn delivery_reset(mut d: Delivery) {
+    d.arrived = false
+    d.met = false
+    d.rising = false
+    d.shaped = 0.0
+    d.in_at = std.f64.NEG_INFINITY
+    d.room_made = 0.0
+    d.last = std.f64.NEG_INFINITY
+    d.done = false
+    d.easing = false
+    d.eased = 0.0
+}
+
+/// Goes to a shot: through the door if the camera is still outside. With the camera behind the open door, say, there is no way round in
+/// time. Then it is there at once, which leads through no wall.
+priv fn go_to<F: Feeler>(mut d: Delivery, mut shot: Shot, s: Sense<F>, den: Den, pose: Pose, seconds: f64, him: Spot, now: f64) {
+    let eye = shot.shown.eye
+    let target = Target { pose, seconds }
+    if way_in(s.bones, den, eye, above(him, PIVOT_Y), pose.eye, false) is .Some(via) {
+        if way_is_clear(s, eye, via, pose.eye) {
+            d.in_at = now + WAY_IN_TIME
+            target.via = via
+            target.seconds = WAY_IN_TIME
+        } else {
+            target.seconds = 0.0
+        }
+    }
+    take_shot(mut shot, target)
+    d.shaped = d.pictures.aspect
+}
+
+/// Reads the beats and moves the camera on. `skipped` seconds take the place of a shot's own when the player skipped ahead, or 0.
+priv fn play_beat<F: Feeler>(mut d: Delivery, mut shot: Shot, s: Sense<F>, den: Den, beat: marrow.What, skipped: f64, him: Spot, now: f64) {
+    if beat == .Arrive && !d.arrived {
+        d.arrived = true
+        let pose = d.pictures.arrival
+        go_to(mut d, mut shot, s, den, pose, if skipped > 0.0 { skipped } else { ARRIVAL_TIME }, him, now)
+    } else if beat == .Noses && !d.met {
+        d.met = true
+        let pose = d.pictures.heads
+        go_to(mut d, mut shot, s, den, pose, if skipped > 0.0 { skipped } else { HEADS_TIME }, him, now)
+    } else if beat == .Sigh && !d.rising {
+        d.rising = true
+        let pose = d.pictures.rise
+        go_to(mut d, mut shot, s, den, pose, if skipped > 0.0 { skipped } else { RISE_TIME }, him, now)
+    }
+}
+
+/// Before the camera moves in a frame.
+priv fn delivery_step<F: Feeler>(mut d: Delivery, mut shot: Shot, s: Sense<F>, dt: f64, beat: marrow.Beat, stage: Staging, aspect: f64, him: Spot) {
+    let done = beat.run.phase == .Done
+    if !done && beat.run.phase != .Delivery {
+        delivery_reset(mut d)
+        return
+    }
+    if d.pictures.aspect == 0.0 || std.f64.abs(d.pictures.aspect - aspect) > 0.000001 { compose_all(mut d.pictures, s.bones, stage, aspect) }
+    let t = beat.run.phase_time.to_f64()
+    let now = if done { t + END_TIME } else { t }
+    let skipped = done && d.last < END_TIME - DONE_MARGIN
+    let hurry = if beat.calm { CALM_CROP_TIME } else { SKIP_RISE_TIME }
+    let instead = if skipped { hurry } else { 0.0 }
+    let was_rising = d.rising
+    for i in 0..beat.deed_count.to_u64() { play_beat(mut d, mut shot, s, stage.den, beat.deeds[i].what, instead, him, now) }
+    if !done { play_beat(mut d, mut shot, s, stage.den, .Arrive, 0.0, him, now) }
+    if done { play_beat(mut d, mut shot, s, stage.den, .Sigh, instead, him, now) }
+    if skipped && !d.done && was_rising && d.last >= SIGH_TIME {
+        take_shot(mut shot, Target { pose: d.pictures.rise, seconds: hurry })
+        d.shaped = aspect
+    }
+    if d.shaped > 0.0 && std.f64.abs(aspect - d.shaped) > 0.000001 { reshape(mut d, mut shot, s, stage.den, beat.calm, him, now) }
+    make_room(mut d, dt, beat.calm, done, t)
+}
+
+/// The screen has changed its shape, so the shot in force moves to where the new one is.
+priv fn reshape<F: Feeler>(mut d: Delivery, mut shot: Shot, s: Sense<F>, den: Den, calm: bool, him: Spot, now: f64) {
+    let pose = if d.rising { d.pictures.rise } else if d.met { d.pictures.heads } else { d.pictures.arrival }
+    let target = Target { pose, seconds: if calm { 0.0 } else { RESIZE_TIME } }
+    // Halfway through a door the way goes on, or a straight line would lead into the wall.
+    let left = d.in_at - now
+    if left > 0.0 {
+        if way_in(s.bones, den, shot.shown.eye, above(him, PIVOT_Y), pose.eye, true) is .Some(via) {
+            target.via = via
+            target.seconds = std.f64.max(RESIZE_TIME, left)
+            target.lens = fov_for(d.pictures.aspect)
+        }
+    }
+    take_shot(mut shot, target)
+    d.shaped = d.pictures.aspect
+}
+
+/// Moves the picture aside for the words once Bun has curled up, or soon after the player skipped ahead.
+priv fn make_room(mut d: Delivery, dt: f64, calm: bool, done: bool, t: f64) {
+    if !done {
+        d.last = t
+        let seconds = if calm { CALM_CROP_TIME } else { END_TIME - CURL_TIME }
+        d.room_made = if t > CURL_TIME { smooth(0.0, 1.0, clamp((t - CURL_TIME) / seconds, 0.0, 1.0)) } else { 0.0 }
+        return
+    }
+    if !d.done {
+        d.done = true
+        d.easing = d.last < END_TIME - DONE_MARGIN
+        d.eased_from = d.room_made
+        d.eased = 0.0
+    }
+    if d.easing {
+        d.eased += dt
+        let seconds = if calm { CALM_CROP_TIME } else { SKIP_CROP_TIME }
+        d.room_made = d.eased_from + (1.0 - d.eased_from) * smooth(0.0, 1.0, clamp(d.eased / seconds, 0.0, 1.0))
+        d.easing = d.eased < seconds
+    }
+    if !d.easing { d.room_made = 1.0 }
+}
+
+/// The part of the picture that is shown.
+priv fn crop_now(d: Delivery) -> math.Vec4 {
+    let k = d.room_made.to_f32()
+    let c = d.pictures.crop
+    if k <= 0.0 { return math.Vec4 { z: 1.0, w: 1.0 } }
+    math.Vec4 { x: c.x * k, y: c.y * k, z: 1.0 + (c.z - 1.0) * k, w: 1.0 + (c.w - 1.0) * k }
+}

@@ -1,0 +1,158 @@
+/// What floats on the water: every word, count and button over the ride, and what is kept of it. The menus are the same as in every world.
+/// `gills` calls the functions here that begin with `lids`, and says what the ride is doing:
+///
+/// * `g.swim.stage`, `Waiting`, `Riding` or `Home`, and `g.swim.paused`
+/// * the beat has the phase, the clock, the count, and each berry, jump and dash as it happens
+/// * `set_off(mut g)`, `pause(mut g)`, `go_on(mut g)`, `again(mut g)` and `leave(mut g)`
+namespace gills
+
+/// Meters into the second part from where on he can jump off the top anywhere. Before that the lip still opens and closes.
+priv const OPENS: f32 = 30.0
+/// How close the curl has to come until it is over him, and in the long barrel, where it always is, until the foam is after him. It has let
+/// him go when it is this far off. And below the last one, between two sets, the water is calm.
+priv const OVER_HIM: f32 = 0.44
+priv const AFTER_HIM: f32 = 0.6
+priv const LET_GO: f32 = 0.36
+priv const CALM: f32 = 0.3
+/// Seconds the board has lain still on the sand before the card comes up.
+priv const SETTLED: f64 = 1.4
+/// Its name in saves.
+priv const RIDE_ID: str = "surf"
+
+@repr(C)
+struct Lids {
+    skin: skin.Skin
+    keep: skin.Keep
+    /// He is home and the card is up.
+    ended: bool
+    /// The machine itself asks for less motion.
+    calm: bool
+    /// The curl is over him, and how often the wave took him along on this ride.
+    curled: bool
+    tumbles: u32
+    gurgle: Gurgle
+}
+
+/// The page is there, and nothing is drawn yet. Handles made here stay for good.
+fn open_lids(mut g: Gills) needs { veins.Page } {
+    g.lids.keep.open()
+    let save = g.lids.keep.read()
+    g.lids.calm = g.calm
+    g.lids.skin.start(skin.shown_settings(save.settings), save.prompts)
+    g.lids.skin.set_world(skin.RIDE, 0, 0)
+    // A word in the page's address comes before what the player chose.
+    if !asked("low") && !asked("medium") && !asked("ultra") { g.tier = choice(g.lids) ?? g.tier }
+    take_settings(mut g)
+    open_gurgle(mut g)
+    lids_wait(mut g, 0.0)
+}
+
+/// How much of what the first picture needs is here, 0 to 1.
+fn lids_wait(mut g: Gills, part: f64) needs { veins.Page } {
+    ask_for_songs(mut g)
+    if g.swim.stage == .Waiting { g.lids.skin.show_loading(part, skin.RIDE) }
+}
+
+/// True for an event that was only about sound. Every event asks here first.
+fn lids_listen(mut g: Gills, code: i32) -> bool needs { veins.Page } { gurgle_hears(mut g, code) }
+
+/// Events 40 to 59 are the menus' own. What was pressed is carried out at once.
+fn lids_hear(mut g: Gills, code: i32) needs { veins.Page } {
+    if code < skin.FIRST || code > skin.LAST { return }
+    g.lids.skin.hear(code)
+    carry_out(mut g)
+}
+
+/// Everything is ready for the first wave, and nobody has to press anything for it. Whoever looks away while it loads finds it waiting.
+fn lids_ready(mut g: Gills) needs { veins.Page } {
+    g.lids.skin.hide_all()
+    set_off(mut g)
+    if g.hidden { pause(mut g) }
+}
+
+/// Once a picture, after it was drawn, and in a pause too. `now` is the browser's clock in seconds.
+fn lids_look(mut g: Gills, now: f64) needs { veins.Page } {
+    gurgle(mut g)
+    g.beat.zone = school(g.trip.ride.along.to_f32())
+    // What is taught is the jump off the top. A hop on the wall, always the last deed there is, is not that yet.
+    if g.trip.did == .Hopped && !g.swim.paused && g.beat.deed_count > 0 { g.beat.deed_count -= 1 }
+    if g.swim.is_riding() { feel_wave(mut g) }
+    let thumb = g.nerves.thumb()
+    g.lids.skin.update(g.beat, skin.Thumb { active: thumb.active, origin_x: thumb.origin_x, origin_y: thumb.origin_y, x: thumb.x, y: thumb.y }, now)
+    if g.swim.stage == .Home && g.swim.since >= SETTLED && !g.lids.ended {
+        g.lids.ended = true
+        bring_home(g.lids.keep, g.berries())
+        g.lids.skin.show_ending(skin.Trip { berries: g.berries(), tumbles: g.lids.tumbles }, now)
+    }
+    carry_out(mut g)
+}
+
+/// Tells the menus what the wave does with him, for two of its lessons and for the card.
+priv fn feel_wave(mut g: Gills) {
+    // Once the foam has him there is nothing left to teach.
+    let water = if g.trip.ride.is_washed() { skin.Water.Lively } else { water_at(g.lids.curled, g.trip.ride.danger(), g.trip.ride.along.to_f32()) }
+    g.lids.curled = water == .Curling
+    g.lids.skin.feel_wave(water)
+    if g.trip.did == .Washed { g.lids.tumbles += 1 }
+    // The ear has its own sound for it, so only the menus hear of the spin by this name.
+    if g.trip.did == .Spun { say(mut g.beat, .Whirl, 0, g.trip) }
+}
+
+priv fn water_at(curled: bool, danger: f32, along: f32) -> skin.Water {
+    let near = if along < rush.INSIDE { OVER_HIM } else { AFTER_HIM }
+    if danger > (if curled { LET_GO } else { near }) { .Curling } else if danger < CALM { .Calm } else { .Lively }
+}
+
+/// What is taught where: his first turns, then the jump off the top, and from the arch on nothing. There is enough to look at.
+priv fn school(along: f32) -> u32 { if along < rush.FLY + OPENS { 0 } else if along < rush.ARCH { 1 } else { 2 } }
+
+/// Only the berries, and only the most of them. Nobody looked at a clock.
+priv fn bring_home(keep: skin.Keep, berries: u32) needs { veins.Page } {
+    let save = keep.read()
+    save.pour(RIDE_ID, pulse.Best { berries })
+    keep.write(save)
+}
+
+/// The picture the player chose. None leaves it to the game.
+priv fn choice(l: Lids) -> Option<flesh.Tier> {
+    match l.skin.settings().quality { .Auto => .None, .Low => .Some(.Low), .Medium => .Some(.Medium), .High => .Some(.High), .Ultra => .Some(.Ultra) }
+}
+
+priv fn take_settings(mut g: Gills) {
+    let s = g.lids.skin.settings()
+    g.nerves.tune(s.look_speed, s.invert)
+    g.calm = g.lids.calm || s.less_motion
+    tune_gurgle(mut g)
+}
+
+/// Everything the player asked for since the last time, in order.
+priv fn carry_out(mut g: Gills) needs { veins.Page } {
+    while g.lids.skin.next() is .Some(errand) {
+        match errand {
+            .Play | .Restart => {
+                g.lids.ended = false
+                g.lids.curled = false
+                g.lids.tumbles = 0
+                g.lids.skin.hide_all()
+                again(mut g)
+            }
+            .Resume => go_on(mut g)
+            .Pause => pause(mut g)
+            .Title => leave(mut g)
+            .Learned(lesson) => g.lids.keep.learn(lesson)
+            .Settings => {
+                g.lids.keep.settle(g.lids.skin.settings())
+                take_settings(mut g)
+                if g.stamina.heed(choice(g.lids), g.tier) { take_pace(mut g) }
+            }
+            .Thumbs => {
+                let at = g.lids.skin.layout()
+                g.nerves.lay_out(region_of(at.jump), region_of(at.dash), region_of(at.spin), at.stick_on_right)
+            }
+            // Nothing out here can be skipped, gone back to or found.
+            .Checkpoint | .Skip | .Travel(_) | .Found(_) => {}
+        }
+    }
+}
+
+priv fn region_of(r: skin.Region) -> nerves.Region { nerves.Region { left: r.left, top: r.top, right: r.right, bottom: r.bottom } }

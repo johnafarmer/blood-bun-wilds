@@ -1,0 +1,185 @@
+/// What stands and lies along the shore, all of it from the coast's own pieces: cliffs, stacks, boulders, driftwood and scrub.
+namespace flesh.instep
+
+/// What a piece is here. Most of the shore is seen from far away, so nothing on it is ever left out for its distance.
+fn shore_trait(name: str) -> flesh.stone.Trait {
+    if name.starts_with("sea-cliff") || name.starts_with("stack-") { return flesh.stone.Trait { stuff: .Wall, landmark: true, crowned: name == "stack-b", fringed: true } }
+    if name.starts_with("drift-") { return flesh.stone.Trait { stuff: .Wood, landmark: true } }
+    if name.starts_with("channel-stone") || name.starts_with("pool-slab") { return flesh.stone.Trait { stuff: .Rock, landmark: true } }
+    flesh.stone.Trait { stuff: .None }
+}
+
+/// Which place a piece is counted from.
+@derive(Copy, Eq)
+priv enum From { Start, Arch, Quilt }
+
+priv fn Places.of(p: Places, from: From) -> f32 {
+    match from {
+        .Start => 0.0
+        .Arch => p.arch.z
+        .Quilt => p.quilt.z
+    }
+}
+
+/// Set down by hand: which piece, where along the ride, how far inland, its yaw, how much it leans back, and its size.
+priv const SET: [(str, From, f32, f32, f32, f32, f32); 25] = [
+    // A great silver trunk lies far out on the sand, where the barrel opens on it.
+    ("drift-trunk-great", .Quilt, -13.0, 25.0, 1.9, -0.04, 4.0), ("drift-snag", .Quilt, -12.0, 24.0, 1.25, -0.95, 5.0)
+    ("drift-snag", .Quilt, -13.0, 21.0, 4.3, -0.62, 4.4)
+    ("drift-log-a", .Quilt, -128.0, 7.0, 0.5, 0.0, 1.3), ("drift-log-b", .Start, 230.0, 8.0, 1.2, 0.0, 1.6)
+    ("drift-snag", .Start, 520.0, 9.0, 2.0, 0.0, 2.0), ("drift-log-a", .Arch, -110.0, 10.0, 0.3, 0.0, 1.5)
+    ("drift-trunk-great", .Arch, 150.0, 8.0, 1.0, 0.0, 1.5), ("drift-log-b", .Arch, 420.0, 7.0, 2.4, 0.0, 1.5)
+    // A corner has come down on either side of the green slope before the arch.
+    ("channel-stone-a", .Arch, -140.0, 9.0, 0.3, 0.2, 8.0), ("channel-stone-b", .Arch, -147.0, 4.0, 2.1, 0.0, 6.5)
+    ("channel-stone-a", .Arch, -152.0, 12.0, 4.0, 0.3, 5.0), ("channel-stone-b", .Arch, -134.0, 1.0, 1.0, 0.0, 4.0)
+    ("channel-stone-b", .Arch, -98.0, 13.0, 5.0, -0.2, 7.0), ("channel-stone-a", .Arch, -92.0, 6.0, 2.7, 0.0, 5.0)
+    ("channel-stone-a", .Arch, -372.0, 7.0, 1.9, 0.1, 8.5), ("channel-stone-b", .Arch, -364.0, 3.0, 0.2, 0.0, 5.5)
+    ("channel-stone-b", .Arch, 30.0, 8.0, 3.3, 0.1, 6.0)
+    ("stack-a", .Arch, 190.0, -26.0, 0.4, 0.0, 1.5), ("stack-b", .Arch, 214.0, -17.0, 1.9, 0.0, 1.0)
+    ("stack-a", .Start, 640.0, -20.0, 2.6, 0.0, 1.25), ("stack-b", .Start, 655.0, -31.0, 0.2, 0.0, 0.9)
+    // The headland past the quilt runs out into the sea in rocks.
+    ("channel-stone-a", .Quilt, 207.0, -4.0, 0.4, 0.0, 9.0), ("channel-stone-b", .Quilt, 203.0, -13.0, 1.7, 0.0, 7.0)
+    ("channel-stone-a", .Quilt, 209.0, -21.0, 2.9, 0.0, 4.5)
+]
+
+/// One piece by its name in the coast's kits, and where it goes.
+struct Find { name: str, placed: marrow.Placed }
+
+/// The same with the numbers the bag has for them. `bag` is the coast's shapes.
+fn Places.dress(p: Places, bag: bank.Bag, sand: (f32, f32) -> f32) -> Vec<marrow.Placed> {
+    let out: Vec<marrow.Placed> = []
+    for f in p.strew(sand) {
+        let placed = f.placed
+        let .Some(piece) = bag.piece_named(f.name) else { continue }
+        placed.piece = piece.to_u32()
+        out.push(placed)
+    }
+    out
+}
+
+/// Lays out everything hard.
+fn Places.strew(p: Places, sand: (f32, f32) -> f32) -> Vec<Find> {
+    let out: Vec<Find> = []
+    p.strew_nook(mut out, sand)
+    let dice = marrow.Seed.new(1896)
+    for (name, from, off, inland, yaw, lean, scale) in SET {
+        let along = p.of(from) + off
+        let x = p.edge(along, sand) - inland
+        let y = p.height(x, along, sand) - 0.08 * scale
+        // Stacks stand on the sea bed.
+        if inland < 0.0 { y = if name.starts_with("stack") { -1.6 } else { -0.3 * scale } }
+        out.push(Find { name: name.clone(), placed: marrow.Placed { at: math.Vec3.new(x, y, along), yaw, pitch: lean, scale } })
+    }
+    // Cliffs shoulder to shoulder, wherever the land breaks off.
+    let along = FIRST + 40.0
+    while along < p.quilt.z + 28.0 {
+        let here = p.lie(along)
+        let step: f32 = 8.0
+        if here.cliff > 3.5 && near(along - p.arch.z, 22.0, 24.0) == 0.0 {
+            let edge = p.edge(along, sand)
+            let back = here.beach + 17.0 + 3.0 * (dice.next().to_f32() - 0.5)
+            let foot = p.height_in(here, edge, edge - here.beach - 12.0, along, sand) - 1.0
+            let top = p.height_in(here, edge, edge - here.beach - 26.0, along, sand) + 0.2
+            let first = dice.next() < 0.62
+            let scale = (top - foot) / (if first { 10.0 } else { 7.0 }) * (0.92 + 0.2 * dice.next().to_f32())
+            // It looks out over the water, square to its edge.
+            let slant = (p.edge(along + 6.0, sand) - p.edge(along - 6.0, sand)) / 12.0
+            let yaw = std.f32.atan2(1.0, -slant) + 0.7 * (dice.next().to_f32() - 0.5)
+            out.push(Find { name: if first { "sea-cliff-a" } else { "sea-cliff-b" }, placed: marrow.Placed { at: math.Vec3.new(edge - back, foot, along), yaw, scale } })
+            step = scale * if first { 5.0 } else { 4.0 }
+        }
+        along += step
+    }
+    // Boulders at the water's edge, under the cliffs more than elsewhere.
+    for _ in 0..150 {
+        let at = marrow.lerp(FIRST + 60.0, p.quilt.z + 430.0, dice.next().to_f32())
+        let here = p.lie(at)
+        let luck = dice.next().to_f32()
+        let inland = -6.0 + 20.0 * dice.next().to_f32()
+        let size = 1.2 + 3.4 * dice.next().to_f32() * dice.next().to_f32()
+        let yaw = 6.28 * dice.next().to_f32()
+        let which = dice.next()
+        // None where he comes ashore.
+        if luck > here.cliff / 11.0 || near(at - p.quilt.z, 60.0, 61.0) > 0.0 { continue }
+        let x = p.edge(at, sand) - inland
+        let placed = marrow.Placed { at: math.Vec3.new(x, p.height(x, at, sand) - 0.25 * size, at), yaw, scale: size }
+        out.push(Find { name: if which < 0.5 { "channel-stone-a" } else { "channel-stone-b" }, placed })
+    }
+    out
+}
+
+/// Bushes and wind-bent pines on the hills, thickest in the hollows, on their way.
+pub struct Scrub { dice: marrow.Seed, tries: u32 = 0, shrubs: Vec<marrow.Shrub> = [] }
+
+fn Scrub.new() -> Scrub { Scrub { dice: marrow.Seed.new(2417) } }
+
+/// Looks at a few dozen more places for one. True after the last.
+fn Places.plant(p: Places, mut s: Scrub, sand: (f32, f32) -> f32) -> bool {
+    let last = p.quilt.z + 560.0
+    s.tries += 50
+    for _ in 0..50 {
+        let along = marrow.lerp(FIRST, last, s.dice.next().to_f32())
+        let far = s.dice.next().to_f32()
+        let inland = 14.0 + 195.0 * far * std.f32.sqrt(far)
+        let (yaw, size, shade, luck) = (6.28 * s.dice.next().to_f32(), s.dice.next().to_f32(), s.dice.next().to_f32(), s.dice.next().to_f32())
+        let here = p.lie(along)
+        // They creep down among the dunes and leave the face of the cliff free.
+        let dune = inland - here.beach
+        if dune < 4.0 || (here.cliff > 2.0 && dune > 11.0 && dune < 21.0) { continue }
+        if dune < 12.0 { size *= 0.35 }
+        if luck > 0.975 {
+            p.plant_arch(mut s, (along - FIRST) / (last - FIRST), yaw, size, shade)
+            continue
+        }
+        let x = p.edge(along, sand) - inland
+        let thick = 0.5 + 0.5 * grain(math.Vec3.new(x / 34.0, 8.5, along / 34.0)) + 0.22 * grain(math.Vec3.new(x / 11.0, 8.5, along / 11.0))
+        if luck > marrow.smoothstep(0.4, 0.75, thick) * here.bushes { continue }
+        let tree = luck < 0.012
+        let at = math.Vec3.new(x, p.height(x, along, sand) - 0.15, along)
+        s.shrubs.push(marrow.Shrub { at, yaw, size: if tree { 0.6 + 0.5 * size } else { 2.4 + 4.0 * size * size }, shade, along: p.slot(along), tree })
+    }
+    s.tries >= 9000
+}
+
+/// One bush on the back of the arch, `far` of the way from its root to the sea.
+priv fn Places.plant_arch(p: Places, mut s: Scrub, far: f32, yaw: f32, size: f32, shade: f32) {
+    let gate = p.door()
+    let x = marrow.lerp(-96.0, 40.0, far)
+    let back = gate.back(x)
+    let at = math.Vec3.new(x, back.top + 1.5, bend_at(x) + (shade * 2.0 - 1.0) * (back.half - 0.5))
+    while at.y > 3.0 && rock(at, gate) > -0.1 { at.y -= 0.3 }
+    // Out toward the sea it only keeps to the top.
+    if x > -40.0 && at.y < gate.high - 4.0 { return }
+    s.shrubs.push(marrow.Shrub { at: at.add(math.Vec3 { x: p.arch.x, z: p.arch.z }), yaw, size: 1.6 + 2.6 * size * size, shade: size, along: p.slot(p.arch.z) })
+}
+
+/// The hills are drawn in five stretches, which the coast tells apart by the meters of its own path.
+priv fn Places.slot(p: Places, along: f32) -> f32 { marrow.lerp(84.0, 292.0, marrow.clamp((along - FIRST) / (p.quilt.z + 560.0 - FIRST), 0.0, 1.0)) }
+
+/// The map that tells rock and driftwood where they are wet: meters between its places, how many lie side by side, and where it begins.
+priv const MAP_CELL: f32 = 4.0
+priv const MAP_WIDE: u32 = 80
+priv const MAP_FROM: f32 = -240.0
+
+priv fn Places.map_deep(p: Places) -> u32 { ((p.quilt.z + 500.0 - FIRST) / MAP_CELL).to_u32() }
+
+/// One more row of it. True after the last.
+fn Places.wet_row(p: Places, mut bytes: Vec<u8>, sand: (f32, f32) -> f32) -> bool {
+    let along = FIRST + ((bytes.len() / (MAP_WIDE * 8).to_u64()).to_f32() + 0.5) * MAP_CELL
+    let (here, edge) = (p.lie(along), p.edge(along, sand))
+    for i in 0..MAP_WIDE {
+        let y = p.height_in(here, edge, MAP_FROM + (i.to_f32() + 0.5) * MAP_CELL, along, sand)
+        for n in [y, 0.0, 0.0, 1.0 - marrow.smoothstep(0.3, 0.75, y)] {
+            let h = flesh.stone.half(n)
+            bytes.push((h & 255).to_u8())
+            bytes.push((h >> 8).to_u8())
+        }
+    }
+    bytes.len() == (MAP_WIDE * p.map_deep() * 8).to_u64()
+}
+
+fn Places.waterside(p: Places, move bytes: Vec<u8>) -> flesh.stone.Shore {
+    let deep = p.map_deep()
+    let size = math.Vec2.new(1.0 / (MAP_CELL * MAP_WIDE.to_f32()), 1.0 / (MAP_CELL * deep.to_f32()))
+    flesh.stone.Shore { from: math.Vec2.new(MAP_FROM, FIRST), size, wide: MAP_WIDE, deep, bytes }
+}

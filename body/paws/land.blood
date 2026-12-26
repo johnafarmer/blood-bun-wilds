@@ -1,0 +1,151 @@
+/// The second half of a step: he moves, the world pushes back, and he lands, walks on or is helped over a ledge.
+/// One rounding for each operation, in the order written.
+namespace paws
+
+priv fn move_and_land(mut p: Paws, place: Place, now: Now) {
+    let tune = p.tune
+    let held = now.was_down && !now.jumped
+    let speed = p.stance.velocity
+    let was = p.stance.normal
+    let at = p.stance.at
+    let dx = speed.x * tune.dt
+    let dy = speed.y * tune.dt
+    let dz = speed.z * tune.dt
+    if held && p.stance.support >= 0 {
+        dx = dx + p.ride.x * tune.dt
+        dy = dy + p.ride.y * tune.dt
+        dz = dz + p.ride.z * tune.dt
+    }
+    at = math.Vec3 { x: at.x + dx, y: at.y + dy, z: at.z + dz }
+    let snap: f32 = 0.0
+    if held {
+        let drop = now.start_y - at.y
+        snap = tune.snap_distance - (if drop < 0.0 { 0.0 } else { drop })
+        if snap < 0.0 { snap = 0.0 }
+    }
+    let velocity = speed
+    let hit = push_out(place, p.near, tune, snap, mut at, mut velocity)
+    p.stance.at = at
+    p.stance.velocity = velocity
+    p.stance.lift = hit.lift
+    if held {
+        p.stance.grounded = hit.held
+        if hit.held {
+            stand_on(mut p, place, hit)
+        } else {
+            stand_on(mut p, place, Contact {})
+            p.coyote = tune.coyote_time
+        }
+    } else if hit.held && speed.y <= 0.0 && !p.stance.grounded {
+        land(mut p, place, hit, speed.y)
+    } else {
+        p.stance.grounded = false
+    }
+    if p.stance.grounded {
+        if held && p.slide > 0.0 { keep_pace(mut p, was) }
+        follow_floor(mut p)
+    }
+    if hit.walled { climb(mut p, place, now, hit, speed) }
+    mind_hanging(mut p, place, now, hit.held, now.jumped || now.hopped)
+}
+
+/// Takes a floor for his own: which way it faces, which solid it is and how that moves.
+priv fn stand_on(mut p: Paws, place: Place, hit: Contact) {
+    p.stance.normal = hit.normal
+    p.stance.support = -1
+    p.ride = math.Vec3 {}
+    if hit.by >= 0 { step_onto(mut p, neighbor(place, p.near, hit.by.to_u64())) }
+}
+
+priv fn step_onto(mut p: Paws, s: marrow.Solid) {
+    p.stance.support = s.id
+    p.ride = s.velocity
+    p.on_solid = s.footing
+}
+
+priv fn rest(mut p: Paws) {
+    p.stance.hops_left = p.tune.max_hops.to_u32()
+    p.dashes_left = 1
+    p.dash_wait = 0.0
+    p.rising = false
+    p.whirl.given = false
+}
+
+priv fn land(mut p: Paws, place: Place, hit: Contact, fell: f32) {
+    p.landing = if fell < 0.0 { -fell } else { fell }
+    p.stance.grounded = true
+    stand_on(mut p, place, hit)
+    did(mut p, .Land)
+    rest(mut p)
+    if hit.by < 0 { return }
+    let bounce = neighbor(place, p.near, hit.by.to_u64()).bounce
+    if bounce > 0.0 {
+        p.stance.velocity.y = bounce
+        p.stance.grounded = false
+        p.carry = math.Vec2 { x: p.ride.x, y: p.ride.z }
+        p.stance.support = -1
+        p.ride = math.Vec3 {}
+        did(mut p, .Bounce)
+    } else {
+        let v = p.stance.velocity
+        p.stance.velocity = math.Vec3 { x: v.x - p.ride.x, y: v.y - p.ride.y, z: v.z - p.ride.z }
+    }
+}
+
+/// Sliding from one slope onto the next costs him nothing.
+priv fn keep_pace(mut p: Paws, was: math.Vec3) {
+    let v = p.stance.velocity
+    let bend = 1.0 + (over_bend(v, was, p.stance.normal) - 1.0) * p.slide
+    p.stance.velocity.x = v.x * bend
+    p.stance.velocity.z = v.z * bend
+}
+
+/// On his feet, his speed lies along the floor.
+priv fn follow_floor(mut p: Paws) {
+    let n = p.stance.normal
+    let v = p.stance.velocity
+    p.stance.velocity.y = if n.y > 0.0 { -(v.x * n.x + v.z * n.z) / n.y } else { 0.0 }
+}
+
+/// Meters from a solid's middle to its top.
+priv fn top_of(s: marrow.Solid) -> f32 {
+    let x = if s.axis_x.y < 0.0 { -s.axis_x.y } else { s.axis_x.y }
+    let y = if s.axis_y.y < 0.0 { -s.axis_y.y } else { s.axis_y.y }
+    let z = if s.axis_z.y < 0.0 { -s.axis_z.y } else { s.axis_z.y }
+    x * s.half.x + y * s.half.y + z * s.half.z + s.radius
+}
+
+/// He leans into a wall whose top is in reach, and there is room up there: up he goes. On the ground this is
+/// only a step in his run. It gives nothing back and is no deed.
+priv fn climb(mut p: Paws, place: Place, now: Now, hit: Contact, speed: math.Vec3) {
+    let tune = p.tune
+    let across = root(hit.wall.x, hit.wall.z)
+    if !(across > 0.1) || hit.wall_by < 0 { return }
+    let in_x = -hit.wall.x / across
+    let in_z = -hit.wall.z / across
+    let leans = now.stick.x * in_x + now.stick.y * in_z
+    let goes = speed.x * in_x + speed.z * in_z
+    if !(leans > LEANING || goes > LEANING) { return }
+    let wall = neighbor(place, p.near, hit.wall_by.to_u64())
+    let top = wall.center.y + top_of(wall)
+    let rise = top - p.stance.at.y
+    let running = p.stance.grounded
+    if !(rise > -0.01 && rise <= (if running { tune.step_height } else { tune.ledge_reach })) { return }
+    let there = math.Vec3 { x: p.stance.at.x + in_x * tune.ledge_step, y: top, z: p.stance.at.z + in_z * tune.ledge_step }
+    if blocked(place, p.near, tune.radius, there) { return }
+    let gap = solid_touch(wall, there.x, there.y + tune.radius, there.z, tune.radius).far
+    let floor = ground_touch(place, p.near.patch, there.x, there.z).far
+    let on_wall = gap >= -0.01 && gap <= tune.snap_distance
+    let on_ground = floor <= there.y + LEDGE_SLACK && there.y - floor <= tune.snap_distance
+    if !on_wall && !on_ground { return }
+    p.stance.lift = p.stance.lift + rise
+    p.stance.at = there
+    p.stance.grounded = true
+    stand_on(mut p, place, Contact {})
+    if on_wall { step_onto(mut p, wall) }
+    if !running {
+        rest(mut p)
+        did(mut p, .Ledge)
+    }
+    p.stance.velocity = math.Vec3 { x: speed.x - p.ride.x, z: speed.z - p.ride.z }
+}

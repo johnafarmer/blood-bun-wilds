@@ -1,0 +1,158 @@
+/// Off the lip and through the air, with time to look around. The wave is always there to come down on: he falls where the wall is ready
+/// for him, unless he leans for another place.
+namespace rush
+
+@repr(C) @derive(Copy)
+struct Fly {
+    x: f64 = 0.0
+    y: f64 = 0.0
+    /// Meters a second into the wave, up, and along.
+    into: f64 = 0.0
+    rise: f64 = 0.0
+    pace: f64 = 0.0
+    time: f64 = 0.0
+    /// Seconds until he touches the water, and how fast he falls then.
+    left: f64 = 0.0
+    falling: f64 = 0.0
+    /// Seconds from the lip to the water, as it looked when he left.
+    long: f64 = 1.0
+    /// Meters a second into the wall he wants to have at the end.
+    slides: f64 = 0.0
+    /// Where on the wall he comes down, in shares of the way to the lip.
+    aim: f64 = 0.0
+    /// The hand let go of the climb, so what it says now is about the air.
+    fresh: bool = false
+    /// The place on the wall he comes down to.
+    there: Perch = Perch {}
+}
+
+fn Ride.launch(mut r: Ride, rise: f64) {
+    let p = r.perch()
+    let eager = std.f64.clamp((rise - SLOW_CLIMB) / (FAST_CLIMB - SLOW_CLIMB), 0.0, 1.0)
+    r.fly = Fly {
+        x: p.at.x.to_f64(), y: p.at.y.to_f64(), // Always a little out from the wall, or he would brush the lip he leaves.
+        into: std.f64.min(rise * std.f64.cos(p.steep.to_f64()), 0.0) - 0.5, rise: mix(LEAST, MOST, eager)
+        pace: r.speed * std.f64.cos(r.turn.now)
+        // He comes down below where he set out, also when that was not at the very top.
+        aim: std.f64.min(COMES_DOWN, r.up / wave.slice(r.along.to_f32(), r.tide()).wall.to_f64() - 0.07)
+    }
+    r.look_down()
+    r.fly.long = r.fly.left
+    r.fly.slides = mix(DROPS_IN, SLIDES_IN, soft(1.0, 1.8, r.fly.long))
+    r.poised = false
+    r.wants = 0.0
+    r.on = .Air
+    r.bending -= 0.9
+    r.did = .Launched
+}
+
+fn falls(rise: f64) -> f64 { if rise > 0.0 { mix(FLOATS, RISES, soft(0.3, 2.6, rise)) } else { mix(FLOATS, FALLS, soft(0.0, 2.6, -rise)) } }
+
+@derive(Copy)
+priv struct Fall { left: f64, falling: f64 }
+
+/// How long until he has fallen to this height, and how fast he is then.
+priv fn fall(y: f64, rise: f64, ground: f64) -> Fall {
+    let (at, up, t) = (y, rise, 0.0f64)
+    let bit: f64 = 0.02
+    for _ in 0..240 {
+        let next = up - falls(up) * bit
+        let low = at + next * bit
+        if low <= ground && next < 0.0 { return Fall { left: t + bit * std.f64.clamp((at - ground) / (at - low), 0.0, 1.0), falling: next } }
+        up = next
+        at = low
+        t += bit
+    }
+    Fall { left: t, falling: up }
+}
+
+/// Seconds until he touches the water again, or 0 on it. A shadow on the water tells a player the same.
+pub fn Ride.lands_in(r: Ride) -> f64 { if r.on == .Air { r.fly.left } else { 0.0 } }
+
+/// Finds the place on the wall where he will come down.
+priv fn Ride.look_down(mut r: Ride) {
+    let tide = r.tide()
+    let there = (r.along + r.fly.pace * r.fly.left).to_f32()
+    r.fly.there = perch(there, (r.fly.aim * wave.slice(there, tide).wall.to_f64()).to_f32(), tide)
+    let f = fall(r.fly.y, r.fly.rise, r.fly.there.at.y.to_f64())
+    r.fly.left = f.left
+    r.fly.falling = f.falling
+}
+
+fn Ride.soar(mut r: Ride) {
+    r.fly.time += STEP
+    if std.f64.abs(r.steer) < 0.1 || r.steer * r.turn.now < 0.0 { r.fly.fresh = true }
+    let asks = if r.fly.fresh { r.lean.now } else { 0.0 }
+    r.fly.aim = std.f64.clamp(r.fly.aim + asks * 0.2 * STEP, 0.3, 0.88)
+    if r.dashing > 0.0 { r.fly.pace += DASH * 0.6 * STEP }
+    r.look_down()
+
+    let f = r.fly
+    // One smooth curve from here to there, that arrives sliding down along the wall.
+    if f.left > 0.12 {
+        let off = f.there.at.x.to_f64() - f.x
+        f.into += (6.0 * off / (f.left * f.left) - (4.0 * f.into + 2.0 * f.slides) / f.left) * STEP
+    }
+    f.rise -= falls(f.rise) * STEP
+    f.x += f.into * STEP
+    f.y += f.rise * STEP
+    r.along += f.pace * STEP
+    r.fly = f
+    if !r.whirl_on() { r.twirl(asks) }
+
+    let at = math.Vec3 { x: f.x.to_f32(), y: f.y.to_f32(), z: r.along.to_f32() }
+    let under = over(at, r.up.to_f32(), r.tide())
+    r.up = under.up.to_f64()
+    // How far he is from the way he flew off in, for the hand that let go.
+    r.turn = Drawn { now: std.f64.atan2(f.rise * 0.8, f.pace) }
+    r.speed = std.f64.clamp(std.f64.hypot(f.pace, f.rise), SLOWEST, FASTEST)
+    // Right over the lip there is no wall below him yet.
+    let lip = wave.slice(at.z, r.tide()).wall
+    if under.height <= 0.0 && f.rise < 0.0 && under.up < lip - 0.05 { r.come_down() }
+}
+
+/// What a touch with the wall makes of a fall: how hard it is, and how it goes on along the wall.
+@derive(Copy)
+priv struct Touch { thump: f64, speed: f64, turn: f64 }
+
+priv fn touch(steep: f64, into: f64, rise: f64, pace: f64) -> Touch {
+    let (sin, cos) = std.f64.sin_cos(steep)
+    let thump = std.f64.max(0.0, into * sin - rise * cos)
+    // A good landing turns some of the fall into speed down the wall.
+    let down = into * cos + rise * sin - 0.3 * thump * soft(0.3, 0.8, steep)
+    Touch { thump, speed: std.f64.clamp(std.f64.hypot(pace, down), SLOWEST, FASTEST), turn: std.f64.clamp(std.f64.atan2(down, pace), -0.95, 0.3) }
+}
+
+/// The turn the board will have on the wall when it gets there.
+fn Fly.turn_there(f: Fly) -> f64 { touch(f.there.steep.to_f64(), f.slides, f.falling, f.pace).turn }
+
+/// A hand held to one side turns the board. Let go, it finds the nearest way to land by itself, forwards or backwards.
+priv fn Ride.twirl(mut r: Ride, asks: f64) {
+    if std.f64.abs(asks) > 0.15 && r.fly.time > 0.12 {
+        r.spin.going += (asks * SPINS - r.spin.going) * (1.0 - std.f64.exp(-9.0 * STEP))
+        r.spin.now += r.spin.going * STEP
+        return
+    }
+    // It keeps turning the way it was going, to the next straight.
+    let ahead = r.spin.now + r.spin.going * 0.16
+    let straight = ahead - off_by(ahead, std.f64.PI)
+    let _ = r.spin.to(straight, 7.0, STEP)
+}
+
+priv fn Ride.come_down(mut r: Ride) {
+    let t = touch(r.perch().steep.to_f64(), r.fly.into, r.fly.rise, r.fly.pace)
+    r.thump = t.thump
+    r.on = .Water
+    r.hop = 0.0
+    r.speed = t.speed
+    r.turn = Drawn { now: t.turn }
+    // The legs take it, over a few tenths of a second.
+    r.bending += std.f64.min(1.8 + 1.0 * t.thump, 4.8)
+    r.sink = Drawn { going: t.thump }
+    r.still = 0.0
+    if std.f64.abs(off_by(r.spin.now, std.f64.PI)) > FORGIVES {
+        r.dunked = DUNKED
+        r.did = .Splashed
+    } else { r.did = .Landed }
+    r.land_the_spin()
+}

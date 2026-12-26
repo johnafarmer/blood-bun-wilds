@@ -1,0 +1,54 @@
+use wind
+use snow
+
+// The first twenty bytes come straight from the bank. One turn, root and
+// impulse per plant, however many blades it has.
+object { origin: vec4, patch: vec4, bush: f32, thicken: f32, card: f32, shore: f32, columns: f32, needles: f32, garden: f32 }
+
+fn local_point() -> vec3 { object.origin.xyz + input.point.xyz * object.origin.w }
+fn atlas() -> vec2 { object.patch.xy + input.uv * object.patch.zw }
+
+// Each crossed card uses one 256 square in a sheet eight rows high.
+// The one-pixel inset on the mesh stops protecting it at smaller sizes.
+// Drop the rim where a filter tap could pick up a neighbouring plant.
+fn coverage(uv: vec2, alpha: f32) -> f32 {
+    let tile = uv * vec2(object.columns, 8)
+    let edge = abs(fract(tile) - 0.5)
+    let step = max(length(dpdx(tile)), length(dpdy(tile)))
+    if object.card == 1 && max(edge.x, edge.y) + step * 0.5 >= 0.5 { return 0.0 }
+    alpha
+}
+
+fn turn(p: vec3) -> vec3 {
+    let q = input.turn
+    p + 2 * cross(q.xyz, cross(q.xyz, p) + q.w * p)
+}
+
+// A checkpoint opens when reached. It also makes room between Bun and the lens.
+fn stretch(bun: vec3) -> f32 {
+    if object.bush < 0.5 { return 1.0 }
+    let line = frame.eye - bun - vec3(0, 0.31, 0)
+    let offset = input.root.xyz - bun
+    let along = saturate(dot(offset, line) / max(dot(line, line), 0.000001))
+    let gap = length(offset - line * along)
+    (1 - 0.28 * input.press.w) * (0.41 + 0.59 * smoothstep(0.16, 0.94, gap))
+}
+
+fn blade(p: vec3, bun: vec4, wind: vec3, gust: f32, time: f32) -> vec3 {
+    let root = input.root.xyz + turn(p * vec3(1, stretch(bun.xyz), 1)) * input.root.w
+    let droop = if object.bush > 0.5 { input.press.w } else { 0.0 }
+    let resting = root - vec3(0, length(p.xz) * droop * 0.3, 0)
+    if SNOW { resting = resting - drop(release(input.point.w, 0).y) }
+    if frame.reduced > 0 { return resting }
+    if !SNOW && (object.bush > 0.5 || object.garden > 0) && input.point.w > 0 {
+        let flutter = sin(input.point.w * 6.28 + time * 5.3) * input.tone.y * (0.46 + gust)
+        resting += (wind * 0.009 + vec3(0, 0.008, 0)) * flutter
+    }
+    let delta = root - bun.xyz
+    let d = length(delta)
+    let push = delta.xz / max(d, 0.08) * ((1 - smoothstep(0, bun.w, d)) * 0.16 * max(1, bun.w / 0.55))
+    let height = max(p.y, 0)
+    let bend = (input.press.xy + push) * min(height, 0.83)
+    let fall = vec3(bend.x, -0.52 * length(bend), bend.y)
+    resting + fall + sway(root, height, input.tone.y, false, wind, gust, time)
+}

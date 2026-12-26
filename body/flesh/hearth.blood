@@ -1,0 +1,139 @@
+/// Where warm light comes from in the peaks. Positions in the frame are in the world, except the flame, which stays in the cabin.
+namespace flesh
+
+@repr(C)
+struct Hearth {
+    on: bool = false
+    has_evening: bool = false
+    time: f32 = 0.0
+    home: math.Vec3 = math.Vec3 { y: -10000.0 }
+    turn: math.Vec2 = math.Vec2 { x: 1.0 }
+    posts: [math.Vec3; 8] = [math.Vec3 {}; 8]
+    count: u64 = 0
+}
+
+priv fn turned(p: math.Vec3, cs: math.Vec2) -> math.Vec3 {
+    math.Vec3.new(p.x * cs.x + p.z * cs.y, p.y, p.z * cs.x - p.x * cs.y)
+}
+
+priv fn heading(yaw: f32) -> math.Vec2 { math.Vec2.new(std.f32.cos(yaw), std.f32.sin(yaw)) }
+
+/// Each recording names its own lights. The first beat away from the peaks lets the evening start afresh.
+fn Film.lights_out(mut f: Film) {
+    f.hearth.on = false
+    for i in 192..f.block.len() { f.block[i] = 0.0 }
+}
+
+/// Reopening the same world for another card or quality leaves the evening where it was.
+pub fn Film.peaks(mut f: Film, bones: marrow.Bones, bag: bank.Bag) {
+    f.light_peaks(bones, bag.piece_named("cabin") ?? std.u64.MAX, bag.piece_named("stump-lantern") ?? std.u64.MAX)
+}
+
+fn Film.light_peaks(mut f: Film, bones: marrow.Bones, cabin: u64, lantern: u64) {
+    if !f.hearth.has_evening {
+        f.evening = Evening.over(bones.zones[0..bones.zone_count.to_u64()])
+        f.curtains.time = 0.0
+        f.hearth.time = 0.0
+    }
+    f.curtains.hang(bones)
+    let h = Hearth { on: true, has_evening: true, time: f.hearth.time }
+    for p in bones.placed[0..bones.placed_count.to_u64()] {
+        if p.piece.to_u64() == cabin {
+            h.home = p.at
+            h.turn = heading(p.yaw)
+        } else if p.piece.to_u64() == lantern && h.count < h.posts.len() {
+            h.posts[h.count] = p.at.add(math.Vec3 { y: 0.78 * p.scale })
+            h.count += 1
+        }
+    }
+    f.hearth = move h
+    // Where Rahn curls up on the quilt, and the four round parts that shade it from the fire.
+    let at = bones.goal.at.add(turned(math.Vec3.new(0.28, 0.052, 0.278), heading(bones.goal.heading)))
+    let cs = heading(bones.goal.heading - 2.09)
+    let parts = [math.Vec4.new(0.0, 0.19, -0.3, 0.19), math.Vec4.new(-0.02, 0.21, 0.0, 0.21)
+        math.Vec4.new(-0.05, 0.2, 0.26, 0.18), math.Vec4.new(-0.1, 0.25, 0.48, 0.17)]
+    for i in 0..parts.len() { put(mut f.block, 264 + i * 4, at.add(turned(parts[i].truncate(), cs)).extend(parts[i].w)) }
+}
+
+priv fn Hearth.outside(h: Hearth, eye: math.Vec3) -> f32 {
+    let p = turned(eye.sub(h.home), math.Vec2.new(h.turn.x, -h.turn.y))
+    if p.x < -4.83 || p.x > 3.33 || p.z < -2.58 || p.y < -0.3 || p.y > 4.3 { return 1.0 }
+    std.num.clamp((p.z - 1.83) / 0.9, 0.0, 1.0)
+}
+
+priv fn away(eye: math.Vec3, post: math.Vec3) -> f32 {
+    math.Vec2.new(eye.x - post.x, eye.z - post.z).length()
+}
+
+priv fn shown_at(d: f32) -> f32 { 1.0 - marrow.smoothstep(34.0, 42.0, d) }
+
+/// Keep the four nearest lanterns in path order. Fade the fourth before the fifth overtakes it.
+priv fn Hearth.lanterns(h: Hearth, eye: math.Vec3, mut w: [f32]) -> f32 {
+    let nearest = if h.home.y == -10000.0 { 84.0 } else { away(eye, h.home) }
+    let next = 84.0f32
+    let distances = [0.0f32; 8]
+    for i in 0..h.count { distances[i] = away(eye, h.posts[i]) }
+    let used = 0u64
+    for i in 0..h.count {
+        let d = distances[i]
+        nearest = std.num.min(nearest, d)
+        let closer = 0u64
+        // At an exact tie keep the earlier post. Two fourths must never crowd out a nearer one.
+        for j in 0..h.count {
+            if distances[j] < d || (distances[j] == d && j < i) { closer += 1 }
+        }
+        if closer < 4 {
+            put(mut w, 236 + 4 * used, h.posts[i].extend(d))
+            used += 1
+        } else { next = std.num.min(next, d) }
+    }
+    for i in 0u64..4 {
+        let slot = 239 + 4 * i
+        let d = w[slot]
+        let flicker = 0.96 + 0.04 * std.f32.sin(h.time * 2.3 + i.to_f32() * 2.1) * std.f32.sin(h.time * 1.1 + i.to_f32())
+        w[slot] = if i < used { shown_at(d) * (1.0 - marrow.smoothstep(next - 5.0, next, d)) * flicker } else { 0.0 }
+    }
+    shown_at(nearest)
+}
+
+priv fn unrest(t: f32) -> f32 {
+    0.98 + 0.075 * std.f32.sin(t * 1.9) * std.f32.sin(t * 0.83 + 1.1) + 0.05 * std.f32.sin(t * 4.3 + 2.0 * std.f32.sin(t * 1.3))
+        + 0.028 * std.f32.sin(t * 9.1 + 3.0 * std.f32.sin(t * 2.1))
+}
+
+@budget(max_heap_allocs: 0)
+fn Film.night(mut f: Film, beat: marrow.Beat) {
+    f.evening.follow(beat)
+    f.curtains.update(beat)
+    let colors = f.evening.now.words()
+    for i in 0..colors.len() { f.block[192 + i] = colors[i] }
+    f.block[203] = f.curtains.time
+    let glow = f.curtains.glow
+    put(mut f.block, 204, glow.from.extend(glow.share * f.evening.now.lights))
+    let calm = if beat.calm { 0.35f32 } else { 1.0 }
+    let before = f.hearth.time
+    if !beat.paused { f.hearth.time += beat.dt * calm }
+    let t = f.hearth.time
+    let fade = f.hearth.lanterns(beat.lens.eye, mut f.block)
+    put(mut f.block, 208, f.hearth.home.extend(fade))
+    let now = 1.0 + (unrest(t) - 1.0) * calm
+    put(mut f.block, 212, math.Vec4.new(f.hearth.turn.x, f.hearth.turn.y, t, f.hearth.outside(beat.lens.eye)))
+    put(mut f.block, 216, math.Vec4.new(2.52, 0.56 + 0.03 * calm * std.f32.sin(t * 3.7),
+        -0.868 + 0.05 * calm * std.f32.sin(t * 2.6 + std.f32.sin(t * 1.7)), now))
+    put(mut f.block, 220, light.color(0xffab5a).scale(12.0 * now * fade).extend(before))
+    put(mut f.block, 224, light.color(0xffbb6a).scale(2.6 * fade).extend(0.0))
+    put(mut f.block, 228, light.color(0xffd6a4).scale(3.4 * fade).extend(0.0))
+    put(mut f.block, 232, light.color(0xffbc5c).scale(2.5 * fade).extend(0.0))
+    if fade == 0.0 { return }
+    let cs = heading(beat.bun.heading)
+    let parts = [math.Vec3.new(0.0, 0.27, -0.1), math.Vec3.new(0.0, 0.29, 0.08), math.Vec3.new(0.0, 0.44, 0.2)]
+    for i in 0..parts.len() { put(mut f.block, 252 + i * 4, beat.bun.at.add(turned(parts[i], cs)).extend(0.13)) }
+}
+
+/// One part at the end of a recording in the peaks. All that moves reads the shared frame directly.
+pub fn Film.kindle(f: Film, mut tray: Tray, mut fire: light.Fire, seed: u32, tier: Tier) -> bool needs { veins.Page } {
+    if !f.hearth.on { return true }
+    if !fire.step(seed) { return false }
+    fire.add(mut tray, f.hearth.home, f.hearth.posts[0..f.hearth.count], tier)
+    true
+}

@@ -1,0 +1,120 @@
+/// What the page feels: keys, presses, fingers. The skin has a lot of nerve.
+namespace skin
+
+/// Every event of the interface comes home under one of these.
+pub const FIRST: i32 = 40
+priv const KEY: i32 = 40
+priv const TOUCHED: i32 = 41
+priv const PRESSED: i32 = 42
+priv const SLID: i32 = 43
+priv const CHANGED: i32 = 44
+priv const FOCUSED: i32 = 45
+priv const HOVERED: i32 = 46
+priv const HELD: i32 = 47
+priv const CALMED: i32 = 48
+priv const RESIZED: i32 = 49
+/// Try again.
+priv const RETRIED: i32 = 50
+/// Something broke that nobody caught, in a call or in a promise.
+priv const BROKE: i32 = 51
+priv const BROKE_LATER: i32 = 52
+/// A finger left the glass.
+priv const LIFTED: i32 = 53
+pub const LAST: i32 = 53
+
+fn Skin.listen(s: Skin) needs { veins.Page } {
+    // First in line, so a menu can keep its keys from the game.
+    veins.send(veins.WINDOW, "addEventListener", [veins.text("keydown"), veins.at(veins.callback(KEY.to_u32())), 1.0])
+    veins.send(veins.WINDOW, "addEventListener", [veins.text("pointerdown"), veins.at(veins.callback(TOUCHED.to_u32())), 1.0])
+    veins.listen(veins.WINDOW, "touchend", LIFTED.to_u32())
+    veins.listen(s.parts.root, "click", PRESSED.to_u32())
+    veins.listen(s.parts.root, "input", SLID.to_u32())
+    veins.listen(s.parts.root, "change", CHANGED.to_u32())
+    veins.listen(s.parts.root, "focusin", FOCUSED.to_u32())
+    veins.listen(s.parts.root, "pointerover", HOVERED.to_u32())
+    veins.listen(s.parts.root, "mousedown", HELD.to_u32())
+    veins.listen(veins.WINDOW, "error", BROKE.to_u32())
+    veins.listen(veins.WINDOW, "unhandledrejection", BROKE_LATER.to_u32())
+    veins.listen(s.parts.calm, "change", CALMED.to_u32())
+    veins.listen(veins.WINDOW, "resize", RESIZED.to_u32())
+}
+
+/// An event of the page. The heart passes on every code from `FIRST` to `LAST`.
+pub fn Skin.hear(mut s: Skin, code: i32) needs { veins.Page } {
+    // Nothing is left to press but the button that tries again, and the browser works that by itself.
+    if s.failed && code != RETRIED { return }
+    let mark = veins.Page.mark()
+    let event = veins.EVENT
+    let now = number_of(event, "timeStamp") / 1000.0
+    let point = if code >= PRESSED && code <= FOCUSED { point_under(event) } else { NOWHERE }
+    if code == KEY || code == TOUCHED { s.mind.nudge(now) }
+    if code == KEY { s.key(now) }
+    else if code == TOUCHED {
+        s.keep_pick()
+        let finger = place_in(s.parts.fingers, event, "pointerType") == 0.0
+        s.mind.hint = if finger { .Touch } else { .Keys }
+        let first = truth_of(event, "isPrimary")
+        s.mind.touch(number_of(event, "clientX"), number_of(event, "clientY"), finger && first, now)
+        // The browser makes a click only of the first finger on the glass, and while somebody runs that is the thumb on the stick.
+        if finger && !first { s.mind.touch_beside(point_under(event), now) }
+    }
+    else if code == LIFTED {
+        let finger = veins.get(veins.get(event, "changedTouches"), "0")
+        s.mind.lift(number_of(finger, "clientX"), number_of(finger, "clientY"), now)
+    }
+    else if code == PRESSED { if !speaks_for_itself(point) { s.mind.press(point, now) } }
+    else if code == SLID { if is_slider(point) { s.mind.slide(point, number_of(s.handle(point), "value").to_u32()) } }
+    else if code == CHANGED {
+        if is_switch(point) { s.mind.turn(point, truth_of(s.handle(point), "checked")) }
+        else if is_picture(point) { s.mind.pick_picture(point - PICTURE) }
+    } else if code == FOCUSED { s.mind.focused(point) }
+    else if code == HOVERED { s.hover() }
+    else if code == HELD { s.hold() }
+    else if code == CALMED {
+        s.mind.calm = truth_of(s.parts.calm, "matches")
+        s.mind.stain(DRESS)
+    } else if code == RESIZED { s.mind.stain(MEASURE) }
+    else if code == BROKE { s.break_down(veins.get(event, "error")) }
+    else if code == BROKE_LATER { s.break_down(veins.get(event, "reason")) }
+    else if code == RETRIED { veins.send(veins.get(veins.WINDOW, "location"), "reload", []) }
+    veins.Page.drain(mark)
+    s.draw()
+}
+
+/// A menu keeps its keys from the game, and leaves the browser its own.
+priv fn Skin.key(mut s: Skin, now: f64) needs { veins.Page } {
+    let event = veins.EVENT
+    s.mind.hint = .Keys
+    if !is_menu(s.mind.screen) { return }
+    if truth_of(event, "ctrlKey") || truth_of(event, "metaKey") || truth_of(event, "altKey") { return s.mind.tap(.Stay, now) }
+    veins.send(event, "stopPropagation", [])
+    let place = place_in(s.parts.keys, event, "code")
+    let key = key_of(place)
+    if key == .Tab && truth_of(event, "shiftKey") { key = .TabBack }
+    let again = truth_of(event, "repeat")
+    if s.mind.key(key, again, now) { veins.send(event, "preventDefault", []) }
+    if !again { s.mind.tap(arrow_of(place), now) }
+}
+
+/// Pointing at a line of the menu picks it, so there is only ever one pick.
+priv fn Skin.hover(s: Skin) needs { veins.Page } {
+    if place_in(s.parts.fingers, veins.EVENT, "pointerType") != 1.0 { return }
+    let line = veins.call(veins.get(veins.EVENT, "target"), "closest", [veins.text(".warm-item")])
+    if line != 0 { veins.send(line, "focus", [veins.at(s.parts.softly)]) }
+}
+
+/// A press on the world behind the title leaves the picked line picked, so Enter still plays after a stray click.
+priv fn Skin.keep_pick(s: Skin) needs { veins.Page } {
+    if s.mind.screen != .Title { return }
+    if veins.Page.number(veins.call(s.parts.root, "contains", [veins.at(veins.get(veins.EVENT, "target"))])) == 0.0 {
+        veins.send(veins.EVENT, "preventDefault", [])
+    }
+}
+
+/// A press beside the lines must not drop the focus.
+priv fn Skin.hold(s: Skin) needs { veins.Page } {
+    if s.mind.screen == .None { return }
+    if veins.call(veins.get(veins.EVENT, "target"), "closest", [veins.text("button, input, label")]) == 0 {
+        veins.send(veins.EVENT, "preventDefault", [])
+    }
+}

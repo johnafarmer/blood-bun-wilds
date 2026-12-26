@@ -1,0 +1,94 @@
+/// Trees and scattered rock on the peaks. One pass over a loose grid from one seed, so groves run on from place to place. Grass, stems and
+/// brush grow with the wild plants.
+namespace skeleton
+
+/// How thick the trees stand along the way, 0 to 1.
+const TREES: [(f64, f64); 11] = [
+    (0.0, 0.5), (60.0, 0.42), (92.0, 0.6), (185.0, 0.8), (205.0, 1.25), (280.0, 1.1), (296.0, 0.4), (384.0, 0.3), (430.0, 0.36), (490.0, 0.6)
+    (564.0, 0.8)
+]
+/// Nothing tall stands nearer the path than this. In the wood the trunks close in.
+const TREES_CLEAR: [(f64, f64); 12] = [
+    (0.0, 7.0), (92.0, 8.5), (190.0, 6.4), (200.0, 4.3), (276.0, 4.6), (290.0, 8.0), (380.0, 8.0), (392.0, 10.5), (430.0, 10.0), (492.0, 7.5)
+    (540.0, 7.0), (564.0, 8.0)
+]
+const TREE_CELL: f64 = 4.6
+const TREE_REACH: f64 = 42.0
+
+/// Room that is taken: a place, and how much space it wants round it.
+struct Taken { places: Vec<(Spot, f64)> }
+
+/// Is there room for something new? Nothing stands on steep ground, on the ice, at the cabin or in the stream.
+priv fn Taken.has_room(taken: Taken, b: Scaffold, m: Mountain, p: Spot, seen: Seen, room: f64) -> bool {
+    let soil = b.soil
+    if b.height(p) < ABYSS + 9.0 { return false }
+    let climb_x = soil.height(p.x + 1.0, p.z) - soil.height(p.x - 1.0, p.z)
+    let climb_z = soil.height(p.x, p.z + 1.0) - soil.height(p.x, p.z - 1.0)
+    if length_2(climb_x, climb_z) / 2.0 > 0.95 { return false }
+    if m.lake.off_ice(p.x, p.z) < 2.2 + room || p.to(m.route.cabin.at) < 7.6 { return false }
+    if seen.s > STREAM_FROM - 2.0 && seen.s < STREAM_TO + 2.0 && std.f64.abs(seen.side) < 34.0 { return false }
+    for (other, clear) in taken.places { if other.to(p) <= clear * room { return false } }
+    true
+}
+
+priv fn stand_tree(mut b: Scaffold, mut dice: marrow.Seed, piece: str, p: Spot, scale: f64, sunk: f64 = 0.12) {
+    b.place(piece, b.ground(p).up(-sunk * scale), Pose { yaw: dice.next() * std.f64.PI * 2.0, scale })
+}
+
+priv fn grow_peaks(mut b: Scaffold, m: Mountain) {
+    let dice = marrow.Seed.new(PEAKS_SEED + 31)
+    let groves = Grain { seed: PEAKS_SEED + 40, scale: 15.0, layers: 2 }
+    // Keep off everything already set down, and off every berry: each one is on a way somebody runs.
+    let taken = Taken { places: [] }
+    for l in b.laid { taken.places.push((l.at.spot(), if starts_with_any(l.piece, ["snow-bank", "crag"]) { 3.6 } else { 2.6 })) }
+    for berry in b.berries { taken.places.push((berry.at.spot(), 2.4)) }
+
+    let seen: Vec<Spot> = [p.spot() for p in b.spine.points]
+    let (low, high) = bounds(seen)
+    let gz = low.z - TREE_REACH
+    while gz < high.z + TREE_REACH {
+        let gx = low.x - TREE_REACH
+        while gx < high.x + TREE_REACH {
+            let x = gx + dice.next() * TREE_CELL
+            let z = gz + dice.next() * TREE_CELL
+            grow_tree(mut b, m, mut dice, mut taken, groves, Spot { x, z })
+            gx += TREE_CELL
+        }
+        gz += TREE_CELL
+    }
+
+    // Two of the lake's islands carry small firs, as the shore does.
+    let islands: Vec<Point> = [l.at for l in b.laid if l.piece.starts_with("island")]
+    for at in islands {
+        let berried = false
+        for berry in b.berries { if berry.at.spot().to(at.spot()) < 1.5 { berried = true } }
+        if berried { continue }
+        let yaw = dice.next() * 6.0
+        b.place("fir-small", Point { x: at.x + 0.3, y: at.y + 0.62, z: at.z - 0.2 }, Pose { yaw, scale: 0.8 + dice.next() * 0.3 })
+    }
+}
+
+priv fn grow_tree(mut b: Scaffold, m: Mountain, mut dice: marrow.Seed, mut taken: Taken, groves: Grain, p: Spot) {
+    let pick = dice.next()
+    let size = dice.next()
+    let chance = dice.next()
+    let seen = m.route.frame(p.x, p.z)
+    let Seen { s, away, .. } = seen
+    if away > TREE_REACH { return }
+    let ice = ice_half(s)
+    if away < through(TREES_CLEAR, s) + (if ice > 0.0 { ice - 2.0 } else { 0.0 }) {
+        // The edge of the way: saplings, and a stone here and there.
+        if away < 3.4 + (if ice > 0.0 { ice + 3.4 } else { 0.0 }) || chance > 0.34 || !taken.has_room(b, m, p, seen, 0.8) { return }
+        if pick < 0.3 { stand_tree(mut b, mut dice, "fir-small", p, 0.55 + size * 0.5, 0.05) }
+        else if pick < 0.42 && away > 4.4 { stand_tree(mut b, mut dice, "snow-boulder-b", p, 0.5 + size * 0.4, 0.2) }
+        return
+    }
+    let grove = smoothstep(-0.45, 0.35, groves.at(p.x, p.z))
+    if chance > through(TREES, s) * grove * (if away > 22.0 { 0.5 } else { 0.62 }) || !taken.has_room(b, m, p, seen, 1.0) { return }
+    let far = away > 24.0
+    let wood = s > 196.0 && s < 284.0
+    let piece = if far { "fir-far" } else if pick < (if wood { 0.42 } else { 0.16 }) { "pine-tall" }
+        else if pick < 0.62 { "fir-snow-a" } else if pick < 0.9 { "fir-snow-b" } else { "fir-small" }
+    stand_tree(mut b, mut dice, piece, p, 0.78 + size * 0.42)
+    taken.places.push((p, if far { 3.4 } else { 3.0 }))
+}

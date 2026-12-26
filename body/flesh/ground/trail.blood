@@ -1,0 +1,204 @@
+/// What Bun leaves in the snow and on the ice: a picture of the 64 m around him that wraps at its edges, drawn on the card one mark at a
+/// time. Ground that comes into it is wiped clean first, so nothing old ever shows.
+namespace flesh.ground
+
+/// Meters across the picture. Bun is in the middle, so his way shows for 30 m whichever way he turns.
+const SPAN: f64 = 64.0
+/// Its texels each way, and half the width of a cut in the ice, by tier. A cut is wide enough for the texels, or it would look like rope.
+priv const SIDES: [u32; 4] = [1024, 2048, 2048, 2048]
+priv const CUTS: [f64; 4] = [0.11, 0.08, 0.08, 0.08]
+/// Marks and wipes a beat may leave. A handful is common.
+priv const MOST: u64 = 96
+
+@derive(Copy)
+priv enum Kind { Furrow, Paw, Dent, Scratch }
+
+/// Squares to draw in this beat, eight numbers to each.
+@repr(C) @derive(Copy)
+struct Squares { rows: [f32; 768] = [0.0; 768], used: u64 = 0 }
+
+/// Keep it in the lent memory.
+@repr(C)
+pub struct Trail {
+    priv tape: veins.Tape
+    marks: Squares
+    wipes: Squares
+    /// Where on the tape their counts stand.
+    priv counts: [u64; 2]
+    priv patter: marrow.Patter
+    /// Everything is wiped at the next look.
+    priv fresh: bool
+    priv middle: [f64; 2]
+    priv last: [f64; 2]
+    priv since: f64
+    priv clock: f32
+    priv cut: f64
+    priv picture: arteries.Texture
+}
+
+/// A square on the picture around a point of the ground, in meters, turned to a heading. Over the edge of the picture it goes on at the
+/// other side.
+fn Squares.put(mut into: Squares, x: f64, z: f64, half: (f64, f64), heading: f64, kind: Kind, strength: f64) {
+    let (wide, long) = half
+    let u = x / SPAN - std.f64.floor(x / SPAN)
+    let v = z / SPAN - std.f64.floor(z / SPAN)
+    // The clear margin that lets the snow read the slope of a mark wraps with it.
+    let rim = if strength > 0.0 { 0.125 } else { 0.0 }
+    let reach = length(wide + rim, long + rim) / SPAN
+    let (sin, cos) = std.f64.sin_cos(heading)
+    let number = match kind { .Furrow => 0.0, .Paw => 1.0, .Dent => 2.0, .Scratch => 3.0 }
+    for a in [-1.0f64, 0.0, 1.0] {
+        for b in [-1.0f64, 0.0, 1.0] {
+            let at = (u + a, v + b)
+            if at.0 + reach < 0.0 || at.0 - reach > 1.0 || at.1 + reach < 0.0 || at.1 - reach > 1.0 || into.used >= MOST { continue }
+            let row = [at.0, at.1, wide / SPAN, long / SPAN, sin, cos, number, strength]
+            for k in 0u64..8 { into.rows[into.used * 8 + k] = row[k].to_f32() }
+            into.used += 1
+        }
+    }
+}
+
+fn tier_at(tier: flesh.Tier) -> u64 { match tier { .Low => 0, .Medium => 1, .High => 2, .Ultra => 3 } }
+
+/// Makes the picture and records how it is drawn on. Whoever wants to see the marks takes the picture it gives back.
+pub fn Trail.lay(mut trail: Trail, s: arteries.Surface, tier: flesh.Tier) -> arteries.Picture needs { veins.Page } {
+    let side = SIDES[tier_at(tier)]
+    trail.cut = CUTS[tier_at(tier)]
+    trail.fresh = true
+    trail.marks.used = 0
+    trail.wipes.used = 0
+    let picture = s.texture(arteries.Image { width: side, height: side })
+    trail.picture = picture
+    let frame = s.record(mut trail.tape)
+    let rows = s.buffer(.Vertex, trail.marks.rows.len().to_u32() * 4)
+    let clean = s.buffer(.Vertex, trail.wipes.rows.len().to_u32() * 4)
+    s.stream(mut trail.tape, rows, trail.marks.rows)
+    s.stream(mut trail.tape, clean, trail.wipes.rows)
+    frame.begin(mut trail.tape, arteries.Pass { colors: [arteries.Slice { texture: picture }], load_color: true })
+    for wipe in [true, false] {
+        let style = arteries.Style { colors: [.Color], blend: if wipe { .Solid } else { .Most } }
+        let layout = arteries.Layout { stride: 32, instance: true, lanes: [arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 16 }] }
+        let p = s.pipeline(mark.pour(if wipe { .Wipes } else { .Marks }), move style, move [layout])
+        let batch = arteries.Batch { mesh: p.mesh(move [arteries.Stream { buffer: if wipe { clean } else { rows } }], .None) }
+        trail.counts[if wipe { 0u64 } else { 1 }] = frame.draw(mut trail.tape, p, batch, arteries.Draw { count: 6 })
+    }
+    frame.end(mut trail.tape)
+    frame.finish(mut trail.tape)
+    arteries.Picture { texture: picture, sampler: s.sampler(arteries.Filter { repeat: true }) }
+}
+
+/// Wipes the strips that came into the picture since Bun crossed onto another meter.
+fn Trail.follow(mut trail: Trail, x: f64, z: f64) {
+    let here = [std.f64.floor(x), std.f64.floor(z)]
+    let dx = here[0] - trail.middle[0]
+    let dz = here[1] - trail.middle[1]
+    trail.middle = here
+    if std.f64.abs(dx) > 12.0 || std.f64.abs(dz) > 12.0 { trail.fresh = true }
+    if trail.fresh { return }
+    if dx != 0.0 {
+        let step = if dx > 0.0 { SPAN - dx } else { -SPAN - dx } * 0.5
+        trail.wipes.put(here[0] + step, here[1], (std.f64.abs(dx) * 0.5 + 0.1, SPAN * 0.5), 0.0, .Furrow, 0.0)
+    }
+    if dz != 0.0 {
+        let step = if dz > 0.0 { SPAN - dz } else { -SPAN - dz } * 0.5
+        trail.wipes.put(here[0], here[1] + step, (SPAN * 0.5, std.f64.abs(dz) * 0.5 + 0.1), 0.0, .Furrow, 0.0)
+    }
+}
+
+/// How far his body is off the snow in a bound, 0 to 1. The same leap his legs draw.
+priv fn lifted(p: marrow.Patter) -> f64 {
+    let up = std.f64.max(0.0, std.f64.cos((p.phase - 0.4) * std.f64.PI * 2.0))
+    p.snow * p.bound * p.moving * up * std.f64.sqrt(up)
+}
+
+/// Two lines from the hind paws. Each bears down and eases off again, and never quite lifts, so a line stays a line.
+priv fn Trail.scratch(mut trail: Trail, bun: marrow.Bun, x: f64, z: f64, moved: f64, way: f64) {
+    let (ahead, right) = std.f64.sin_cos(way)
+    for k in [-1.0f64, 1.0] {
+        let weight = 0.76 + 0.24 * std.f64.sin((x + z) * 1.3 + k * 1.7) * std.f64.sin((x - z) * 0.8 + k)
+        let strength = (0.55 + std.f64.min(0.45, bun.speed.to_f64() * 0.05)) * weight
+        let u = (x + trail.last[0]) * 0.5 + right * 0.085 * k
+        trail.marks.put(u, (z + trail.last[1]) * 0.5 - ahead * 0.085 * k, (trail.cut, moved * 0.5 + 0.06), way, .Scratch, strength)
+    }
+}
+
+/// The furrow his chest ploughs, and a print wherever a paw came down.
+priv fn Trail.plough(mut trail: Trail, bun: marrow.Bun, loose: f64, moved: f64, way: f64) {
+    let x = bun.at.x.to_f64()
+    let z = bun.at.z.to_f64()
+    let (ahead, right) = std.f64.sin_cos(way)
+    trail.since += moved
+    if loose > 0.06 && trail.since > 0.09 {
+        // He sways, so the walls wander and no two marks press alike.
+        let sway = std.f64.sin((x + z) * 3.7) * 0.022 + std.f64.sin((x - z) * 9.1) * 0.012
+        // At the top of a bound his chest clears the snow, and the furrow closes to a groove between two pits.
+        let strength = std.f64.min(1.0, 0.62 + loose * 1.6 + sway * 4.0) * (1.0 - 0.68 * lifted(trail.patter))
+        trail.marks.put(x + right * sway, z - ahead * sway, (0.27 + sway, 0.13 + trail.since), way + sway * 3.0, .Furrow, strength)
+        trail.since = 0.0
+    }
+    // A paw comes down ahead of its joint, by half of what he travels while it stands.
+    let reach = std.f64.min(0.24, trail.patter.stride * trail.patter.stance * 0.5)
+    let (s, c) = std.f64.sin_cos(bun.heading.to_f64())
+    for i in 0..trail.patter.count {
+        let paw = trail.patter.paws[i]
+        let hind = paw < 2
+        let far = if hind { -0.16 } else { 0.16 } + reach
+        let across = if paw % 2 == 1 { 1.0 } else { -1.0 } * if hind { 0.078 } else { 0.066 }
+        let u = x + s * far + c * across
+        let v = z + c * far - s * across
+        trail.marks.put(u, v, (0.075, 0.09), way, .Paw, if loose > 0.06 { 1.0 } else { 0.62 })
+        // Where his forefeet take his weight in deep snow they go in to the shoulder.
+        if loose > 0.06 && !hind { trail.marks.put(u, v, (0.17, 0.2), way, .Dent, std.f64.min(1.0, 0.5 + loose * 2.4)) }
+    }
+}
+
+/// Finds out what he leaves in this beat. `lies` says how deep the snow is and how high it stands.
+@budget(max_heap_allocs: 0)
+pub fn Trail.update(mut trail: Trail, beat: marrow.Beat, lies: Blanket) {
+    let bun = beat.bun
+    let x = bun.at.x.to_f64()
+    let z = bun.at.z.to_f64()
+    trail.follow(x, z)
+    // The first run's way is wiped, though he may start again right beside it.
+    if beat.run.clock < trail.clock {
+        trail.fresh = true
+        trail.since = 0.0
+        trail.patter = marrow.Patter {}
+    }
+    trail.clock = beat.run.clock
+    if trail.fresh { trail.last = [x, z] }
+    if beat.paused { return }
+    trail.patter.trot(beat)
+    let moved = length(x - trail.last[0], z - trail.last[1])
+    let way = if moved > 0.001 { std.f64.atan2(x - trail.last[0], z - trail.last[1]) } else { bun.heading.to_f64() }
+    // Not on a log or a ledge, which have snow of their own. A bank is part of the ground here.
+    let on_land = bun.footing is .Snow | .Ice && std.f64.abs(bun.at.y.to_f64() - lies.soil.height(x, z)) < 0.35
+    if bun.grounded && on_land && moved > 0.0 {
+        if bun.footing != .Ice { trail.plough(bun, lies.loose_at(x, z), moved, way) } else if bun.sliding { trail.scratch(bun, x, z, moved, way) }
+    }
+    for deed in beat.deeds[0..beat.deed_count.to_u64()] {
+        // Running round himself he treads the same round hollow.
+        let whirls = deed.what == .Whirl && bun.grounded
+        if !(deed.what == .Land || whirls) || !on_land || bun.footing != .Snow { continue }
+        let u = deed.at.x.to_f64()
+        let v = deed.at.z.to_f64()
+        let wide = 0.3 + if whirls { 0.06 } else { std.f64.min(0.2, deed.speed.to_f64() * 0.02) }
+        trail.marks.put(u, v, (wide, 0.34), bun.heading.to_f64(), .Dent, if lies.loose_at(u, v) > 0.06 { 1.0 } else { 0.3 })
+    }
+    trail.last = [x, z]
+}
+
+/// Draws this beat's marks. Call after `update`, before `film.run()`. A beat that leaves none costs nothing. False when the card is lost.
+pub fn Trail.run(mut trail: Trail) -> bool needs { veins.Page } {
+    if trail.fresh {
+        trail.wipes.used = 0
+        trail.wipes.put(SPAN * 0.5, SPAN * 0.5, (SPAN * 0.5 + 0.1, SPAN * 0.5 + 0.1), 0.0, .Furrow, 0.0)
+        trail.fresh = false
+    }
+    if trail.marks.used + trail.wipes.used == 0 { return true }
+    trail.tape.words[trail.counts[0]] = trail.wipes.used.to_f64()
+    trail.tape.words[trail.counts[1]] = trail.marks.used.to_f64()
+    trail.marks.used = 0
+    trail.wipes.used = 0
+    trail.tape.run()
+}

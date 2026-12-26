@@ -1,0 +1,20 @@
+use quad
+output { light: vec4 }
+
+frame { step: vec2, source: texture, other: texture }
+
+// Keep the old frame inside the neighbourhood of the new one.
+fn fragment() {
+    let u = varying.uv
+    let dx = vec2(frame.step.x, 0)
+    let dy = vec2(0, frame.step.y)
+    let c = frame.source.sample(u).rgb
+    let l = frame.source.sample(u - dx).rgb
+    let r = frame.source.sample(u + dx).rgb
+    let t = frame.source.sample(u - dy).rgb
+    let b = frame.source.sample(u + dy).rgb
+    let old = frame.other.sample(u).rgb
+    let low = min(c, min(min(l,r), min(t,b)))
+    let high = max(c, max(max(l,r), max(t,b)))
+    output.light = vec4(mix(c, clamp(old, low, high), 0.72), 1)
+}

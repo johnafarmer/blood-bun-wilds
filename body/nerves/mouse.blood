@@ -1,0 +1,274 @@
+/// The mouse, and how far a browser can be trusted with it.
+///
+/// A held mouse has no edge: every pixel turns the camera, and nothing here adds to that. A mouse the browser refuses to hold runs free over
+/// the picture and looks around all the same. It ends at the edge of the window, so there the camera goes on turning until it comes back.
+///
+/// Some browsers only say that they hold it. The pointer runs out of the window all the same, and near the edge the browser keeps pushing it
+/// back in vain, hundreds of times a frame, until hardly a frame is left. Every push arrives as a move of nothing, squeezed in between the
+/// real ones, and no hand can do that. Such a browser gets its word back, the mouse runs free, and nobody asks again.
+///
+/// Until then a place is kept for a caught mouse. Once that lies outside the window, it is held for certain.
+namespace nerves
+
+/// This close to the edge, in pixels, the turning begins. Up and down there is an end anyway, so only the last bit counts.
+priv const EDGE: f64 = 120.0
+priv const LID: f64 = 30.0
+/// In a small window it is never more than this share of it.
+priv const SHARE: f64 = 0.15
+/// Pixels a second at the very edge. At the usual speed that turns as fast as the right stick.
+priv const DRIFT: f64 = 1080.0
+priv const DRIFT_DOWN: f64 = 400.0
+/// This far back, in pixels, and the mouse has turned round.
+priv const TURN_BACK: f64 = 12.0
+/// This far outside, and nobody but a held mouse gets there.
+priv const FAR_OUT: f64 = 40.0
+/// So many strides may be missing when the focus goes, and so many seconds after the last one it has nothing to do with the mouse.
+priv const STRIDES: f64 = 3.0
+priv const JUST_NOW: f64 = 0.5
+/// Pushes between real moves, and pushes in a row, until it is no accident.
+priv const PUSHES: u32 = 2
+priv const PUSHES_ALONE: u32 = 200
+
+@repr(u8) @derive(Copy, Eq)
+priv enum Grip { Unsure, Firm, Loose }
+
+/// Which way it travels along one side of the page. A tremble is no turning round.
+@repr(C) @derive(Copy)
+priv struct Course {
+    way: f64 = 0.0
+    farthest: f64 = 0.0
+}
+
+@repr(C) @derive(Copy)
+priv struct Mouse {
+    feel: Feel = Feel {}
+    /// The browser says it holds the mouse for the game.
+    caught: bool = false
+    /// It does not, and the mouse looks around without being held.
+    free: bool = false
+    dragging: bool = false
+    grip: Grip = .Unsure
+    /// Caught, and not moved since.
+    fresh: bool = false
+    /// Its place is known.
+    placed: bool = false
+    /// It ran out of the window.
+    gone: bool = false
+    /// Buttons that are down, one bit each. With one down even a loose mouse is heard outside.
+    buttons: u32 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    wide: f64 = 0.0
+    high: f64 = 0.0
+    /// About how far it went between the last two words from it.
+    stride_x: f64 = 0.0
+    stride_y: f64 = 0.0
+    /// Seconds since it moved.
+    quiet: f64 = 0.0
+    across: Course = Course {}
+    along: Course = Course {}
+    pushes: u32 = 0
+    pushes_alone: u32 = 0
+    strode: bool = false
+    /// Pixels since the last read.
+    right: f64 = 0.0
+    down: f64 = 0.0
+    recenter: bool = false
+    used: bool = false
+}
+
+priv fn press_mouse(mut m: Mouse, button: i32, x: f64, y: f64) {
+    if button >= 0 && button < 8 { m.buttons = m.buttons | (1u32 << button.to_u32()) }
+    if button == 0 {
+        if !m.dragging {
+            m.dragging = true
+            if !m.caught { put_mouse(mut m, x, y) }
+        }
+        m.used = true
+    } else if button == 1 {
+        m.recenter = true
+        m.used = true
+    }
+}
+
+priv fn lift_mouse(mut m: Mouse, button: i32) {
+    if button == 0 { m.dragging = false }
+    if button >= 0 && button < 8 { m.buttons = m.buttons & (0xffffffffu32 ^ (1u32 << button.to_u32())) }
+}
+
+priv fn put_mouse(mut m: Mouse, x: f64, y: f64) {
+    m.x = x
+    m.y = y
+    m.placed = true
+    m.gone = false
+}
+
+priv fn move_mouse(mut m: Mouse, x: f64, y: f64, dx: f64, dy: f64) {
+    // While it is caught the page is told the place where that happened, over and over.
+    if m.caught && m.fresh { put_mouse(mut m, x, y) }
+    // The way from where it left to where it came back is nobody's turn.
+    let away = !m.caught && (!m.placed || m.gone)
+    let right = if m.caught { dx } else if m.placed { x - m.x } else { 0.0 }
+    let down = if m.caught { dy } else if m.placed { y - m.y } else { 0.0 }
+    m.fresh = false
+    if !m.caught { put_mouse(mut m, x, y) } else if m.placed { put_mouse(mut m, m.x + dx, m.y + dy) }
+    if right == 0.0 && down == 0.0 { return }
+    m.quiet = 0.0
+    m.stride_x = pace(m.stride_x, right)
+    m.stride_y = pace(m.stride_y, down)
+    m.across.go(m.x)
+    m.along.go(m.y)
+    if m.caught && m.placed && m.buttons == 0 && m.wide > 0.0 && exit_at(m, m.x, m.y).far > FAR_OUT { m.grip = .Firm }
+    if away || !(m.caught || m.free || m.dragging) { return }
+    m.right += right
+    m.down += down
+    m.used = true
+}
+
+/// The last word before it left may be a short one, so the ones before still count a little.
+priv fn pace(before: f64, now: f64) -> f64 {
+    if before * now > 0.0 && std.f64.abs(now) < std.f64.abs(before) { (before + now) / 2.0 } else { now }
+}
+
+priv fn Course.go(mut c: Course, at: f64) {
+    if c.way == 0.0 {
+        c.way = if at < c.farthest { -1.0 } else { 1.0 }
+        c.farthest = at
+    } else if (at - c.farthest) * c.way >= 0.0 { c.farthest = at }
+    else if (c.farthest - at) * c.way >= TURN_BACK {
+        c.way = -c.way
+        c.farthest = at
+    }
+}
+
+/// True when it is worth asking the browser to hold it.
+priv fn wants_holding(mut m: Mouse) -> bool {
+    if m.grip == .Loose { m.free = true }
+    !m.caught && m.grip != .Loose
+}
+
+priv fn catch_mouse(mut m: Mouse, caught: bool) {
+    m.caught = caught
+    if !caught {
+        m.dragging = false
+        return
+    }
+    m.free = false
+    m.gone = false
+    m.fresh = true
+    m.grip = .Unsure
+    m.pushes = 0
+    m.pushes_alone = 0
+    m.strode = false
+    settle_mouse(mut m)
+}
+
+/// Where it went before says nothing about where it goes next.
+priv fn settle_mouse(mut m: Mouse) {
+    m.across = Course { farthest: m.x }
+    m.along = Course { farthest: m.y }
+    m.stride_x = 0.0
+    m.stride_y = 0.0
+}
+
+/// How large the page is. When that changes, nobody knows where the mouse is until it says so itself.
+priv fn measure_mouse(mut m: Mouse, wide: f64, high: f64) {
+    if wide == m.wide && high == m.high { return }
+    if m.wide > 0.0 { m.placed = false }
+    m.wide = wide
+    m.high = high
+}
+
+/// Somebody should look closely at every single move.
+priv fn is_doubted(m: Mouse) -> bool { m.caught && !m.fresh && m.grip == .Unsure }
+
+/// One single move, as the browser counted it before it added them up. True when it has given itself away. A slow hand sends nothing now and
+/// then as well, but never right between two strides, and never this often in a row.
+priv fn doubt(mut m: Mouse, dx: f64, dy: f64) -> bool {
+    let size = std.f64.abs(dx) + std.f64.abs(dy)
+    if size == 0.0 { m.pushes_alone += 1 } else {
+        if size >= 2.0 && m.strode && m.pushes_alone > 0 { m.pushes += 1 }
+        m.strode = size >= 2.0
+        m.pushes_alone = 0
+    }
+    if m.pushes < PUSHES && m.pushes_alone < PUSHES_ALONE { return false }
+    set_free(mut m)
+    // From here on the browser tells where it really is, and the first word is no move.
+    m.placed = false
+    true
+}
+
+priv fn set_free(mut m: Mouse) {
+    catch_mouse(mut m, false)
+    m.grip = .Loose
+    m.free = true
+}
+
+/// The side it leaves by, and how far past it that is. Less than nothing is still inside.
+@derive(Copy)
+priv struct Exit {
+    right: f64
+    down: f64
+    far: f64
+}
+
+priv fn exit_at(m: Mouse, x: f64, y: f64) -> Exit {
+    let out = Exit { right: -1.0, down: 0.0, far: -x }
+    if x - m.wide > out.far { out = Exit { right: 1.0, down: 0.0, far: x - m.wide } }
+    if -y > out.far { out = Exit { right: 0.0, down: -1.0, far: -y } }
+    if y - m.high > out.far { out = Exit { right: 0.0, down: 1.0, far: y - m.high } }
+    out
+}
+
+/// Where it ends if it goes on as it did.
+priv fn next_exit(m: Mouse) -> Exit { exit_at(m, m.x + m.stride_x, m.y + m.stride_y) }
+
+/// The focus is lost. True when that is because the mouse has just run out of the window, held or not. The word that it left may come later
+/// than this one, and so may its last few strides.
+priv fn ran_out(mut m: Mouse) -> bool {
+    if !(m.caught || m.free) || m.wide <= 0.0 || !m.placed || m.fresh || m.grip == .Firm || m.quiet > JUST_NOW { return false }
+    if !m.gone && exit_at(m, m.x + STRIDES * m.stride_x, m.y + STRIDES * m.stride_y).far < 0.0 { return false }
+    if m.caught { set_free(mut m) }
+    m.gone = true
+    true
+}
+
+priv fn release_mouse(mut m: Mouse) {
+    m.dragging = false
+    m.buttons = 0
+    m.right = 0.0
+    m.down = 0.0
+    m.recenter = false
+    m.used = false
+    settle_mouse(mut m)
+}
+
+/// How hard the edge pushes on, from -1 to 1. Gently at first, and only the way the mouse was going.
+priv fn push_on(at: f64, size: f64, edge: f64, way: f64) -> f64 {
+    let rim = std.f64.min(edge, size * SHARE)
+    let deep = std.f64.clamp(if way < 0.0 { (rim - at) / rim } else { (at - size + rim) / rim }, 0.0, 1.0)
+    way * deep * deep
+}
+
+priv fn drift(mut m: Mouse, dt: f64) {
+    if !m.free || m.caught || !m.placed || m.wide <= 0.0 || m.high <= 0.0 { return }
+    if m.gone {
+        let out = next_exit(m)
+        m.right += out.right * DRIFT * dt
+        m.down += out.down * DRIFT_DOWN * dt
+    } else {
+        m.right += push_on(m.x, m.wide, EDGE, m.across.way) * DRIFT * dt
+        m.down += push_on(m.y, m.high, LID, m.along.way) * DRIFT_DOWN * dt
+    }
+}
+
+priv fn read_mouse(mut m: Mouse, dt: f64) -> Signal {
+    m.quiet += dt
+    drift(mut m, dt)
+    let out = Signal { yaw: m.right * m.feel.speed, pitch: tilt(m.down, m.feel), recenter: m.recenter, used: m.used }
+    m.right = 0.0
+    m.down = 0.0
+    m.recenter = false
+    m.used = false
+    out
+}

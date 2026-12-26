@@ -1,0 +1,22 @@
+use screen
+
+material { picture: texture }
+varying { uv: vec2 }
+output { color: vec4 }
+
+fn vertex() -> vec4 {
+    varying.uv = corner() * vec2(0.5, -0.5) + 0.5
+    vec4(corner(), 0.5, 1)
+}
+
+// Only the light above diffuse white spills into neighboring pixels.
+fn fragment() {
+    let pixel_size = 1 / ceil(frame.size / 8)
+    let sum = vec3(0)
+    for i in 0..4 {
+        let offset = (vec2(f32(i & 1), f32(i >> 1)) * 2 - 1) * 0.28
+        let c = material.picture.sample(varying.uv + pixel_size * offset).rgb
+        sum += c * smoothstep(1.2, 2.4, luminance(c))
+    }
+    output.color = vec4(sum * 0.25, 1)
+}

@@ -1,0 +1,68 @@
+/// His back: hips, spine and chest. The hindquarters drive up first. Half a stride later the chest takes the weight, and the back curves
+/// over the gathered legs between those beats.
+namespace dogs
+
+fn pose_back(mut r: Rig, s: Stride, time: f64) {
+    let d = s.delivery
+    let shed = s.shed
+    let ride = s.slide
+    let hip = r.joints[PELVIS].rest
+    let h = hip.y
+    let pivot = (r.joints[CHEST].rest.z - hip.z) * 0.63
+    // Each pull through the sand rocks him back and rolls the shoulder of that paw down.
+    let dig = s.dig.amount
+    let pull = dig * std.f64.cos(s.dig.turn(-1.0))
+    let phase = ROUND * (s.phase - 0.145)
+    let step = std.f64.cos(phase)
+    let load = std.f64.cos(2.0 * phase)
+    let breath = std.f64.sin(time * (3.4 + s.pant * 3.0)) * 0.005 * (1.0 - s.moving)
+    let canter = s.bound * s.moving
+    let sink = s.moving * mix(0.042 + 0.034 * s.trot + 0.033 * s.trot * load, 0.088 + 0.05 * load + 0.088 * step, s.bound)
+    let weight = bigger(0.0, -step)
+    let shoulders = canter * weight * weight * weight
+    // Pivot through the ribs so the rump rises as the forelegs reach down. Hand the pitch back to the gallop as the shoulders take the
+    // weight.
+    let pitch = (-0.14 * step * canter + 0.086 * shoulders) * (1.0 - s.cushion) - 0.61 * s.sit + 0.22 * d.tip + 0.53 * s.bow
+        + 0.117 * s.sneeze - 0.195 * s.skid - 0.076 * s.skip + s.arc + 0.09 * s.dash + 0.53 * dig + s.rock
+    let arch = 0.23 * s.bend * (1.0 - s.cushion) + 0.09 * s.squash + 0.23 * d.curl + 0.15 * s.bow + 0.32 * s.fold + 0.2 * dig
+        - 0.09 * s.kick
+    let roll = 0.035 * pull - s.bank + s.moving * (0.037 + 0.058 * s.bound) * std.f64.sin(ROUND * s.phase) + 0.13 * s.kick
+    let lower = sink + 0.203 * s.squash + 0.54 * s.sit + 0.627 * d.lie + 0.12 * s.dash + 0.31 * s.skid
+    let shift = 0.065 * s.bend - 0.04 * s.squash + 0.08 * d.touch - 0.095 * s.skid - 0.14 * s.bow - 0.11 * dig
+        + 0.022 * dig * std.f64.sin(2.0 * s.dig.turn(-1.0))
+    // On ice he sits low between his paws, rump a little up, and rocks from foot to foot to keep his balance.
+    let ice = ride.amount * (1.0 - s.air)
+    let run = ice * ride.scramble * std.f64.sin(ROUND * ride.paws)
+    let slip = if ride.slipping % 2 == 1 { -ride.slip } else { ride.slip }
+    let sway = ice * (0.045 * std.f64.sin(2.3 * ride.time) + 0.02 * std.f64.sin(5.1 * ride.time + 1.0) + 0.07 * slip) + 0.06 * run
+    let crouch = ice * (0.2 + 0.05 * ride.rush + 0.08 * ride.brake + 0.025 * std.f64.sin(3.1 * ride.time) + 0.03 * ride.slip)
+        + 0.05 * ride.care
+    let tip = ice * (0.25 - 0.42 * ride.brake + 0.05 * ride.scramble + 0.035 * std.f64.sin(1.9 * ride.time))
+    // The chest takes the shake up after the head, and hands it on to the hips.
+    let shaken = 0.64 * shed.chest - 0.48 * shed.head
+    // Round his circle he is low and leans in, rump swinging out behind the shoulders. In the air he wriggles.
+    let w = s.whirl
+    let squirm = if w.loose > 0.0 { w.loose * std.f64.sin(25.0 * w.time) } else { 0.0 }
+    let sway_back = if w.loose > 0.0 { w.loose * std.f64.sin(19.0 * w.time + 1.1) } else { 0.0 }
+    if w.active {
+        pitch += 0.05 * w.run + 0.13 * sway_back - 0.08 * w.loose
+        roll += 0.26 * squirm - 0.13 * w.run
+        lower += 0.14 * w.run
+    }
+    let wiggle = std.f64.sin(s.wag) * (0.77 * s.pride + s.bow + 0.55 * dig)
+    r.place(PELVIS, Spot {
+        x: h * (s.bank * 0.34 + 0.035 * step * s.moving - 0.073 * wiggle - 0.041 * s.ripple + 0.5 * sway + 0.11 * shed.hips)
+        y: hip.y + pivot * std.f64.sin(s.arc) + h * (breath - lower - crouch - 0.075 * shed.stand + 0.052 * s.prance + 0.107 * s.skip
+            + 0.027 * s.bow + 0.035 * dig + s.arch)
+        z: hip.z + h * (shift - 0.1 * ice * ride.brake)
+    })
+    r.hold(PELVIS, pitch + tip - arch - 0.06 * ice, -0.18 * s.bank - 0.38 * d.curl + 0.14 * wiggle - 0.1 * sway - 0.52 * w.run - 0.32 * squirm,
+        roll + 0.22 * s.ripple + sway + 0.2 * shed.hips)
+    r.follow(SPINE)
+    r.hold(SPINE, pitch + tip + arch * 0.46, 0.22 * s.bank + 0.38 * d.curl + 0.11 * s.back + 0.05 * w.run + 0.04 * squirm,
+        roll * 0.76 + 0.29 * s.ripple + 0.6 * sway + 0.12 * (shed.chest + shed.hips))
+    r.follow(CHEST)
+    r.hold(CHEST, pitch + tip + arch + 0.08 * s.squash - 0.09 * s.pride + 0.12 * d.lie,
+        0.57 * s.bank + 0.78 * d.curl + 0.08 * s.kick + 0.23 * s.back + 0.13 * s.shake + 0.1 * pull + 0.3 * shaken + 0.46 * w.run + 0.32 * squirm,
+        roll + 0.37 * s.shake + shaken + 0.06 * pull - 0.4 * sway)
+}

@@ -1,0 +1,29 @@
+/// The rows of a herd, and where everybody in them was a beat ago.
+namespace flesh.life
+
+priv fn at_meter(who: u32, x: f64) -> Stance { Stance { who, at: [x, 0.0, 0.0], size: 1.0, yaw: 0.0 } }
+
+/// One beat with these numbers in sight, each `step` further than its own number.
+priv fn one_beat(mut h: Herd, who: [u32], step: f64) {
+    clear_stalls(mut h)
+    for w in who { stand(mut h, 1, at_meter(w, w.to_f64() + step)) }
+}
+
+test "whoever moves up a row still knows where it was" {
+    let h = Herd {}
+    h.stalls[1] = Stall { first: 20, room: 4 }
+    one_beat(mut h, [3, 7, 9], 0.0)
+    // A newcomer was nowhere else.
+    for i in 20u64..23 { assert h.last[i * HERD_ROW] == h.rows[i * HERD_ROW] }
+    one_beat(mut h, [7, 9, 5], 0.5)
+    assert h.rows[20 * HERD_ROW] == 7.5 && h.last[20 * HERD_ROW] == 7.0
+    assert h.rows[21 * HERD_ROW] == 9.5 && h.last[21 * HERD_ROW] == 9.0
+    assert h.rows[22 * HERD_ROW] == 5.5 && h.last[22 * HERD_ROW] == 5.5
+    // Nobody, and then somebody again.
+    one_beat(mut h, [], 0.0)
+    one_beat(mut h, [7], 0.75)
+    assert h.last[20 * HERD_ROW] == 7.75
+    // More than there is room for.
+    one_beat(mut h, [1, 2, 3, 4, 5], 0.0)
+    assert h.stalls[1].there == 4
+}

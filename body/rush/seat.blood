@@ -1,0 +1,175 @@
+/// Where the board is and how it lies, for whoever draws it, follows it or stands on it.
+namespace rush
+
+@repr(C) @derive(Copy)
+pub struct Seat {
+    /// The middle of the deck. The nose points along `nose`, and `crown` is up from the deck.
+    pub at: math.Vec3 = math.Vec3 {}
+    pub nose: math.Vec3 = math.Vec3 { z: 1.0 }
+    pub crown: math.Vec3 = math.Vec3 { y: 1.0 }
+    /// Which way the water goes by under it, for the wake and the wind in his ears.
+    pub way: math.Vec3 = math.Vec3 { z: 1.0 }
+    /// Where he touches the water next. On it that is where he is.
+    pub goal: math.Vec3 = math.Vec3 {}
+    pub along: f32 = 0.0
+    pub up: f32 = 0.0
+    pub speed: f32 = 0.0
+    /// Meters a second up, while he flies.
+    pub rise: f32 = 0.0
+    /// How fast it turns, positive up the wall, and how far he leans, -1 to 1.
+    pub turning: f32 = 0.0
+    pub lean: f32 = 0.0
+    /// How low he crouches, in meters.
+    pub bend: f32 = 0.0
+    /// Meters over the water. 0 on it.
+    pub over: f32 = 0.0
+    /// 1 right after a splash, 0 when the shake is done.
+    pub wet: f32 = 0.0
+    /// How far the air lifts his ears, 0 to 1.
+    pub ears: f32 = 0.0
+    /// In the foam he goes over once: how far round, in radians, and how high over the board, in meters.
+    pub round: f32 = 0.0
+    pub high: f32 = 0.0
+    /// Meters beside the board, toward the calm side.
+    pub aside: f32 = 0.0
+    /// How much he looks back and says hello, 0 to 1.
+    pub hello: f32 = 0.0
+    /// 1 while the foam has him, 0 out of it, and soft at both ends.
+    pub washed: f32 = 0.0
+    /// How hard the wave shoots him toward the light, 0 to 1.
+    pub shot: f32 = 0.0
+    pub flying: bool = false
+}
+
+priv fn turned(v: math.Vec3, around: math.Vec3, by: f32) -> math.Vec3 { math.Mat3.from_axis_angle(around, by).mul_vec3(v) }
+
+/// The board never swings faster than this on its own, in radians a step. Whatever a landing finds, it takes a few steps to get there.
+priv const SWING: f32 = 0.033
+
+/// Half as long as the board, in meters.
+priv const HALF: f32 = 0.78
+
+/// Works out the board's place, and lets it swing there. In the air it swings slowly.
+fn Ride.seat_now(mut r: Ride) -> Seat {
+    let p = r.perch()
+    let s = Seat {
+        along: r.along.to_f32(), up: r.up.to_f32(), speed: r.speed.to_f32(), turning: r.turn.going.to_f32(), lean: r.lean.now.to_f32()
+        bend: r.bend.to_f32(), wet: std.f64.max(r.dunked / DUNKED, 0.7 * r.shakes / SHAKEN).to_f32(), flying: r.on == .Air
+    }
+    let nose = p.along.scale(std.f64.cos(r.turn.now).to_f32()).add(p.up.scale(std.f64.sin(r.turn.now).to_f32()))
+    let crown = p.out
+    let rate: f64 = 24.0
+    s.rise = r.now.rise * std.f32.exp(-9.0 / 120.0)
+    s.ears = r.now.ears * std.f32.exp(-6.0 / 120.0)
+    s.at = p.at.add(p.out.scale((r.hop - r.sink.now + 0.05).to_f32()))
+    s.over = r.hop.to_f32()
+    let toss = r.toss()
+    s.round = toss.round.to_f32()
+    s.high = toss.high.to_f32()
+    s.aside = toss.aside.to_f32()
+    s.hello = r.greets().to_f32()
+    s.washed = r.now.washed + (if r.is_washed() { 1.0 } else { 0.0 } - r.now.washed) * 0.06
+    s.shot = r.now.shot + (soft(0.0, 0.8, r.shot).to_f32() - r.now.shot) * 0.12
+    if toss.round > 0.0 { s.ears = std.f32.max(s.ears, 0.9) }
+    s.at = s.at.sub(p.out.scale(toss.deep.to_f32()))
+    // In the froth the board lies level, whatever the wall does, and he goes up over it and comes down on it.
+    crown = crown.lerp(math.Vec3.Y, 0.9 * s.washed).normalize_or_zero()
+    nose = nose.sub(crown.scale(nose.dot(crown))).normalize_or_zero()
+    s.goal = p.at
+    if r.on == .Sand {
+        // The nose lifts as the beach does.
+        s.at.y = r.ground() + 0.03
+        let rise = wave.sand(p.at.x, s.along + 0.5) - wave.sand(p.at.x, s.along - 0.5)
+        nose = math.Vec3 { x: nose.x, y: rise, z: nose.z }.normalize_or_zero()
+        crown = crown.sub(nose.scale(crown.dot(nose))).normalize_or_zero()
+    }
+    if r.on == .Air {
+        let f = r.fly
+        s.at = math.Vec3 { x: f.x.to_f32(), y: f.y.to_f32(), z: r.along.to_f32() }
+        s.over = over(s.at, s.up, r.tide()).height
+        s.goal = f.there.at
+        s.rise = f.rise.to_f32()
+        s.at = s.at.add(p.out.scale(0.05))
+        // Three ways to lie: off the wall as he left it, level at the top with the deck toward whoever looks on, and into the wall as he
+        // will meet it. He begins to lean long before he is there.
+        // For a mere hop he does not bother to lie level.
+        let gone = soft(0.0, 0.32, f.time) * soft(0.7, 1.5, f.long)
+        let near = 1.0 - soft(0.0, 0.46 * f.long, f.left)
+        let rise = std.f64.clamp(f.rise, -7.0, 7.0)
+        let way = math.Vec3 { x: (f.into * 0.5).to_f32(), y: (rise * 0.5).to_f32(), z: f.pace.to_f32() }.normalize_or_zero()
+        let turn = f.turn_there()
+        let meets = f.there.along.scale(std.f64.cos(turn).to_f32()).add(f.there.up.scale(std.f64.sin(turn).to_f32()))
+        // While he shoots up the nose points up too, and whoever is behind him looks onto the deck.
+        let back = (0.24 + 0.075 * std.f64.max(f.rise, 0.0)).to_f32()
+        crown = r.crown.lerp(math.Vec3 { x: -0.24, y: 1.0, z: -back }.normalize_or_zero(), gone.to_f32()).lerp(f.there.out, near.to_f32()).normalize_or_zero()
+        nose = way.lerp(meets, near.to_f32())
+        nose = nose.sub(crown.scale(nose.dot(crown))).normalize_or_zero()
+        rate = mix(12.0, 26.0, near)
+        // Ears are light. They lift as soon as he floats, and stand up when he falls.
+        s.ears = (soft(0.0, 0.5, f.time) * mix(0.45, 1.0, soft(-1.0, 6.0, -f.rise))).to_f32()
+    }
+    let share = (1.0 - std.f64.exp(-rate * STEP)).to_f32()
+    let far = std.f32.acos(std.f32.clamp(std.f32.min(r.crown.dot(crown), r.nose.dot(nose)), -1.0, 1.0))
+    if far * share > SWING { share = SWING / far }
+    r.crown = r.crown.lerp(crown, share).normalize_or_zero()
+    let forward = r.nose.lerp(nose, share)
+    r.nose = forward.sub(r.crown.scale(forward.dot(r.crown))).normalize_or_zero()
+    s.way = r.nose
+    // After a splash the board rocks and bobs until it lies still. It stays on top of the water, and so does he.
+    let since = DUNKED - r.dunked
+    let rock = if r.dunked > 0.0 { soft(0.0, 0.12, since) * (1.0 - soft(0.3, 1.5, since)) } else { 0.0 }
+    s.at = s.at.add(p.out.scale((0.05 * rock * (1.0 - std.f64.cos(since * 9.0))).to_f32()))
+    // The rail digs in on the inside of the bend.
+    let bank = r.bank.to(if r.on == .Air { 0.0 } else { std.f64.clamp(0.2 * r.turn.going + 0.12 * r.lean.now, -0.55, 0.55) }, 24.0, STEP)
+    // It leans over its own length, so while it swivels round there is nothing to lean on, and backwards it is the other rail.
+    s.nose = turned(r.nose, r.crown, r.spin.now.to_f32())
+    s.crown = turned(r.crown, s.nose, (0.3 * rock * std.f64.sin(since * 9.0) - bank * std.f64.cos(r.spin.now)).to_f32())
+    if rock > 0.0 {
+        let side = s.crown.cross(s.nose)
+        let dip = (0.2 * rock * std.f64.sin(since * 8.0 + 0.6)).to_f32()
+        s.crown = turned(s.crown, side, dip)
+        s.nose = turned(s.nose, side, dip)
+    }
+    // The wall is hollow and the board is not. Pointing up or down it, it rides on its two ends, a little higher in the middle.
+    let low: f32 = 0.0
+    if r.on == .Water && !r.is_washed() {
+        for end in [-HALF, HALF] {
+            let tip = s.at.add(s.nose.scale(end))
+            low = std.f32.min(low, over(tip, s.up + end * s.nose.dot(p.up), r.tide()).height)
+        }
+    }
+    s.at = s.at.add(p.out.scale(r.bridge.to(-low.to_f64(), 40.0, STEP).to_f32()))
+    s
+}
+
+/// Where the board is between the last two steps. `left` is how far past the last one the picture is, 0 to 1.
+pub fn Ride.seat(r: Ride, left: f32) -> Seat {
+    let (a, b) = (r.before, r.now)
+    let crown = a.crown.lerp(b.crown, left).normalize_or_zero()
+    let nose = a.nose.lerp(b.nose, left)
+    Seat {
+        at: a.at.lerp(b.at, left)
+        nose: nose.sub(crown.scale(nose.dot(crown))).normalize_or_zero()
+        crown
+        way: a.way.lerp(b.way, left).normalize_or_zero()
+        goal: a.goal.lerp(b.goal, left)
+        along: std.f32.lerp(a.along, b.along, left)
+        up: std.f32.lerp(a.up, b.up, left)
+        speed: std.f32.lerp(a.speed, b.speed, left)
+        rise: std.f32.lerp(a.rise, b.rise, left)
+        turning: std.f32.lerp(a.turning, b.turning, left)
+        lean: std.f32.lerp(a.lean, b.lean, left)
+        bend: std.f32.lerp(a.bend, b.bend, left)
+        over: std.f32.lerp(a.over, b.over, left)
+        wet: std.f32.lerp(a.wet, b.wet, left)
+        ears: std.f32.lerp(a.ears, b.ears, left)
+        // Once around ends where it began.
+        round: if b.round < a.round { b.round } else { std.f32.lerp(a.round, b.round, left) }
+        high: std.f32.lerp(a.high, b.high, left)
+        aside: std.f32.lerp(a.aside, b.aside, left)
+        hello: std.f32.lerp(a.hello, b.hello, left)
+        washed: std.f32.lerp(a.washed, b.washed, left)
+        shot: std.f32.lerp(a.shot, b.shot, left)
+        flying: b.flying
+    }
+}

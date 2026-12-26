@@ -1,0 +1,67 @@
+namespace flesh.ground
+
+/// A flat meadow 60 m each way with a path straight through it, and a stone on the ground in the middle.
+priv struct Meadow { soil: skeleton.Soil, shade: skeleton.Soil, spine: skeleton.Spine, floor: skeleton.Floor }
+
+priv fn meadow() -> Meadow {
+    let soil = skeleton.Soil.dig(skeleton.Spot { x: -30.0, z: -30.0 }, 1.0, 61, 61) { x, _ => x * 0.05 }
+    let stone = marrow.Solid { half: math.Vec3.new(2.0, 1.0, 2.0), center: math.Vec3.new(12.0, 1.0, 0.0), radius: 0.2 }
+    Meadow { shade: soil.shade([stone]), soil, spine: path(), floor: skeleton.Floor.Plain { spine: path(), treads: [(0.0, .Grass)] } }
+}
+
+priv fn path() -> skeleton.Spine { skeleton.Spine.over(move [skeleton.Point { x: 0.0, y: 0.0, z: i.to_f64() - 30.0 } for i in 0..61], 60.0) }
+
+@tag("native")
+test "roots cross the path, soil gathers round the stone, and all of it hugs the hillside" {
+    let m = meadow()
+    let bones: Vec<marrow.Bones> = [marrow.Bones { seed: 7 }]
+    let w = weave(bones[0], m.floor, m.spine, m.soil, m.shade)
+    let roots: u64 = 0
+    let banks: u64 = 0
+    for f in w.fibers {
+        let off = f.at[1] - m.soil.height(f.at[0].to_f64(), f.at[2].to_f64()).to_f32()
+        assert off > -0.02 && off < 0.05
+        // Nothing lies out in the open meadow: a root begins a meter from the path, and a bank lies along the stone's shade.
+        let by_stone = math.Vec2.new(f.at[0] - 12.0, f.at[2]).length() < 5.0
+        assert std.f32.abs(f.at[0]) < 3.5 || by_stone
+        if by_stone { banks += 1 } else { roots += 1 }
+    }
+    assert roots > 500 && banks > 100
+}
+
+@tag("native")
+test "tangles share out every strip once, and each holds all its points" {
+    let m = meadow()
+    let bones: Vec<marrow.Bones> = [marrow.Bones { seed: 7 }]
+    let w = weave(bones[0], m.floor, m.spine, m.soil, m.shade)
+    let next: u32 = 0
+    for t in w.tangles {
+        assert t.first == next && t.count > 0
+        next += t.count
+        for c in w.corners[t.first.to_u64()..next.to_u64()] {
+            let at = w.fibers[c.to_u64()].at
+            assert math.Vec3.new(at[0], at[1], at[2]).distance(t.center) <= t.radius + 0.001
+        }
+    }
+    assert next.to_u64() == w.corners.len()
+}
+
+test "a square keeps its own plot until somebody walks nine squares on" {
+    let seen = Set.new<u64>()
+    for z in -4i32..5 { for x in -4i32..5 { seen.insert(slot(x - 100, z + 7)) } }
+    assert seen.len() == ACROSS * ACROSS
+    assert slot(-3, 2) == slot(6, 11) && slot(-3, 2) != slot(5, 11)
+}
+
+test "a leaf's rib catches the sky and a pebble looks out all round" {
+    let out: Vec<f32> = []
+    carve(LEAF, LEAF_CORNERS, 0.0, mut out)
+    carve(PEBBLE, PEBBLE_CORNERS, 1.0, mut out)
+    assert out.len() == 16 * 7
+    for i in 0u64..8 {
+        assert out[i * 7 + 3] == 0.0 && out[i * 7 + 5] > 0.5
+        let p = 56 + i * 7
+        let outward = math.Vec3.new(out[p], out[p + 1], out[p + 2]).dot(math.Vec3.new(out[p + 4], out[p + 5], out[p + 6]))
+        assert out[p + 3] == 1.0 && outward > 0.0
+    }
+}

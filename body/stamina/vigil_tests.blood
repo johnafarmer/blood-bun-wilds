@@ -1,0 +1,66 @@
+/// When a page may say that no picture comes any more, and when it must not.
+namespace stamina
+
+/// So many looks at the clock, each so long after the last. True once one of them says that it is time.
+priv fn wait(mut v: Vigil, looks: u32, ms: f64, seen: bool, answered: bool) -> bool {
+    for _ in 0..looks {
+        v.answered = answered
+        if v.count(v.last + ms, seen) { return true }
+    }
+    false
+}
+
+test "three seconds without a frame are too many, and two are not" {
+    let v = Vigil {}
+    v.begin()
+    assert !wait(mut v, 4, 505.0, true, true)
+    assert wait(mut v, 2, 505.0, true, true)
+}
+
+test "a page nobody looks at, a card that does not answer and a clock that is late never count" {
+    let v = Vigil {}
+    v.begin()
+    assert !wait(mut v, 100, 505.0, false, true)
+    assert !wait(mut v, 100, 505.0, true, false)
+    assert !wait(mut v, 100, 1500.0, true, true)
+}
+
+test "one night's sleep starts the count anew" {
+    let v = Vigil {}
+    v.begin()
+    assert !wait(mut v, 5, 505.0, true, true)
+    assert !wait(mut v, 1, 28800000.0, true, true)
+    assert !wait(mut v, 5, 505.0, true, true)
+    assert wait(mut v, 1, 505.0, true, true)
+}
+
+test "a frame that comes after all takes it back, once" {
+    let v = Vigil {}
+    v.begin()
+    assert !v.see()
+    assert wait(mut v, 10, 505.0, true, true)
+    assert v.over && v.see()
+    assert !v.over && !v.see()
+}
+
+test "one last frame from before the loss does not end the watch, and a second's worth does" {
+    let v = Vigil {}
+    v.begin()
+    assert !v.see() && v.on
+    for _ in 0..60 { assert !v.see() }
+    assert !v.on
+    v.begin()
+    assert v.on && wait(mut v, 10, 505.0, true, true)
+}
+
+test "a second loss starts over, and nothing is late until a frame is asked for again" {
+    let v = Vigil {}
+    v.begin()
+    v.arm(0.0)
+    assert !wait(mut v, 5, 505.0, true, true)
+    v.begin()
+    assert v.on && !v.due
+    v.arm(60000.0)
+    assert v.due && !wait(mut v, 5, 505.0, true, true)
+    assert wait(mut v, 1, 505.0, true, true)
+}

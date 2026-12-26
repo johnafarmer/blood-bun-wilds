@@ -1,0 +1,261 @@
+/// The long wave, for the ear. It stands to his left, so most of it is heard from there: a deep body that grows as it rears up, the bright
+/// edge of the lip when he is high, and the hiss of his rail in a turn. In the air nearly all of it falls away. Under the roof the world
+/// goes round and close and the open sea is far off, and when he comes out it opens again.
+namespace throat
+
+/// The parts of the way that sound different. The roof has a sound of its own wherever it is.
+@repr(u8) @derive(Copy, Eq)
+pub enum Reach { Carving, Flying, Homeward }
+
+/// What the ride does, as the ear wants to know it. Whoever rides writes it down once a frame, before `breathe`.
+@repr(C) @derive(Copy)
+pub struct Surge {
+    /// How the wall beside him stands, 0 for flat water to 1 for a lip about to throw, and how far up it he is, 0 to 1.
+    pub rears: f32 = 0.0
+    pub height: f32 = 0.0
+    /// 0 under the open sky to 1 with the roof all over him, and the same for the stone arch.
+    pub inside: f32 = 0.0
+    pub arch: f32 = 0.0
+    pub speed: f32 = 0.0
+    /// Radians a second, positive up the wall.
+    pub turning: f32 = 0.0
+    /// The board touches the water, or the sand. Off both it is a small hop, or he flew off the top.
+    pub afloat: bool = false
+    pub aloft: bool = false
+    pub ashore: bool = false
+    /// He came down in this frame, so many meters a second into the water, or 0, and it was a splash with him in it.
+    pub lands: f32 = 0.0
+    pub dunks: bool = false
+    /// How close the curl behind him is, 0 for far off to 1 for all over him.
+    pub danger: f32 = 0.0
+    /// What happened in this frame: the curl reaches for him, it takes him along, he comes up again, and he spins the board.
+    pub warned: bool = false
+    pub washed: bool = false
+    pub popped: bool = false
+    pub spun: bool = false
+    pub reach: Reach = .Carving
+    /// Where Rahn naps.
+    pub nap: math.Vec3 = math.Vec3 {}
+}
+
+/// Everything about it that goes softly from one frame to the next.
+@repr(C) @derive(Copy)
+priv struct Swell {
+    /// How much he is off the water, and how far under a roof.
+    air: f64 = 0.0
+    inside: f64 = 0.0
+    rears: f64 = 0.0
+    height: f64 = 0.0
+    speed: f64 = 0.0
+    ashore: f64 = 0.0
+    /// How hard the rail bites, and to which side.
+    bite: f64 = 0.0
+    lean: f64 = 0.0
+    /// He has been deep inside, and has not come out yet.
+    deep: bool = false
+    /// The side his weight was on when his paws last shifted, and seconds until they may again.
+    foot: f64 = 0.0
+    settled: f64 = 0.0
+    /// Seconds until his happy breath after a good landing, and how long he was in the air for it.
+    breath: f64 = 0.0
+    flown: f64 = 0.0
+    /// The music has begun for this ride.
+    sings: bool = false
+}
+
+/// The loops, by their places: four beds that lie all around, and four that come from a side.
+priv const SEA: u64 = 0
+priv const CAVE: u64 = 1
+priv const WEIGHT: u64 = 2
+priv const DROPS: u64 = 3
+priv const BODY: u64 = 0
+priv const LIP: u64 = 1
+priv const WIND: u64 = 2
+priv const ROAR: u64 = 3
+/// Each has its own part of the music, and birds everywhere but under the roof.
+priv const CARVING: u64 = 0
+priv const FLYING: u64 = 1
+priv const HOMEWARD: u64 = 2
+priv const ROOF: u64 = 3
+priv const HOME_SAND: u64 = 4
+/// Meters a second at which the rail is loudest.
+priv const RACES: f64 = 15.0
+/// Radians a second of a turn as hard as he can make it.
+priv const CARVES: f64 = 2.2
+
+priv fn swell_menu() -> Menu {
+    let s = shared_sounds(["wood", "quilt"])
+    add_wide_bed(mut s, "bed-surf", 33.0)
+    add_wide_bed(mut s, "bed-cave", 26.0)
+    s.push(Sound { name: "deep", to: 11.0, wide: true, brew: .Deep })
+    add_bed(mut s, "bed-waterfall-near")
+    add_loop(mut s, "bed-high-wind", 31.0)
+    s.push(Sound { name: "rail", to: 5.3, brew: .Hiss })
+    for name in ["wave-1", "wave-2", "wave-3", "slide-spray", "shake-ear-1", "shake-ear-2", "shake-coat-1", "shake-coat-2"] { add_once(mut s, name) }
+    add_bird(mut s, "gull")
+    for name in ["harp-a2", "harp-e3", "harp-b3", "harp-f4", "harp-c5", "harp-g5"] { add_once(mut s, "note-$name") }
+    for name in ["piano-g3", "piano-c4", "piano-g4", "piano-c5", "piano-g5"] { add_once(mut s, "note-$name") }
+    for name in ["marimba-f4", "marimba-c5", "marimba-g5", "cello-e2", "cello-b2", "cello-f3", "cello-c4"] { add_once(mut s, "note-$name") }
+    add_waters(mut s)
+    Menu { sounds: move s, layers: ["pulse", "tune", "soar", "close", "gold", "lean"] }
+}
+
+/// Seconds of one mark in the music, three to a beat, and of a round of eight bars.
+priv const MARK: f64 = 0.208
+priv const ROUND: f64 = MARK * 96.0
+
+/// The coast's band, playing with a swing.
+priv fn swell_quill() -> Quill { Quill { menu: swell_menu(), step: MARK, loud: 2.0, ..coast_quill() } }
+
+priv fn plan_swell(mut p: Plan) {
+    let m = swell_menu()
+    know(mut p, m)
+    p.rides = true
+    p.bed_count = 4
+    p.beds[SEA] = number_of(m.sounds, "bed-surf")
+    p.beds[CAVE] = number_of(m.sounds, "bed-cave")
+    p.beds[WEIGHT] = number_of(m.sounds, "deep")
+    p.beds[DROPS] = number_of(m.sounds, "trickle")
+    p.waters = know_waters(m.sounds)
+    p.known.slide = number_of(m.sounds, "rail")
+    p.known.spray = number_of(m.sounds, "slide-spray")
+    p.known.shed = number_of(m.sounds, "slide-spray")
+    p.known.ears = [number_of(m.sounds, "shake-ear-1"), number_of(m.sounds, "shake-ear-2")]
+    p.known.coats = [number_of(m.sounds, "shake-coat-1"), number_of(m.sounds, "shake-coat-2")]
+    p.known.waves = [number_of(m.sounds, "wave-1"), number_of(m.sounds, "wave-2"), number_of(m.sounds, "wave-3")]
+    for place in [CARVING, FLYING, HOMEWARD] {
+        p.places[place].chorus = Chorus { min_gap: 9.0, max_gap: 20.0, answered: 0.35, answer_min: 0.9, answer_max: 2.4 }
+        seat(mut p, m, place, "gull", Singer { weight: 1.0, near: 26.0, far: 60.0, gain: 1.1 })
+    }
+    p.places[HOME_SAND].chorus = Chorus { min_gap: 8.0, max_gap: 16.0, answered: 0.4, answer_min: 0.9, answer_max: 2.4 }
+    seat(mut p, m, HOME_SAND, "gull", Singer { weight: 1.0, near: 16.0, far: 40.0, gain: 0.9 })
+
+    // All of them are written and none is a recording, which `HUSH` says.
+    p.layer_count = m.layers.len().to_u32()
+    let poured: [(u64, str, f64); 8] = [
+        (CARVING, "pulse", 0.75), (CARVING, "tune", 0.85), (FLYING, "pulse", 0.6), (FLYING, "soar", 0.95)
+        (ROOF, "close", 0.95), (HOMEWARD, "pulse", 0.3), (HOMEWARD, "gold", 0.9), (HOME_SAND, "gold", 0.6)
+    ]
+    for (place, layer, gain) in poured { pour(mut p, m, place, layer, gain) }
+}
+
+/// The loops that come from a side: the same falling water for the body and for the lip, the wind, and the curl behind him.
+priv fn hang_wave(mut h: Haunts) {
+    let sounds = swell_menu().sounds
+    for name in ["bed-waterfall-near", "bed-waterfall-near", "bed-high-wind", "roar"] { add_haunt(mut h, Haunt { sound: number_of(sounds, name) }) }
+}
+
+priv fn swell_place(s: Surge) -> u32 {
+    let place = if s.ashore { HOME_SAND } else if s.inside > 0.4 { ROOF } else { match s.reach { .Carving => CARVING, .Flying => FLYING, .Homeward => HOMEWARD } }
+    place.to_u32()
+}
+
+/// The music begins with the ride and not while it loads, and again with each new one.
+priv fn strike_up(mut t: Throat, now: f64) {
+    if t.swell.sings { return }
+    t.swell.sings = true
+    t.singing = Singing { seed: t.singing.seed }
+    t.music_at = now + 0.1
+}
+
+/// Moves the wave on by a frame, and lets out what happened in it.
+priv fn ride_along(mut t: Throat, beat: marrow.Beat, here: Heard, dt: f64, now: f64) {
+    let s = t.surge
+    let coming_out = t.swell.deep && s.inside < 0.35
+    let was_flying = t.swell.flown
+    follow(mut t.swell, s, dt)
+    curl_along(mut t, beat, here, dt, now)
+    let w = t.swell
+    let near = t.curl.near
+    let air = w.air
+    // Off the water everything of the wave sinks away under him.
+    let left = (1.0 - 0.88 * air) * room_for_curl(t.curl)
+    let open = 1.0 - w.inside
+    t.mix.beds[SEA] = drone_of(t, t.plan.beds[SEA], (0.2 + 0.24 * w.ashore) * (1.0 - 0.75 * w.inside) * (1.0 - 0.6 * air) * room_for_curl(t.curl), lerp(14000.0, 520.0, w.inside), 0.0, 1.0)
+    t.mix.beds[CAVE] = drone_of(t, t.plan.beds[CAVE], 0.52 * w.inside, 9000.0, 0.0, 1.0)
+    t.mix.beds[WEIGHT] = drone_of(t, t.plan.beds[WEIGHT], (0.15 + 0.44 * w.rears - 0.07 * w.inside) * left * (1.0 - 0.8 * w.ashore), 900.0, 0.0, 1.0)
+    let fast = std.f64.clamp(w.speed / RACES, 0.0, 1.0)
+    // Small water runs along the board, and under the roof all over his head.
+    let runs = (0.07 + 0.13 * fast + 0.06 * w.rears) * (1.0 - air) * open + 0.3 * w.inside
+    t.mix.beds[DROPS] = drone_of(t, t.plan.beds[DROPS], runs * (1.0 - w.ashore), lerp(5200.0, 9500.0, w.inside), 0.0, 1.0)
+    // From behind it is dull. As it closes in it opens, and comes from everywhere. In the air it is below him.
+    let roar = (0.14 * near + 0.4 * near * near) * (1.0 - 0.3 * w.inside) * (1.0 - 0.6 * air) * (1.0 - w.ashore)
+    t.mix.spots[ROAR] = drone_of(t, t.haunts.each[ROAR].sound, roar, 380.0 + 2600.0 * near * near, -0.35 * (1.0 - near), 0.9 + 0.15 * near)
+    let body = (0.1 + 0.34 * w.rears + 0.12 * w.height - 0.05 * w.inside) * left * (1.0 - 0.9 * w.ashore)
+    let bright = 420.0 + 1100.0 * w.rears + 900.0 * w.height * open
+    t.mix.spots[BODY] = drone_of(t, t.haunts.each[BODY].sound, body, bright * (1.0 - 0.45 * air), -0.6 * open, 1.0)
+    let edge = 0.3 * w.rears * w.height * w.height * open + 0.07 * w.inside
+    t.mix.spots[LIP] = drone_of(t, t.haunts.each[LIP].sound, edge * (1.0 - 0.7 * air) * (1.0 - w.ashore), 11000.0, lerp(-0.75, 0.3, w.inside), 1.0)
+    t.mix.spots[WIND] = drone_of(t, t.haunts.each[WIND].sound, (0.02 + 0.07 * fast + 0.09 * air) * (1.0 - 0.7 * w.inside) * (1.0 - w.ashore), 1400.0 + 2600.0 * fast + 1500.0 * air, 0.15, 1.0)
+    // A glide whispers. A hard turn at full speed tears the water open.
+    let rail = (0.035 * fast + 0.88 * w.bite) * (1.0 - air)
+    t.mix.slide = drone_of(t, t.plan.known.slide, rail * here.gain, 1800.0 + 2400.0 * fast + 6500.0 * w.bite, here.pan + 0.4 * w.lean, 0.82 + 0.4 * fast)
+    t.room = ease(t.room, std.f64.max(0.5 * s.inside.to_f64(), 0.4 * s.arch.to_f64()), 5.0, dt)
+    t.mix.room = t.room.to_f32()
+
+    if coming_out {
+        t.swell.deep = false
+        say(mut t, t.plan.known.waves[0], 0.7, 1.12, Heard { pan: 0.0 }, now, true)
+        burst_out(mut t, here, now)
+    }
+    if s.lands > 0.0 { come_down(mut t, s, was_flying, here, now) }
+    shift_paws(mut t, here, dt, now)
+    if t.swell.breath > 0.0 {
+        t.swell.breath -= dt
+        if t.swell.breath <= 0.0 { say(mut t, t.plan.known.huff, 0.4 * here.gain, 1.06, here, now) }
+    }
+    t.mix.near = nearness_of_music(w.inside, t.curl.under).to_f32()
+    drown_all(mut t)
+}
+
+priv fn follow(mut w: Swell, s: Surge, dt: f64) {
+    let flying = !s.afloat && !s.ashore
+    // Leaving the water is a moment, and so is meeting it again.
+    // A hop leaves the wave just under him. The sky is quiet.
+    w.air = ease(w.air, if flying { if s.aloft { 1.0 } else { 0.35 } } else { 0.0 }, if flying { 11.0 } else { 16.0 }, dt)
+    // The roof closes over him slowly, and lets him out at once.
+    w.inside = ease(w.inside, std.f64.max(s.inside.to_f64(), 0.45 * s.arch.to_f64()), if s.inside.to_f64() > w.inside { 2.2 } else { 4.5 }, dt)
+    if s.inside > 0.85 { w.deep = true }
+    w.rears = ease(w.rears, s.rears.to_f64(), 2.5, dt)
+    w.height = ease(w.height, s.height.to_f64(), 4.0, dt)
+    w.speed = ease(w.speed, s.speed.to_f64(), 4.0, dt)
+    w.ashore = ease(w.ashore, if s.ashore { 1.0 } else { 0.0 }, 1.2, dt)
+    let turn = std.f64.clamp(s.turning.to_f64() / CARVES, -1.0, 1.0)
+    let share = std.f64.clamp(s.speed.to_f64() / RACES, 0.0, 1.0)
+    // Dry sand under the board is all bite, for as long as it runs.
+    let bite = if s.ashore { 0.5 * std.f64.smoothstep(0.0, 6.0, s.speed.to_f64()) } else if flying { 0.0 } else { std.f64.smoothstep(0.12, 1.0, std.f64.abs(turn)) * lerp(0.35, 1.0, share) }
+    w.bite = ease(w.bite, bite, if bite > w.bite { 13.0 } else { 6.0 }, dt)
+    // Up the wall is to his left.
+    w.lean = ease(w.lean, -turn, 6.0, dt)
+    w.flown = if flying { w.flown + dt } else { 0.0 }
+}
+
+/// Meters a second of a landing that is as loud as they come.
+priv const HARDEST: f64 = 9.0
+
+/// A small one is a slap and a few drops. A big one is a boom under it, and when he goes in with it the water closes over for a moment.
+priv fn come_down(mut t: Throat, s: Surge, flown: f64, here: Heard, now: f64) {
+    let hard = std.f64.clamp(s.lands.to_f64() / HARDEST, 0.0, 1.0)
+    let size = if s.dunks { 1.0 } else { hard }
+    say(mut t, t.plan.known.splash, (0.22 + 0.6 * size) * here.gain, 1.2 - 0.45 * size, here, now)
+    if size > 0.35 { say(mut t, t.plan.known.spray, 0.5 * size * here.gain, 1.05 - 0.2 * size, Heard { pan: here.pan * 0.5, ..here }, now) }
+    if size > 0.6 { say(mut t, t.plan.known.waves[1], 0.5 * size, 1.25, Heard { pan: 0.0, cutoff: 5000.0 }, now, true) }
+    // Two paws find their hold.
+    paw_on_wood(mut t, 0, 0.5 + 0.3 * hard, here, now)
+    paw_on_wood(mut t, 1, 0.4 + 0.3 * hard, here, now)
+    if !s.dunks && flown > 0.9 { t.swell.breath = 0.55 }
+}
+
+priv fn paw_on_wood(mut t: Throat, way: u64, gain: f64, here: Heard, now: f64) {
+    say(mut t, t.plan.known.steps[footing_number(.Wood) * 4 + way], gain * here.gain * 0.6, 1.0 + (t.stray.next() - 0.5) * 0.1, here, now)
+}
+
+/// His weight goes from one side of the board to the other, and a paw with it.
+priv fn shift_paws(mut t: Throat, here: Heard, dt: f64, now: f64) {
+    t.swell.settled = std.f64.max(0.0, t.swell.settled - dt)
+    let lean = t.swell.lean
+    if std.f64.abs(lean) < 0.3 || lean * t.swell.foot > 0.0 || t.swell.settled > 0.0 || t.swell.air > 0.3 { return }
+    t.swell.foot = lean
+    t.swell.settled = 0.5
+    paw_on_wood(mut t, if lean > 0.0 { 2 } else { 3 }, 0.45, here, now)
+}

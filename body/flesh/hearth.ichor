@@ -1,0 +1,132 @@
+// The light of the peaks. The snow gives a little of the northern lights back to the underside of a chin.
+use frame
+
+choice UNDER_LANTERNS = false
+
+@both fn northern(n: vec3, north: vec4) -> vec3 {
+    vec3(0.01, 0.085, 0.027) * (north.w * (0.675 + 0.325 * dot(n, north.xyz)))
+}
+
+fn indoors(v: vec3) -> vec3 {
+    vec3(v.x * frame.turn.x - v.z * frame.turn.y, v.y, v.x * frame.turn.y + v.z * frame.turn.x)
+}
+
+fn outdoors(v: vec3) -> vec3 {
+    vec3(v.x * frame.turn.x + v.z * frame.turn.y, v.y, v.z * frame.turn.x - v.x * frame.turn.y)
+}
+
+// Shadows widen as the light passes a shoulder or an ear. The points and the ray are in the world.
+fn past(p: vec3, way: vec3, count: i32) -> f32 {
+    let ray = normalize(way)
+    let open = 1.0
+    for i in 0..count {
+        let part = frame.silhouettes[i]
+        let delta = part.xyz - p
+        let along = dot(delta, ray)
+        let miss = length(delta - ray * along)
+        let soft = max(along, 0) * 0.3 / length(way) + 0.035
+        let dark = (1 - smoothstep(part.w - soft, part.w + soft, miss)) * smoothstep(0.02, 0.12, along)
+        open *= 1 - 0.82 * dark
+    }
+    open
+}
+
+const FRONT = 2.58
+const DOOR = vec4(0.5, 1.2, 1.1, 1.2)
+
+// How much of the room is visible through one opening. Sharp at the wall, soft at a distance.
+@both fn opening(q: vec3, lamp: vec3, hole: vec4, wide: f32) -> f32 {
+    let fraction = max(q.z - FRONT, 0.02) / (q.z - lamp.z)
+    let gap = abs(mix(q.xy, lamp.xy, fraction) - hole.xy) - hole.zw
+    let soft = fraction * wide + 0.03
+    (1 - smoothstep(-soft, soft, gap.x)) * (1 - smoothstep(-soft, soft, gap.y)) * smoothstep(FRONT, FRONT + 0.1, q.z)
+}
+
+@both fn shelter(q: vec3) -> f32 {
+    let under = 1 - smoothstep(-0.06, 0.06, q.y - (4.32 - 0.442 * abs(q.x + 0.75)))
+    let sides = 1 - smoothstep(4.03, 4.13, abs(q.x + 0.75))
+    let ends = smoothstep(-FRONT - 0.05, -FRONT + 0.05, q.z) * (1 - smoothstep(FRONT - 0.1, FRONT + 0.12, q.z))
+    under * sides * ends * smoothstep(-0.12, -0.05, q.y)
+}
+
+fn lamplight(way: vec3, m: vec3) -> f32 {
+    let d = dot(way, way)
+    1.7 * max(0, dot(normalize(way), m) * 0.75 + 0.25) / (d + 0.12) * exp(-0.05 * d)
+}
+
+fn window_light(q: vec3, m: vec3, pane: vec4) -> f32 {
+    let lamp = vec3(pane.x + 0.25, 2.15, 0.7)
+    let way = lamp - q
+    let facing = max(0, dot(normalize(way), m) * 0.6 + 0.4)
+    2.4 * opening(q, lamp, pane, 0.5) * facing / (dot(way, way) * 0.1 + 1)
+}
+
+fn yard(p: vec3, q: vec3, m: vec3) -> vec3 {
+    let heart = vec3(0.7, 2.05, -1.1)
+    let way = heart - q
+    let fade = 1 - smoothstep(20, 26, q.z)
+    let spill = frame.snow_gold.xyz * (4.6 * opening(q, heart, DOOR, 1.1) / (dot(way, way) * 0.02 + 1) * exp(-0.17 * max(q.z - FRONT, 0)) * fade)
+    let patch = q - vec3(0.4, 0.1, 3.9)
+    let soft = frame.lamp_color.xyz * (1.5 * exp(-0.085 * dot(patch, patch)) * (0.68 - 0.5 * m.y))
+    let windows = window_light(q, m, vec4(-1.9, 1.5, 0.6, 0.6)) + window_light(q, m, vec4(-3.701, 1.65, 0.422, 0.45))
+    let to_door = outdoors(way)
+    let ray = normalize(to_door)
+    let bun = frame.silhouettes[0].xyz - p
+    let open = 1.0
+    if length(bun - ray * dot(bun, ray)) < length(bun) * 0.12 + 0.7 { open = past(p, to_door, 3) }
+    spill * (0.3 + 0.96 * open * max(dot(m, normalize(way)), 0)) + soft + frame.snow_gold.xyz * (windows * fade)
+}
+
+struct Warmth { diffuse: vec3, fire: vec3, shut: f32 }
+
+fn gather(p: vec3, n: vec3) -> Warmth {
+    let q = indoors(p - frame.home.xyz)
+    let light = vec3(0)
+    let fire = vec3(0)
+    let shut = 0.0
+    let outside = 1.0
+    if abs(q.x) < 26 && abs(q.z) < 26 {
+        let m = indoors(n)
+        let inside = shelter(q)
+        outside = 1 - inside
+        if inside > 0.001 {
+            let flame = frame.fire.xyz - q
+            let d = dot(flame, flame)
+            let front = 1 - 0.75 * smoothstep(2.5, 3.1, q.x)
+            let lamps = lamplight(vec3(2.917, 1.6, 1.08) - q, m) + lamplight(vec3(-0.596, 0.88, -2.111) - q, m)
+            let round = frame.fire_color.xyz * (0.17 / (1 + 0.16 * d)) + frame.lamp_color.xyz * 0.15
+            let back = vec3(-2.6, 1.7, 0.7) - q
+            let fill = frame.room_fill.xyz * (max(0, dot(normalize(back), m) * 0.55 + 0.45) * exp(-0.17 * dot(back, back)))
+            light = (round * (m.y * 0.12 + m.x * 0.2 + 0.8) + frame.lamp_color.xyz * lamps + fill) * inside
+            fire = frame.fire_color.xyz * (front * inside * max(dot(normalize(flame), m), 0) * past(p, outdoors(flame), 7) / (d + 0.3))
+            let door = length(q - vec3(DOOR.xy, FRONT))
+            shut = inside * (0.62 + 0.3 * smoothstep(0.2, 3.6, door))
+        }
+        if outside > 0.001 && q.z > FRONT - 0.1 { light += yard(p, q, m) * outside }
+    }
+    if outside > 0.001 {
+        for i in 0..4 {
+            let post = frame.lanterns[i]
+            let way = post.xyz - p
+            let d = dot(way, way)
+            if d < 30 && post.w > 0 {
+                let facing = max(dot(normalize(way), n) * 0.8 + 0.2, 0)
+                let fade = 1 - d / 30
+                // The stump screens the snow nearest its foot. The lantern can still light the sides of the stump.
+                if UNDER_LANTERNS { fade *= 0.32 + 0.68 * smoothstep(0.12, 0.93, dot(way.xz, way.xz)) }
+                light += frame.snow_gold.xyz * (post.w * 3.6 * facing / (d + 0.3) * fade * fade * outside)
+            }
+        }
+    }
+    Warmth { diffuse: fire * 0.96 + max(light, vec3(0)), fire: fire, shut: shut }
+}
+
+fn fire_glint(p: vec3, n: vec3, v: vec3, rough: f32, f0: vec3) -> vec3 {
+    let h = normalize(v + normalize(outdoors(frame.fire.xyz) + frame.home.xyz - p))
+    let a = max(rough * rough, 0.002)
+    let nh = max(dot(n, h), 0)
+    let vh = max(dot(v, h), 0.05)
+    let lobe = nh * nh * (a * a - 1) + 1
+    let spread = a * a / (lobe * lobe * vh * vh * (a + 0.5) * 4 * PI)
+    mix(f0, vec3(1), pow(max(0, 1 - vh), 5)) * spread
+}

@@ -1,0 +1,105 @@
+// Inside the sea cave: smooth, wet, gray-green stone, dark where no light finds it. Light comes up out of the pool as a deep blue glow and
+// a swimming net of turquoise, and in through the openings.
+use strand
+use cave
+use pose
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+input {
+    at: vec4, normal: vec4, uv: vec2, tone: vec2
+    foot: vec4, turn: vec4, sheet: vec4, before: vec4, corner: vec4
+}
+material {
+    shore_from: vec2, shore_size: vec2
+    // The pool's line: where it begins with half its width, how far it goes east and south, and that way as a unit.
+    pool: vec4, pool_line: vec4
+    // Where light comes in and how strong, and its color.
+    openings: [vec4; 8], colors: [vec4; 8]
+    shore: texture, noise: texture
+    covers: texture<layers>, reliefs: texture<layers>
+    threads: texture
+}
+varying {
+    world: vec3, normal: vec3, uv: vec2, tone: vec2, tide: vec2, glow: vec3, reach: f32
+    now: vec4 if MOTION, before: vec4 if MOTION
+}
+output { color: vec4, velocity: vec2 if MOTION }
+
+@invariant fn vertex() -> vec4 {
+    let p = turned(input.turn.xyz, input.corner.xyz + input.at.xyz * input.turn.w)
+    let world = input.foot.xyz + squash(p, input.before.w)
+    varying.world = world
+    varying.normal = turned(input.turn.xyz, input.normal.xyz)
+    varying.uv = input.sheet.xy + input.uv * input.sheet.zw
+    varying.tone = input.tone
+    // The waterline changes over meters, so the corners of the shape are enough.
+    varying.tide = material.shore.sample_level((world.xz - material.shore_from) * material.shore_size, 0).ga
+    let n = turned(input.turn.xyz, input.normal.xyz)
+    let pool = pool_glow(material.pool, material.pool_line.xy, world, n)
+    varying.glow = daylight(material.openings, material.colors, world, n) + pool.rgb
+    varying.reach = pool.a
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        let was = input.before.xyz + squash(p, input.corner.w)
+        varying.before = frame.clip_before * vec4(was, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+// The net, 0 to 1. Height is slanted evenly into both ways along the ground, so no wall draws its threads out into streaks. The footprint
+// comes from outside, since most of the cave never asks.
+fn net(at: vec2, dx: vec2, dy: vec2) -> f32 {
+    let time = frame.time * (1 - frame.reduced * 0.8)
+    let push = material.threads.sample_grad(at * 0.7 + time * vec2(0.013, -0.009), dx * 0.7, dy * 0.7).gb - 0.5
+    material.threads.sample_grad(at + push * 0.075 + time * vec2(0.006, 0.004), dx, dy).r
+}
+
+fn fragment() {
+    let p = varying.world
+    let n = normalize(varying.normal)
+    let open = varying.tone.y
+    let up = smoothstep(0.55, 0.85, n.y)
+    // Level tops are the floor's own stone, place for place, so a rock set into it leaves no outline.
+    let grain = material.noise.sample((p.xz + p.y * vec2(0.6, -0.7) * (1 - up)) / 19 + vec2(0.37, 0.11)).rgb
+    let patches = grain.r
+    let pick = if MOTION { by_chance(n, pixel.at) } else { by_side(n) }
+    let side = side_of(p, pick, meander(p.xz) - p.xz, 1.6)
+    let rock = lay(layer(material.covers, material.reliefs, CAVE_ROCK, side.at, side.dx, side.dy, 4, 1), side)
+    let wet = max(max(tide_mark(p.y, varying.tide, patches), varying.uv.y * 0.8), 0.35)
+    let stone = wet_stone(rock.tint, patches, up) * (1.1 - wet * 0.3)
+    // Iron stains follow the wet patches. The pale veins fold back into the slate where the bed breaks.
+    let vein = abs(fract(p.y * 0.53 + dot(p.xz, vec2(0.04, 0.022)) + grain.g * 0.49 + rock.tint.g * 0.7) - 0.5)
+    let chalk = (1 - smoothstep(0.012, 0.064, vein)) * smoothstep(0.31, 0.67, grain.b)
+    let rust = smoothstep(0.47, 0.69, grain.g + rock.tint.g * 0.31)
+    let beds = mix(vec3(0.73, 0.94, 1.08), vec3(1.48, 1.05, 0.71), rust)
+    stone *= mix(beds + vec3(0.59, 0.51, 0.34) * chalk, vec3(1), up)
+    let seams = mix(open, open * open, up * 0.74 + 0.26)
+
+    // Damp slate reflects a little of the sky at a grazing angle. The pool paints the moving highlights below.
+    let face = normalize(n + rock.lean * 0.6)
+    let sky = blurred(face, 1)
+    let sun = max(dot(face, frame.sun), 0)
+    let light = frame.sun_color * (sun * visibility(p, face) / PI)
+    let glance = 1 - saturate(dot(face, normalize(frame.eye - p)))
+    let sheen = 0.034 + wet * (glance * glance * 0.11)
+    let color = roofed(stone, p, n) * (seams * 0.9 + 0.1) * (sky + light) + sky * sheen
+    let from = p.xz - material.pool.xz
+    let way = material.pool_line.zw
+    let flat = (vec2(dot(from, way), dot(from, vec2(-way.y, way.x))) + vec2(0.8, 0.8) * p.y) / 15
+    let dx = dpdx(flat)
+    let dy = dpdy(flat)
+    let lines = vec3(0)
+    if varying.reach > 0.01 {
+        let bright = net(flat, dx, dy)
+        // A wide soft halo, and a thread that whitens where threads meet.
+        let core = smoothstep(0.35, 1, bright)
+        lines = (vec3(0.004, 0.1, 0.11) * bright + vec3(0.05, 0.62, 0.56) * (core * core)) * varying.reach
+    }
+    output.color = vec4(fog(color + (varying.glow * stone + lines) * seams, p), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

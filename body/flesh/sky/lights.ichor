@@ -1,0 +1,43 @@
+// The curtains of the northern lights, drawn into the round map of the sky. Each is a few thin sheets, one behind the other, so it has depth:
+// a fold then ends softly and not on a line.
+use night
+
+// For each point along the hems: east and south of the eye, brightness, and the length of the rays.
+material { hems: [vec4; 360], noise: texture }
+// `place` is the point, the share of the way up and how tall this curtain is. `strand` is how far along the hem, the lane of the streaks,
+// how deep this sheet lies and its share of the light.
+input { place: vec3, strand: vec4 }
+varying { at: vec2, lit: vec3 }
+output { color: vec4 }
+
+fn vertex() -> vec4 {
+    let hem = material.hems[i32(input.place.x)]
+    let rise = input.place.y * (input.place.z - 1) + 1
+    let deep = input.strand.z
+    varying.at = vec2(input.strand.x, input.place.y)
+    varying.lit = vec3(hem.z * input.strand.w, hem.w, input.strand.y)
+    // As deep in the sky near the eye as far away.
+    let ray = vec3(hem.x, rise / (deep * 0.022 + 1), hem.y) + vec3(hem.y, 0, -hem.x) * (deep * 0.02)
+    vec4(on_map(normalize(ray)), 0, 1)
+}
+
+fn fragment() {
+    let u = varying.at.x
+    // Shaded a little outside its triangle, a sliver at a fold would overshoot by any amount. Each is held to the range it has inside.
+    let up = clamp(varying.at.y, -0.04, 1)
+    let lit = saturate(varying.lit.x)
+    let time = frame.dusk_glow.w
+    let lane = varying.lit.z
+    // Rays are streaks in a slowly turning noise. The second axis moves, so they melt into each other and none switches on or off.
+    let broad = material.noise.sample(vec2(u * 0.62 + time * 0.0011, lane + time * 0.0017)).r
+    let fine = material.noise.sample(vec2(u * 2.3 - time * 0.0019, lane + 0.41 + time * 0.0026)).g
+    let ray = smoothstep(0.3, 0.72, broad) * 0.5 + smoothstep(0.3, 0.72, fine) * 0.5
+    let long = saturate(varying.lit.y) * (ray * 0.9 + 0.42)
+    let body = exp(-max(up, 0) / (long * 0.3))
+    // The tips glow violet, faintly, and only where a ray reaches that far.
+    let tips = smoothstep(0.16, 0.5, up) * (1 - smoothstep(0.55, 1, up)) * long
+    let green = mix(vec3(0.075, 1.5, 0.1), vec3(0.012, 0.6, 0.24), saturate(up * 2.6))
+    let color = green * (body * (ray * 1.05 + 0.3)) + vec3(0.17, 0.05, 0.4) * (tips * 0.2)
+    let out = if frame.north.w > 0.002 { frame.north.w } else { 0.0 }
+    output.color = vec4(color * (smoothstep(-0.032, 0.022, up) * lit * out), 1)
+}

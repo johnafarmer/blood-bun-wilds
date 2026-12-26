@@ -1,0 +1,72 @@
+/// The bare rock of the crag: the mountain on Bun's right, the face of each step up, and what stands under the shelves.
+namespace skeleton
+
+/// A piece of the mountain on his right, `up` meters over the path at its top and `out` meters farther out than the rest.
+priv fn mountain_side(mut b: Scaffold, s: f64, piece: str, scale: f64, up: f64, twist: f64 = 0.0, out: f64 = 0.0) {
+    let high = (if piece == "crag-a" { 10.0 } else { 7.0 }) * scale
+    let side = -(through(ROCK_FACE, s) + out + 1.5 * scale)
+    b.set(piece, s, side, track_height(s) + up - high, Pose { yaw: std.f64.HALF_PI + twist, scale })
+}
+
+/// A face under the edge of a shelf, its top a finger below it. The ground alone would be a white wall there.
+priv fn step_face(mut b: Scaffold, s: f64, side: f64, top: f64, scale: f64, yaw: f64 = std.f64.PI) {
+    b.set("crag-b", s, side, top - 0.03 - 7.0 * scale, Pose { yaw, scale })
+}
+
+priv fn build_crag(mut b: Scaffold) {
+    // On his right the mountain, tiled sideways. The faces that look over a drop go down into it.
+    mountain_side(mut b, 294.0, "crag-a", 1.0, 6.5, 0.12)
+    mountain_side(mut b, 301.4, "crag-b", 1.15, 5.6, -0.05)
+    mountain_side(mut b, 308.2, "crag-a", 1.0, 7.2, 0.04)
+    mountain_side(mut b, 315.8, "crag-a", 1.05, 7.4, -0.03)
+    mountain_side(mut b, 315.0, "crag-a", 1.3, -1.4, 0.02, 0.1)
+    mountain_side(mut b, 323.0, "crag-b", 1.1, 5.4, 0.1, -0.65)
+    // Over the door of the room, resting on its roof. A wider one above it takes the brow of the fall.
+    mountain_side(mut b, ROOM_S, "crag-b", 0.95, 9.4, 0.0, -0.7)
+    mountain_side(mut b, ROOM_S - 0.15, "crag-b", 1.25, 13.4, 0.0, -0.75)
+    // The back and the far side of the chimney.
+    b.set("crag-b", 338.8, -7.55, CHIMNEY_Y - 0.6, Pose { yaw: std.f64.HALF_PI, scale: 1.05 })
+    b.set("crag-b", 343.6, -7.7, -1.8, Pose { yaw: std.f64.HALF_PI - 0.08 })
+    mountain_side(mut b, 350.2, "crag-a", 1.0, 7.6, -0.05)
+    mountain_side(mut b, 358.2, "crag-a", 1.05, 7.2, 0.05)
+    mountain_side(mut b, 360.0, "crag-a", 1.4, -1.8, 0.0, 0.1)
+    mountain_side(mut b, 366.4, "crag-b", 1.2, 6.2, -0.04)
+    mountain_side(mut b, 374.0, "crag-a", 1.0, 6.8, 0.06)
+    mountain_side(mut b, 374.5, "crag-a", 1.2, -1.8, -0.02, 0.1)
+    mountain_side(mut b, 381.6, "crag-b", 1.1, 4.4, -0.3)
+
+    // The face of each step up. The ground steps up half a meter behind it.
+    for s in [293.4f64, 297.2, 299.6, 339.2, 343.0, 345.7] { step_face(mut b, s + 1.25, -0.1, track_height(s + 0.6), 1.08) }
+    // Round the chimney: the side of the shelf beside it, the shelf behind it, and the ends of the wall before and after.
+    step_face(mut b, 341.2, -2.2, track_height(341.0), 0.6, -std.f64.HALF_PI)
+    step_face(mut b, 344.3, -5.3, track_height(344.0), 1.0)
+    b.set("crag-a", 333.9, -4.0, 0.6 - 5.5, Pose { yaw: std.f64.HALF_PI, scale: 0.55 })
+    b.set("crag-a", 333.9, -4.0, 5.4 - 5.5, Pose { yaw: std.f64.HALF_PI, scale: 0.55 })
+    step_face(mut b, 345.9, -5.3, 2.6, 0.75)
+    step_face(mut b, 345.9, -5.3, 7.4, 0.75)
+    build_under_shelves(mut b)
+}
+
+/// Rock under every shelf that ends at a drop, facing it, and along the open side of the shelves.
+priv fn build_under_shelves(mut b: Scaffold) {
+    for (from, to) in NOTCHES {
+        let near = track_height(from - 0.6)
+        let far = track_height(to + 0.6)
+        b.set("crag-b", from - 1.3, 0.1, near - 0.3 - 7.7, Pose { scale: 1.1 })
+        // Its edge is rounded stones under thick snow, on both sides of the ledge or the arch in the middle.
+        for way in [1.0f64, -1.0] {
+            b.set("snow-boulder-a", from - 1.05, way * 2.9, near + 0.03 - 1.54, Pose { yaw: way * 0.1, scale: 1.1 })
+            b.set("snow-boulder-a", to + 1.05, way * 2.9, far + 0.03 - 1.54, Pose { yaw: std.f64.PI - way * 0.12, scale: 1.1 })
+        }
+        b.set("crag-a", from - 2.3, -1.9, near - 7.2 - 13.0, Pose { scale: 1.3 })
+        b.set("crag-b", to + 1.3, 0.1, far - 0.3 - 7.7, Pose { yaw: std.f64.PI, scale: 1.1 })
+        b.set("crag-a", to + 2.3, -1.9, far - 7.2 - 13.0, Pose { yaw: std.f64.PI, scale: 1.3 })
+    }
+    // Meters along, size, and how far out the edge of the shelf is there.
+    let open: [(f64, f64, f64); 6] = [
+        (296.0, 1.1, 3.9), (304.0, 1.1, 3.9), (325.0, 1.0, 4.6), (334.0, 1.0, 4.6), (350.0, 1.0, 3.6), (383.5, 1.0, 3.6)
+    ]
+    for (s, scale, edge) in open {
+        b.set("crag-a", s, edge - 0.9 * scale, track_height(s - 3.8) - 0.5 - 10.0 * scale, Pose { yaw: -std.f64.HALF_PI, scale })
+    }
+}

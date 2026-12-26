@@ -1,0 +1,110 @@
+/// Corks a flask as a Blood file: its texts, its label, and a struct for each block that has to be filled.
+namespace ichor
+
+/// Blood has a use for it: something to draw with, something to fill, or something to call.
+pub fn Flask.has_blood(f: Flask) -> bool {
+    for cup in f.cups { if cup.home == f.name { return true } }
+    !f.cuts.is_empty() || !f.twins.is_empty()
+}
+
+/// One generated file. `space` is the namespace it will live in.
+pub fn Flask.to_blood(f: Flask, space: str) -> str {
+    let out = "/// Poured by ichor from `${f.name}.ichor`. Change the source, never this file: it heals over.\nnamespace $space\n"
+    if f.linked is .Some(stamp) { out.push("// Linked sources $stamp\n") }
+    for cup in f.cups {
+        if cup.home == f.name { push_cup(mut out, cup) } else { out.push("\n// `${cup.name}` is filled by the struct poured from `${cup.home}.ichor`.\n") }
+    }
+    out.push(f.twins)
+    if f.cuts.len() == 1 && f.cuts[0].name.is_empty() {
+        push_stain(mut out, "pub fn pour()", f.cuts[0].stain)
+    } else if !f.cuts.is_empty() {
+        out.push("\n@derive(Copy, Eq)\npub enum Cut { ${std.text.join([camel(c.name) for c in f.cuts], ", ")} }\n\npub fn pour(cut: Cut) -> stain.Stain {\n    match cut {\n")
+        for c in f.cuts { out.push("        .${camel(c.name)} => pour_${c.name}(),\n") }
+        out.push("    }\n}\n")
+        for c in f.cuts { push_stain(mut out, "priv fn pour_${c.name}()", c.stain) }
+    }
+    out
+}
+
+/// `far_snow` is `FarSnow`.
+priv fn camel(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let start = true
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c != '_' { out.push_byte(if start { std.text.ascii_upper(c) } else { c }) }
+        start = c == '_'
+    }
+    out.to_str() ?? ""
+}
+
+priv fn push_stain(mut out: str, head: str, s: stain.Stain) {
+    out.push("\n$head -> stain.Stain {\n    stain.Stain {\n        name: \"${s.name}\"\n")
+    out.push("        wgsl: r#\"${s.wgsl}\"#\n        vert: r#\"${s.vert}\"#\n        frag: r#\"${s.frag}\"#\n")
+    let blocks = ["stain.Block { name: \"${b.name}\", group: ${b.group}, binding: ${b.binding}, size: ${b.size}, stage: ${stage_word(b.stage)} }" for b in s.blocks]
+    push_row(mut out, "blocks", blocks)
+    push_row(mut out, "textures", [texture_words(t) for t in s.textures])
+    push_row(mut out, "inputs", [lane_words(l) for l in s.inputs])
+    push_row(mut out, "outputs", [lane_words(l) for l in s.outputs])
+    out.push("        cuts: ${s.cuts}\n        canvas: ${s.canvas}\n    }\n}\n")
+}
+
+priv fn push_row(mut out: str, name: str, items: Vec<str>) {
+    if items.is_empty() { return }
+    out.push("        $name: [\n")
+    for x in items { out.push("            $x\n") }
+    out.push("        ]\n")
+}
+
+priv fn stage_word(s: stain.Stage) -> str { match s { .Vertex => ".Vertex", .Fragment => ".Fragment", .Both => ".Both" } }
+
+priv fn lane_words(l: stain.Lane) -> str {
+    let kind = match l.kind { .Float => ".Float", .Int => ".Int", .Uint => ".Uint" }
+    "stain.Lane { name: \"${l.name}\", location: ${l.location}, kind: $kind, width: ${l.width} }"
+}
+
+priv fn texture_words(t: stain.Texture) -> str {
+    let shape = match t.shape { .Flat => ".Flat", .Layers => ".Layers", .Cube => ".Cube", .Volume => ".Volume" }
+    let sample = match t.sample { .Smooth => ".Smooth", .Raw => ".Raw", .Depth => ".Depth", .Compare => ".Compare", .Whole => ".Whole" }
+    let sampler = match t.sampler { .Some(s) => ".Some($s)", .None => ".None" }
+    "stain.Texture { name: \"${t.name}\", group: ${t.group}, binding: ${t.binding}, sampler: $sampler, shape: $shape, sample: $sample, stage: ${stage_word(t.stage)} }"
+}
+
+/// The struct whose bytes are the block's bytes. Blood packs these types tight, so every gap is written out.
+priv fn push_cup(mut out: str, cup: Cup) {
+    let word = ["Frame", "Material", "Object"][cup.group.to_u64()].clone()
+    out.push("\n/// What fills `${cup.name}`: ${cup.size} bytes.\n@repr(C) @derive(Copy)\npub struct $word {\n")
+    let at: u32 = 0
+    let gaps: u32 = 0
+    for sip in cup.sips {
+        push_gap(mut out, mut gaps, sip.at - at)
+        let (kind, zero, size) = blood_type(sip.kind)
+        out.push("    pub ${sip.name}: $kind = $zero\n")
+        at = sip.at + size
+    }
+    push_gap(mut out, mut gaps, cup.size - at)
+    out.push("}\n")
+}
+
+priv fn push_gap(mut out: str, mut gaps: u32, bytes: u32) {
+    if bytes == 0 { return }
+    out.push("    pub gap_$gaps: [u32; ${bytes / 4}] = [0; ${bytes / 4}]\n")
+    gaps += 1
+}
+
+/// The Blood type for a field, its zero, and its size.
+priv fn blood_type(k: Kind) -> (str, str, u32) {
+    // A row steps by 16 bytes whatever is in it, and a `mat3` is a row of three.
+    let one = if k.base == .Matrix { k.width * 16 } else if k.count > 0 { 16 } else { k.width * 4 }
+    let many = if k.base == .Matrix && k.width == 3 { 3 } else { k.count }
+    let (kind, zero) = if k.base == .Matrix && k.width == 4 { ("math.Mat4", "math.Mat4 {}") }
+        else if k.base != .Float && k.width == 1 { (if k.base == .Int { "i32" } else { "u32" }, "0") }
+        else if k.base == .Int || k.base == .Uint {
+            let lanes = if k.count > 0 { 4 } else { k.width }
+            (if k.base == .Int { "[i32; $lanes]" } else { "[u32; $lanes]" }, "[0; $lanes]")
+        }
+        else if k.width == 1 { ("f32", "0.0") }
+        else if one == 16 || many == 3 && k.base == .Matrix { ("math.Vec4", "math.Vec4 {}") }
+        else { ("math.Vec${k.width}", "math.Vec${k.width} {}") }
+    if many == 0 { (kind, zero, one) } else { ("[$kind; $many]", "[$zero; $many]", if k.base == .Matrix && k.width == 3 { 48 } else { one * many }) }
+}

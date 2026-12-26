@@ -1,0 +1,199 @@
+/// The rest of the coast, past where the ground in detail ends: one coarse mesh with its colors worked out once, so the headland stands
+/// behind the bay from the first crest, on every tier.
+namespace flesh.ground
+
+/// Meters between two points of the mesh, and how many a square may climb before it is cut.
+priv const FAR_STEP: f64 = 4.0
+priv const CLIMB: f32 = 3.0
+priv const SAND: [f32; 3] = [0.6, 0.47, 0.29]
+priv const TURF: [f32; 3] = [0.2, 0.215, 0.04]
+priv const STRAW: [f32; 3] = [0.34, 0.32, 0.12]
+/// Turf runs from cool green to dry gold in broad patches.
+priv const COOL: [f32; 3] = [0.82, 0.92, 0.78]
+priv const GOLD: [f32; 3] = [1.28, 1.12, 0.86]
+
+/// Ten numbers to a point: where it is, which way it looks, its color, and how much rock shows or -1 inside the cave and 2 above it.
+pub struct Horizon { priv low: f32 = 0.0, priv high: f32 = 0.0, pub points: Vec<f32> = [], pub corners: Vec<u32> = [] }
+
+/// The far land on its way. `hollow` says of each point of the grid whether it lies in the cave or in the cleft before it.
+struct Sketch { at: Vec<math.Vec3> = [], tone: Vec<math.Vec4> = [], corners: Vec<u32> = [], hollow: Vec<bool> = [] }
+
+/// The slow patches of the turf up close, light and dark included, so where the one takes over from the other nothing changes.
+priv fn patches_at(noise: [u8], x: f64, z: f64) -> [f32; 3] {
+    let patch = read_noise(noise, x / 19.0 + 0.37, z / 19.0 + 0.11, 0)
+    let warm = std.num.min(1.0, patch * 0.6 + read_noise(noise, x / 71.0, z / 71.0, 1) * 0.5)
+    let out: [f32; 3] = COOL
+    for c in 0u64..3 { out[c] = marrow.lerp(COOL[c], GOLD[c], warm) * (patch * 0.24 + 0.88) }
+    out
+}
+
+priv fn read_noise(noise: [u8], u: f64, v: f64, lane: u64) -> f32 {
+    let side = flesh.sky.CLOUD_SIDE.to_f64()
+    let i = ((u - std.f64.floor(u)) * side).to_u64()
+    let j = ((v - std.f64.floor(v)) * side).to_u64()
+    noise[(j * flesh.sky.CLOUD_SIDE.to_u64() + i) * 4 + lane].to_f32() / 255.0
+}
+
+/// How many points lie side by side, and how many from north to south.
+priv fn far_points(soil: skeleton.Soil) -> (u64, u64) {
+    (((soil.count_x - 1).to_f64() * soil.cell / FAR_STEP).to_u64() + 1, ((soil.count_z - 1).to_f64() * soil.cell / FAR_STEP).to_u64() + 1)
+}
+
+/// One more row of points. True once there is none left to add.
+fn Sketch.add_row(mut s: Sketch, bay: Bay, soil: skeleton.Soil, spine: skeleton.Spine, noise: [u8]) -> bool {
+    let (wide, deep) = far_points(soil)
+    // Cutting a square adds points of its own later, but nothing to this.
+    let j = s.hollow.len() / wide
+    if j == deep { return true }
+    for i in 0..wide {
+        let x = soil.origin.x + i.to_f64() * FAR_STEP
+        let z = soil.origin.z + j.to_f64() * FAR_STEP
+        let y = soil.height(x, z)
+        // Just under the real ground, so the two never fight where they meet.
+        s.at.push(math.Vec3.new(x.to_f32(), (y - 0.4).to_f32(), z.to_f32()))
+        let near = spine.along(x, z)
+        let slope = length(soil.height(x + 2.0, z) - soil.height(x - 2.0, z), soil.height(x, z + 2.0) - soil.height(x, z - 2.0)) / 4.0
+        let turf = bay.turf(y, near) * ramp_up(0.5, 1.5, y)
+        let grown = (ramp_up(0.0, 0.2, skeleton.marram(soil, bay.seed, bay.end, x, z, y, near, bay.place(near.s))) * 0.85).to_f32()
+        // A steep hill behind the bay keeps its grass, as it does up close.
+        let rock = ramp_up(0.7, 1.2, slope) * (1.0 - 0.9 * turf * ramp_up(13.0, 25.0, near.away))
+        let patches = patches_at(noise, x, z)
+        let c = [marrow.lerp(marrow.lerp(SAND[k], TURF[k], turf.to_f32()), STRAW[k], grown) * patches[k] for k in 0u64..3]
+        // Even when the roof turns away from the eye the hall must stay dark.
+        let inside = bay.inside(x, y, z)
+        s.tone.push(math.Vec4.new(c[0], c[1], c[2], if inside { -1.0 } else { rock.to_f32() }))
+        s.hollow.push(inside || (y < ISLAND && near.away < CLEFT && bay.place(near.s) == CAVE))
+    }
+    false
+}
+
+/// The squares of row `j`, once all points are there. True after the last row.
+fn Sketch.join_row(mut s: Sketch, soil: skeleton.Soil, j: u64) -> bool {
+    let (wide, deep) = far_points(soil)
+    for i in 0..wide - 1 {
+        let a = j * wide + i
+        let round = [a, a + wide, a + wide + 1, a + 1]
+        let high = std.f32.NEG_INFINITY
+        for k in round { high = std.num.max(high, s.at[k].y) }
+        // The sea bed stays out of it.
+        if high <= -0.6 { continue }
+        let low = [s.hollow[round[0]], s.hollow[round[1]], s.hollow[round[2]], s.hollow[round[3]]]
+        if s.cut(round, low) { continue }
+        for k in [a, a + wide, a + 1, a + 1, a + wide, a + wide + 1] { s.corners.push(k.to_u32()) }
+    }
+    j + 2 == deep
+}
+
+/// The height field follows the floor of the hall. Carry a separate turf ridge over it, from one row of roof stones to the next.
+/// The first two stones straddle the middle. At either end turn the turf down to the lip, leaving the way through open below.
+fn Sketch.cover(mut s: Sketch, roofs: [marrow.Placed], noise: [u8]) {
+    if roofs.len() < 2 { return }
+    let (dx, dz) = std.f64.sin_cos(roofs[0].yaw.to_f64())
+    let x = (roofs[0].at.x + roofs[1].at.x).to_f64() * 0.5
+    let z = (roofs[0].at.z + roofs[1].at.z).to_f64() * 0.5
+    let last = -1.0
+    let under: f32 = 0.0
+    let first = s.at.len()
+    for tile in roofs {
+        let along = (tile.at.x.to_f64() - x) * dx + (tile.at.z.to_f64() - z) * dz
+        // Extra stones over the side passage and the skylight belong to rows already spanned.
+        if along < last + 0.5 { continue }
+        last = along
+        under = tile.at.y
+        if s.at.len() == first { s.ridge(x, z, dx, dz, along - 4.0, under, true, noise) }
+        s.ridge(x, z, dx, dz, along, under, false, noise)
+    }
+    s.ridge(x, z, dx, dz, last + 1.0, under, true, noise)
+    for row in 0..(s.at.len() - first) / 7 - 1 {
+        for i in 0..6 {
+            let a = first + row * 7 + i
+            for k in [a, a + 7, a + 1, a + 1, a + 7, a + 8] { s.corners.push(k.to_u32()) }
+        }
+    }
+}
+
+priv fn Sketch.ridge(mut s: Sketch, x: f64, z: f64, dx: f64, dz: f64, along: f64, under: f32, lip: bool, noise: [u8]) {
+    for i in 0..7 {
+        let across = (i.to_f64() - 3.0) * FAR_STEP
+        let px = x + along * dx + across * dz
+        let pz = z + along * dz - across * dx
+        let hill = (1.0 - across * across / 144.0).to_f32()
+        // The shoulders turn down into the island, beyond the sides of the hall.
+        let rise = if i == 0 || i == 6 { -3.0 } else if lip { 0.0 } else {
+            1.3 + hill * (0.85 + read_noise(noise, px / 18.0, pz / 18.0, 1) * 2.8)
+        }
+        let p = patches_at(noise, px, pz)
+        s.at.push(math.Vec3.new(px.to_f32(), under + rise, pz.to_f32()))
+        s.tone.push(math.Vec4.new(TURF[0] * p[0], TURF[1] * p[1], TURF[2] * p[2], 2.0))
+    }
+}
+
+fn Sketch.finish(s: Sketch) -> Horizon {
+    let looks = rounded(s.at, s.corners)
+    let out = Horizon { corners: s.corners.clone() }
+    for i in 0..s.at.len() {
+        let t = s.tone[i]
+        out.low = std.num.min(out.low, s.at[i].y)
+        out.high = std.num.max(out.high, s.at[i].y)
+        for n in [s.at[i].x, s.at[i].y, s.at[i].z, looks[i].x, looks[i].y, looks[i].z, t.x, t.y, t.z, t.w] { out.points.push(n) }
+    }
+    out
+}
+
+priv fn Sketch.add(mut s: Sketch, a: math.Vec3, b: math.Vec3, c: math.Vec3) {
+    for p in [a, b, c] {
+        s.corners.push(s.at.len().to_u32())
+        s.at.push(p)
+        s.tone.push(math.Vec4 { w: -1.0 })
+    }
+}
+
+/// The far ground has a point every few meters. Beside the cave that would slope from the hall's floor to the top of the island straight
+/// through the room. Such a square is cut here: floor, an upright side, and top. Its corners go round it in order, and `low` tells which
+/// of them lie in the hollow. False when the square is fine whole.
+fn Sketch.cut(mut s: Sketch, round: [u64; 4], low: [bool; 4]) -> bool {
+    let p = [s.at[k] for k in round]
+    let floor = std.f32.INFINITY
+    for i in 0..4 { if low[i] { floor = std.num.min(floor, p[i].y) } }
+    if floor == std.f32.INFINITY { return false }
+    let high = [!low[i] && p[i].y > floor + CLIMB for i in 0u64..4]
+    let tops: u32 = 0
+    for h in high { if h { tops += 1 } }
+    if tops == 0 { return false }
+    let foot = [if high[i] { math.Vec3.new(p[i].x, floor, p[i].z) } else { p[i] } for i in 0u64..4]
+    s.add(foot[0], foot[1], foot[2])
+    s.add(foot[0], foot[2], foot[3])
+    for i in 0u64..4 {
+        let next = (i + 1) % 4
+        let past = (i + 2) % 4
+        // Two high corners share an edge of the hollow. Three of them have the hollow in the last one's corner.
+        let to = if tops == 2 && high[i] && high[next] { next } else if tops == 3 && !high[next] { past } else { continue }
+        s.add(p[i], foot[i], foot[to])
+        s.add(p[i], foot[to], p[to])
+        if tops == 3 { for k in [past, (i + 3) % 4, i] { s.corners.push(round[k].to_u32()) } }
+    }
+    true
+}
+
+/// What the far coast is told each beat. Keep it in the lent memory.
+@repr(C) @derive(Copy)
+pub struct Far { priv words: [f32; 4] = [0.0; 4] }
+
+fn Far.offer(mut rim: Far, mut t: flesh.Tray, mut film: flesh.Film, h: Horizon, spread: Spread, rock: [arteries.Picture], noise: arteries.Picture) needs { veins.Page } {
+    rim.words[0] = spread.detail - 5.0
+    rim.words[2] = h.low
+    rim.words[3] = h.high
+    let block = t.surface.buffer(.Uniform, 16)
+    t.surface.stream(mut film.tape, block, rim.words)
+    let layout = arteries.Layout { stride: 40, lanes: [
+        arteries.Attribute { location: 0 }, arteries.Attribute { location: 1, offset: 12 }, arteries.Attribute { location: 2, offset: 24 }
+    ] }
+    let ink = far.pour(if t.budget.motion { .Moving } else { .Still })
+    let p = t.surface.pipeline(ink, move arteries.Style { depth: .Write, cull: true, colors: t.colors() }, move [layout])
+    let mesh = p.mesh(move [arteries.Stream { buffer: t.surface.floats(.Vertex, h.points) }], .Some(t.surface.indices(h.corners)))
+    let batch = arteries.Batch { mesh, groups: [t.group(p, .Solid), p.group(1, move arteries.Paint { blocks: [block], images: [rock[0], rock[1], noise] })] }
+    t.add(.Solid, move p, move [flesh.Drop { batch, draw: arteries.Draw { count: h.corners.len().to_u32() } }])
+}
+
+/// Call each beat. `hall` is the stone's, which knows whether the lens is deep inside the cave.
+pub fn Far.update(mut rim: Far, hall: flesh.stone.Hall, lens: marrow.Lens) { rim.words[1] = if hall.holds(lens.eye) { 1.0 } else { 0.0 } }

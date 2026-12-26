@@ -1,0 +1,42 @@
+/// Poured by ichor from `cast.ichor`. Change the source, never this file: it heals over.
+namespace flesh.light.cast
+
+// `frame` is filled by the struct poured from `caster.ichor`.
+
+/// What fills `material`: 256 bytes.
+@repr(C) @derive(Copy)
+pub struct Material {
+    pub shifts: [math.Vec4; 16] = [math.Vec4 {}; 16]
+}
+
+pub fn pour() -> stain.Stain {
+    stain.Stain {
+        name: "cast"
+        wgsl: r#"struct F{a:mat4x4f,b:vec3f,c:f32,d:vec3f,e:f32,g:vec4f,h:vec3f,j:f32,}@group(0) @binding(0) var<uniform> f:F;
+struct M{a:array<vec4f,16>,}@group(1) @binding(0) var<uniform> m:M;
+struct V{@builtin(position) p0:vec4f,}
+struct I{@location(0) a:vec4f,@location(1) b:vec3f,}
+@vertex fn vs(i:I)->V{var v:V;var b=i.a.xyz;if(i.a.w>.0){b+=m.a[i32(i.a.w)-1].xyz;}v.p0=f.a*vec4f(b,1.);return v;}
+"#
+        vert: r#"#version 300 es
+precision highp float;precision highp int;
+layout(std140) uniform F{mat4 a;vec3 b;float c;vec3 d;float e;vec4 g;vec3 h;float j;}f;
+layout(std140) uniform M{vec4[16] a;}m;
+layout(location=0) in vec4 i0;layout(location=1) in vec3 i1;
+void main(){vec3 b=i0.xyz;if(i0.w>.0){b+=m.a[int(i0.w)-1].xyz;}gl_Position=f.a*vec4(b,1.);gl_Position.y=-gl_Position.y;gl_Position.z=gl_Position.z*2.-gl_Position.w;}
+"#
+        frag: r#"#version 300 es
+void main(){}
+"#
+        blocks: [
+            stain.Block { name: "F", group: 0, binding: 0, size: 128, stage: .Both }
+            stain.Block { name: "M", group: 1, binding: 0, size: 256, stage: .Both }
+        ]
+        inputs: [
+            stain.Lane { name: "at", location: 0, kind: .Float, width: 4 }
+            stain.Lane { name: "normal", location: 1, kind: .Float, width: 3 }
+        ]
+        cuts: false
+        canvas: false
+    }
+}

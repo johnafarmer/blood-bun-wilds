@@ -1,0 +1,256 @@
+/// Feels out low tunnels, and eases the camera onto the tunnel's own line. Think of it as a very friendly artery.
+namespace gaze
+
+/// Bun's body, used to measure the passage.
+priv const TUNNEL_BODY_UP: f64 = 0.31
+priv const TUNNEL_ROOF_STEP: f64 = 0.1
+priv const TUNNEL_ROOF_REACH: f64 = 1.6
+priv const TUNNEL_AXIS_LEN: f64 = 3.0
+priv const TUNNEL_AXIS_INTERVAL: f64 = 0.25
+priv const TUNNEL_AXIS_RATE: f64 = 5.0
+priv const TUNNEL_AXIS_REFINE: u32 = 7
+priv const TUNNEL_WALL_REACH: f64 = 1.6
+/// Bun's body radius when feeling for side walls.
+priv const TUNNEL_WALL_RADIUS: f64 = 0.24
+/// How quickly a move in or out turns round.
+priv const TUNNEL_TURN_RATE: f64 = 14.0
+/// The most the tunnel floor may differ from where Bun will stand. Coming down from higher than the other he is not going in.
+priv const TUNNEL_SILL: f64 = 0.6
+priv const TUNNEL_DROP: f64 = 1.5
+/// Seconds a tunnel must be there before the camera goes for it, and without a roof before Bun counts as out.
+priv const TUNNEL_SURE: f64 = 0.06
+priv const TUNNEL_GONE: f64 = 0.2
+/// Seconds to settle low behind Bun, about what the camera needs to reach the mouth, and to ease out after holding it through that.
+priv const TUNNEL_IN_TIME: f64 = 0.5
+priv const TUNNEL_OUT_TIME: f64 = 0.55
+priv const AXIS_STEP: f64 = std.f64.PI / 8.0
+priv const GOLDEN: f64 = 0.6180339887498949
+priv const AXIS_PLATEAU: f64 = 0.02
+
+@repr(C)
+priv struct Tunnel {
+    /// 0 on open ground, 1 inside, eased in between. Below 0 before the first look round.
+    blend: f64 = 0.0
+    /// The way through, eased, and where it is heading.
+    line_yaw: f64 = 0.0
+    target_yaw: f64 = 0.0
+    /// The middle of the hollow at Bun, steady through jumps and slopes, with its floor and its roof.
+    center: f64 = 0.0
+    floor: f64 = 0.0
+    roof: f64 = 0.0
+    /// A point on the line, frozen once Bun leaves the roof.
+    line_x: f64 = 0.0
+    line_z: f64 = 0.0
+    inside: bool = false
+    /// There is a roof over him, or over where he will be in a moment.
+    under: bool = false
+    has_line: bool = false
+    releasing: bool = false
+    timer: f64 = 0.0
+    doubt: f64 = 0.0
+    /// How far the move has got. The blend shown starts and ends gently.
+    share: f64 = 0.0
+    pace: f64 = 0.0
+}
+
+priv fn tunnel_reset(mut t: Tunnel) {
+    settle(mut t, -1.0)
+    t.line_yaw = 0.0
+    t.target_yaw = 0.0
+    t.center = 0.0
+    t.inside = false
+    t.line_x = 0.0
+    t.line_z = 0.0
+    t.has_line = false
+    t.timer = 0.0
+    t.releasing = false
+    t.doubt = 0.0
+}
+
+priv fn settle(mut t: Tunnel, at: f64) {
+    t.share = at
+    t.pace = 0.0
+    t.blend = at
+}
+
+/// Moves in or out. A change of mind turns round softly.
+priv fn move_blend(mut t: Tunnel, dt: f64, inward: bool) {
+    let wanted = if inward { 1.0 / TUNNEL_IN_TIME } else { -1.0 / TUNNEL_OUT_TIME }
+    t.pace += (wanted - t.pace) * (1.0 - std.f64.exp(-TUNNEL_TURN_RATE * dt))
+    t.share += t.pace * dt
+    if t.share <= 0.0 { settle(mut t, 0.0) } else if t.share >= 1.0 { settle(mut t, 1.0) } else { t.blend = smooth(0.0, 1.0, t.share) }
+}
+
+/// The heading of the line nearest to a heading, whichever way along it.
+priv fn along_line(t: Tunnel, yaw: f64) -> f64 { t.line_yaw - nearest((t.line_yaw - yaw) / std.f64.PI) * std.f64.PI }
+
+/// Free length both ways along a heading.
+priv fn axis_sum<F: Feeler>(s: Sense<F>, p: Spot, angle: f64) -> f64 {
+    let x = std.f64.sin(angle)
+    let z = std.f64.cos(angle)
+    trace(s, p, Spot { x, z }, TUNNEL_AXIS_LEN, TRACE_R, true) + trace(s, p, Spot { x: -x, z: -z }, TUNNEL_AXIS_LEN, TRACE_R, true)
+}
+
+/// The best heading found so far, and how much of it is free.
+@derive(Copy)
+priv struct Peak { angle: f64 = 0.0, sum: f64 = -1.0 }
+
+priv fn try_axis<F: Feeler>(s: Sense<F>, p: Spot, angle: f64, mut best: Peak) -> f64 {
+    let sum = axis_sum(s, p, angle)
+    if sum > best.sum { best = Peak { angle, sum } }
+    sum
+}
+
+/// The heading of the longest way through a place.
+priv fn measure_axis<F: Feeler>(s: Sense<F>, p: Spot) -> f64 {
+    let best = Peak {}
+    for k in 0..8u32 { let _ = try_axis(s, p, k.to_f64() * AXIS_STEP, mut best) }
+    let lo = (nearest(best.angle / AXIS_STEP) - 1.0) * AXIS_STEP
+    let hi = (nearest(best.angle / AXIS_STEP) + 1.0) * AXIS_STEP
+    let m1 = hi - (hi - lo) * GOLDEN
+    let m2 = lo + (hi - lo) * GOLDEN
+    let s1 = try_axis(s, p, m1, mut best)
+    let s2 = try_axis(s, p, m2, mut best)
+    for _ in 0..TUNNEL_AXIS_REFINE {
+        if s1 > s2 {
+            hi = m2
+            m2 = m1
+            s2 = s1
+            m1 = hi - (hi - lo) * GOLDEN
+            s1 = try_axis(s, p, m1, mut best)
+        } else {
+            lo = m1
+            m1 = m2
+            s1 = s2
+            m2 = lo + (hi - lo) * GOLDEN
+            s2 = try_axis(s, p, m2, mut best)
+        }
+    }
+    if best.sum < 2.0 * TUNNEL_AXIS_LEN - 0.05 { return best.angle }
+    (plateau_edge(s, p, best, -AXIS_STEP) + plateau_edge(s, p, best, AXIS_STEP)) * 0.5
+}
+
+/// Where a way that is open all along stops being so, on one side.
+priv fn plateau_edge<F: Feeler>(s: Sense<F>, p: Spot, best: Peak, step: f64) -> f64 {
+    let enough = best.sum - AXIS_PLATEAU
+    let inner = best.angle
+    let outer = inner + step
+    let i: u32 = 0
+    while i < 8 && axis_sum(s, p, outer) >= enough {
+        inner = outer
+        outer = inner + step
+        i += 1
+    }
+    for _ in 0..5 {
+        let mid = (inner + outer) * 0.5
+        if axis_sum(s, p, mid) >= enough { inner = mid } else { outer = mid }
+    }
+    (inner + outer) * 0.5
+}
+
+priv fn roofed<F: Feeler>(s: Sense<F>, p: Spot) -> bool {
+    let top = p.y + BUN_TOP + TUNNEL_ROOF_REACH
+    let y = p.y + TUNNEL_BODY_UP + TUNNEL_ROOF_STEP
+    while y <= top + 0.000001 {
+        if room(s, Spot { y, ..p }) <= 0.0 { return true }
+        y += TUNNEL_ROOF_STEP
+    }
+    false
+}
+
+priv fn walls_near<F: Feeler>(s: Sense<F>, p: Spot, line_yaw: f64) -> bool {
+    let x = std.f64.cos(line_yaw)
+    let z = -std.f64.sin(line_yaw)
+    if trace(s, p, Spot { x, z }, TUNNEL_WALL_REACH, TUNNEL_WALL_RADIUS, true) >= TUNNEL_WALL_REACH - 0.0001 { return false }
+    trace(s, p, Spot { x: -x, z: -z }, TUNNEL_WALL_REACH, TUNNEL_WALL_RADIUS, true) < TUNNEL_WALL_REACH - 0.0001
+}
+
+/// Where Bun is, or will be in a moment, and the hollow there.
+@derive(Copy)
+priv struct Under { p: Spot = Spot {}, cut: Section = Section {}, roof: bool = false }
+
+priv fn look_under<F: Feeler>(s: Sense<F>, own: Spot, ahead: Spot) -> Under {
+    let cut = section_at(s, own.x, own.y + TUNNEL_BODY_UP, own.z)
+    let p = Spot { y: middle_of(cut, own.y + TUNNEL_BODY_UP), ..own }
+    if roofed(s, p) { return Under { p, cut, roof: true } }
+    // Coming down from high up he lands under a branch, not in a passage.
+    if own.y - ahead.y >= TUNNEL_DROP { return Under { p, cut, roof: false } }
+    let next = section_at(s, ahead.x, ahead.y + TUNNEL_BODY_UP, ahead.z)
+    let q = Spot { y: middle_of(next, ahead.y + TUNNEL_BODY_UP), ..ahead }
+    if std.f64.abs(next.floor - ahead.y) < TUNNEL_SILL && roofed(s, q) { return Under { p: q, cut: next, roof: true } }
+    Under { p, cut, roof: false }
+}
+
+/// `ahead` is where Bun will be in a moment, so the camera is low behind him by the time he is in.
+priv fn tunnel_step<F: Feeler>(mut t: Tunnel, s: Sense<F>, dt: f64, own: Spot, ahead: Spot, eye: Spot) {
+    if dt > 0.0 && t.timer > 0.0 { t.timer -= dt }
+    let here = look_under(s, own, ahead)
+    t.under = here.roof
+    if here.roof {
+        t.floor = here.cut.floor
+        t.roof = here.cut.ceiling
+        if dt > 0.0 && t.has_line && t.line_yaw != t.target_yaw {
+            t.line_yaw += (t.target_yaw - t.line_yaw) * (1.0 - std.f64.exp(-TUNNEL_AXIS_RATE * dt))
+            if std.f64.abs(t.target_yaw - t.line_yaw) < 0.0001 { t.line_yaw = t.target_yaw }
+        }
+    }
+    if here.roof || t.blend <= 0.0 { t.center = here.p.y }
+    if !t.has_line {
+        if here.roof && (t.blend < 0.0 || t.timer <= 0.0) {
+            let axis = measure_axis(s, here.p)
+            t.timer = TUNNEL_AXIS_INTERVAL
+            if walls_near(s, here.p, axis) {
+                t.line_yaw = axis
+                t.target_yaw = axis
+                t.has_line = true
+                t.line_x = here.p.x
+                t.line_z = here.p.z
+                if t.blend < 0.0 {
+                    t.inside = true
+                    settle(mut t, 1.0)
+                    return
+                }
+            }
+        }
+        if !t.has_line {
+            t.inside = false
+            if t.share < 0.0 { settle(mut t, 0.0) } else { move_blend(mut t, dt, false) }
+            return
+        }
+    }
+
+    let want = here.roof && walls_near(s, here.p, t.line_yaw)
+    if dt > 0.0 && t.timer <= 0.0 {
+        t.timer = TUNNEL_AXIS_INTERVAL
+        let axis = if here.roof { measure_axis(s, here.p) } else { 0.0 }
+        if here.roof && walls_near(s, here.p, axis) {
+            t.target_yaw = axis - nearest((axis - t.line_yaw) / std.f64.PI) * std.f64.PI
+        } else {
+            want = false
+        }
+    }
+    // A gap in the roof is not the way out, and a glimpse of one from the air is not the way in.
+    t.doubt = if want == t.inside { 0.0 } else { t.doubt + dt }
+    if dt > 0.0 && t.doubt < (if want { TUNNEL_SURE } else { TUNNEL_GONE }) { want = t.inside }
+    t.inside = want
+    if want && here.roof {
+        t.line_x = here.p.x
+        t.line_z = here.p.z
+    }
+    if dt <= 0.0 {
+        settle(mut t, if want { 1.0 } else { 0.0 })
+    } else if want {
+        t.releasing = false
+        move_blend(mut t, dt, true)
+    } else if t.blend > 0.0 && !t.releasing && roofed(s, eye) {
+        move_blend(mut t, dt, true)
+    } else {
+        t.releasing = true
+        move_blend(mut t, dt, false)
+        if t.share <= 0.0 {
+            t.has_line = false
+            t.timer = 0.0
+            t.releasing = false
+        }
+    }
+}

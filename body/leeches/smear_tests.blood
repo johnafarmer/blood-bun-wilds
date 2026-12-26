@@ -1,0 +1,42 @@
+namespace leeches
+
+test "a list of places skips notes and empty lines" {
+    let list = places("# where to go\n\nforest 45 meadow\npeaks 12.5 powder\n")?
+    assert list.len() == 2
+    assert list[1].world == "peaks" && list[1].meters == 12.5 && list[1].name == "powder"
+}
+
+test "a place that makes no sense is named" {
+    for text in ["forest meadow", "forest far meadow", "# nowhere"] { assert (try places(text)) is .Err(_) }
+}
+
+priv fn seen_with(card: str, soft: bool) -> Sight { Sight { kind: "webgpu", width: 1, height: 1, card: card.clone(), soft } }
+
+test "a picture painted by the processor is not taken for a card's" {
+    assert drawn_by_hand(seen_with("ANGLE (Google, Vulkan (SwiftShader Device))", false))
+    assert drawn_by_hand(seen_with("some card", true))
+    assert !drawn_by_hand(seen_with("ANGLE (NVIDIA, Vulkan 1.4)", false))
+}
+
+priv fn smeared(page: str, all: f64) -> Smear {
+    let place = Place { world: "forest", meters: 45.0, name: "meadow" }
+    Smear { page: page.clone(), place, sight: seen_with("card", false), tier: "high", pulses: beats([all, all]), picture: [] }
+}
+
+test "the pages of one place lie under each other, with all their rounds in one row" {
+    let smears = [smeared("today", 4.0), smeared("blood", 2.0), smeared("today", 6.0), smeared("blood", 2.0)]
+    let pages = [Page { name: "today", where: "" }, Page { name: "blood", where: "" }]
+    let chart = rows(smears, pages, [Place { world: "forest", meters: 45.0, name: "meadow" }])
+    assert chart.len() == 2
+    assert chart[0][0] == "today" && chart[0][7] == "4" && chart[0][8] == "5.00" && chart[0][12] == "4.00 to 6.00"
+    assert chart[1][0] == "blood" && chart[1][8] == "2.00"
+}
+
+test "a late frame is put down to where Bun was when it came" {
+    let r = Report { page: "today", world: "forest", device: .Keyboard, size: "" }
+    count_gaps(mut r, [[1000.0, 16.7], [1050.0, 50.0], [1066.7, 16.7], [1100.0, 33.3]], [(990.0, 10.0), (1045.0, 12.0), (1090.0, 25.0)])
+    assert r.gaps.frames == 4 && r.gaps.slowest == 50.0
+    assert r.late_frames.len() == 2
+    assert r.late_frames[0].gap == 50.0 && r.late_frames[0].along == 12.0
+    assert where_late(r.late_frames) == "1 at 10 m, 1 at 20 m"
+}

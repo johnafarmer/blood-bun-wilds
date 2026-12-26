@@ -1,0 +1,72 @@
+/// The seal on a bag of seeds. Whatever comes out of a pack is looked over before anything is sown from it, so that a damaged bag is
+/// turned away at the door and never reaches past the end of a list.
+namespace skeleton
+
+/// No world has more sprigs or cards than this. The forest has the most: 210,000 sprigs and 35,000 cards.
+pub const MOST_SPRIGS: u64 = 262144
+pub const MOST_CARDS: u64 = 65536
+
+/// Do all the parts of the bag agree with each other, and with the ground it is sown on?
+pub fn SeedBag.is_whole(bag: SeedBag, soil: Soil) -> bool {
+    bag.path.len() >= 2 && bag.ends.len() == bag.world.places().len() && bag.has_whole_squares(soil) && bag.has_whole_beds() && bag.has_known_pieces()
+}
+
+/// Every square of the forest knows whether it lies past the verge, and every stand of cards grows on one of them.
+priv fn SeedBag.has_whole_squares(bag: SeedBag, soil: Soil) -> bool {
+    if soil.count_x < 2 || soil.count_z < 2 { return false }
+    let squares = soil.across() * soil.down()
+    if bag.wood.outside.len() != if bag.world is .Forest { squares } else { 0 } { return false }
+    let cards: u64 = 0
+    // The far cards of a patch come before its near ones, and one patch before the next.
+    let next: u64 = 0
+    for clump in bag.clumps {
+        let place = clump.patch.to_u64() * 2 + if clump.near { 1 } else { 0 }
+        if clump.patch.to_u64() >= bag.wood.outside.len() || place < next || clump.from.to_u64() != cards { return false }
+        next = place + 1
+        cards += clump.count.to_u64()
+        if cards > MOST_CARDS { return false }
+    }
+    true
+}
+
+/// Every bed begins where the one before it ends, has its dice, and finds all that is packed for it.
+priv fn SeedBag.has_whole_beds(bag: SeedBag) -> bool {
+    // Only the plants of the peaks are all packed. Everywhere else more comes up from the dice.
+    let is_packed = bag.world is .Peaks
+    let beds = bag.beds.len()
+    if bag.sprouted.len() != beds || bag.marks.len() != if is_packed { 0 } else { beds * ROWS } { return false }
+    let sprigs: u64 = 0
+    let set: u64 = 0
+    let sprouts: u64 = 0
+    for i in 0..beds {
+        let bed = bag.beds[i]
+        if bed.from.to_u64() != sprigs || bag.sprouted[i] > bed.wild || (is_packed && bag.sprouted[i] != bed.wild) { return false }
+        set += bed.set.to_u64()
+        sprouts += bag.sprouted[i].to_u64()
+        sprigs += bed.set.to_u64() + bed.wild.to_u64()
+        if sprigs > MOST_SPRIGS { return false }
+    }
+    set == bag.set.len() && sprouts == bag.sprouts.len()
+}
+
+/// Every plant is a piece on the list, and says it is a berry, a haven or a mound only where a world can have one.
+priv fn SeedBag.has_known_pieces(bag: SeedBag) -> bool {
+    let herbs = match bag.world {
+        .Forest => HERBS.len()
+        .Coast => SHOOTS.len()
+        .Peaks => 0
+    }
+    if bag.herbs.len() != herbs { return false }
+    for herb in bag.herbs { if herb >= bag.pieces { return false } }
+    for sprout in bag.sprouts { if sprout.piece >= bag.pieces { return false } }
+    for s in bag.set { if !s.is_known(bag.pieces) { return false } }
+    for s in bag.dressing { if !s.is_known(bag.pieces) { return false } }
+    true
+}
+
+priv fn SetDown.is_known(s: SetDown, pieces: u32) -> bool {
+    s.piece < pieces && is_one_or_none(s.berry, marrow.BERRIES) && is_one_or_none(s.haven, marrow.FEW) && is_one_or_none(s.mound, marrow.FEW)
+}
+
+/// A number in a list that has room for `room`, or -1 for none.
+priv fn is_one_or_none(i: i32, room: u64) -> bool { i >= -1 && i < room.to_i32() }

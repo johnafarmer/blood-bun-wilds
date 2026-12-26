@@ -1,0 +1,98 @@
+/// Headland, 290 to 380 m. Along the cliff top, three leaps between sea stacks, and over the great arch.
+namespace skeleton
+
+/// The size of the stacks Bun leaps between, and of the arch that stands in the sea and meets the cliff top.
+const STACK_SCALE: f64 = 1.72
+const ARCH_SCALE: f64 = 1.76
+/// The tallest stack stands to seaward, and takes a jump and a hop.
+const TALL_S: f64 = 318.4
+const TALL_LEFT: f64 = 7.1
+const TALL_FOOT: f64 = 7.5
+const TALL_SCALE: f64 = 1.02
+
+/// Rock against one side of a gap, so its lip is a clean edge. `into` is 1 where the gap begins and -1 where it ends. The rock across the
+/// path lies uppermost and covers the ground right up to the edge, so no seam runs under Bun's feet.
+priv fn gap_lip(mut b: Scaffold, s: f64, into: f64, across: [f64]) {
+    let yaw = b.heading(s) + (if into > 0.0 { 0.0 } else { std.f64.PI })
+    for left in across {
+        b.place("sea-cliff-a", b.beside(s - into * 1.32, left).at(HEADLAND - (if left == 0.0 { 9.95 } else { 9.98 })), Pose { yaw })
+        b.place("sea-cliff-a", b.beside(s - into * 1.55, left - 0.3).at(-3.6), Pose { yaw })
+    }
+}
+
+priv fn build_headland(mut b: Scaffold) {
+    b.haven_on_path(302.5)
+    // From the last rise to the far end of the arch the camera stands high and a little inland, and looks past Bun and down to the sea. It
+    // is steady before the first leap, and lets go before the way down into the rock. It looks at the water far out along the coast.
+    let sea = b.beside(340.0).step(b.heading(340.0) + 0.15, 300.0, 0.0).at(-62.0)
+    b.views.push(marrow.View { from: 297.0, to: 368.0, look: sea.to_vec3(), distance: 4.3, up: 2.8, left: -0.9, holds_up: true })
+
+    gap_lip(mut b, CHASM_FROM + 0.5, 1.0, [0.0, -11.0, -5.6, 3.4])
+    gap_lip(mut b, CHASM_TO - 0.5, -1.0, [0.0, -4.6, 3.4])
+    gap_lip(mut b, ARCH_FROM + 0.5, 1.0, [0.0, -4.2, 1.6])
+    gap_lip(mut b, ARCH_TO - 0.5, -1.0, [0.0, -11.0, -4.2, 3.4, 11.0])
+    build_stacks(mut b)
+    build_ledge(mut b)
+    build_arch(mut b)
+
+    cliffs(mut b, 298.5, 309.0) { b, s => b.brink(s, 1.0, LEDGE_OUTER) }
+    cliffs(mut b, 328.5, 340.0) { b, s => b.brink(s, 1.0, LEDGE_OUTER) }
+    // The step between the cliff top and the ledge below it.
+    for s in [306.0f64, 331.5, 335.5] {
+        let top = if s > 335.0 { ledge_height(s) + 1.6 } else { HEADLAND - 0.06 }
+        b.place("sea-cliff-b", b.beside(s, LEDGE_INNER - 0.6).at(top - 7.0), Pose { yaw: b.heading(s) + QUARTER_TURN })
+    }
+    cliffs(mut b, 303.0, 310.0) { b, s => b.brink(s, -1.0, 13.2) }
+    cliffs(mut b, 327.6, 340.0) { b, s => b.brink(s, -1.0, 8.6) }
+
+    let crest: [(str, u64); 3] = [("sea-pink", 16), ("marram-short", 6), ("sea-lavender", 6)]
+    scatter(mut b, 531, Patch { from: 297.0, to: 309.0, near: 2.4, far: 9.0, side: -1.0, low: 12.0 }, crest)
+    scatter(mut b, 532, Patch { from: 328.0, to: 340.0, near: 2.2, far: 7.0, low: 9.0 }, [("sea-pink", 18), ("marram-short", 6)])
+    let last: [(str, u64); 3] = [("sea-pink", 14), ("marram-tall", 4), ("sandwort", 6)]
+    scatter(mut b, 533, Patch { from: 366.0, to: 378.0, near: 2.4, far: 9.0, low: 12.0 }, last)
+}
+
+/// The two stacks he leaps between, and the tallest one off to the side with a golden berry on top.
+priv fn build_stacks(mut b: Scaffold) {
+    for (s, twist) in [(315.0f64, 0.12f64), (321.7, -0.12)] {
+        b.place("stack-b", b.beside(s).at(HEADLAND - 9.0 * STACK_SCALE), Pose { yaw: b.heading(s) + twist, scale: STACK_SCALE })
+        b.place("stack-a", b.beside(s).at(-4.6), Pose { yaw: b.heading(s), scale: 0.95 })
+        b.berry(b.beside(s).at(HEADLAND + BERRY_UP))
+    }
+    b.bridge(CHASM_FROM - 1.5, HEADLAND, CHASM_TO + 1.5, HEADLAND)
+    for s in [311.8f64, 318.3, 325.0] { b.berry(b.beside(s).at(HEADLAND + 1.5)) }
+
+    let tall = b.beside(TALL_S, TALL_LEFT)
+    let yaw = b.heading(TALL_S)
+    b.place("stack-a", tall.at(TALL_FOOT), Pose { yaw, scale: TALL_SCALE })
+    // Its foot is a little narrower, so there is no lip to be caught on.
+    b.place("stack-a", tall.at(TALL_FOOT - 8.1), Pose { yaw, scale: 0.95 })
+    b.place("stack-a", tall.at(TALL_FOOT - 15.0), Pose { yaw, scale: 0.95 })
+    let crown = TALL_FOOT + 9.0 * TALL_SCALE
+    b.golden(tall.at(crown + BERRY_UP))
+    // One hangs in the air on the way there.
+    b.berry(b.beside(TALL_S - 0.2, TALL_LEFT - 3.4).at(crown + 0.7))
+}
+
+/// The lower ledge: down the seaward face, round the outside of the tallest stack, and back up. It lies clear of the leaps, so a fall from
+/// them ends in the sea with a quick way back, and never half way down.
+priv fn build_ledge(mut b: Scaffold) {
+    for s in [312.8f64, 318.4, 324.0] {
+        b.place("sea-cliff-a", b.beside(s, 10.2).at(LEDGE_Y - 10.0), Pose { yaw: b.heading(s) + QUARTER_TURN })
+    }
+    b.berry_beside(303.0, 7.4)
+    b.berry(b.beside(318.4, 10.0).at(LEDGE_Y + BERRY_UP))
+    b.mound(b.ground(b.beside(331.0, 8.4)), 3)
+    b.berry_beside(337.0, 7.3)
+}
+
+/// The arch: as wide as a road, with the sea on both sides and far below.
+priv fn build_arch(mut b: Scaffold) {
+    let middle = (ARCH_FROM + ARCH_TO) / 2.0
+    let yaw = b.heading(middle)
+    b.place("sea-arch", b.beside(middle).at(HEADLAND + 0.02 - 9.0 * ARCH_SCALE), Pose { yaw, scale: ARCH_SCALE })
+    b.place("cave-shelf-a", b.beside(middle - 10.0).at(SEA_BED - 0.2), Pose { yaw, scale: 2.4 })
+    b.place("cave-shelf-a", b.beside(middle + 10.0).at(SEA_BED - 0.2), Pose { yaw, scale: 2.4 })
+    b.bridge(ARCH_FROM - 1.5, HEADLAND, ARCH_TO + 1.5, HEADLAND)
+    for s in [345.0f64, 353.0, 361.0] { b.berry(b.beside(s).at(HEADLAND + BERRY_UP)) }
+}

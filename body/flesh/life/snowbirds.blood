@@ -1,0 +1,292 @@
+/// Snow buntings that flit from log to stone, and ptarmigan that lie under the snow until Bun is nearly there.
+namespace flesh.life
+
+priv const BUNTING_FLOCK: u64 = 5
+/// Meters at which they go from a dog that walks, and how much sooner for each m/s he runs.
+priv const BUNTINGS_SEEN: f64 = 40.0
+priv const BUNTINGS_WARY: f64 = 5.2
+priv const BUNTINGS_SOONER: f64 = 0.9
+/// Meters along the path where a flock is met, and how far apart its places lie, one after the other along his way.
+priv const FLOCK_MARKS: [f64; 6] = [28.0, 74.0, 122.0, 214.0, 252.0, 520.0]
+priv const APART: f64 = 6.5
+/// Meters from his way at which they are out of it.
+priv const BUNTINGS_AWAY: f64 = 11.0
+
+@repr(C) @derive(Copy)
+priv struct Bunting {
+    at: [f64; 3] = [0.0; 3]
+    yaw: f64 = 0.0
+    from: [f64; 3] = [0.0; 3]
+    /// Where it sits: a perch of its flock, or a spot on the snow beside one.
+    perch: u32 = 0
+    dx: f64 = 0.0
+    dz: f64 = 0.0
+    fly: f64 = 0.0
+    whole: f64 = 1.0
+    open: f64 = 0.0
+    nod: f64 = 0.0
+    phase: f64 = 0.0
+    /// Seconds after the first of them that it follows.
+    late: f64 = 0.0
+}
+
+@repr(C) @derive(Copy)
+priv struct Snowflock { perches: [[f64; 3]; 5] = [[0.0; 3]; 5], count: u32 = 0, birds: [Bunting; 5] = [Bunting {}; 5] }
+
+@repr(C) @derive(Copy)
+priv struct Buntings { flocks: [Snowflock; 6] = [Snowflock {}; 6], count: u32 = 0 }
+
+/// One place of a flock after the other. A flock keeps to one side, so it never crosses close in front of him.
+priv fn find_perch(mut flock: Snowflock, mut side: f64, mut dice: marrow.Seed, s: f64, w: Wilds) {
+    let .Some(f) = w.spot(mut dice, s - 2.0, s + 2.0, 40, Wanted { least: 2.6, most: 4.4, open: 2.5, side }) else { return }
+    flock.perches[flock.count.to_u64()] = [f.x, w.top(f.x, f.z), f.z]
+    flock.count += 1
+    side = f.side
+}
+
+/// Once its places are found, the birds of a flock sit down on the first.
+priv fn land_flock(mut b: Buntings, mut flock: Snowflock, side: f64, mut dice: marrow.Seed, w: Wilds) {
+    if flock.count < 2 { return }
+    // From there they leave for the wood, on ahead and away from his way, and never back over his head.
+    let last = flock.perches[flock.count.to_u64() - 1]
+    let m = w.line(w.along(last[0], last[2]))
+    for _ in 0..60 {
+        let ahead = 9.0 + dice.next() * 12.0
+        let off = (BUNTINGS_AWAY + dice.next() * 6.0) * side
+        let x = m.x + std.f64.sin(m.heading) * ahead + std.f64.cos(m.heading) * off
+        let z = m.z + std.f64.cos(m.heading) * ahead - std.f64.sin(m.heading) * off
+        if !w.open(x, z, BUNTINGS_AWAY - 2.0) { continue }
+        flock.perches[flock.count.to_u64()] = [x, w.top(x, z), z]
+        flock.count += 1
+        break
+    }
+    for i in 0..BUNTING_FLOCK {
+        let n = i.to_f64()
+        let yaw = dice.next() * 6.28
+        let dx = std.f64.sin(n * 2.5 + 1.0) * (0.35 + dice.next() * 0.6)
+        let dz = std.f64.cos(n * 2.5 + 1.0) * (0.35 + dice.next() * 0.6)
+        flock.birds[i] = Bunting { at: flock.perches[0], yaw, dx, dz, phase: dice.next() * 6.28, late: n * 0.12 }
+    }
+    b.flocks[b.count.to_u64()] = flock
+    b.count += 1
+}
+
+/// They feed close together on the snow. The first takes the tip of a small fir where one stands by.
+priv fn seat_of(f: Snowflock, bird: Bunting, i: u64, w: Wilds) -> [f64; 3] {
+    let perch = f.perches[bird.perch.to_u64()]
+    if i == 0 { for tip in w.h.tips[0..w.h.tip_count.to_u64()] { if flat(tip[0] - perch[0], tip[2] - perch[2]) < 4.0 { return tip } } }
+    let x = perch[0] + bird.dx
+    let z = perch[2] + bird.dz
+    [x, w.top(x, z), z]
+}
+
+priv fn flit(f: Snowflock, mut bird: Bunting, i: u64, perch: u32, w: Wilds, speed: f64) {
+    bird.from = bird.at
+    bird.perch = perch
+    let to = seat_of(f, bird, i, w)
+    bird.fly = held(flat(to[0] - bird.at[0], to[2] - bird.at[2]) / std.f64.max(6.0, speed * 1.3), 0.45, 5.0)
+    bird.whole = bird.fly
+    bird.late = i.to_f64() * 0.12
+}
+
+/// Up and down in waves, as finches fly: a few beats, then the wings shut.
+priv fn wing_it(f: Snowflock, mut bird: Bunting, i: u64, w: Wilds, dt: f64) {
+    bird.fly = std.f64.max(0.0, bird.fly - dt)
+    let u = 1.0 - bird.fly / bird.whole
+    let v = soft(-0.1, 1.0, u)
+    let to = seat_of(f, bird, i, w)
+    let x = mixed(bird.from[0], to[0], v)
+    let z = mixed(bird.from[2], to[2], v)
+    let dx = x - bird.at[0]
+    let dz = z - bird.at[2]
+    if flat(dx, dz) > 0.0001 { bird.yaw += round_to(bird.yaw, std.f64.atan2(dx, dz)) * (1.0 - std.f64.exp(-dt * 14.0)) }
+    let arc = std.f64.sin(std.f64.PI * v)
+    bird.at = [x, mixed(bird.from[1], to[1], v) + arc * 1.5 + 0.22 * std.f64.sin(u * bird.whole * 9.0) * arc, z]
+    bird.open = easing(bird.open, if bird.fly > 0.12 { 1.0 } else { 0.0 }, 18.0, dt)
+}
+
+/// Little hops on the snow, and a look about after each.
+priv fn peck_about(f: Snowflock, mut bird: Bunting, i: u64, w: Wilds, t: f64, dt: f64) {
+    let at = seat_of(f, bird, i, w)
+    let whole = std.f64.floor(t * 0.9)
+    let beat = t * 0.9 - whole
+    let hopping = if i != 0 && std.f64.sin(t * 0.7) > -0.2 { 1.0 } else { 0.0 }
+    let a = whole * 2.4
+    let u = soft(0.0, 0.22, beat)
+    bird.at[0] = easing(bird.at[0], at[0] + std.f64.sin(a) * 0.16 * hopping, 14.0, dt * u)
+    bird.at[2] = easing(bird.at[2], at[2] + std.f64.cos(a) * 0.16 * hopping, 14.0, dt * u)
+    let hop = 0.045 * hopping * std.f64.max(0.0, std.f64.sin(std.f64.min(1.0, beat / 0.22) * std.f64.PI))
+    bird.at[1] = (if i == 0 { at[1] } else { w.top(bird.at[0], bird.at[2]) }) + hop
+    bird.yaw += round_to(bird.yaw, a + 0.6 * std.f64.sin(t * 1.7)) * (1.0 - std.f64.exp(-dt * 6.0))
+    bird.nod = easing(bird.nod, hopping * 0.8 * soft(0.3, 0.8, std.f64.sin(t * 8.0)) * soft(0.3, 0.5, beat), 24.0, dt)
+    bird.open = easing(bird.open, 0.0, 14.0, dt)
+}
+
+priv fn live_bunting(f: Snowflock, mut bird: Bunting, i: u64, w: Wilds, beat: marrow.Beat) {
+    let dt = beat.dt.to_f64()
+    let speed = beat.bun.speed.to_f64()
+    if bird.fly > 0.0 {
+        wing_it(f, mut bird, i, w, dt)
+        return
+    }
+    let near = flat(bird.at[0] - beat.bun.at.x.to_f64(), bird.at[2] - beat.bun.at.z.to_f64())
+    let led = false
+    for one in f.birds { if one.fly > 0.0 && one.perch != bird.perch { led = true } }
+    // One goes and the others follow, each a moment later. On to the next place along his way, so they lead him.
+    if (near < BUNTINGS_WARY + speed * BUNTINGS_SOONER || (bird.late < 0.6 && bird.late >= 0.0 && led)) && bird.perch + 1 < f.count {
+        bird.late -= dt
+        if bird.late > 0.0 && near > 2.4 { return }
+        flit(f, mut bird, i, bird.perch + 1, w, speed)
+        return
+    }
+    // Once he is well gone they come back, for whoever comes this way again.
+    if bird.perch > 0 && near > BUNTINGS_SEEN {
+        flit(f, mut bird, i, 0, w, speed)
+        return
+    }
+    peck_about(f, mut bird, i, w, beat.time + bird.phase * 3.0, dt)
+}
+
+priv fn update_buntings(mut b: Buntings, mut herd: Herd, kind: u64, limit: u32, w: Wilds, beat: marrow.Beat) {
+    let ex = beat.lens.eye.x.to_f64()
+    let ez = beat.lens.eye.z.to_f64()
+    let shown: u32 = 0
+    for n in 0..b.count.to_u64() {
+        if flat(b.flocks[n].perches[0][0] - ex, b.flocks[n].perches[0][2] - ez) > BUNTINGS_SEEN + 14.0 { continue }
+        for i in 0..BUNTING_FLOCK {
+            let bird = b.flocks[n].birds[i]
+            if !beat.paused { live_bunting(b.flocks[n], mut bird, i, w, beat) }
+            b.flocks[n].birds[i] = bird
+            let away = flat(bird.at[0] - ex, bird.at[2] - ez)
+            if away > BUNTINGS_SEEN || shown >= limit { continue }
+            let flap = bird.open * std.f64.sin(beat.time * 46.0 + bird.phase) * 0.95 * soft(-0.5, 0.1, std.f64.sin(beat.time * 9.0 + bird.phase))
+            let at = math.Vec3.new(bird.at[0].to_f32(), bird.at[1].to_f32(), bird.at[2].to_f32())
+            let size = 2.1 * std.f64.min(1.0, (BUNTINGS_SEEN - away) / 5.0) * lens_share(beat, at).to_f64()
+            stand(mut herd, kind, Stance { who: (n * BUNTING_FLOCK + i).to_u32(), at: bird.at, size, yaw: bird.yaw, own: [flap, bird.open, bird.nod, 0.0], away })
+            shown += 1
+        }
+    }
+}
+
+/// Meters along the path near which a covey lies in the snow. The first he cannot miss: it goes up late, just after a log he jumps, in a
+/// cloud of snow, and on ahead of him in the middle of the picture.
+priv const COVEYS: [f64; 3] = [50.0, 206.0, 500.0]
+priv const BURST_OFF: f64 = -2.8
+/// Meters from Bun at which they go: near enough to be a surprise, and far enough to be in front of him and no shock.
+priv const COVEY_GOES: f64 = 8.0
+/// How much sooner they go for each m/s he runs.
+priv const COVEY_EARLIER: f64 = 0.85
+priv const COVEY_GONE: f64 = 5.2
+
+@repr(C) @derive(Copy)
+priv struct Ptarmigan { x: f64 = 0.0, z: f64 = 0.0, a: f64 = 0.0, late: f64 = 0.0, pace: f64 = 0.0, phase: f64 = 0.0, gone: bool = false }
+
+@repr(C) @derive(Copy)
+priv struct Covey {
+    x: f64 = 0.0
+    z: f64 = 0.0
+    since: f64 = -1.0
+    close: bool = false
+    pace: f64 = 0.0
+    way_x: f64 = 0.0
+    way_z: f64 = 0.0
+    birds: [Ptarmigan; 4] = [Ptarmigan {}; 4]
+}
+
+@repr(C) @derive(Copy)
+priv struct Coveys { each: [Covey; 3] = [Covey {}; 3], count: u32 = 0 }
+
+/// One of the three after the other, with the same dice.
+priv fn settle_covey(mut c: Coveys, mut dice: marrow.Seed, n: u64, w: Wilds) {
+    let s = COVEYS[n]
+    let close = n == 0
+    let place: Option<Found> = .None
+    if close {
+        let (x, z) = w.line(s).beside(BURST_OFF)
+        place = .Some(Found { x, z, s, side: -1.0 })
+    } else { place = w.spot(mut dice, s - 12.0, s + 12.0, 90, Wanted { least: 3.9, most: 5.0, open: 3.7, deep: true }) }
+    let .Some(f) = place else { return }
+    // Away from the path and on with him, so they cross his view and not his way. The close one makes for a point beside his way farther
+    // on, so it stays before him round the bend.
+    let heading = w.line(f.s).heading + f.side * 0.49
+    if close {
+        let (gx, gz) = w.line(s + 26.0).beside(f.side * 1.8)
+        heading = std.f64.atan2(gx - f.x, gz - f.z)
+    }
+    let covey = Covey { x: f.x, z: f.z, close, way_x: std.f64.sin(heading), way_z: std.f64.cos(heading) }
+    for i in 0u64..4 {
+        let x = f.x + (dice.next() - 0.5) * 1.3
+        let z = f.z + (dice.next() - 0.5) * 1.3
+        let a = (i.to_f64() / 3.0 - 0.5) * (if close { 0.16 } else { 0.7 })
+        let late = i.to_f64() * (if close { 0.06 } else { 0.13 }) + dice.next() * 0.05
+        let pace = 6.6 + dice.next() * 1.4
+        covey.birds[i] = Ptarmigan { x, z, a, late, pace, phase: dice.next() * 6.28 }
+    }
+    c.each[c.count.to_u64()] = covey
+    c.count += 1
+}
+
+/// Steeply up on whirring wings, then level, long glides between the beats, and down over the next rise.
+priv fn whirr(c: Covey, who: u32, mut bird: Ptarmigan, mut puffs: Puffs, w: Wilds, beat: marrow.Beat) -> Option<Stance> {
+    let t = c.since - bird.late
+    if t < 0.0 { return .None }
+    let ground = w.top(bird.x, bird.z)
+    if !bird.gone {
+        bird.gone = true
+        puffs.blow(flesh.growth.Puff {
+            at: math.Vec3.new(bird.x.to_f32(), (ground + 0.05).to_f32(), bird.z.to_f32()), around: 0.22, rise: 0.12
+            push: math.Vec3.new(c.way_x.to_f32(), 1.9, c.way_z.to_f32()), scatter: 1.3
+            count: if c.close { 44 } else { 26 }, size: if c.close { 0.17 } else { 0.1 }, life: if c.close { 1.7 } else { 1.3 }
+        })
+    }
+    // Seconds they need to get up to speed.
+    let slow = if c.close { 0.14 } else { 0.35 }
+    let cos = std.f64.cos(bird.a)
+    let sin = std.f64.sin(bird.a)
+    let wx = c.way_x * cos + c.way_z * sin
+    let wz = c.way_z * cos - c.way_x * sin
+    let far = std.f64.max(bird.pace, c.pace) * (t - slow * (1.0 - std.f64.exp(-t / slow)))
+    let x = bird.x + wx * far
+    let z = bird.z + wz * far
+    let climb = (if c.close { 1.3 } else { 2.3 }) * soft(0.0, 1.5, t) + 0.25 * soft(0.6, 1.6, t) * std.f64.sin(t * 2.2 + bird.phase)
+    let y = std.f64.max(w.top(x, z) + 0.5 * soft(0.0, 0.3, t), ground) + climb
+    let glide = soft(0.35, 0.7, std.f64.sin(t * 3.1 + bird.phase)) * soft(0.9, 1.4, t)
+    let at = math.Vec3.new(x.to_f32(), y.to_f32(), z.to_f32())
+    let size = (if c.close { 3.8 } else { 2.7 }) * soft(-0.05, 0.14, t) * (1.0 - soft(COVEY_GONE - 1.2, COVEY_GONE - 0.2, c.since)) * lens_share(beat, at).to_f64()
+    .Some(Stance {
+        who
+        at: [x, y, z], size, yaw: std.f64.atan2(wx, wz), pitch: 0.5 * (1.0 - soft(0.2, 1.3, t)), roll: 0.25 * std.f64.sin(t * 1.4 + bird.phase) * soft(0.6, 1.4, t)
+        own: [std.f64.sin(t * 62.0 + bird.phase) * 0.9 * (1.0 - glide) - 0.2 * glide, 1.0, 0.0, 0.0]
+        away: flat(x - beat.lens.eye.x.to_f64(), z - beat.lens.eye.z.to_f64())
+    })
+}
+
+priv fn update_coveys(mut c: Coveys, mut herd: Herd, kind: u64, mut puffs: Puffs, w: Wilds, beat: marrow.Beat) {
+    let speed = beat.bun.speed.to_f64()
+    for n in 0..c.count.to_u64() {
+        let near = flat(c.each[n].x - beat.bun.at.x.to_f64(), c.each[n].z - beat.bun.at.z.to_f64())
+        let close = c.each[n].close
+        if c.each[n].since < 0.0 {
+            if near < (if close { 4.6 + speed * 0.18 } else { COVEY_GOES + speed * COVEY_EARLIER }) && !beat.paused {
+                c.each[n].since = 0.0
+                if close { c.each[n].pace = speed * 1.06 }
+            }
+            // Until then there is nothing to see but snow.
+            continue
+        }
+        if c.each[n].since > COVEY_GONE {
+            // They dig themselves in again once he is far off.
+            if near > 90.0 {
+                c.each[n].since = -1.0
+                for i in 0u64..4 { c.each[n].birds[i].gone = false }
+            }
+            continue
+        }
+        if !beat.paused { c.each[n].since += beat.dt.to_f64() }
+        for i in 0u64..4 {
+            let bird = c.each[n].birds[i]
+            if whirr(c.each[n], (n * 4 + i).to_u32(), mut bird, mut puffs, w, beat) is .Some(s) { stand(mut herd, kind, s) }
+            c.each[n].birds[i] = bird
+        }
+    }
+}

@@ -1,0 +1,167 @@
+/// Every word on screen. Few, plain and kind, and not a drop on any of them.
+namespace skin
+
+priv const NAME: str = "Bun Wilds"
+priv const PICK: str = "Pick a world"
+priv const PLAY_WORD: str = "Play"
+priv const SETTINGS_WORD: str = "Settings"
+priv const PAUSED: str = "Paused"
+priv const RESUME_WORD: str = "Resume"
+priv const CHECKPOINT_WORD: str = "Back to last checkpoint"
+priv const RESTART_WORD: str = "Start again"
+priv const TITLE_WORD: str = "Back to title"
+priv const BACK_WORD: str = "Back"
+priv const AGAIN_WORD: str = "Play again"
+priv const SKIP_WORD: str = "Skip"
+priv const BEST: str = "Best so far"
+priv const ON: str = "On"
+priv const OFF: str = "Off"
+priv const GOLDEN_NOTE: str = "A golden berry!"
+priv const LAST_GOLDEN_NOTE: str = "Every golden berry!"
+priv const HAVEN_NOTE: str = "Bun will come back here"
+/// Not every browser lets a gamepad wake the sound, so this is for a tap as much as for a key.
+priv const SOUND_NOTE: str = "Tap or press any key for sound"
+pub const TRY_AGAIN: str = "Try again"
+
+/// When it cannot go on. What the machine has to say about it is in the console, and here is what a player can do.
+@repr(u8) @derive(Copy, Eq)
+pub enum Trouble { Missing, Picture, Unable, Other }
+
+pub fn sorry_words(trouble: Trouble) -> str {
+    match trouble {
+        .Missing => "Some of the game did not arrive. Check your connection, then try again."
+        .Picture => "The picture keeps going away. Try again, then pick Simple under Picture in Settings."
+        .Unable => "This browser has no way to draw the game. Try again, or open it in another browser."
+        .Other => "Something went wrong. Trying again usually helps."
+    }
+}
+
+/// A world as the menus speak of it. `id` is its name in saves and files.
+pub struct World {
+    pub id: str
+    pub name: str
+    pub loading: str
+    /// How the trip ends. Rahn is asleep, warm and content.
+    pub nap: str
+}
+
+/// The one that is ridden and not walked: no clock, no golden berries, and no checkpoint, because nothing can go wrong there.
+pub const RIDE: u32 = 3
+/// The one switch for all of it. While it is on the wave comes out on the title for whoever knows the moves, or has brought Bun home in all
+/// three worlds, and its address opens for them alone. Off, it stays shut for everybody but those with the test words.
+pub const RIDE_IS_OPEN: bool = true
+
+priv fn is_ride(world: u32) -> bool { world == RIDE }
+
+/// In the order the title shows them. A world's number is its place here.
+pub fn worlds() -> Vec<World> {
+    [
+        World { id: "forest", name: "Forest", loading: "Waking the forest", nap: "Now they nap in the sun, side by side." }
+        World { id: "coast", name: "Sunny coast", loading: "Warming the sand", nap: "Now they nap by the sea, side by side." }
+        World { id: "peaks", name: "Snowy peaks", loading: "Letting the snow settle", nap: "Now they nap by the fire, side by side." }
+        World { id: "surf", name: "Blood Surf", loading: "Waxing the board", nap: "Now they nap on the warm sand, side by side." }
+    ]
+}
+
+/// How the picture can be, by name and by what it means for the machine. In the order of `Quality`.
+priv const PICTURES: [str; 5] = ["Automatic", "Simple", "Good", "Rich", "Finest"]
+priv const PICTURE_HINTS: [str; 5] = [
+    "Picks what runs smoothly here.", "Less detail. For phones and older laptops.", "More detail and softer light.",
+    "All the detail. For newer computers.", "The farthest view. For fast graphics cards."
+]
+
+priv fn blueberries(count: u32) -> str { if count == 1 { "blueberry" } else { "blueberries" } }
+
+priv fn golden_text(found: u32, total: u32) -> str {
+    if found >= total && total > 0 { "all $total golden berries" } else { "$found of $total golden berries" }
+}
+
+/// How often the wave gave him a bath.
+priv fn tumbles(count: u32) -> str { if count == 1 { "1 tumble in the foam" } else { "$count tumbles in the foam" } }
+
+priv fn whole_seconds(seconds: f64) -> u64 { std.f64.max(0.0, std.f64.floor(seconds)).to_u64() }
+
+/// 6:42
+priv fn clock_text(seconds: f64) -> str {
+    let whole = whole_seconds(seconds)
+    let rest = whole % 60
+    let zero = if rest < 10 { "0" } else { "" }
+    "${whole / 60}:$zero$rest"
+}
+
+/// 6 minutes 42 seconds
+priv fn clock_spoken(seconds: f64) -> str {
+    let whole = whole_seconds(seconds)
+    let minutes = whole / 60
+    let rest = whole % 60
+    let tail = "$rest ${if rest == 1 { "second" } else { "seconds" }}"
+    if minutes == 0 { tail } else { "$minutes ${if minutes == 1 { "minute" } else { "minutes" }} $tail" }
+}
+
+/// What a prompt says. A thumb has no button to point at, so its words say where it goes.
+priv fn lesson_words(lesson: Lesson, hand: marrow.Hand, left_handed: bool) -> str {
+    let touch = hand == .Touch
+    match lesson {
+        .None => ""
+        .Run => if touch { "Slide on the ${side(left_handed)} to run" } else { "Run" }
+        .Look => if touch { "Slide on the ${side(!left_handed)} to look" } else { "Look around" }
+        .Jump => "Jump, hold to go higher"
+        .Hop => "Jump again in the air"
+        .Dash => "Dash"
+        .Dig => "Dig here"
+        .Spin => "Spin in the air, then jump"
+        .Steer => if touch { "Slide on the ${side(left_handed)} to steer" } else { "Steer" }
+        .Race => "Dash"
+        .Twirl => "Spin the board"
+        .Escape => "Dash ahead of the wave"
+        // The wall is on his left, whichever thumb it is.
+        .Leap => if touch { "Slide left to ride up, then jump" } else { "Ride up the wave, then jump" }
+    }
+}
+
+priv fn side(right: bool) -> str { if right { "right" } else { "left" } }
+
+priv fn button_name(maker: marrow.Maker, press: Press) -> str {
+    match maker {
+        .Xbox => match press { .Jump => "A", .Dash => "X", .Spin => "B" }
+        .Nintendo => match press { .Jump => "B", .Dash => "Y", .Spin => "A" }
+        .PlayStation => match press { .Jump => "the cross button", .Dash => "the square button", .Spin => "the circle button" }
+        .Other => match press { .Jump => "the bottom button", .Dash => "the left button", .Spin => "the right button" }
+    }
+}
+
+/// The same prompt as one spoken sentence.
+priv fn lesson_spoken(lesson: Lesson, hand: marrow.Hand, maker: marrow.Maker, left_handed: bool) -> str {
+    let jump = match hand { .Keys => "Press Space", .Pad => "Press ${button_name(maker, .Jump)}", .Touch => "Tap the jump button" }
+    let dash = match hand { .Keys => "Press Shift", .Pad => "Press ${button_name(maker, .Dash)}", .Touch => "Tap the dash button" }
+    let spin = match hand { .Keys => "Press Q", .Pad => "Press ${button_name(maker, .Spin)}", .Touch => "Tap the spin button" }
+    match lesson {
+        .None => ""
+        .Run => match hand {
+            .Keys => "Run with W, A, S and D, or the arrow keys."
+            .Pad => "Run with the left stick."
+            .Touch => "Slide your ${side(left_handed)} thumb to run."
+        }
+        .Look => match hand {
+            .Keys => "Click, then move the mouse to look around."
+            .Pad => "Look around with the right stick."
+            .Touch => "Slide your ${side(!left_handed)} thumb to look around."
+        }
+        .Jump => "$jump to jump. Hold it to go higher."
+        .Hop => "$jump again in the air to hop."
+        .Dash | .Race => "$dash to dash."
+        .Dig => "$dash to dig here."
+        .Spin => "$spin in the air to spin. Then Bun can jump once more."
+        .Steer => match hand {
+            .Keys => "Steer with A and D, or the left and right arrows."
+            .Pad => "Steer with the left stick."
+            .Touch => "Slide your ${side(left_handed)} thumb to steer."
+        }
+        .Twirl => if hand == .Keys { "Press X to spin the board." } else { "$spin to spin the board." }
+        .Escape => "$dash to get ahead of the wave."
+        .Leap => {
+            let up = match hand { .Keys => "Hold A", .Pad => "Hold the left stick to the left", .Touch => "Slide your ${side(left_handed)} thumb to the left" }
+            "$up to ride up the wave. $jump near the top to fly."
+        }
+    }
+}

@@ -1,0 +1,250 @@
+/// What grows wild in the forest, and where. The dice fall in the same order as when the forest was first sown, so every clover comes up
+/// where it always has. Move no throw past another.
+namespace skeleton
+
+/// No wild plant stands farther from the path than this.
+const VERGE: f64 = 25.0
+
+/// Everything that grows wild in the forest.
+@derive(Copy, Eq)
+pub enum Herb {
+    GrassShort, GrassTall, Clover, Daisy, Buttercup, Foxglove, Seedhead, FernA, FernB, Bracken, Ivy, MossTuft, LeafLitter, WetRoots
+    Reeds, ReedsB, ReedsC, SaplingA, SaplingB
+}
+
+const HERBS: [str; 19] = [
+    "grass-short", "grass-tall", "clover", "daisy", "buttercup", "foxglove", "seedhead", "fern-a", "fern-b", "bracken", "ivy", "moss-tuft"
+    "leaf-litter", "wet-roots", "reeds", "reeds-b", "reeds-c", "sapling-a", "sapling-b"
+]
+
+/// Its place in the list above.
+priv fn Herb.number(herb: Herb) -> u64 {
+    match herb {
+        .GrassShort => 0
+        .GrassTall => 1
+        .Clover => 2
+        .Daisy => 3
+        .Buttercup => 4
+        .Foxglove => 5
+        .Seedhead => 6
+        .FernA => 7
+        .FernB => 8
+        .Bracken => 9
+        .Ivy => 10
+        .MossTuft => 11
+        .LeafLitter => 12
+        .WetRoots => 13
+        .Reeds => 14
+        .ReedsB => 15
+        .ReedsC => 16
+        .SaplingA => 17
+        .SaplingB => 18
+    }
+}
+
+/// A plant with a spread wants more room than a low one before a rock.
+priv fn Herb.spreads(herb: Herb) -> bool {
+    herb is .FernA | .FernB | .Reeds | .ReedsB | .ReedsC | .SaplingA | .SaplingB | .Bracken | .Foxglove
+}
+
+/// What a square meter of the forest is like to a plant.
+@derive(Copy)
+struct Loam {
+    place: u64
+    away: f64
+    /// Meters from the nearest water, below zero in it.
+    bank: f64
+    /// -1 to 1: broad drifts of one kind of plant and then another.
+    patch: f64
+    /// 0 to 1: how thick the taller plants stand.
+    colony: f64
+    /// How the ground climbs toward +x and +z.
+    climb_x: f64
+    climb_z: f64
+    steep: bool
+    /// Bun jumps from here, or lands here.
+    jump: bool
+    /// The way out from the path, for grass that leans over its edge.
+    outward: f64
+}
+
+/// Meadow and clearing: open grass.
+priv fn is_field(place: u64) -> bool { place == 0 || place == 5 }
+
+/// Rahn's quilt, and the view of it. The cameras of the delivery look in from 18 to 33 degrees off the way there, so an opening of 60
+/// degrees stays low in front of them, as far out as the farthest stands.
+@derive(Copy, bind.Pack)
+struct Nap { at: Spot = Spot {}, sin: f64 = 0.0, cos: f64 = 1.0, open_x: f64 = 0.0, open_z: f64 = 1.0 }
+
+priv fn find_nap(laid: [Laid]) -> Nap fails { Fracture } {
+    for piece in laid {
+        if piece.piece != "quilt" { continue }
+        let (sin, cos) = sin_cos(piece.pose.yaw)
+        let (open_x, open_z) = sin_cos(piece.pose.yaw + std.f64.PI - 25.0 * std.f64.PI / 180.0)
+        return Nap { at: piece.at.spot(), sin, cos, open_x, open_z }
+    }
+    fail Fracture.MissingPiece("quilt")
+}
+
+/// Does a clump this wide show in the pictures of the delivery?
+pub fn Nap.in_view(nap: Nap, x: f64, z: f64, radius: f64) -> bool {
+    let dx = x - nap.at.x
+    let dz = z - nap.at.z
+    if dx * dx + dz * dz >= (9.33 + radius) * (9.33 + radius) { return false }
+    let along = dx * nap.open_x + dz * nap.open_z
+    let across = std.f64.abs(dx * nap.open_z - dz * nap.open_x)
+    along > -radius && across * std.f64.sqrt(0.75) < along * 0.5 + radius
+}
+
+/// Meters from the quilt's hem. Nothing grows on it.
+pub fn Nap.hem(nap: Nap, x: f64, z: f64) -> f64 {
+    let dx = x - nap.at.x
+    let dz = z - nap.at.z
+    std.f64.max(std.f64.abs(dx * nap.cos - dz * nap.sin) - 1.1, std.f64.abs(dx * nap.sin + dz * nap.cos) - 0.9)
+}
+
+/// The low carpet of each place: under feet, beside the way and between the taller plants.
+priv fn low_cover(place: u64, chance: f64) -> Herb {
+    match place {
+        1 | 4 => if chance < 0.47 { .MossTuft } else { .GrassShort }
+        3 => if chance < 0.58 { .LeafLitter } else if chance < 0.92 { .MossTuft } else { .Ivy }
+        2 if chance < 0.52 => .MossTuft
+        _ => if chance < 0.36 { .Clover } else { .GrassShort }
+    }
+}
+
+/// The taller plants of each place, and along the water's edge in all of them.
+priv fn species(place: u64, bank: f64, patch: f64, chance: f64) -> Herb {
+    if bank < 0.7 { return if chance < 0.16 { .Reeds } else if chance < 0.48 { .ReedsB } else if chance < 0.69 { .ReedsC } else { .FernB } }
+    if bank < 2.0 || place == 4 || place == 1 {
+        return if chance < 0.24 { .FernA } else if chance < 0.44 { .FernB } else if chance < 0.69 { .MossTuft } else { .GrassShort }
+    }
+    if place == 2 {
+        if chance < 0.18 { return .Ivy }
+        if chance < 0.49 { return .MossTuft }
+        if chance >= 0.72 { return .GrassShort }
+        return if patch > 0.0 { .FernA } else { .FernB }
+    }
+    if place == 3 {
+        return if chance < 0.44 { .LeafLitter } else if chance < 0.59 { .Bracken } else if chance < 0.8 { .FernB } else { .MossTuft }
+    }
+    let flowers = if place == 5 { 0.23 } else { 0.095 }
+    if chance < flowers * (1.0 + patch) {
+        if patch > 0.51 && chance < flowers * 0.21 { return .Foxglove }
+        return if patch > 0.06 { .Daisy } else { .Buttercup }
+    }
+    if chance > 0.91 { return .Clover }
+    if chance > 0.77 && patch > -0.27 { return .Seedhead }
+    if place != 5 && chance < 0.78 + patch * 0.29 { .GrassTall } else { .GrassShort }
+}
+
+priv fn place_at(ends: [f64], s: f64) -> u64 {
+    for i in 0..ends.len() {
+        if s < ends[i] { return i }
+    }
+    ends.len() - 1
+}
+
+/// Sows the squares of one bed that lie in one of its rows, and leaves the dice where the next bed takes them up.
+priv fn sow_wood_row(field: Field, mut tray: Tray, row: u64) {
+    let j = tray.corner.z + row.to_f64()
+    if j < field.soil.origin.z || j >= field.high.z { return }
+    for column in 0..ROWS {
+        let i = tray.corner.x + column.to_f64()
+        if i < field.soil.origin.x || i >= field.high.x { continue }
+        if !field.is_outside(i, j) { sow_square(field, mut tray, i, j) }
+    }
+}
+
+/// Sows the square meter whose corner is at `i`, `j`.
+priv fn sow_square(field: Field, mut tray: Tray, i: f64, j: f64) {
+    let x0 = i + 0.5
+    let z0 = j + 0.5
+    let near = tray.along(field, x0, z0)
+    let away = near.away
+    if away > VERGE { return }
+    let place = place_at(field.bag.ends, near.s)
+    let patch = 0.55 * sin(x0 * 0.78 + sin(z0 * 0.59) + field.bag.wood.phase) + 0.45 * cos(z0 * 1.14 + x0 * 0.39 + field.bag.wood.phase)
+    let middle = Point { x: x0, y: field.soil.height(x0, z0), z: z0 }
+    let bank = field.bank_distance(middle)
+    if bank < -1.0 { return }
+    tray.touched = true
+    let climb_x = field.soil.height(x0 + 0.5, z0) - field.soil.height(x0 - 0.5, z0)
+    let climb_z = field.soil.height(x0, z0 + 0.5) - field.soil.height(x0, z0 - 0.5)
+    let slope = length_2(climb_x, climb_z)
+    let colony = smoothstep(-0.6, 0.7, patch + 0.23 * sin(z0 * 3.7 - x0 * 1.8))
+    // A low carpet runs on through the gaps between the colonies of taller plants.
+    let density = if is_field(place) { 15.0 + 13.0 * colony } else { 9.0 + 9.0 * colony }
+    let count = (tray.dice.next() + density * (1.0 - smoothstep(6.0, VERGE, away)) / (1.0 + slope)).to_u64()
+    let edge: u64 = if away < 2.5 { (7.0 * (1.0 + patch) + 0.5).to_u64() } else { 0 }
+    if count + edge == 0 { return }
+    let outward = if edge == 0 { 0.0 } else { std.f64.atan2(tray.along(field, x0, z0 - 0.2).away - away, tray.along(field, x0 + 0.2, z0).away - away) }
+    let jump = away < 19.0 && tray.near_jump(field, middle)
+    let loam = Loam { place, away, bank, patch, colony, climb_x, climb_z, steep: slope > 0.64, jump, outward }
+    for k in 0..count + edge { sow_one(field, mut tray, loam, i, j, k) }
+}
+
+/// One plant somewhere in that square, or none where it finds no room.
+priv fn sow_one(field: Field, mut tray: Tray, loam: Loam, i: f64, j: f64, k: u64) {
+    let Loam { place, patch, colony, steep, jump, .. } = loam
+    let x = i + tray.dice.next()
+    let z = j + tray.dice.next()
+    if x > field.high.x || z > field.high.z { return }
+    let bare = loam.away <= 2.5 || loam.bank <= 2.8
+    let here = if bare || loam.away < 3.0 { tray.along(field, x, z) } else { Beside { away: loam.away } }
+    let gap = if loam.away < 3.0 { here.away } else { loam.away }
+    if gap < 0.59 + patch * 0.13 { return }
+    let hem = field.bag.wood.nap.hem(x, z)
+    if hem < -0.04 { return }
+    let at = Point { x, y: field.soil.height(x, z), z }
+    let on_rock = (if bare { place_at(field.bag.ends, here.s) } else { place }) == 4
+    if on_rock && (jump || gap < 2.0 || (!steep && loam.bank > 1.3)) { return }
+    let wet = if loam.bank < 2.8 { field.bank_distance(at) } else { loam.bank }
+    if wet < -0.16 { return }
+
+    let open = is_field(place)
+    let low = jump || gap < 1.06 + tray.dice.next() * 0.74 + patch * 0.29 || steep || hem < 0.42
+    let young = !low && gap > (if open { 7.0 } else { 3.3 }) && wet > 1.7 && colony > 0.44 && k == 0
+        && tray.dice.next() < (if open { 0.085 } else { 0.29 })
+    let carpet = low || tray.dice.next() < (if open { 0.56 } else { 0.73 }) - 0.23 * colony
+    let herb: Herb = if young { if tray.dice.next() < 0.58 { .SaplingB } else { .SaplingA } }
+        else if carpet { low_cover(place, tray.dice.next()) }
+        else { species(place, wet, patch, tray.dice.next()) }
+    let verge = !jump && open && gap < 1.2 && wet > 1.0 && hem > 0.52
+    if verge && tray.dice.next() < 0.095 { herb = if tray.dice.next() < 0.6 { .Buttercup } else { .Daisy } }
+    if !jump && gap > 1.45 && hem > 0.52 {
+        if steep { herb = if tray.dice.next() < 0.44 { .Ivy } else if tray.dice.next() < 0.54 { .FernB } else { .MossTuft } }
+        if (wet < 0.62 || steep) && tray.dice.next() < 0.078 { herb = .WetRoots }
+    }
+    // Rushes grow straight up out of the cut banks, and not square to the mud.
+    let rush = place == 1 && wet < 1.6 && gap > 2.12 && steep && !jump && k % 3 == 0
+    if rush { herb = if patch > 0.24 { .ReedsC } else { .ReedsB } }
+    let overhang = verge && herb is .GrassShort && tray.dice.next() < 0.64
+
+    let yaw = if herb is .WetRoots { std.f64.atan2(loam.climb_z, -loam.climb_x) + tray.dice.next() - 0.5 }
+        else if overhang { loam.outward + tray.dice.next() - 0.5 }
+        else { tray.dice.next() * 6.283 }
+    let size = if young { 0.31 + tray.dice.next() * 0.57 } else { (0.58 + tray.dice.next() * 0.74) * (0.94 + colony * 0.2) }
+    let tall = if herb is .GrassTall { 0.65 + 0.43 * colony } else if herb is .Daisy { 1.28 } else { 1.0 }
+    let scale = size * tall * (0.52 + 0.48 * smoothstep(0.61 + patch * 0.17, 1.84 + patch * 0.29, gap)) * (0.14 + 0.86 * smoothstep(0.0, 0.46, hem))
+    if !(herb is .GrassShort | .Daisy | .Buttercup | .Clover) && field.in_view(x, z) { herb = .Clover }
+
+    let pitch = 0.0
+    let roll = 0.0
+    if !rush {
+        let (sin, cos) = sin_cos(yaw)
+        pitch = -std.f64.atan(loam.climb_x * sin + loam.climb_z * cos)
+        roll = std.f64.atan(loam.climb_x * cos - loam.climb_z * sin)
+        if overhang { roll += 0.27 + tray.dice.next() * 0.32 }
+    }
+    let density = tray.dice.next()
+    let tint = tray.dice.next()
+    tray.stretch(at.y)
+    // A rock that has moved here since takes the plant out only now, so nothing sown after it changes.
+    if field.now.at(at, std.f64.min(1.0, scale * (if herb.spreads() { 0.69 } else { 0.26 }))) { return }
+    tray.order.push((density, tray.wild.len().to_u32()))
+    tray.wild.push(marrow.Sprig {
+        at: at.to_vec3(), yaw: yaw.to_f32(), pitch: pitch.to_f32(), roll: roll.to_f32(), size: scale.to_f32()
+        tint: tint.to_f32(), density: density.to_f32(), piece: field.bag.herbs[herb.number()]
+    })
+}

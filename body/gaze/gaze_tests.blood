@@ -1,0 +1,62 @@
+namespace gaze
+
+/// Open ground with one round pillar on it, as wide as a test wants.
+@derive(Copy)
+priv struct Yard { pillar: Spot = Spot {}, radius: f64 = 0.0, floor: f64 = 0.0, roof: f64 = 100.0 }
+
+impl Feeler for Yard {
+    fn room(yard: Yard, x: f64, y: f64, z: f64) -> f64 {
+        let open = std.f64.min(4.0, std.f64.min(y - yard.floor, yard.roof - y))
+        if yard.radius == 0.0 { return open }
+        let dx = x - yard.pillar.x
+        let dz = z - yard.pillar.z
+        std.f64.min(open, std.f64.sqrt(dx * dx + dz * dz) - yard.radius)
+    }
+}
+
+/// Bun trots along +z past whatever stands in the yard, for so many frames, and the eye must keep its distance from all of it.
+priv fn check_trot(yard: Yard, frames: u32) -> marrow.Lens {
+    let bones = Vec.with_capacity<marrow.Bones>(1)
+    bones.push(marrow.Bones {})
+    let beat = marrow.Beat { dt: 0.016666668 }
+    beat.bun.grounded = true
+    beat.run.phase = .Playing
+    let lens = marrow.Lens {}
+    let g = Gaze {}
+    g.start()
+    g.snap(mut lens, beat, bones[0], yard, Staging.forest())
+    beat.bun.velocity.z = 5.0
+    beat.bun.speed = 5.0
+    for _ in 0..frames {
+        beat.bun.at.z += 5.0 * beat.dt
+        g.follow(mut lens, beat, bones[0], yard, Staging.forest())
+        assert Yard.room(yard, lens.eye.x.to_f64(), lens.eye.y.to_f64(), lens.eye.z.to_f64()) > CLEAR - 0.001
+    }
+    lens
+}
+
+test "the eye hangs behind Bun and a little over him, and looks his way" {
+    let lens = check_trot(Yard {}, 0)
+    assert std.f32.abs(lens.eye.z + 3.1) < 0.0001 && std.f32.abs(lens.eye.y - 1.25) < 0.0001 && std.f32.abs(lens.eye.x) < 0.0001
+    assert lens.look.mul_vec3(math.Vec3.NEG_Z).z > 0.95
+}
+
+test "the eye squeezes past a pillar without touching it" { let _ = check_trot(Yard { pillar: Spot { x: 0.7, z: 2.0 }, radius: 0.4 }, 120) }
+
+test "a spring drips the same at any frame rate" {
+    let fast = Spring {}
+    let slow = Spring {}
+    for _ in 0..120 { let _ = pull(mut fast, 1.0, 8.0, 1.0 / 120.0, 0.0) }
+    for _ in 0..30 { let _ = pull(mut slow, 1.0, 8.0, 1.0 / 30.0, 0.0) }
+    assert std.f64.abs(fast.value - slow.value) < 0.000001
+}
+
+test "an eye pressed into a wall finds a way out" {
+    let bones = Vec.with_capacity<marrow.Bones>(1)
+    bones.push(marrow.Bones {})
+    let yard = Yard { pillar: Spot { z: 0.5 }, radius: 0.4 }
+    let held: view Yard = yard
+    let s: Sense<Yard> = Sense { feeler: held, bones: bones[0], sure: false }
+    let out = Spot {}
+    assert find_escape(s, Spot { y: 0.24 }, mut out) && room(s, out) >= CLEAR
+}

@@ -1,0 +1,132 @@
+/// How far every point of bare stone lies below the lip of the shelf above it, so snow can spill over the edge, and how much of it hangs
+/// there. It is worked out once, as the piece comes out of the bank, and kept in the place of its picture, which stone leaves empty. For ice
+/// that place holds light.
+namespace flesh.stone
+
+/// What a point holds when no lip is near, in meters.
+const NO_LIP: f32 = 2.0
+/// Farther below a lip than this nobody needs the exact number.
+priv const NEAR: f32 = 0.7
+/// Upright enough for snow to lie, as the height of the normal.
+priv const LEVEL: f32 = 0.55
+/// Meters from the top of a rounded stone that count as its crown.
+priv const CROWN: f32 = 0.3
+/// How much snow a straight lip carries, where 1 is the most.
+priv const STRAIGHT: f32 = 0.8
+/// Meters along a lip, either way, that say how it bends.
+priv const BEND: f32 = 0.6
+
+/// 0 stone, 1 and 2 snow, 3 and 4 ice.
+priv fn kind(p: Loose) -> i32 { std.f32.round(p.tone.x * 4.0).to_i32() }
+
+/// A lip runs on from point to point.
+priv struct Lip { at: math.Vec3, out: math.Vec3 = math.Vec3 {}, next: Vec<u64> = [] }
+
+/// The lip `far` meters on from a point, starting toward its neighbor `to`.
+priv fn follow(lips: [Lip], from: u64, to: u64, far: f32) -> math.Vec3 {
+    let last = from
+    let here = to
+    let gone = lips[from].at.distance(lips[to].at)
+    while gone < far && lips[here].next.len() == 2 {
+        let on = if lips[here].next[0] == last { lips[here].next[1] } else { lips[here].next[0] }
+        if on == from { break }
+        gone += lips[here].at.distance(lips[on].at)
+        last = here
+        here = on
+    }
+    let a = lips[last].at
+    let b = lips[here].at
+    let step = a.distance(b)
+    if step > 0.0 && gone > far { b.lerp(a, std.num.min((gone - far) / step, 1.0)) } else { b }
+}
+
+/// How much snow hangs from each lip point. It draws back where a lip rounds a corner of the rock and gathers where the rock folds in, or
+/// every column would wear a square cloth with corners of its own.
+priv fn load(points: [Loose], drop: [f32], edges: [(u64, u64)]) -> Vec<f32> {
+    let lips: Vec<Lip> = []
+    let known = Map.new<(i32, i32, i32), u64>()
+    let own: Vec<Option<u64>> = [.None for _ in points]
+    for i in 0..points.len() {
+        if drop[i] != 0.0 { continue }
+        let n = known.lookup(spot(points[i])) ?? {
+            lips.push(Lip { at: points[i].at })
+            known.insert(spot(points[i]), lips.len() - 1)
+            lips.len() - 1
+        }
+        lips[n].out = lips[n].out.add(math.Vec3.new(points[i].normal.x, 0.0, points[i].normal.z))
+        own[i] = .Some(n)
+    }
+    for (a, b) in edges {
+        let .Some(u) = own[a] else { continue }
+        let .Some(v) = own[b] else { continue }
+        if u == v { continue }
+        for (x, y) in [(u, v), (v, u)] { if !lips[x].next.contains(y) { lips[x].next.push(y) } }
+    }
+    [if own[i] is .Some(n) && lips[n].next.len() == 2 {
+        let a = follow(lips, n, lips[n].next[0], BEND)
+        let b = follow(lips, n, lips[n].next[1], BEND)
+        let bulge = lips[n].at.sub(a.add(b).scale(0.5)).dot(lips[n].out.normalize_or_zero()) / BEND
+        marrow.smoothstep(-0.25, 0.12, bulge) * (1.0 - 0.6 * marrow.smoothstep(0.18, 0.5, bulge)) * 0.95 + 0.05
+    } else { STRAIGHT } for i in 0..points.len()]
+}
+
+/// Meters between two points, seen from above.
+priv fn aside(a: Loose, b: Loose) -> f32 { math.Vec2.new(a.at.x - b.at.x, a.at.z - b.at.z).length() }
+
+fn mark_lips(mut points: Vec<Loose>, corners: [u32]) {
+    let bare: Vec<bool> = [kind(p) == 0 && p.normal.y <= LEVEL for p in points]
+    // Snow lies on stone and on snow. A lip of ice stays bare.
+    let tops = Map.new<(i32, i32, i32), bool>()
+    for p in points { if kind(p) < 3 && p.normal.y > LEVEL { tops.insert(spot(p), true) } }
+    let below: Vec<f32> = [0.0f32 for _ in points]
+    let above: Vec<f32> = [0.0f32 for _ in points]
+    let edges: Vec<(u64, u64)> = []
+    for t in 0..corners.len() / 3 {
+        for k in 0u64..3 {
+            let a = corners[t * 3 + k].to_u64()
+            let b = corners[t * 3 + (k + 1) % 3].to_u64()
+            let rise = points[b].at.y - points[a].at.y
+            edges.push((a, b))
+            below[a] = std.num.min(below[a], rise)
+            above[a] = std.num.max(above[a], rise)
+            below[b] = std.num.min(below[b], -rise)
+            above[b] = std.num.max(above[b], -rise)
+        }
+    }
+    let drop: Vec<f32> = [NO_LIP for _ in points]
+    let summit = -std.f32.INFINITY
+    let found = false
+    for i in 0..points.len() {
+        if kind(points[i]) == 0 { summit = std.num.max(summit, points[i].at.y) }
+        // The face hangs down from a lip. From the foot of a wall on a shelf it goes up.
+        if bare[i] && -below[i] > above[i] && tops.lookup(spot(points[i])).is_some() {
+            drop[i] = 0.0
+            found = true
+        }
+    }
+    // A rounded stone has no edges. It wears one cap, which hangs from its crown.
+    if !found {
+        for i in 0..points.len() { if kind(points[i]) == 0 && !bare[i] && points[i].at.y > summit - CROWN { drop[i] = 0.0 } }
+    }
+    let hung = load(points, drop, edges)
+    // The lip each point hangs from: of all as far above it, the one it stands nearest under.
+    let root: Vec<u64> = [i for i in 0..points.len()]
+    let moved = true
+    let pass: u32 = 0
+    while moved && pass < 24 {
+        moved = false
+        pass += 1
+        for (a, b) in edges {
+            for (from, to) in [(a, b), (b, a)] {
+                if drop[from] > NEAR || !bare[to] { continue }
+                let down = drop[from] + points[from].at.y - points[to].at.y
+                let nearer = down < drop[to] + 0.0001 && aside(points[root[from]], points[to]) < aside(points[root[to]], points[to]) - 0.001
+                if down < 0.0 || (down >= drop[to] - 0.0001 && !nearer) { continue }
+                drop[to] = std.num.min(down, drop[to])
+                root[to] = root[from]
+                moved = true
+            }
+        }
+    }
+    for i in 0..points.len() { if kind(points[i]) == 0 { points[i].uv = math.Vec2.new(drop[i], hung[root[i]]) } }
+}

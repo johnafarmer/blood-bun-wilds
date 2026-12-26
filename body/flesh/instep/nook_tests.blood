@@ -1,0 +1,105 @@
+namespace flesh.instep
+
+priv const THERE: Places = Places {
+    arch: math.Vec3 { x: 3.0, z: 1196.0 }, half: 15.0, high: 11.5, rest: math.Vec3 { x: 6.8, y: 0.44, z: 2098.5 }
+    quilt: math.Vec3 { x: 6.5, y: 1.04, z: 2115.0 }
+}
+
+/// Meters from a place, seen from the quilt, to the straight way between the board and the quilt, wherever on its side of the water the
+/// board has come to rest.
+priv fn from_the_way(x: f32, z: f32) -> f32 {
+    if z > 0.0 { return math.Vec2.new(x, z).length() }
+    // The board lies up to four and a half meters to either side.
+    let wide = 4.5 * marrow.clamp(z / (THERE.rest.z - THERE.quilt.z), 0.0, 1.0)
+    std.num.max(std.f32.abs(x) - wide, 0.0)
+}
+
+test "from wherever the board lies, the way to the quilt is free" {
+    let finds: Vec<Find> = []
+    THERE.strew_nook(mut finds, { _, _ => 1.0 })
+    for f in finds {
+        let at = f.placed.at.sub(THERE.quilt)
+        assert from_the_way(at.x, at.z) > 1.6 + 1.75 * f.placed.scale
+    }
+    for (x, z, long, _) in STONES {
+        // A pebble he can step over may lie anywhere but under the quilt.
+        assert if long < 0.1 { math.Vec2.new(x, z).length() > 1.45 } else { from_the_way(x, z) > 1.6 + 1.15 * long }
+    }
+    // The log lies behind the quilt and touches neither it nor the way.
+    for i in 0u32..=30 {
+        for k in 0u32..=30 {
+            let (x, z) = (i.to_f32() * 0.0774 - 1.161, k.to_f32() * 0.0621 - 0.9315)
+            assert beside_log(x, z) > 0.12
+        }
+        let along = THERE.rest.z - THERE.quilt.z
+        assert beside_log(-4.5, along * i.to_f32() / 30.0) > 0.8 && beside_log(4.5, along * i.to_f32() / 30.0) > 0.8
+    }
+    // Tall grass and flowers keep off it as well. A shell may lie there.
+    for (name, x, z, _) in BY_HAND {
+        let least = if name.starts_with("marram") { 1.75 } else if name.starts_with("sea-") { 2.0 } else { 1.5 }
+        assert math.Vec2.new(x, z).length() > least && (name == "scallop" || name == "cockle" || name == "whelk" || from_the_way(x, z) > 0.9)
+    }
+}
+
+test "every berry ends in the bowl, and none falls through it" {
+    for i in 0u64..8 {
+        assert fall_of(i, 0.0) is .None
+        let .Some(end) = fall_of(i, 5.0) else { return std.test.fail_msg("a berry got lost") }
+        let at = end.w_axis.truncate().sub(STANDS)
+        assert math.Vec2.new(at.x, at.z).length() < 0.06 * ROOMY && at.y > 0.03 * ROOMY && at.y < 0.09 * ROOMY
+        // On its way it goes over the rim.
+        for k in 0..60 {
+            let .Some(now) = fall_of(i, k.to_f32() * 0.05) else { continue }
+            let p = now.w_axis.truncate().sub(STANDS)
+            let out = math.Vec2.new(p.x, p.z).length()
+            if out > 0.07 * ROOMY && out < 0.09 * ROOMY { assert p.y > 0.07 * ROOMY }
+        }
+        // Two that lie side by side do not sit in each other.
+        for j in 0u64..i {
+            let .Some(other) = fall_of(j, 5.0) else { continue }
+            assert end.w_axis.distance(other.w_axis) > 0.024 * ROOMY
+        }
+    }
+}
+
+test "the bowl is a closed shape that looks outward" {
+    let (points, corners) = turn_clay(math.Mat4.IDENTITY)
+    for t in 0..corners.len() / 3 {
+        let k = [corners[t * 3 + n].to_u64() * 8 for n in 0u64..3]
+        let p = [math.Vec3.new(points[i], points[i + 1], points[i + 2]) for i in k]
+        let face = p[1].sub(p[0]).cross(p[2].sub(p[0]))
+        if face.length() < 0.0000001 { continue }
+        let look = math.Vec3 {}
+        for i in k { look = look.add(math.Vec3.new(points[i + 3], points[i + 4], points[i + 5])) }
+        assert face.dot(look) > 0.0
+    }
+}
+
+test "the log is wood all round, looks outward, and lies in the sand from end to end" {
+    let (points, corners) = carve_log(math.Mat4.IDENTITY)
+    for i in 0..points.len() / 10 {
+        let at = math.Vec3.new(points[i * 10], points[i * 10 + 1], points[i * 10 + 2])
+        let look = math.Vec3.new(points[i * 10 + 3], points[i * 10 + 4], points[i * 10 + 5])
+        let t = marrow.clamp(at.z / TRUNK_LONG + 0.5, 0.0, 1.0)
+        let (thick, up, aside) = trunk_at(t)
+        if t > 0.06 && t < 0.94 { assert look.dot(at.sub(math.Vec3.new(aside, up, at.z))) > 0.0 }
+        assert at.y < 1.2 && std.f32.abs(at.x) < 1.0 && thick > 0.05
+    }
+    for i in 3u32..=27 {
+        let t = i.to_f32() / 30.0
+        assert skin_of(t, std.f32.PI).y < 0.05
+    }
+    assert corners.len() % 3 == 0
+}
+
+test "Bun does not walk through the bowl when he comes round to lie down" {
+    let goal = marrow.Haven { at: THERE.quilt }
+    let score = [0.0f32, 1.25, 3.0, 4.25, 6.0, 8.25, 10.5, 12.25, 16.0]
+    // Rahn's place, as `dogs.Rahn` has it.
+    let bowl = THERE.quilt.add(math.Vec3.new(0.28, 0.0, 0.278)).add(math.Quat.from_rotation_y(-2.09).mul_vec3(STANDS))
+    for i in 0..400 {
+        let t = i.to_f32() * 0.04
+        let at = dogs.Homecoming.at(goal, THERE.quilt.add(math.Vec3 { z: -1.6 }), 0.0, t, score).at
+        assert math.Vec2.new(at.x - bowl.x, at.z - bowl.z).length() > 0.0865 * ROOMY + 0.07
+    }
+}

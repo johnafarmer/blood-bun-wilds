@@ -1,0 +1,135 @@
+/// Out in the open, tall grass and flowers take the light of the whole
+/// drift. A shell or a pool anemone stays put in the wind.
+namespace flesh.growth
+
+@repr(u8) @derive(Copy, Eq)
+enum Shore { Ordinary, Blade, Still }
+
+fn shore(name: str) -> Option<Shore> {
+    for kind in ["marram-tall", "marram-short", "sea-pink", "sea-holly", "sea-lavender", "sandwort"] {
+        if name == kind { return .Some(.Blade) }
+    }
+    for kind in ["anemone-a", "anemone-b", "starfish-a", "starfish-b", "mussels", "scallop", "whelk", "cockle", "dig-mound"] {
+        if name == kind { return .Some(.Still) }
+    }
+    for kind in ["berry-bush", "kelp", "bladderwrack", "sea-lettuce", "pine-wind"] {
+        if name == kind { return .Some(.Ordinary) }
+    }
+    .None
+}
+
+@repr(u8) @derive(Copy, Eq)
+enum Marram { None, Short, Tall }
+
+fn marram(mut plant: Plant, name: str, motion: bool) -> Marram {
+    let grass: Marram = match name { "marram-tall" => .Tall, "marram-short" => .Short, _ => .None }
+    if grass == .None { return .None }
+    plant.range = 1.0
+    plant.tuft = motion && grass == .Short
+    if motion { grass } else { .None }
+}
+
+// The first four strips on the sheet hold fans, single blades, crossed
+// seed heads and stalks. These are the inset edges on the packed mesh.
+const BLADE: u16 = 10304
+const EAR: u16 = 11840
+const STALK: u16 = 15936
+
+// Follow each pair of edges up the plant. The bank can send the points
+// in any order. Keep the two sides together as a blade arches.
+fn comb(mut grass: [bank.Scab], corners: [u32], kind: Marram, span: f32) {
+    let stem = stems_of(grass.len(), corners)
+    if kind == .Short { tillers(mut grass, stem) }
+    let units = (if kind == .Tall { 1.0f32 } else { 0.46 }) * 32767.0 / span
+    let across = [i for i in 0..grass.len()]
+    for i in 0..corners.len() {
+        let a = corners[i].to_u64()
+        let b = corners[i / 3 * 3 + (i + 1) % 3].to_u64()
+        if grass[a].uv[1] == grass[b].uv[1] {
+            across[a] = b
+            across[b] = a
+        }
+    }
+    for i in 0..grass.len() {
+        let j = across[i]
+        let u = grass[i].uv[0]
+        if u >= STALK || u >= grass[j].uv[0] { continue }
+        // Height on the sheet above its two-pixel inset. Fans have a
+        // taller painting than the single blades and the heads.
+        let t = (65471.0 - grass[i].uv[1].to_f32()) / (if u < BLADE { 12160.0 } else { 8064.0 })
+        let seed = marrow.Seed.new(stem[i])
+        let age = seed.next().to_f32()
+        let bow = seed.next().to_f32() - 0.36
+        let pinch = 0.0f32
+        let lift = 0.0f32
+        let lean = 0.0f32
+        let light = 1.0f32
+        if u >= EAR {
+            // The stalk ends at 86 percent flex. Move both halves of
+            // the head with it, then let the beard run out to a point.
+            let flex = (56361.0 + t * 8500.0).to_u16()
+            grass[i].tone[1] = flex
+            grass[j].tone[1] = flex
+            pinch = 0.17 + 0.69 * t * t
+            // The tall plant has three spikes. The lower two lean
+            // farther into the wind. Both faces share the same height.
+            let foot = grass[i].at[1].to_f32() / units - t * 0.12
+            let ripe = if kind == .Short { 0.5f32 } else { (foot - 0.31) * 8.0 }
+            lift = t * (0.072 * ripe - 0.025)
+            lean = t * t * (0.077 - ripe * 0.068)
+        } else if u < BLADE {
+            pinch = 0.18 * t
+            lift = (age - 0.6) * 0.115 * t
+            lean = bow * 0.21 * t * t
+            light = 0.76 + 0.20 * age
+        } else {
+            pinch = 0.15
+            lift = (age - 0.5) * 0.24 * t * t
+            lean = bow * 0.38 * t * t
+            light = 0.83 + 0.17 * age
+        }
+        let shift = [lean * units, lift * units, 0.0f32]
+        for k in 0..3 {
+            let a = grass[i].at[k].to_f32()
+            let b = grass[j].at[k].to_f32()
+            let inset = (b - a) * 0.5 * pinch
+            grass[i].at[k] = (a + shift[k] + inset).round().to_i16()
+            grass[j].at[k] = (b + shift[k] - inset).round().to_i16()
+        }
+        for id in [i, j] { grass[id].tone[0] = (grass[id].tone[0].to_f32() * light).to_u16() }
+    }
+}
+
+// The short marram has a seed spike and several fans of blades. Split
+// the fans into little plants around the spike. The spare lanes hold
+// their offsets in meters, shared by every point of the same strip.
+priv fn tillers(mut blades: [bank.Scab], stem: [u32]) {
+    let drift: [(f32, f32); 4] = [
+        (-0.31, -0.14), (0.16, 0.24), (0.11, -0.29), (0.0, 0.0)
+    ]
+    let groups: Vec<u64> = [0u64 for _ in 0..blades.len()]
+    let next = 0u64
+    for i in 0..blades.len() {
+        // The narrow tiles after the blades carry both halves of the
+        // seed head and its stalk. Keep them together on the center.
+        if blades[i].uv[0] >= EAR { continue }
+        let id = stem[i].to_u64()
+        if groups[id] == 0 {
+            groups[id] = next + 1
+            next = (next + 1) % drift.len()
+        }
+        let (x, z) = drift[groups[id] - 1]
+        blades[i].at[3] = (x * 32767.0).to_i16()
+        blades[i].normal[3] = (z * 127.0).to_i8()
+    }
+}
+
+/// Let the whole tuft draw in between the eye and Bun. At his feet the
+/// blades stay full size, to take his push and spring back behind him.
+fn clearance(at: math.Vec3, eye: math.Vec3, bun: math.Vec3) -> f32 {
+    let line = math.Vec2.new(bun.x - eye.x, bun.z - eye.z)
+    let root = math.Vec2.new(at.x - eye.x, at.z - eye.z)
+    let along = root.dot(line) / std.num.max(0.01, line.dot(line))
+    let aside = root.sub(line.scale(std.num.clamp(along, 0.0, 1.0)))
+    std.num.max(ease(0.75, 1.6, aside.length()), ease(0.78, 0.92, along))
+}

@@ -1,0 +1,108 @@
+/// A mouse as a hand has it: whole pixels, and a screen with an edge. A page may ask the browser to hold it, and browsers answer that in
+/// three ways. In the first a turn can go on for ever. In the others the hand comes to the edge and the page hears nothing more.
+namespace leeches
+
+@derive(Copy, std.Eq)
+pub enum Mouse {
+    /// The browser holds it: it stands still, and every movement arrives.
+    Held
+    /// The browser says no.
+    Refused
+    /// The browser says yes, and lets it run on all the same. Near the edge it tries to push it back, in vain, and each push reaches the page
+    /// as a move of nothing.
+    Claimed
+}
+
+pub const WAYS: [Mouse; 3] = [.Held, .Refused, .Claimed]
+
+pub fn Mouse.name(m: Mouse) -> str { if m == .Held { "held" } else if m == .Refused { "refused" } else { "claimed" } }
+
+pub fn Mouse.named(name: str) -> Mouse fails { Clot } {
+    for way in WAYS { if way.name() == name { return way } }
+    fail Clot { why: "No mouse is $name. It is held, refused or claimed" }
+}
+
+priv const REFUSED: str = r#"Element.prototype.requestPointerLock = () => {
+  setTimeout(() => document.dispatchEvent(new Event('pointerlockerror')));
+  return Promise.reject(new DOMException('The mouse stays free.', 'NotAllowedError'));
+};
+"#
+
+priv const CLAIMED: str = r#"(() => {
+  let holder = null;
+  const hold = next => { if (next !== holder) { holder = next; setTimeout(() => document.dispatchEvent(new Event('pointerlockchange'))); } };
+  Object.defineProperty(Document.prototype, 'pointerLockElement', { configurable: true, get: () => holder });
+  Element.prototype.requestPointerLock = async function () { hold(this); };
+  Document.prototype.exitPointerLock = () => hold(null);
+})();
+"#
+
+/// Goes in before the page's own script, for a browser that treats a mouse this way.
+pub fn Mouse.habit(m: Mouse) -> str { if m == .Held { "" } else if m == .Refused { REFUSED.clone() } else { CLAIMED.clone() } }
+
+/// The device, and how its mouse is treated where that is not the usual way.
+priv fn held_by(device: Device, mouse: Mouse) -> str { if device == .Keyboard && mouse != .Held { "keyboard, mouse ${mouse.name()}" } else { device.name() } }
+
+/// Pixels of the screen beside the page. A mouse that has left the page has to come back over them.
+priv const BESIDE: f64 = 100.0
+/// The share of the page on either side in which it is pushed, and how often after every move.
+priv const RIM_SHARE: f64 = 0.15
+priv const PUSHES: u32 = 4
+
+/// Where the mouse is. It leaves the page on either side and stops where the screen does, unless something holds it.
+@derive(Copy)
+pub struct Pointer {
+    pub x: f64
+    pub y: f64
+    width: f64
+    /// The browser holds it, so what counts is only how far it was pushed.
+    pub held: bool = false
+    /// Its button is down.
+    pub down: bool = false
+    /// Where it was when it was taken hold of, and where it is again afterwards.
+    from: f64 = 0.0
+    /// Less than a pixel, kept for the next push.
+    owed: f64 = 0.0
+}
+
+pub fn Pointer.new(grip: Grip) -> Pointer { Pointer { x: std.f64.floor(grip.width.to_f64() / 2.0), y: std.f64.floor(grip.height.to_f64() / 2.0), width: grip.width.to_f64() } }
+
+pub fn Pointer.catch(mut p: Pointer) {
+    if !p.held { p.from = p.x }
+    p.held = true
+}
+
+pub fn Pointer.free(mut p: Pointer) {
+    if p.held { p.x = p.from }
+    p.held = false
+}
+
+/// The page hears it: it is over the page, or something holds it. A button that is down holds it as far as the screen goes.
+pub fn Pointer.is_heard(p: Pointer) -> bool { p.held || p.down || (p.x >= 0.0 && p.x < p.width) }
+
+/// Pushes it to the right, or to the left below zero, and says how many pixels of that the page hears.
+pub fn Pointer.push(mut p: Pointer, by: f64) -> f64 {
+    let whole = std.f64.round(by + p.owed)
+    p.owed = by + p.owed - whole
+    let from = p.x
+    let was_heard = p.is_heard()
+    p.x = from + whole
+    if !p.held { p.x = std.f64.clamp(p.x, -BESIDE, p.width - 1.0 + BESIDE) }
+    if was_heard && p.is_heard() { p.x - from } else { 0.0 }
+}
+
+/// Where a browser that only claims to hold it begins to push.
+pub fn Pointer.near_edge(p: Pointer) -> bool { !p.held && p.is_heard() && std.f64.min(p.x, p.width - 1.0 - p.x) < p.width * RIM_SHARE }
+
+/// It can go no further that way.
+pub fn Pointer.at_edge(p: Pointer, way: f64) -> bool { !p.held && (if way < 0.0 { p.x <= -BESIDE } else { p.x >= p.width - 1.0 + BESIDE }) }
+
+pub fn Leech.move_mouse(mut l: Leech, p: Pointer) needs { Wet } fails { Clot } {
+    let button = if p.down { ",\"button\":\"left\",\"buttons\":1" } else { "" }
+    l.send("Input.dispatchMouseEvent", "{\"type\":\"mouseMoved\",\"x\":${p.x},\"y\":${p.y}$button}")?
+}
+
+pub fn Leech.press_mouse(mut l: Leech, mut p: Pointer, down: bool) needs { Wet } fails { Clot } {
+    p.down = down
+    l.send("Input.dispatchMouseEvent", "{\"type\":\"${if down { "mousePressed" } else { "mouseReleased" }}\",\"x\":${p.x},\"y\":${p.y},$LEFT}")?
+}

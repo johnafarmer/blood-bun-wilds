@@ -1,0 +1,43 @@
+/// Dunes, 0 to 90 m. Over the first crest with the whole bay below, down an old boardwalk and across soft crowns of sand. Nothing here can
+/// go wrong. Berries alone teach running, jumping and digging.
+namespace skeleton
+
+/// A place behind the start, where the path has no meters.
+priv fn behind_start(b: Scaffold, back: f64, left: f64) -> Point { b.ground(b.beside(0.0, left).step(b.heading(0.0), -back, 0.0)) }
+
+priv fn build_dunes(mut b: Scaffold) {
+    // Behind the start stands the lone pine, and a golden berry lies under the mound at its foot.
+    b.place("pine-wind", behind_start(b, 7.0, -3.4), Pose { yaw: 1.2, scale: 1.15 })
+    b.mound(behind_start(b, 7.4, -1.0), 1, true)
+    b.berry(behind_start(b, 3.4, -1.6).up(BERRY_UP))
+
+    // Slats on the way down, with the sand between them blown away.
+    let slats: [(f64, f64, str); 13] = [
+        (2.5, 0.0, "boardwalk-a"), (5.7, 0.1, "boardwalk-b"), (9.5, -0.1, "boardwalk-a"), (13.0, 0.0, "boardwalk-a")
+        (16.2, 0.1, "boardwalk-b"), (19.4, -0.1, "boardwalk-a"), (23.4, 0.0, "boardwalk-b"), (27.0, 0.1, "boardwalk-a")
+        (30.4, 0.0, "boardwalk-a"), (70.5, 0.0, "boardwalk-b"), (74.0, 0.1, "boardwalk-a"), (78.5, -0.1, "boardwalk-b")
+        (83.0, 0.0, "boardwalk-a")
+    ]
+    for (s, left, piece) in slats {
+        b.place(piece, b.ground(b.beside(s, left)).up(-0.02), Pose { yaw: b.heading(s), pitch: -b.slope(s), scale: 1.12 })
+    }
+    b.trail(11.0, 21.0, 2)
+    b.mound(b.ground(b.beside(24.0, -4.4)), 3)
+    // The slats end at a hollow. The first jump is there for the fun of it.
+    b.berry_leap(b.ground(b.beside(33.4)), b.heading(35.5), b.height(b.beside(39.0)), 2.4)
+    // Three crowns to bounce across.
+    for s in [47.0f64, 54.5, 62.0] { b.berry(b.ground(b.beside(s)).up(0.9)) }
+    // The seaward line runs from crown to crown, and comes back with a mound at its end.
+    b.berry_beside(28.0, 11.5)
+    b.berry_beside(34.4, 12.0)
+    b.berry_beside(41.0, 11.5)
+    b.berry_beside(47.8, 10.5)
+    b.mound(b.ground(b.beside(56.0, 7.6)), 3)
+
+    b.haven_on_path(76.0)
+    b.berry_beside(87.0, 0.8)
+
+    scatter(mut b, 501, Patch { from: 0.0, to: 92.0, near: 2.6, far: 13.0 }, [("marram-tall", 14), ("marram-short", 6), ("sandwort", 8)])
+    scatter(mut b, 502, Patch { from: 6.0, to: 88.0, near: 2.2, far: 7.0 }, [("sea-holly", 8), ("sea-pink", 8)])
+    scatter(mut b, 503, Patch { from: 70.0, to: 94.0, near: 1.8, far: 8.0 }, [("scallop", 4), ("cockle", 5), ("whelk", 2)])
+}

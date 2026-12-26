@@ -1,0 +1,238 @@
+/// What clots after a run and stays: the bests of every world, the settings, the prompts already learned.
+///
+/// The page keeps one line of text and knows nothing of what it says. A torn, old or empty one reads as a fresh start, and
+/// whatever this version does not know is carried along untouched.
+namespace pulse
+
+/// The page keeps the save under this name. It is only a name and opens nothing. It never changes, or every player starts over.
+pub const SAVE_SLOT: str = "bun-wilds.save.v1"
+/// The first world keeps its bests at the top of the save, where they were before there were others.
+pub const FIRST_WORLD: str = "forest"
+priv const VERSION: f64 = 1.0
+priv const PROMPTS: u64 = 24
+priv const PROMPT_LONGEST: u64 = 24
+priv const WORLD_LONGEST: u64 = 24
+
+@repr(u8) @derive(Copy, Eq)
+pub enum Quality { Auto, Low, Medium, High, Ultra }
+
+pub struct Settings {
+    /// Three loudnesses, 0 to 1.
+    pub master: f64 = 0.8
+    pub music: f64 = 0.6
+    pub sound: f64 = 0.8
+    /// Times the usual look speed, 0.25 to 4.
+    pub look_speed: f64 = 1.0
+    pub invert: bool = false
+    pub quality: Quality = .Auto
+    pub less_motion: bool = false
+    pub bigger_text: bool = false
+    /// The touch stick on the right, the camera on the left.
+    pub left_handed: bool = false
+    priv rest: Vec<Scrap> = []
+}
+
+/// The best anybody has done in one world.
+pub struct Bests {
+    /// Seconds of the fastest run to Rahn.
+    pub time: Option<f64> = .None
+    pub berries: u32 = 0
+    /// Numbers of the golden berries found in any run, in order.
+    pub golden: Vec<u32> = []
+    priv rest: Vec<Scrap> = []
+}
+
+pub struct World { pub name: str, pub bests: Bests }
+
+pub struct Save {
+    pub first: Bests = Bests {}
+    /// Every world but the first, once it has been played. A world this version does not have stays here all the same.
+    pub worlds: Vec<World> = []
+    /// In the order they were first shown.
+    pub prompts: Vec<str> = []
+    pub settings: Settings = Settings {}
+    /// The world played last. Empty while it has only ever been the first.
+    pub last_world: str = ""
+    priv rest: Vec<Scrap> = []
+}
+
+/// Somebody else's tissue: a field this version does not know, exactly as it was written.
+priv struct Scrap { key: str, raw: str }
+
+/// Never fails. What cannot be read is as good as new, and what can be read is checked field by field.
+pub fn Save.read(text: str) -> Save {
+    let bytes = std.bytes.of_str(text)
+    let .Some(root) = sip(bytes) else { return Save {} }
+    if number(root, "version") != Option.Some(VERSION) { return Save {} }
+    let save = Save { first: read_bests(root, true), settings: read_settings(root) }
+    if root.get("promptsLearned") is .Some(list) {
+        let at: u64 = 0
+        while list.next_item(mut at) is .Some(item) {
+            if item.words() is .Some(id) { let _ = save.learn(id) }
+        }
+    }
+    if root.get("worlds") is .Some(worlds) { save.worlds = read_worlds(worlds) }
+    if root.get("lastWorld") is .Some(node) {
+        if node.words() is .Some(name) { if is_world(name) { save.last_world = name.clone() } }
+    }
+    save.rest = scraps(root, ["version", "bestTime", "mostBerries", "goldenFound", "promptsLearned", "settings", "worlds", "lastWorld"])
+    save
+}
+
+/// A copy of the bests in one world. Nothing yet is a fine place to start.
+pub fn Save.bests_of(s: Save, world: str) -> Bests {
+    if world == FIRST_WORLD { return s.first.clone() }
+    if place_of(s.worlds, world) is .Some(i) { s.worlds[i].bests.clone() } else { Bests {} }
+}
+
+/// Bun has come home to Rahn there, in this run or in any before it.
+pub fn Save.has_been_home(s: Save, world: str) -> bool {
+    if world == FIRST_WORLD { return s.first.time.is_some() }
+    if place_of(s.worlds, world) is .Some(i) { s.worlds[i].bests.time.is_some() } else { false }
+}
+
+/// A world that has to be found first is open once the save knows its name, played or not.
+pub fn Save.is_open(s: Save, world: str) -> bool { place_of(s.worlds, world).is_some() }
+
+/// Opens it for good. Every version keeps the name, also one that has no such world. True when that is news.
+pub fn Save.open(mut s: Save, world: str) -> bool {
+    if s.is_open(world) { return false }
+    s.worlds.push(World { name: world.clone(), bests: Bests {} })
+    true
+}
+
+/// Mixes in what the rules have seen in one world. A best only ever gets better, whoever wrote the save in the meantime.
+pub fn Save.pour(mut s: Save, world: str, best: Best) {
+    if world == FIRST_WORLD { return mix(mut s.first, best) }
+    let _ = s.open(world)
+    if place_of(s.worlds, world) is .Some(i) { mix(mut s.worlds[i].bests, best) }
+}
+
+priv fn mix(mut bests: Bests, best: Best) {
+    if best.steps > 0 {
+        let time = best.steps.to_f64() / STEPS_A_SECOND
+        if bests.time is .Some(before) { if time < before { bests.time = .Some(time) } } else { bests.time = .Some(time) }
+    }
+    if best.berries > bests.berries { bests.berries = best.berries }
+    for id in 0..128 { if best.golden[id] { find(mut bests.golden, id.to_u32()) } }
+    bests.golden.sort()
+}
+
+priv fn find(mut golden: Vec<u32>, id: u32) { if !golden.contains(id) { golden.push(id) } }
+
+/// Remembers one prompt as shown. True when that is news.
+pub fn Save.learn(mut s: Save, id: str) -> bool {
+    let short = clipped(id)
+    if short.is_empty() || s.prompts.len() >= PROMPTS || s.prompts.contains(short) { return false }
+    s.prompts.push(short)
+    true
+}
+
+/// Remembers the world being played, for the next visit. True when that is news.
+pub fn Save.remember(mut s: Save, world: str) -> bool {
+    let before = if s.last_world.is_empty() { FIRST_WORLD.clone() } else { s.last_world.clone() }
+    if before == world { return false }
+    s.last_world = world.clone()
+    true
+}
+
+/// In one walk, however many there are. Of two with one name the last counts, in the place of the first.
+priv fn read_worlds(all: Drop) -> Vec<World> {
+    let nodes: Map<str, Drop> = Map.new()
+    let at: u64 = 0
+    while all.next_field(mut at) is .Some((key, node)) {
+        let name = key.words() ?? ""
+        if is_world(name) { nodes.insert(name, node) }
+    }
+    let out: Vec<World> = []
+    nodes.for_each() { name, node => if node.is_object() { out.push(World { name: name.clone(), bests: read_bests(node, false) }) } }
+    out
+}
+
+priv fn read_bests(node: Drop, top: bool) -> Bests {
+    let bests = Bests {}
+    if number(node, "bestTime") is .Some(time) { if time >= 0.0 { bests.time = .Some(time) } }
+    if number(node, "mostBerries") is .Some(most) { if most >= 0.0 { bests.berries = std.f64.min(most, 4294967295.0).to_u32() } }
+    if node.get("goldenFound") is .Some(list) {
+        let at: u64 = 0
+        while list.next_item(mut at) is .Some(item) {
+            if item.number() is .Some(id) {
+                if id >= 0.0 && id <= 4294967295.0 && std.f64.fract(id) == 0.0 { bests.golden.push(id.to_u32()) }
+            }
+        }
+        bests.golden.sort()
+        bests.golden.dedup()
+    }
+    // At the top of the save these sit among everything else, which looks after its own scraps.
+    if !top { bests.rest = scraps(node, ["bestTime", "mostBerries", "goldenFound"]) }
+    bests
+}
+
+priv fn read_settings(root: Drop) -> Settings {
+    let node = if root.get("settings") is .Some(found) { found } else { return Settings {} }
+    if !node.is_object() { return Settings {} }
+    let usual = Settings {}
+    Settings {
+        master: within_range(number(node, "master"), usual.master, 0.0, 1.0)
+        music: within_range(number(node, "music"), usual.music, 0.0, 1.0)
+        sound: within_range(number(node, "sound"), usual.sound, 0.0, 1.0)
+        look_speed: within_range(number(node, "lookSpeed"), usual.look_speed, 0.25, 4.0)
+        invert: flag(node, "invert")
+        quality: quality_of(node)
+        less_motion: flag(node, "reducedMotion")
+        bigger_text: flag(node, "biggerText")
+        left_handed: flag(node, "leftHanded")
+        rest: scraps(node, ["master", "music", "sound", "lookSpeed", "invert", "quality", "reducedMotion", "biggerText", "leftHanded"])
+    }
+}
+
+priv fn within_range(value: Option<f64>, usual: f64, low: f64, high: f64) -> f64 {
+    if value is .Some(x) { if std.f64.is_finite(x) { return std.f64.clamp(x, low, high) } }
+    usual
+}
+
+priv fn number(node: Drop, key: str) -> Option<f64> { if node.get(key) is .Some(found) { found.number() } else { .None } }
+
+/// Every flag is off until somebody turns it on.
+priv fn flag(node: Drop, key: str) -> bool { if node.get(key) is .Some(found) { found.truth() ?? false } else { false } }
+
+priv fn quality_of(node: Drop) -> Quality {
+    if node.get("quality") is .Some(found) {
+        for one in [Quality.Low, Quality.Medium, Quality.High, Quality.Ultra] { if found.is_words(name_of(one)) { return one } }
+    }
+    .Auto
+}
+
+priv fn scraps(node: Drop, known: Vec<str>) -> Vec<Scrap> {
+    let out: Vec<Scrap> = []
+    let at: u64 = 0
+    while node.next_field(mut at) is .Some((name, value)) {
+        let key = name.words() ?? ""
+        if !known.contains(key) { out.push(Scrap { key, raw: std.text.from_utf8_lossy(value.text) }) }
+    }
+    out
+}
+
+priv fn place_of(worlds: Vec<World>, name: str) -> Option<u64> {
+    for i in 0..worlds.len() { if worlds[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// Small letters only, so a name from a save can never be anything but a name.
+priv fn is_world(name: str) -> bool {
+    if name.is_empty() || name.len() > WORLD_LONGEST { return false }
+    for i in 0..name.len() { if name.byte(i) < 'a' || name.byte(i) > 'z' { return false } }
+    true
+}
+
+/// At most 24 characters, counted as the page counts them: the rare ones outside the first plane are two.
+priv fn clipped(id: str) -> str {
+    let out = ""
+    let long: u64 = 0
+    for c in id.chars() {
+        long += if c > 0xffff { 2 } else { 1 }
+        if long > PROMPT_LONGEST { break }
+        out.push_char(c)
+    }
+    out
+}

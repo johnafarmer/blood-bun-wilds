@@ -1,0 +1,73 @@
+/// Sounds that nobody has to record or send: noise, strained until it is the weight of a wave, the hiss of a rail or the roar of water that
+/// breaks. They are made while the world loads. The first four go round without a seam, and the others are over by themselves.
+namespace throat
+
+@repr(u8) @derive(Copy, Eq)
+pub enum Brew { Recorded, Deep, Hiss, Roar, Trickle, Slap, Swish, Tumble, Pop }
+
+/// Seconds over which the end runs into the beginning, and how loud each of them is, as the root of its mean square.
+priv const SEAM: f64 = 0.5
+priv const STRENGTH: f64 = 0.12
+
+/// One pole of a filter: what is left below a pitch.
+@derive(Copy)
+struct Pole { low: f64 = 0.0, share: f64 }
+
+fn Pole.at(hz: f64, rate: f64) -> Pole { Pole { share: 1.0 - std.f64.exp(-std.f64.TAU * hz / rate) } }
+
+fn Pole.below(mut p: Pole, x: f64) -> f64 {
+    p.low += (x - p.low) * p.share
+    p.low
+}
+
+fn Pole.above(mut p: Pole, x: f64) -> f64 { x - p.below(x) }
+
+priv fn sounds_once(what: Brew) -> bool { match what { .Slap | .Swish | .Tumble | .Pop => true, _ => false } }
+
+/// `seconds` of it.
+priv fn brew(what: Brew, seconds: f64, rate: f64) -> Vec<f32> {
+    if sounds_once(what) {
+        let once = splash_of(what, seconds, rate)
+        lift_to_top(mut once)
+        return once
+    }
+    let raw = if what == .Trickle { trickle(seconds, rate) } else { strain(what, seconds, rate) }
+    let energy = 0.0
+    for drop in raw { energy += drop.to_f64() * drop.to_f64() }
+    let scale = STRENGTH / std.f64.sqrt(energy / raw.len().to_f64())
+    for drop in mut raw { drop = (drop.to_f64() * scale).to_f32() }
+    raw
+}
+
+priv fn strain(what: Brew, seconds: f64, rate: f64) -> Vec<f32> {
+    let long = (seconds * rate).to_u64()
+    let seam = (SEAM * rate).to_u64()
+    let raw = Vec.filled(long + seam, 0.0f32)
+    let noise = marrow.Seed.new(match what { .Deep => 0xdeeb, .Roar => 0x20a2, _ => 0x4155 })
+    // What is above the first two is taken away, and what is below the third.
+    let (one, two, under): (f64, f64, f64) = match what { .Deep => (150.0, 210.0, 45.0), .Roar => (2400.0, 620.0, 85.0), _ => (1300.0, 8200.0, 700.0) }
+    let (a, b, c) = (Pole.at(one, rate), Pole.at(two, rate), Pole.at(under, rate))
+    let (slow, slower) = (Pole.at(if what == .Roar { 7.0 } else { 14.0 }, rate), Pole.at(1.6, rate))
+    for i in 0..raw.len() {
+        let x = noise.next() * 2.0 - 1.0
+        // The deep one breathes twice and five times in a round, so the seam finds it where it began. The hiss trembles. The roar comes in
+        // lumps, large and small, because it is many falls and never one.
+        let turn = i.to_f64() / long.to_f64() * std.f64.TAU
+        let y = match what {
+            .Deep => c.above(b.below(a.below(x))) * (1.0 + 0.3 * std.f64.sin(turn * 2.0) + 0.18 * std.f64.sin(turn * 5.0 + 1.0))
+            .Roar => {
+                let (small, large) = (std.f64.abs(slow.below(noise.next() * 2.0 - 1.0)), std.f64.abs(slower.below(noise.next() * 2.0 - 1.0)))
+                let near = a.below(x)
+                c.above(0.75 * b.below(near) + 0.25 * near) * (0.5 + 14.0 * small + 18.0 * large)
+            }
+            _ => c.above(a.above(b.below(x))) * (0.8 + 9.0 * std.f64.abs(slow.below(noise.next() * 2.0 - 1.0)))
+        }
+        raw[i] = y.to_f32()
+    }
+    for i in 0..seam {
+        let t = i.to_f64() / seam.to_f64() * std.f64.PI / 2.0
+        raw[i] = (raw[i].to_f64() * std.f64.sin(t) + raw[long + i].to_f64() * std.f64.cos(t)).to_f32()
+    }
+    raw.truncate(long)
+    raw
+}

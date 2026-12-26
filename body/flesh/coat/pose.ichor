@@ -1,0 +1,30 @@
+// Both poses are in the order the basket uses. The first 56 joints are this beat's.
+choice PILE = false
+choice LOCKS = false
+choice SHELL = false
+choice MOTION = false
+
+material {
+    place: [mat4; 2]
+    lean: [vec4; 2]
+    fringe: [vec4; 2]
+    ear: vec4, fold: vec4
+    bones: [mat4; 112]
+    pile: texture if PILE
+    locks: texture if LOCKS
+}
+
+// A point is carried by at most four joints. Directions ride along without the translation.
+fn carry(p: vec4, start: u32) -> vec3 {
+    let j = input.joints
+    let w = input.weights
+    let a = material.bones[start + j.x] * p
+    let b = material.bones[start + j.y] * p
+    let c = material.bones[start + j.z] * p
+    let d = material.bones[start + j.w] * p
+    a.xyz * w.x + b.xyz * w.y + c.xyz * w.z + d.xyz * w.w
+}
+
+// The landmarks for the two coats are in proportion. The weave of the hair stays at its own scale.
+fn size() -> f32 { material.ear.w }
+fn on_quilt() -> bool { size() > 1 }

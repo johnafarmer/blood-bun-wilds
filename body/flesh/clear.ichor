@@ -1,0 +1,29 @@
+// The clear sky in a direction, without clouds or the sun itself. The coast's dome is painted with it and its sea mirrors it, so the two
+// always belong to the same day.
+use fog
+
+// 0 by day, 1 when the sun stands low.
+fn evening() -> f32 { 1 - smoothstep(0.2, 0.55, frame.sun.y) }
+
+// The same for the sun itself, whose glare would drown the gold if any were left: 1 well before it is lowest.
+fn golden_sun() -> f32 { smoothstep(0.4, 0.88, evening()) }
+
+fn clear_sky(ray: vec3) -> vec3 {
+    let up = max(ray.y, 0)
+    let day = mix(mix(air_light(ray), vec3(0.33, 0.66, 1.08), 0.62), vec3(0.018, 0.165, 0.7), pow(saturate(up * 1.45), 0.48))
+    // Toward the low sun the horizon is gold, away from it peach. Rose lies over both, and blue stays overhead.
+    let flat = ray.xz / max(length(ray.xz), 0.001)
+    let to_sun = frame.sun.xz / max(length(frame.sun.xz), 0.001)
+    let near = pow(dot(flat, to_sun) * 0.5 + 0.5, 3)
+    let band = mix(vec3(0.86, 0.43, 0.27), vec3(1.3, 0.55, 0.15), near)
+    let rose = mix(vec3(0.5, 0.33, 0.47), vec3(0.88, 0.41, 0.28), near)
+    let dusk = mix(mix(band, rose, smoothstep(0, 0.17, up)), vec3(0.075, 0.215, 0.66), smoothstep(0.07, 0.5, up))
+    mix(day, dusk, evening())
+}
+
+// A number from 0 to 1 that has nothing to do with its neighbors'. For whole numbers from zero up.
+fn scattered(count: f32) -> f32 {
+    let state = u32(count) * 747796405 + 2891336453
+    let word = ((state >> ((state >> 28) + 4)) ^ state) * 277803737
+    f32((word >> 22) ^ word) / 4294967296.0
+}

@@ -1,0 +1,325 @@
+/// The mountains all round, as a picture of a real height field: hills with woods at their feet, a middle range, and high peaks far off.
+/// Seen from its middle and painted once on a cylinder, so ridges overlap as they do in nature and any light, gold, pink or green, can fall
+/// on them later.
+namespace flesh.sky
+
+pub const RANGE_WIDTH: u32 = 4096
+pub const RANGE_HEIGHT: u32 = 512
+priv const RW: u64 = 4096
+priv const RH: u64 = 512
+/// Elevation at the bottom and the top of the picture, in radians.
+priv const RANGE_LOW: f64 = -0.12
+priv const RANGE_HIGH: f64 = 0.37
+priv const TURN: f64 = 6.283185307179586
+/// Points of the height field round the horizon and outward. The picture has two columns to each.
+priv const ROUND: u64 = 2048
+priv const RINGS: u64 = 240
+priv const NEAREST: f64 = 600.0
+priv const FARTHEST: f64 = 13500.0
+/// Meters the eye stands above the valley floor.
+priv const EYE: f64 = 150.0
+/// Columns of the height field in one step.
+priv const SLICE: u64 = 512
+
+/// A mountain with a name of its own: where it stands in radians round the horizon, atan2 of z and x, how far to its sides it reaches, and
+/// the elevation of its top.
+@derive(Copy)
+priv struct Summit { at: f64, wide: f64, top: f64 }
+
+/// The first two stand over the lake, where the firs on its shores are lowest and no higher than a wide picture shows. The next two are past
+/// the ledges' open side, and the last two behind the start.
+priv const SUMMITS: [Summit; 6] = [
+    Summit { at: 4.653185307179586, wide: 0.42, top: 0.325 }, Summit { at: 4.933185307179587, wide: 0.34, top: 0.285 }
+    Summit { at: 3.8631853071795862, wide: 0.42, top: 0.222 }, Summit { at: 3.433185307179586, wide: 0.4, top: 0.19 }
+    Summit { at: 0.4, wide: 0.45, top: 0.19 }, Summit { at: 1.9, wide: 0.45, top: 0.2 }
+]
+
+/// The mountains on their way.
+///
+/// Red and green hold the slope across and upward, blue how light the ground is, and alpha the sky (0) or how near (0.5 to 1).
+pub struct Ranges {
+    pub pixels: Vec<u8> = []
+    lattice: Vec<f32> = []
+    dice: marrow.Seed
+    /// Meters to each ring, and for each column which way it looks and how the ranges rise and fall there.
+    ring: Vec<f32> = []
+    cos: Vec<f32> = []
+    sin: Vec<f32> = []
+    lift: Vec<f32> = []
+    land: Vec<f32> = []
+    slope_a: Vec<f32> = []
+    slope_o: Vec<f32> = []
+    bare: Vec<f32> = []
+    stand: Vec<f32> = []
+    /// How high each column is painted already.
+    drawn: Vec<u16> = []
+    crowns: Vec<f32> = []
+    stage: u32 = 0
+    at: u64 = 0
+}
+
+pub fn Ranges.new(seed: u32) -> Ranges {
+    let dice = marrow.Seed.new(seed)
+    let r = Ranges { dice: marrow.Seed.new(seed ^ 77), lattice: [(dice.next() * 2.0 - 1.0).to_f32() for _ in 0..65536] }
+    r.ring = [(NEAREST * std.f64.pow(FARTHEST / NEAREST, i.to_f64() / (RINGS - 1).to_f64())).to_f32() for i in 0..RINGS]
+    for c in 0..ROUND {
+        let a = c.to_f64() / ROUND.to_f64() * TURN
+        r.cos.push(std.f64.cos(a).to_f32())
+        r.sin.push(std.f64.sin(a).to_f32())
+        // Low passes and high groups along each range.
+        r.lift.push((0.8 + 0.34 * noise_at(r.lattice, r.cos[c].to_f64() * 2.2 + 40.0, r.sin[c].to_f64() * 2.2 + 40.0)).to_f32())
+    }
+    r
+}
+
+/// Smooth noise, -1 to 1, repeating every 256 cells.
+priv fn noise_at(lattice: [f32], x: f64, y: f64) -> f64 {
+    let i = std.f64.floor(x)
+    let j = std.f64.floor(y)
+    let u = x - i
+    let v = y - j
+    let s = u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+    let t = v * v * v * (v * (v * 6.0 - 15.0) + 10.0)
+    let a = (i.to_i64() & 255).to_u64()
+    let b = ((i.to_i64() + 1) & 255).to_u64()
+    let c = ((j.to_i64() & 255) << 8).to_u64()
+    let d = (((j.to_i64() + 1) & 255) << 8).to_u64()
+    let near = lattice[c + a].to_f64()
+    let far = lattice[d + a].to_f64()
+    let top = near + (lattice[c + b].to_f64() - near) * s
+    top + (far + (lattice[d + b].to_f64() - far) * s - top) * t
+}
+
+/// Sharp crests with softer ground between them, each finer layer strongest where the last one was high.
+priv fn ridged(lattice: [f32], x0: f64, z0: f64, layers: u32) -> f64 {
+    let x = x0
+    let z = z0
+    let sum: f64 = 0.0
+    let size: f64 = 0.5
+    let before: f64 = 1.0
+    for k in 0..layers {
+        let n = 1.0 - std.f64.abs(noise_at(lattice, x + k.to_f64() * 17.3, z - k.to_f64() * 9.1))
+        let crest = n * n * before
+        sum += crest * size
+        before = std.f64.min(std.f64.max(crest * 1.7, 0.0), 1.0)
+        size *= 0.5
+        x *= 2.03
+        z *= 2.03
+    }
+    sum
+}
+
+/// A little more of them. True once they are dry.
+pub fn Ranges.step(mut r: Ranges) -> bool {
+    let done = match r.stage {
+        0 => r.raise_some()
+        1 => r.slope_ring()
+        2 => r.paint_ring()
+        3 => r.bleed_some()
+        _ => return true
+    }
+    if done {
+        r.stage += 1
+        r.at = 0
+    } else { r.at += 1 }
+    if r.stage == 4 { r.wash_up() }
+    r.stage == 4
+}
+
+/// The brushes are not needed any more.
+priv fn Ranges.wash_up(mut r: Ranges) {
+    r.lattice = []
+    r.land = []
+    r.slope_a = []
+    r.slope_o = []
+    r.bare = []
+    r.stand = []
+    r.crowns = []
+    r.drawn = []
+}
+
+/// The heights of some columns of one ring.
+priv fn Ranges.raise_some(mut r: Ranges) -> bool {
+    let d = r.ring[r.at * SLICE / ROUND].to_f64()
+    let from = r.at * SLICE % ROUND
+    let hills = ramp(650.0, 1500.0, d) * (1.0 - ramp(2300.0, 3300.0, d))
+    let middle = ramp(2500.0, 4400.0, d) * (1.0 - ramp(6000.0, 7800.0, d))
+    let high = ramp(6800.0, 10400.0, d)
+    for c in from..from + SLICE {
+        let x0 = r.cos[c].to_f64() * d
+        let z0 = r.sin[c].to_f64() * d
+        let l: [f32] = r.lattice
+        let bend = noise_at(l, x0 / 2600.0 + 9.0, z0 / 2600.0 - 4.0) * 0.35
+        // Ground pushed about, so that no crest runs straight for long.
+        let x = x0 + 260.0 * noise_at(l, x0 / 900.0 + 31.0, z0 / 900.0)
+        let z = z0 + 260.0 * noise_at(l, x0 / 900.0, z0 / 900.0 + 57.0)
+        let h = 22.0 * noise_at(l, x / 700.0, z / 700.0)
+        if hills > 0.0 { h += hills * (10.0 + 210.0 * ridged(l, x / 1500.0 + bend + 3.0, z / 1500.0 - bend, 5)) * r.lift[(c + 700) % ROUND].to_f64() }
+        if middle > 0.0 { h += middle * (70.0 + 760.0 * ridged(l, x / 3000.0 + bend + 21.0, z / 3000.0 + bend, 6)) * r.lift[(c + 2300) % ROUND].to_f64() }
+        if high > 0.0 {
+            let crag = ridged(l, x / 4600.0 + bend + 60.0, z / 4600.0 - bend, 7)
+            h += high * summits_over(l, 260.0 + 1500.0 * crag * r.lift[c].to_f64(), c, d, x, z)
+        }
+        r.land.push(h.to_f32())
+    }
+    r.land.len() == ROUND * RINGS
+}
+
+/// The range sinks round a summit, so that it stands alone. Two close ones leave each other whole.
+priv fn summits_over(l: [f32], rise: f64, c: u64, d: f64, x: f64, z: f64) -> f64 {
+    let sunk: f64 = 1.0
+    let crest: f64 = 0.0
+    for m in SUMMITS {
+        let off = (c.to_f64() / ROUND.to_f64() * TURN - m.at) % TURN
+        if off > std.f64.PI { off -= TURN }
+        if off < -std.f64.PI { off += TURN }
+        let across = off / m.wide
+        let deep = (d - 10800.0) / 3400.0
+        let span = std.f64.hypot(across, deep)
+        if span > 1.5 { continue }
+        // Spurs run down from the top like the arms of a star, with gullies between them, and wander as they go.
+        let far = if span > 0.0 { span } else { 1.0 }
+        let u = across / far
+        let v = deep / far
+        let own = m.at * 7.0
+        let arm = 1.0 - std.f64.abs(noise_at(l, u * 1.7 + own + 0.5 * noise_at(l, x / 1500.0, z / 1500.0), v * 1.7 + span * 0.5))
+        let out = span / (0.6 + 0.62 * arm * arm)
+        let spine = 1.0 - std.f64.pow(std.f64.min(1.0, out), 0.84)
+        let ribs = (ridged(l, x / 1500.0 + 5.0, z / 1500.0 + 8.0, 6) - 0.5) * 0.5 * ramp(0.03, 0.5, out)
+        let horn = (spine + ribs * (1.0 - 0.3 * spine)) * (m.top * 10800.0 + EYE)
+        let near = ramp(1.5, 0.8, out)
+        sunk = std.f64.min(sunk, between(1.0, 0.55, near))
+        crest = std.f64.max(crest, horn * near)
+    }
+    std.f64.max(rise * sunk, crest)
+}
+
+/// Slopes and what lies on them, for every point of one ring.
+priv fn Ranges.slope_ring(mut r: Ranges) -> bool {
+    let i = r.at
+    let d = r.ring[i].to_f64()
+    let inner = if i > 0 { i - 1 } else { 0u64 }
+    let outer = std.num.min(RINGS - 1, i + 1)
+    let span = r.ring[outer].to_f64() - r.ring[inner].to_f64()
+    let arc = 2.0 * TURN / ROUND.to_f64() * d
+    let fine = d * 0.012
+    for c in 0..ROUND {
+        let l: [f32] = r.lattice
+        let here = r.land[i * ROUND + c].to_f64()
+        let a = (r.land[i * ROUND + (c + 1) % ROUND].to_f64() - r.land[i * ROUND + (c + ROUND - 1) % ROUND].to_f64()) / arc
+        let o = (r.land[outer * ROUND + c].to_f64() - r.land[inner * ROUND + c].to_f64()) / span
+        // Gullies and ledges finer than the field itself.
+        let x = r.cos[c].to_f64() * d
+        let z = r.sin[c].to_f64() * d
+        let patch = noise_at(l, x / 420.0, z / 420.0)
+        let grain = noise_at(l, x / 110.0, z / 110.0)
+        let cut = ramp(0.35, 0.9, std.f64.hypot(a, o)) * 0.55
+        let sa = (a + cut * noise_at(l, x / fine, z / fine + here / fine)).to_f32()
+        let so = (o + cut * noise_at(l, x / fine + 90.0, z / fine - here / fine)).to_f32()
+        let steep = std.f64.hypot(sa.to_f64(), so.to_f64())
+        r.slope_a.push(sa)
+        r.slope_o.push(so)
+        r.bare.push(ramp(0.75, 1.75, steep + grain * 0.3).to_f32())
+        // Trees stand below a ragged line, thinner on steep ground.
+        let line = 120.0 + d * 0.036 + 70.0 * patch
+        let woods = if d < 7600.0 { ramp(line + 50.0, line - 70.0, here) * ramp(1.2, 0.65, steep) } else { 0.0 }
+        r.stand.push((woods * ramp(-0.42, 0.2, patch + grain * 0.7)).to_f32())
+    }
+    i + 1 == RINGS
+}
+
+/// The row of the picture where a height at a distance is seen.
+priv fn row_of(h: f64, d: f64) -> f64 { (std.f64.atan2(h - EYE, d) - RANGE_LOW) / ((RANGE_HIGH - RANGE_LOW) / RH.to_f64()) }
+
+/// Trees near enough to have a shape of their own.
+priv fn Ranges.plant_ring(mut r: Ranges, i: u64, d: f64) {
+    let scale = RW.to_f64() / (TURN * d)
+    let c = std.f64.floor(r.dice.next() * 4.0).to_i64()
+    while c < RW.to_i64() {
+        let spot = i * ROUND + (c >> 1).to_u64()
+        let grows = r.stand[spot].to_f64() >= 0.25 + r.dice.next() * 0.5
+        if grows {
+            let tall = 9.0 + 11.0 * r.dice.next()
+            let girth = std.f64.max(0.6, tall * 0.2 * scale)
+            let foot = row_of(r.land[spot].to_f64(), d)
+            let tip = row_of(r.land[spot].to_f64() + tall, d)
+            let k = -std.f64.ceil(girth)
+            while k <= girth {
+                let at = ((c + k.to_i64() + RW.to_i64()) % RW.to_i64()).to_u64()
+                r.crowns[at] = std.f64.max(r.crowns[at].to_f64(), foot + (tip - foot) * (1.0 - std.f64.abs(k) / (girth + 0.5))).to_f32()
+                k += 1.0
+            }
+        }
+        c += 1 + std.f64.floor(r.dice.next() * 4.0).to_i64()
+    }
+}
+
+/// Between two points of the field, so its steps never show.
+priv fn halfway(field: [f32], ring: u64, a: u64, b: u64) -> f64 { (field[ring * ROUND + a].to_f64() + field[ring * ROUND + b].to_f64()) / 2.0 }
+
+/// Whatever of one ring stands out above those before it.
+priv fn Ranges.paint_ring(mut r: Ranges) -> bool {
+    if r.at == 0 {
+        r.pixels = Vec.zeroed_u8(RW * RH * 4)
+        r.drawn = [0 for _ in 0..RW]
+    }
+    let i = r.at + 1
+    let d = r.ring[i].to_f64()
+    r.crowns = [0.0 for _ in 0..RW]
+    if d < 5200.0 { r.plant_ring(i, d) }
+    for c in 0..RW { r.paint_column(i, d, c) }
+    i + 1 == RINGS
+}
+
+priv fn Ranges.paint_column(mut r: Ranges, i: u64, d: f64, c: u64) {
+    let p = c / 2
+    let q = (p + c % 2) % ROUND
+    let low = row_of(halfway(r.land, i - 1, p, q), r.ring[i - 1].to_f64())
+    let ground = row_of(halfway(r.land, i, p, q), d)
+    let top = std.f64.min(RH.to_f64(), std.f64.floor(std.f64.max(ground, r.crowns[c].to_f64())))
+    let from = r.drawn[c].to_u64()
+    if top <= from.to_f64() { return }
+    let near = 1.0 - std.f64.ln(d / NEAREST) / std.f64.ln(FARTHEST / NEAREST)
+    let a = [halfway(r.slope_a, i - 1, p, q), halfway(r.slope_a, i, p, q)]
+    let o = [halfway(r.slope_o, i - 1, p, q), halfway(r.slope_o, i, p, q)]
+    let w = [halfway(r.stand, i - 1, p, q), halfway(r.stand, i, p, q)]
+    let b = [halfway(r.bare, i - 1, p, q), halfway(r.bare, i, p, q)]
+    let x = c.to_f64()
+    for y in from..top.to_u64() {
+        let at = 4 * (y * RW + c)
+        let v = y.to_f64()
+        let t = if ground > low { std.f64.min(std.f64.max((v - low) / (ground - low), 0.0), 1.0) } else { 1.0 }
+        let sa = between(a[0], a[1], t)
+        let so = between(o[0], o[1], t)
+        let size = 1.0 / std.f64.sqrt(sa * sa + so * so + 1.0)
+        // Rock breaks through where it is steep, in ribs that lean with the slope and break up toward their ends.
+        let side = x + sa * (v - low) * 0.8
+        let rib = 1.0 - std.f64.abs(noise_at(r.lattice, side / 9.0, v / 46.0 + 7.0)) * 1.6
+        let chip = noise_at(r.lattice, side / 3.1, v / 7.0 + 40.0) * 0.5 + noise_at(r.lattice, x / 1.3, v / 2.2 + 90.0) * 0.28
+        let rock = ramp(0.62, 0.84, between(b[0], b[1], t) * 0.85 + rib * 0.3 + chip * 0.36)
+        let snow = between(0.95, 0.3 + 0.13 * chip, rock)
+        let dark = v >= ground || r.dice.next() < between(w[0], w[1], t) * (if d < 5200.0 { 0.55 } else { 0.88 })
+        let light = snow
+        if dark {
+            let pick = r.dice.next()
+            light = 0.1 + pick * pick * pick * 0.22
+        }
+        r.pixels[at] = tone(128.0 - 127.0 * sa * size)
+        r.pixels[at + 1] = tone(255.0 * size)
+        r.pixels[at + 2] = tone(255.0 * light)
+        r.pixels[at + 3] = (128.0 + 127.0 * near).to_u8()
+    }
+    r.drawn[c] = top.to_u16()
+}
+
+/// Keeps the color of the skyline above it, so the filtered edge has no dark rim.
+priv fn Ranges.bleed_some(mut r: Ranges) -> bool {
+    let from = r.at * SLICE
+    for c in from..from + SLICE {
+        for y in std.num.max(1u64, r.drawn[c].to_u64())..RH {
+            let at = 4 * (y * RW + c)
+            for k in 0u64..3 { r.pixels[at + k] = r.pixels[at + k - RW * 4] }
+        }
+    }
+    from + SLICE == RW
+}

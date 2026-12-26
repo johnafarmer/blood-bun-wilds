@@ -1,0 +1,302 @@
+/// The land of the Snowy peaks: every height of the ground.
+namespace skeleton
+
+pub const PEAKS_SEED: u32 = 2212
+/// Half a meter, so that the edge of the ice and the lip of a leap are where they look to be.
+const PEAKS_CELL: f64 = 0.5
+/// Far from the path a height is worked out every fourth sample, and drawn between.
+const COARSE_CELLS: u64 = 4
+const PEAKS_MARGIN: f64 = 48.0
+
+/// Meters of open floor to the left and right of the path before the hills begin.
+const HILLS_LEFT: [(f64, f64); 12] = [
+    (0.0, 24.0), (60.0, 22.0), (92.0, 15.0), (190.0, 17.0), (280.0, 20.0), (392.0, 16.0), (430.0, 34.0), (460.0, 36.0), (484.0, 30.0)
+    (510.0, 22.0), (532.0, 22.0), (572.0, 26.0)
+]
+const HILLS_RIGHT: [(f64, f64); 12] = [
+    (0.0, 24.0), (60.0, 26.0), (92.0, 16.0), (135.0, 15.0), (190.0, 20.0), (280.0, 12.0), (392.0, 14.0), (420.0, 40.0), (440.0, 70.0)
+    (480.0, 70.0), (514.0, 26.0), (572.0, 24.0)
+]
+
+/// Snow-topped mounds beside the packed track: meters along, to the left, how far each reaches and how high. Their crowns are a way of
+/// their own.
+const CROWNS: [(f64, f64, f64, f64); 5] = [
+    (31.0, 6.4, 3.4, 1.1), (37.6, 7.4, 3.5, 1.5), (44.4, 7.9, 3.6, 1.75), (51.4, 7.5, 3.6, 1.7), (58.0, 6.5, 3.4, 1.4)
+]
+/// The dip across the track near the end of the powder.
+const DIP_S: f64 = 73.0
+const DIP_HALF: f64 = 1.5
+const DIP_DEEP: f64 = 0.9
+
+/// The crag: its edge on Bun's left, the foot of the wall on his right, and the top of that wall as a height.
+const CRAG_FROM: f64 = 287.0
+const CRAG_TO: f64 = 386.0
+const CRAG_EDGE: [(f64, f64); 9] = [
+    (287.0, 7.0), (292.0, 4.2), (318.0, 3.6), (322.0, 4.6), (336.0, 4.6), (340.0, 3.4), (366.0, 3.2), (380.0, 4.0), (386.0, 8.0)
+]
+const CRAG_FOOT: [(f64, f64); 9] = [
+    (287.0, 6.0), (292.0, 3.4), (318.0, 3.2), (324.0, 2.3), (333.0, 2.3), (336.0, 3.0), (350.0, 3.2), (380.0, 3.6), (386.0, 7.0)
+]
+const WALL_TOP: [(f64, f64); 8] = [
+    (287.0, -9.0), (296.0, -1.0), (318.0, 5.0), (330.0, 9.0), (350.0, 13.0), (372.0, 13.0), (386.0, 8.0), (392.0, 6.0)
+]
+/// How the ground falls away at a drop: meters in from its rim, and meters down. The first step down is a small one. A sheer sheet would
+/// be felt as a wall by the camera high above it, and its rim would show the grid as saw teeth.
+const DROP_RIM: [(f64, f64); 4] = [(0.0, 0.0), (0.5, 2.5), (1.1, 10.0), (1.7, 27.0)]
+
+/// The room behind the icefall and the chimney beside it, both cut into the wall. The chimney is cut deeper than it looks: rock stands in
+/// front of its bare back and ends.
+const ROOM_S: f64 = 329.6
+const ROOM_SIDE: f64 = -4.3
+const CHIMNEY_Y: f64 = -4.75
+
+/// Height of the packed snow at the cabin's door, and of its floor.
+const FLOOR_Y: f64 = -3.4
+
+/// Off the path a height belongs to no one stretch of it, so it is a smooth mix of them all, and so is the width of the floor. It is mixed
+/// once on a wide grid and read between its points.
+struct Broad { corner: Spot, count_x: u64, count_z: u64, values: Vec<(f64, f64, f64)> }
+
+const BROAD_CELL: f64 = 6.0
+
+pub struct Mountain {
+    route: Route
+    lake: Lake
+    crowns: Vec<(Spot, f64, f64)>
+    broad: Broad
+    /// The room behind the icefall, and the way the path runs there.
+    room: Spot
+    room_heading: f64
+}
+
+pub fn Mountain.new() -> Mountain {
+    let route = Route.new()
+    let lake = Lake.new(route.spine)
+    let broad = Broad.mix(route)
+    let room = route.spine.beside(ROOM_S, ROOM_SIDE)
+    let heading = route.spine.heading(ROOM_S)
+    let crowns: Vec<(Spot, f64, f64)> = [(route.spine.beside(s, side), r, high) for (s, side, r, high) in CROWNS]
+    Mountain { route, lake, crowns, broad, room, room_heading: heading }
+}
+
+pub fn Broad.mix(route: Route) -> Broad {
+    // One post every 5 m along the path: where, how high, and the floor's width to the left and right.
+    let posts: Vec<(Spot, f64, f64, f64)> = []
+    for i in 0..(route.spine.length / 5.0).to_u64() + 1 {
+        let s = i.to_f64() * 5.0
+        posts.push((route.spine.beside(s), track_height(s), through(HILLS_LEFT, s), through(HILLS_RIGHT, s)))
+    }
+    let seen: Vec<Spot> = [p.0 for p in posts]
+    let (low, high) = bounds(seen)
+    let reach = PEAKS_MARGIN + BROAD_CELL * 2.0
+    let corner = Spot { x: low.x - reach, z: low.z - reach }
+    let count_x = std.f64.ceil((high.x + reach - corner.x) / BROAD_CELL).to_u64() + 1
+    let count_z = std.f64.ceil((high.z + reach - corner.z) / BROAD_CELL).to_u64() + 1
+    let values: Vec<(f64, f64, f64)> = Vec.with_capacity(count_x * count_z)
+    for j in 0..count_z {
+        for i in 0..count_x {
+            let all = 0.0
+            let y = 0.0
+            let left = 0.0
+            let right = 0.0
+            for (p, height, l, r) in posts {
+                let dx = corner.x + i.to_f64() * BROAD_CELL - p.x
+                let dz = corner.z + j.to_f64() * BROAD_CELL - p.z
+                let near = dx * dx + dz * dz + 60.0
+                let w = 1.0 / (near * near)
+                all += w
+                y += height * w
+                left += l * w
+                right += r * w
+            }
+            values.push((y / all, left / all, right / all))
+        }
+    }
+    Broad { corner, count_x, count_z, values }
+}
+
+/// The mixed height there, and the width of the floor to the left and right.
+pub fn Broad.at(broad: Broad, x: f64, z: f64) -> (f64, f64, f64) {
+    let u = clamp((x - broad.corner.x) / BROAD_CELL, 0.0, broad.count_x.to_f64() - 1.001)
+    let v = clamp((z - broad.corner.z) / BROAD_CELL, 0.0, broad.count_z.to_f64() - 1.001)
+    let i = u.to_u64()
+    let j = v.to_u64()
+    let tx = u - i.to_f64()
+    let tz = v - j.to_f64()
+    let (ay, al, ar) = broad.values[j * broad.count_x + i]
+    let (by, bl, br) = broad.values[j * broad.count_x + i + 1]
+    let (cy, cl, cr) = broad.values[(j + 1) * broad.count_x + i]
+    let (dy, dl, dr) = broad.values[(j + 1) * broad.count_x + i + 1]
+    (lerp(lerp(ay, by, tx), lerp(cy, dy, tx), tz), lerp(lerp(al, bl, tx), lerp(cl, dl, tx), tz), lerp(lerp(ar, br, tx), lerp(cr, dr, tx), tz))
+}
+
+priv fn peaks_broad_grain(x: f64, z: f64) -> f64 { Grain { seed: PEAKS_SEED, scale: 30.0, layers: 2 }.at(x, z) }
+
+priv fn peaks_fine_grain(x: f64, z: f64) -> f64 { Grain { seed: PEAKS_SEED + 5, scale: 9.0, layers: 2 }.at(x, z) }
+
+/// Snow banks on both sides of the ice, with the land joined on behind them.
+priv fn beside_ice(s: f64, side: f64, land: f64) -> f64 {
+    let t = track_height(s)
+    let out = std.f64.abs(side) - ice_half(s)
+    let behind = lerp(std.f64.max(land, t + 0.9), land, smoothstep(10.0, 17.0, out))
+    let own = bank_height(s, if side < 0.0 { -1.0 } else { 1.0 }) * (0.8 * smoothstep(0.0, 3.9, out) + 0.2 * smoothstep(3.0, 6.5, out))
+    // Under a laid bank the ground stays just below the bank's own slope, so that only the bank shows.
+    let under = 1.12 * smoothstep(1.25, 3.7, out)
+    let plain = lerp(t + lerp(own, under, laid_banks(s)), behind, smoothstep(6.0, 12.0, out))
+    let rise = if side < 0.0 { sweep(s) } else { 0.0 }
+    if rise == 0.0 { return plain }
+    let top = WALL_OUT + WALL_WIDE
+    let wall = t + wall_height(-side) + 0.45 * smoothstep(top, top + 1.4, -side)
+    let beyond = lerp(std.f64.max(land, t + 2.2), land, smoothstep(13.0, 20.0, -side))
+    lerp(plain, lerp(wall, beyond, smoothstep(top + 2.0, top + 8.0, -side)), rise)
+}
+
+/// The crag, the gorge beside it and the wall of the mountain.
+priv fn Mountain.crag(m: Mountain, x: f64, z: f64, s: f64, side: f64, land: f64) -> f64 {
+    // Out from the path the gorge and the mountain ease into the land over a longer stretch.
+    let soft = 3.0 + std.f64.max(0.0, std.f64.abs(side) - 7.0) * 0.7
+    let on = within(s, CRAG_FROM + 1.5, CRAG_TO - 3.0, soft) * (if side < 0.0 { 1.0 - smoothstep(34.0, 60.0, -side) } else { 1.0 })
+    if on == 0.0 { return land }
+    let t = track_height(s)
+    let foot = -through(CRAG_FOOT, s)
+    let deep = ABYSS + peaks_broad_grain(x, z) * 2.0 + std.f64.max(0.0, side - 34.0) * 0.6
+    // The rim lies a meter back from the drop, in the rock that stands under it and makes the edge.
+    let into = std.f64.NEG_INFINITY
+    for (from, to) in NOTCHES { into = std.f64.max(into, std.f64.min(s - from, to - s) + 1.0) }
+    let bottom = if into > 0.0 { std.f64.max(deep, t - through(DROP_RIM, into)) } else { t }
+    if side >= foot {
+        let edge = through(CRAG_EDGE, s)
+        return lerp(land, lerp(bottom, deep, smoothstep(edge, edge + 2.4, side)), on)
+    }
+    if s > 335.4 && s < 346.0 && side > -7.1 { return if s < 343.0 { CHIMNEY_Y } else { std.f64.min(t, -1.2) } }
+    let (sin, cos) = sin_cos(m.room_heading)
+    let along = (x - m.room.x) * sin + (z - m.room.z) * cos
+    let across = (x - m.room.x) * cos - (z - m.room.z) * sin
+    // Half a meter wider and deeper than the room, or the bare wall would show through the ice in its corners.
+    if std.f64.abs(along) < 3.05 && across > -2.6 { return track_height(ROOM_S) - 0.25 }
+    // It rises behind the rock faces, which stand from the foot down into any drop.
+    let back = foot - side
+    let rough = peaks_fine_grain(x, z) * smoothstep(3.0, 9.0, back)
+    let wall = lerp(bottom, through(WALL_TOP, s), smoothstep(1.0, 3.2, back)) + back * 0.42 + rough
+    lerp(land, wall, on)
+}
+
+priv fn Mountain.lake_height(m: Mountain, x: f64, z: f64, s: f64, side: f64, land: f64) -> f64 {
+    let off = m.lake.off_ice(x, z)
+    if off > 9.0 { return land }
+    if off < 0.0 && m.lake.off_water(x, z) < 0.0 { return LAKE_Y - 1.3 }
+    let shore = LAKE_Y + 0.55 * smoothstep(0.2, 3.0, off)
+    let h = lerp(shore, std.f64.max(land, shore), smoothstep(1.5, 8.0, off))
+    // The track onto and off the ice keeps its own height.
+    let t = track_height(s)
+    if t > LAKE_Y { lerp(std.f64.max(t, LAKE_Y), h, smoothstep(2.2, 7.0, std.f64.abs(side))) } else { h }
+}
+
+/// Half the width of the wood's stream, `side` meters to the left of the path. A trunk bridges its narrows.
+priv fn stream_half(side: f64) -> f64 { (STREAM_TO - STREAM_FROM) / 2.0 - 2.0 * within(side, 7.2, 9.8, 3.5) }
+
+/// On the cabin's floor, or within `more` meters of it.
+pub fn Mountain.is_indoors(m: Mountain, x: f64, z: f64, more: f64 = 0.0) -> bool {
+    let (sin, cos) = sin_cos(m.route.cabin.yaw)
+    let dx = x - m.route.cabin.at.x
+    let dz = z - m.route.cabin.at.z
+    std.f64.abs(dx * cos - dz * sin - CABIN_FLOOR_X) < CABIN_HALF_X + more && std.f64.abs(dx * sin + dz * cos) < CABIN_HALF_Z + more
+}
+
+/// The mounds and the dip of the powder.
+priv fn Mountain.powder_height(m: Mountain, x: f64, z: f64, s: f64, away: f64, land: f64) -> f64 {
+    let h = land
+    for (middle, r, high) in m.crowns {
+        let d = length_2(x - middle.x, z - middle.z)
+        if d < r { h += high * (1.0 - smoothstep(r * 0.22, r, d)) }
+    }
+    h - DIP_DEEP * (1.0 - smoothstep(DIP_HALF * 0.45, DIP_HALF, std.f64.abs(s - DIP_S))) * (1.0 - smoothstep(5.0, 9.0, away))
+}
+
+/// Height of the ground.
+pub fn Mountain.height(m: Mountain, x: f64, z: f64) -> f64 {
+    let Seen { s, side, away } = m.route.frame(x, z)
+    let t = track_height(s)
+    let (wide, left, right) = m.broad.at(x, z)
+    let near = if away < 24.0 { lerp(t, wide, smoothstep(8.0, 24.0, away)) } else { wide }
+    // Hills on both sides, high enough to keep Bun in and gentle enough for snow to lie on.
+    let past = away - (if side > 0.0 { left } else { right })
+    let foothill = smoothstep(0.0, 5.0, past) * clamp(past, 0.0, 24.0) * 0.5
+    let hills = foothill + std.f64.max(0.0, past - 24.0) * 0.85
+    let rolling = peaks_broad_grain(x, z) * 1.5 * smoothstep(4.0, 16.0, away) + peaks_fine_grain(x, z) * 0.35 * smoothstep(3.0, 9.0, away)
+    // Loose snow stands a hand higher than the packed track, so the way shows as a groove.
+    let h = near + rolling + hills + 0.2 * smoothstep(1.7, 3.0, away)
+    if s < 92.0 { h = m.powder_height(x, z, s, away, h) }
+    if s > RUN_FROM - 6.0 && s < LAND + 12.0 {
+        let iced = smoothstep(RUN_FROM - 5.0, RUN_FROM + 2.0, s) * (1.0 - smoothstep(LAND + 2.0, LAND + 11.0, s))
+        let at = clamp(s, RUN_FROM, RUN_TO)
+        h = lerp(h, beside_ice(at, side, h) + t - track_height(at), iced)
+        if s > LIP && s < LAND { h = lerp(RUN_WATER - 1.1, h, smoothstep(LEAP_HALF, LEAP_HALF + 1.5, away)) }
+    }
+    if s > STREAM_FROM - 14.0 && s < STREAM_TO + 14.0 {
+        let out = std.f64.abs(s - STREAM_MIDDLE) - stream_half(side)
+        let cut = lerp(STREAM_BED, lerp(STREAM_BANK, h, smoothstep(0.8, 6.0, out)), smoothstep(-0.7, 0.2, out))
+        h = lerp(cut, h, smoothstep(STREAM_REACH, STREAM_REACH + 9.0, away))
+    }
+    h = m.crag(x, z, s, side, h)
+    if s > CHUTE_FROM - 6.0 && s < CHUTE_TO {
+        let at = std.f64.max(s, CHUTE_FROM)
+        let iced = smoothstep(CHUTE_FROM - 6.0, CHUTE_FROM + 1.0, s) * (1.0 - smoothstep(CHUTE_TO - 9.0, CHUTE_TO, s))
+        h = lerp(h, beside_ice(at, side, h) + t - track_height(at), iced)
+    }
+    if s > 405.0 && s < 530.0 { h = m.lake_height(x, z, s, side, h) }
+    if s > m.route.door - 34.0 {
+        // Just under the boards, so a height asked for indoors is the height he stands at.
+        if m.is_indoors(x, z, -0.2) { return FLOOR_Y - 0.05 }
+        h = lerp(FLOOR_Y, h, smoothstep(6.5, 14.0, m.route.cabin.at.to(Spot { x, z })))
+    }
+    h
+}
+
+/// The whole ground. Near the path every height is worked out. Far from it only every fourth is, and the rest are drawn between those.
+pub fn Mountain.soil(m: Mountain) -> Soil {
+    let seen: Vec<Spot> = [p.spot() for p in m.route.spine.points]
+    let (low, high) = bounds(seen)
+    let origin = Spot { x: std.f64.floor(low.x - PEAKS_MARGIN), z: std.f64.floor(low.z - PEAKS_MARGIN) }
+    let stride = PEAKS_CELL * COARSE_CELLS.to_f64()
+    let blocks_x = std.f64.ceil((high.x + PEAKS_MARGIN - origin.x) / stride).to_u64()
+    let blocks_z = std.f64.ceil((high.z + PEAKS_MARGIN - origin.z) / stride).to_u64()
+    let count_x = blocks_x * COARSE_CELLS + 1
+    let count_z = blocks_z * COARSE_CELLS + 1
+    let heights: Vec<f32> = [0.0f32 for _ in 0..count_x * count_z]
+    let fine: Vec<bool> = [false for _ in 0..blocks_x * blocks_z]
+    for j in 0..=blocks_z {
+        for i in 0..=blocks_x {
+            let x = origin.x + i.to_f64() * stride
+            let z = origin.z + j.to_f64() * stride
+            heights[j * COARSE_CELLS * count_x + i * COARSE_CELLS] = m.height(x, z).to_f32()
+            let near = m.route.spine.along(x, z)
+            if near.away > 30.0 && !(near.s > 425.0 && near.s < 476.0 && near.away < 52.0) { continue }
+            // The four blocks that meet here.
+            for bj in j..j + 2 {
+                for bi in i..i + 2 {
+                    if bi > 0 && bj > 0 && bi <= blocks_x && bj <= blocks_z { fine[(bj - 1) * blocks_x + bi - 1] = true }
+                }
+            }
+        }
+    }
+    for j in 0..count_z {
+        let bj = std.num.min(blocks_z - 1, j / COARSE_CELLS)
+        for i in 0..count_x {
+            if i % COARSE_CELLS == 0 && j % COARSE_CELLS == 0 { continue }
+            let bi = std.num.min(blocks_x - 1, i / COARSE_CELLS)
+            if fine[bj * blocks_x + bi] {
+                heights[j * count_x + i] = m.height(origin.x + i.to_f64() * PEAKS_CELL, origin.z + j.to_f64() * PEAKS_CELL).to_f32()
+                continue
+            }
+            let u = i.to_f64() / COARSE_CELLS.to_f64() - bi.to_f64()
+            let v = j.to_f64() / COARSE_CELLS.to_f64() - bj.to_f64()
+            let a = bj * COARSE_CELLS * count_x + bi * COARSE_CELLS
+            let c = a + COARSE_CELLS * count_x
+            let north = lerp(heights[a].to_f64(), heights[a + COARSE_CELLS].to_f64(), u)
+            let south = lerp(heights[c].to_f64(), heights[c + COARSE_CELLS].to_f64(), u)
+            heights[j * count_x + i] = lerp(north, south, v).to_f32()
+        }
+    }
+    Soil { origin, cell: PEAKS_CELL, count_x, count_z, heights }
+}

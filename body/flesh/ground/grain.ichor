@@ -1,0 +1,35 @@
+// Sand that flies when Bun digs: small lumps, each a die of twelve faces.
+use light
+use motion
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+// A corner of the lump and the way its face looks. Then where the lump is, its size, and where it was a beat ago.
+input { at: vec3, normal: vec3, place: vec4, was: vec3 }
+material { noise: texture }
+varying { world: vec3, normal: vec3, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let world = input.place.xyz + input.at * input.place.w
+    varying.world = world
+    varying.normal = input.normal
+    if MOTION {
+        varying.now = frame.steady * vec4(world, 1)
+        varying.before = frame.clip_before * vec4(input.was + input.at * input.place.w, 1)
+    }
+    frame.clip * vec4(world, 1)
+}
+
+fn fragment() {
+    let world = varying.world
+    // Sand from under the crust is damp, so it shows darker than the dune it flies over.
+    let tint = vec3(0.6, 0.4, 0.2) * (material.noise.sample(world.xz * 3).r * 0.6 + 0.7)
+    let color = shade(Surface { world: world, normal: normalize(varying.normal), tint: tint, rough: 1, metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0 })
+    output.color = vec4(fog(color, world), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

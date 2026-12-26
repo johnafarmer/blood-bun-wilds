@@ -1,0 +1,51 @@
+use ripple
+use motion
+use shadow
+
+choice MOTION = false
+variants {
+    still: MOTION = false
+    moving: MOTION = true
+}
+
+input { place: vec2 }
+varying { grain: vec3, world: vec3, now: vec4 if MOTION, before: vec4 if MOTION }
+output { color: vec4, velocity: vec2 if MOTION }
+
+fn vertex() -> vec4 {
+    let around = input.place.x * (2 * PI)
+    let edge = input.place.y * PI
+    let radius = if abs(input.place.y - 0.5) > 0.5 { 0.0 } else { 0.93 + 0.07 * sin(edge) }
+    let grain = vec3(cos(around) * radius, cos(clamp(edge, 0, PI)), sin(around) * radius)
+    // The deck is flat all the way to the nose. Only the rail rounds over.
+    let place = vec4(grain.x * 0.295, (grain.y - 1) * 0.031, grain.z * 0.78, 1)
+    varying.grain = grain
+    let world = material.deck * place
+    varying.world = world.xyz
+    if MOTION {
+        varying.now = frame.steady * world
+        varying.before = frame.clip_before * material.last_deck * place
+    }
+    frame.clip * world
+}
+
+fn fragment() {
+    let p = varying.grain
+    let uv = p.xz * vec2(0.26, 0.04)
+    let bend = material.eddies.sample(uv).r
+    let lines = material.eddies.sample(uv * vec2(29, 2.4) + vec2(bend * 0.11, 0)).rg
+    let honey = vec3(0.64, 0.22, 0.057) * (0.32 + lines.x * 0.85 + lines.y * 0.55)
+    let side = abs(p.x)
+    let w = max(fwidth(side), 0.0002)
+    let teal = vec3(0.012, 0.165, 0.18)
+    let cream = vec3(0.99, 0.74, 0.32)
+    let stripe = smoothstep(0.201 - w, 0.201 + w, side)
+    let line = 1 - smoothstep(0.008 - w, 0.008 + w, min(side, abs(side - 0.245)))
+    let wood = mix(mix(teal, cream, stripe), honey, smoothstep(0.291 - w, 0.291 + w, side))
+    let rim = smoothstep(0.969, 0.997, length(p.xz))
+    let light = visibility(varying.world, material.deck[1].xyz)
+    let color = mix(wood, honey, line) * (0.56 + 0.68 * light) * (0.61 + 0.39 * p.y)
+    color += vec3(0.57, 0.23, 0.063) * rim * smoothstep(-0.4, 0.6, p.y) * light
+    output.color = vec4(color, 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

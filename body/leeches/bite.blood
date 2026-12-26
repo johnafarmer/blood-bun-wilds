@@ -1,0 +1,99 @@
+/// Bites: real keys, a real mouse and real fingers, as the browser itself would pass them on. A gamepad has no such door, so the page gets a
+/// stand-in for the browser's own list of them.
+namespace leeches
+
+priv const LEFT: str = "\"button\":\"left\",\"clickCount\":1"
+
+/// What the browser wants to know of a key: where it is, what it types, and its old number.
+priv struct Key { code: str, key: str, number: u32, types: str = "" }
+
+priv fn key_at(code: str) -> Key fails { Clot } {
+    if code.starts_with("Key") && code.len() == 4 {
+        let letter = std.text.lower(code[3..4])
+        return Key { code: code.clone(), key: letter.clone(), number: code.byte(3).to_u32(), types: letter }
+    }
+    let known: [(str, str, u32, str); 10] = [
+        ("Space", " ", 32, " "), ("Enter", "Enter", 13, "\r"), ("Escape", "Escape", 27, ""), ("Tab", "Tab", 9, "")
+        ("ShiftLeft", "Shift", 16, ""), ("ShiftRight", "Shift", 16, "")
+        ("ArrowLeft", "ArrowLeft", 37, ""), ("ArrowUp", "ArrowUp", 38, ""), ("ArrowRight", "ArrowRight", 39, ""), ("ArrowDown", "ArrowDown", 40, "")
+    ]
+    for (name, key, number, types) in known { if name == code { return Key { code: code.clone(), key: key.clone(), number, types: types.clone() } } }
+    fail Clot { why: "No tooth fits the key $code" }
+}
+
+/// Holds a key down, by its place on the keyboard: `KeyW`, `Space`, `ShiftLeft`.
+pub fn Leech.key_down(mut l: Leech, code: str) needs { Wet } fails { Clot } {
+    let k = key_at(code)?
+    let types = if k.types.is_empty() { "" } else { ",\"text\":${quoted(k.types)}" }
+    l.send("Input.dispatchKeyEvent", "{\"type\":\"${if k.types.is_empty() { "rawKeyDown" } else { "keyDown" }}\",\"code\":${quoted(k.code)},\"key\":${quoted(k.key)},\"windowsVirtualKeyCode\":${k.number}$types}")?
+}
+
+pub fn Leech.key_up(mut l: Leech, code: str) needs { Wet } fails { Clot } {
+    let k = key_at(code)?
+    l.send("Input.dispatchKeyEvent", "{\"type\":\"keyUp\",\"code\":${quoted(k.code)},\"key\":${quoted(k.key)},\"windowsVirtualKeyCode\":${k.number}}")?
+}
+
+pub fn Leech.press(mut l: Leech, code: str) needs { Wet } fails { Clot } {
+    l.key_down(code)?
+    l.key_up(code)?
+}
+
+pub fn Leech.click(mut l: Leech, x: f64, y: f64) needs { Wet } fails { Clot } {
+    l.send("Input.dispatchMouseEvent", "{\"type\":\"mouseMoved\",\"x\":$x,\"y\":$y}")?
+    for what in ["mousePressed", "mouseReleased"] { l.send("Input.dispatchMouseEvent", "{\"type\":\"$what\",\"x\":$x,\"y\":$y,$LEFT}")? }
+}
+
+/// One finger on the glass. Its number tells it from the others.
+@derive(Copy)
+priv struct Finger { id: u32, x: f64, y: f64 }
+
+priv fn touching(fingers: [Finger]) -> str {
+    let out: Vec<str> = []
+    for f in fingers { out.push("{\"id\":${f.id},\"x\":${f.x},\"y\":${f.y}}") }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// All the fingers on the glass. The browser is told of every one of them whenever one comes or moves.
+pub struct Fingers { priv down: Vec<Finger> = [] }
+
+pub fn Fingers.new() -> Fingers { Fingers {} }
+
+pub fn Fingers.is_down(f: Fingers, id: u32) -> bool { f.down.any { finger => finger.id == id } }
+
+/// Puts a finger down, or moves the one that is there.
+pub fn Fingers.touch(mut f: Fingers, mut l: Leech, id: u32, x: f64, y: f64) needs { Wet } fails { Clot } {
+    let what = "touchMove"
+    if f.down.find_index({ finger => finger.id == id }) is .Some(i) { f.down[i] = Finger { id, x, y } }
+    else {
+        f.down.push(Finger { id, x, y })
+        what = "touchStart"
+    }
+    l.send("Input.dispatchTouchEvent", "{\"type\":\"$what\",\"touchPoints\":${touching(f.down)}}")?
+}
+
+/// Lifts one finger. The others stay where they are.
+pub fn Fingers.lift(mut f: Fingers, mut l: Leech, id: u32) needs { Wet } fails { Clot } {
+    let .Some(i) = f.down.find_index({ finger => finger.id == id }) else { return }
+    let gone = f.down[i]
+    f.down.retain { finger => finger.id != id }
+    l.send("Input.dispatchTouchEvent", "{\"type\":\"touchEnd\",\"touchPoints\":${touching([gone])}}")?
+}
+
+/// How a gamepad is held: both sticks, -1 to 1 with up below zero, and a bit for each button.
+@derive(Copy)
+pub struct Pad { pub x: f64 = 0.0, pub y: f64 = 0.0, pub look_x: f64 = 0.0, pub look_y: f64 = 0.0, pub buttons: u32 = 0 }
+
+/// Goes in before the page's own script, for a page that is to be played with a gamepad.
+pub const PAD: str = r#"(() => {
+  const buttons = Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })), axes = [0, 0, 0, 0];
+  const pad = { index: 0, id: 'Xbox 360 Controller (XInput STANDARD GAMEPAD)', connected: true, mapping: 'standard', timestamp: 0, axes, buttons };
+  Object.defineProperty(Navigator.prototype, 'getGamepads', { configurable: true, value: () => [pad] });
+  window.squeeze = (held, ...sticks) => {
+    sticks.forEach((x, i) => { axes[i] = x; });
+    buttons.forEach((button, i) => { button.pressed = button.touched = (held >> i & 1) === 1; button.value = +button.pressed; });
+    pad.timestamp = performance.now();
+  };
+})();
+"#
+
+pub fn Leech.squeeze(mut l: Leech, pad: Pad) needs { Wet } fails { Clot } { let _ = l.ask("squeeze(${pad.buttons}, ${pad.x}, ${pad.y}, ${pad.look_x}, ${pad.look_y})")? }
