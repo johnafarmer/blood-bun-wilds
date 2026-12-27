@@ -12,6 +12,7 @@ priv const VERSION: f64 = 1.0
 priv const PROMPTS: u64 = 24
 priv const PROMPT_LONGEST: u64 = 24
 priv const WORLD_LONGEST: u64 = 24
+priv const LOOK_LONGEST: u64 = 24
 
 @repr(u8) @derive(Copy, Eq)
 pub enum Quality { Auto, Low, Medium, High, Ultra }
@@ -29,6 +30,8 @@ pub struct Settings {
     pub bigger_text: bool = false
     /// The touch stick on the right, the camera on the left.
     pub left_handed: bool = false
+    /// The look of the whole game, by its name. Empty for the usual one. A name this version does not know stays as it is.
+    pub look: str = ""
     priv rest: Vec<Scrap> = []
 }
 
@@ -182,7 +185,8 @@ priv fn read_settings(root: Drop) -> Settings {
         less_motion: flag(node, "reducedMotion")
         bigger_text: flag(node, "biggerText")
         left_handed: flag(node, "leftHanded")
-        rest: scraps(node, ["master", "music", "sound", "lookSpeed", "invert", "quality", "reducedMotion", "biggerText", "leftHanded"])
+        look: look_of(node)
+        rest: scraps(node, ["master", "music", "sound", "lookSpeed", "invert", "quality", "reducedMotion", "biggerText", "leftHanded", "look"])
     }
 }
 
@@ -201,6 +205,12 @@ priv fn quality_of(node: Drop) -> Quality {
         for one in [Quality.Low, Quality.Medium, Quality.High, Quality.Ultra] { if found.is_words(name_of(one)) { return one } }
     }
     .Auto
+}
+
+priv fn look_of(node: Drop) -> str {
+    let .Some(found) = node.get("look") else { return "" }
+    let name = found.words() ?? ""
+    if name.len() > LOOK_LONGEST { "" } else { name }
 }
 
 priv fn scraps(node: Drop, known: Vec<str>) -> Vec<Scrap> {

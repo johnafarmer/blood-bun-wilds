@@ -1,15 +1,17 @@
 use motion
 use spray
 use stem
+use scatter
 input {
     point: vec4, normal: vec4, uv: vec2, tone: vec2
-    root: vec4, turn: vec4, press: vec4
+    root: vec4, turn: vec4, press: vec4, sweep: vec4
 }
 
 material { leaves: texture, shoots: texture }
-varying { uv: vec2, shoot: f32 }
+varying { share: u32, uv: vec2, shoot: f32 }
 
 @invariant fn vertex() -> vec4 {
+    varying.share = portion(input.sweep.x, input.sweep.y)
     varying.uv = atlas()
     varying.shoot = if object.garden > 0 { input.point.w } else { 0.0 }
     let world = blade(local_point(), frame.bun, frame.wind, frame.gust, frame.time)
@@ -18,5 +20,5 @@ varying { uv: vec2, shoot: f32 }
 
 fn fragment() {
     let alpha = coverage(varying.uv, sprig().a)
-    if !dissolve(pixel.at, 0, (alpha - 0.35) / 0.045 + 0.5) { discard }
+    if !owns(pixel.at, varying.share, alpha) { discard }
 }

@@ -8,6 +8,8 @@ Every model, picture, sound and letter in the game has a line here. The build re
 
 The broadleaf sprays, coastal heath, ferns, young beech, bramble and wood sorrel are original Bun Wilds paintings. Blood paints them as the world opens, along with eight views of each mature broadleaf tree.
 
+Blood draws Storybook’s broad leaves, sunbeams, snow-laden firs, clouds, windblown sand and moving water. All are original Bun Wilds work.
+
 | What | Source | By | License |
 | --- | --- | --- | --- |
 | `dogs/*` | Bun and Rahn, sculpted and combed for this game | Bun Wilds | The game's own |
@@ -31,6 +33,8 @@ Bold, cut to basic Latin. The game's name is drawn for this game.
 
 | What | Source | By | License |
 | --- | --- | --- | --- |
+| `ui/look-usual.webp` | The creek in the game's usual look, for the settings | Bun Wilds | The game's own |
+| `ui/look-storybook.webp` | The same creek for the look called Storybook | Bun Wilds | The game's own |
 | `ui/7b.webp` | A picture out of the running game | Bun Wilds | The game's own |
 | `ui/vegur-bold.woff2` | [Vegur](https://dotcolon.net/fonts/vegur/) | Sora Sagano, dot colon | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) |
 

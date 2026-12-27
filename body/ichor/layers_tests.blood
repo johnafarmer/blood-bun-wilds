@@ -1,0 +1,27 @@
+namespace ichor
+
+test "a layer replaces a helper for both cards without changing the original shader" {
+    let source = Source {
+        file: "sun.ichor"
+        text: """
+        material { power: f32 }
+        output { color: vec4 }
+        fn light() -> f32 { material.power }
+        fn vertex() -> vec4 { vec4(1) }
+        fn fragment() { output.color = vec4(light()) }
+        """
+    }
+    let layer = Source { file: "sky.wash", text: "fn light() -> f32 { sqrt(material.power) }" }
+    let paint = compile(source, Shelf { layers: [move layer] })?.cuts[0].stain.clone()
+    let plain = compile(source, Shelf {})?.cuts[0].stain.clone()
+    assert paint.name == plain.name && paint.blocks[0].size == plain.blocks[0].size
+    assert paint.wgsl.contains("sqrt") && paint.frag.contains("sqrt")
+    assert !plain.wgsl.contains("sqrt") && !plain.frag.contains("sqrt")
+}
+
+test "a layer cannot move a surface shared with the game" {
+    let source = Source { file: "water.ichor", text: "@both fn level() -> f32 { 0 }\nfn vertex() -> vec4 { vec4(level()) }" }
+    let layer = Source { file: "tide.wash", text: "fn level() -> f32 { 2 }" }
+    let result = try compile(source, Shelf { layers: [move layer] })
+    assert result is .Err(_)
+}

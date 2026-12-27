@@ -1,0 +1,29 @@
+// A clear finish, with a little of the surrounding light in the darkest pigment.
+fn fragment() {
+    let uv = varying.uv
+    let c = material.picture.sample(uv).rgb
+    if GLOW {
+        let d = vec2(4, 2) / frame.size
+        c += (material.glow.sample(uv + d).rgb + material.glow.sample(uv - d).rgb) * 0.026
+    } else {
+        let d = vec2(0.62, 0.42) / frame.size
+        let e = vec2(-d.x, d.y)
+        let near = material.picture.sample(uv + d).rgb + material.picture.sample(uv - d).rgb
+            + material.picture.sample(uv + e).rgb + material.picture.sample(uv - e).rgb
+        c = c * 0.52 + near * 0.12
+    }
+    let edge = uv - 0.5
+    let value = luminance(c)
+    // The light strip supplies the two saturation levels and the slope around middle gray.
+    let dark = frame.lamp_color.w
+    let light = frame.room_fill.w
+    let slope = frame.snow_gold.w
+    let color = if slope > 0 { mix(dark, light, smoothstep(0.055, 0.39, value)) } else { 1.114 }
+    let ink = max(value + (c - value) * color, 0) * (1 - dot(edge, edge) * 0.19)
+    let print = film(ink * frame.exposure)
+    let deep = smoothstep(0.017, 0.087, c.b - max(c.r, c.g))
+    let edge_light = mix(vec3(0.006, 0.013, 0.021), vec3(0.0009, 0.008, 0.019), deep)
+    let shown = max((print - 0.17) * (if slope > 0 { slope } else { 1.0 }) + 0.17, 0)
+        + edge_light * (1 - smoothstep(0, 0.25, value))
+    output.color = vec4(vec3(to_screen(shown.r), to_screen(shown.g), to_screen(shown.b)), 1)
+}

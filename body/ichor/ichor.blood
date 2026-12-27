@@ -40,6 +40,8 @@ pub struct Shelf {
     pub folders: Vec<str> = []
     /// Files lent by another package. A plain name in one of these stays in that package.
     pub linked: Vec<Source> = []
+    /// Additional Ichor functions, laid over the shader after all its imports.
+    pub layers: Vec<Source> = []
 }
 
 /// One variant of a shader. A shader without variants has one, without a name.
@@ -115,6 +117,7 @@ priv fn open_up(shader: Source, shelf: Shelf) -> Vat fails { Wound } {
     let v = Vat.new()
     add_page(mut v, shader.file, shader.text)?
     parse_all(mut v, shelf)?
+    for layer in shelf.layers { paint_over(mut v, layer)? }
     v
 }
 

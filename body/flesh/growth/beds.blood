@@ -14,6 +14,7 @@ struct Plant {
     range: f32 = 0.0
     bush: bool = false
     tree: bool = false
+    sun: u32 = 0
     young: bool = false
     landmark: bool = false
     portrait: bool = false
@@ -43,7 +44,9 @@ struct Batch {
     count: u32 = 0
     until: f32 = 0.0
     triangles: u32 = 0
+    lit: bool = false
     casts: bool = false
+    shaded: u32 = 0
     ball: math.Vec4 = math.Vec4 {}
     layered: bool = false
     last: bool = false
@@ -85,15 +88,21 @@ struct Patch {
 pub struct Growth {
     patches: [Patch; 8192] = [Patch {}; 8192]
     phase: u32 = 0
+    detail: f32 = -1.0
     budget: flesh.Budget = flesh.Budget {}
+    crowns: f32 = 1.0
     plants: [Plant; 128] = [Plant {}; 128]
     batches: [Batch; 128] = [Batch {}; 128]
     batch_count: u32 = 0
     last: f64 = 0.0
-    shade_step: f32 = 1.0
+    previous: f32 = 0.0
+    trees: [u32; 8192] = [0; 8192]
+    tree_count: u32 = 0
     havens: [Haven; 16] = [Haven {}; 16]
     springs: [Spring; 262144] = [Spring {}; 262144]
     mountain: bool = false
+    forest: bool = false
+    part_plants: bool = false
     // Only the mountain roots carry snow. Keep it separate so the
     // much larger meadow still has small springs.
     shaken: [f32; 65536] = [0.0; 65536]
@@ -103,7 +112,7 @@ pub struct Growth {
     line: [Candidate; 65536] = [Candidate {}; 65536]
     turns: [Turn; 8192] = [Turn {}; 8192]
     waiting: u32 = 0
-    poses: [f32; 786432] = [0.0; 786432]
+    poses: [f32; 802816] = [0.0; 802816]
     spots: [f32; 9216] = [0.0; 9216]
     shade_flow: u32 = 0
     shade_upload: u32 = 0
@@ -151,13 +160,7 @@ priv fn queue(mut g: Growth, view: flesh.Window, eye: math.Vec3, shadow: math.Ve
     }
     let hidden = 0u16
     if plant.tree {
-        // Keep nearby planted crowns as casters even behind the lens.
-        if outside && s.density < 0.0 { beyond = d2 >= 225.0 }
-        let end = rings(g.budget).shade
-        if plant.landmark && g.budget.cascades > 1 { end = std.num.max(end, 27.0) }
-        // A trunk never bends. Its root keeps the strength of the shade instead.
-        hidden = shade_loss(mut g.springs[root.to_u64()].release, !beyond && d2 < end * end, g.shade_step)
-        if beyond && hidden == 65535 { return }
+        if beyond || (outside && s.density < 0.0 && d2 >= 225.0) { return }
     } else if outside {
         let close = g.batches[plant.first.to_u64()]
         let end = close.until * detail(g.budget)
@@ -252,12 +255,13 @@ fn pose(mut words: [f32], at: math.Vec3, size: f32, q: math.Quat) {
 
 // Each shape has a fixed slot on the card. The same row here is its
 // last receipt, including the turn of a profile and the age of the snow.
-fn plant_row(mut b: Batch, mut row: [f32], at: math.Vec3, size: f32, q: math.Quat, press: math.Vec4) {
+fn plant_row(mut b: Batch, mut row: [f32], at: math.Vec3, size: f32, q: math.Quat, press: math.Vec4, sweep: math.Vec4 = math.Vec4 {}) {
     if b.upload > 0 {
         let slot = b.count - 1
         if slot < b.kept && row[0] == at.x && row[1] == at.y && row[2] == at.z && row[3] == size
             && row[4] == q.x && row[5] == q.y && row[6] == q.z && row[7] == q.w
-            && row[8] == press.x && row[9] == press.y && row[10] == press.z && row[11] == press.w { return }
+            && row[8] == press.x && row[9] == press.y && row[10] == press.z && row[11] == press.w
+            && row[12] == sweep.x && row[13] == sweep.y && row[14] == sweep.z && row[15] == sweep.w { return }
         if b.end == 0 { b.first = slot }
         b.end = b.count
     }
@@ -266,6 +270,10 @@ fn plant_row(mut b: Batch, mut row: [f32], at: math.Vec3, size: f32, q: math.Qua
     row[9] = press.y
     row[10] = press.z
     row[11] = press.w
+    row[12] = sweep.x
+    row[13] = sweep.y
+    row[14] = sweep.z
+    row[15] = sweep.w
 }
 
 fn spot(mut g: Growth, s: marrow.Sprig, c: Candidate, radius: f32, q: math.Quat) {
@@ -282,69 +290,22 @@ fn spot(mut g: Growth, s: marrow.Sprig, c: Candidate, radius: f32, q: math.Quat)
     g.triangles -= 2
 }
 
-/// If there is no room for a close shape, try the next before going without.
-fn claim(mut g: Growth, plant: Plant, start: u32, outside: bool = false) -> Option<(u64, u64)> {
+/// The nearest trees can spend the remaining detail allowance on lit leaves.
+fn claim(mut g: Growth, plant: Plant, start: u32) -> Option<(u64, u64)> {
     for lod in start..plant.looks {
         let id = (plant.first + lod).to_u64()
         let b = g.batches[id]
-        // Keep the density allowance for overlapping leaves even when
-        // drawing them in one pass. Spending it on more casters darkens
-        // the path whenever the nearest crowns fill the budget.
-        let passes = (if b.casts { 1 + g.budget.cascades } else { 1u32 }) + (if b.layered { 1 } else { 0 })
-        let calls = if !b.paid && b.reserved == 0 { passes.to_i64() } else { 0 }
-        let cost = b.triangles.to_i64() * passes.to_i64()
-        if b.count >= b.room || g.triangles < cost || g.calls < calls { continue }
+        let draws = passes(b, g.budget)
+        let calls = if !b.paid && b.reserved == 0 { draws } else { 0 }
+        let cost = b.triangles.to_i64() * draws
+        if b.count >= b.room || (b.lit && (g.triangles < cost || g.calls < calls)) { continue }
         g.triangles -= cost
         g.calls -= calls
-        if outside {
-            g.batches[id].reserved += 1
-            return .None
-        }
         g.batches[id].paid = true
         g.batches[id].count += 1
-        return .Some(((b.from + b.count).to_u64() * 12, id))
+        return .Some(((b.from + b.count).to_u64() * 16, id))
     }
     .None
-}
-
-priv fn grow(mut g: Growth, beat: marrow.Beat, s: marrow.Sprig, c: Candidate, scale: f32) {
-    let plant = g.plants[s.piece.to_u64()]
-    let distance = c.distance
-    let visible = 1.0 - ease(c.reach * 0.86, c.reach, distance)
-    let clear = if plant.shore == .Blade { clearance(s.at, beat.lens.eye, beat.bun.at) } else { 1.0f32 }
-    if clear == 0.0 { return }
-    let bend = if plant.shore == .Still { math.Vec2.ZERO } else { brush(mut g.springs[c.root.to_u64()], s.at, beat) }
-    let droop = if s.haven < 0 { 0.0f32 } else { open_bush(g.havens[s.haven.to_u64()], s.haven.to_u32(), beat) }
-    let low = 0.0f32
-    // The small fans keep their width in the simpler shape. Reserve
-    // the individual blades for the patch closest to the eye.
-    // At the foot of the lip a sideways step puts a blade in the air.
-    // Keep roots together there and on the steep way up to the plateau.
-    let turf = plant.tuft && s.at.z < -150.0 && s.at.y > 14.75 && s.pitch.abs() + s.roll.abs() < 0.32
-    for lod in 0u32..plant.looks {
-        if low >= visible { break }
-        let b = g.batches[(plant.first + lod).to_u64()]
-        let end = b.until * (if turf { 0.36 } else { scale })
-        let high = if lod + 1 == plant.looks { visible } else { std.num.min(visible, 1.0 - ease(end * 0.94, end, distance)) }
-        if high <= low { continue }
-        // Grow the next tuft before shrinking this one.
-        let fade = std.num.min(visible, (high - low) * 2.0)
-        if claim(mut g, plant, lod, c.hidden > 0) is .Some((i, id)) {
-            let q = if plant.bush && g.batches[id].triangles == 2 {
-                let ray = beat.lens.eye.sub(s.at)
-                math.Quat.from_rotation_y(std.f32.atan2(ray.x, ray.z))
-            } else { turn(mut g.turns, c.root, s) }
-            // A hand-set bush has a fixed tint. Its slot carries the age
-            // of the snow, leaving the last one for the checkpoint bend.
-            let tint = if g.mountain && plant.bush { age(g, c) } else { s.tint }
-            // Only short marram on level turf uses a negative lift.
-            let lift = if turf { -1.0 } else if g.mountain && !plant.bush { age(g, c) } else { droop }
-            let press = math.Vec4.new(bend.x, bend.y, tint, lift)
-            plant_row(mut g.batches[id], mut g.poses[i..i + 12], s.at, s.size * fade * clear, q, press)
-            if low == 0.0 { spot(mut g, s, c, plant.radius, q) }
-        }
-        low = high
-    }
 }
 
 fn fill(mut g: Growth, beat: marrow.Beat, sprigs: [marrow.Sprig], scenery: u32 = 0) {
@@ -360,12 +321,15 @@ fn fill(mut g: Growth, beat: marrow.Beat, sprigs: [marrow.Sprig], scenery: u32 =
     g.spot_count = 0
     for i in 0..g.batch_count.to_u64() {
         g.batches[i].count = 0
+        g.batches[i].shaded = 0
         g.batches[i].paid = false
         g.batches[i].reserved = 0
     }
     let band = bands(g)
-    let near = reserve_trees(mut g, beat, sprigs, band)
     let scale = detail(g.budget)
+    let field = Meadow {}
+    let near = reserve_view(mut g, beat, sprigs, band, mut field, scale)
+    g.detail = boundary(field, g.triangles, g.detail, beat.dt)
     for i in 0..g.heads.len() {
         let link = g.heads[i]
         while link > 0 {
@@ -387,17 +351,18 @@ fn fill(mut g: Growth, beat: marrow.Beat, sprigs: [marrow.Sprig], scenery: u32 =
             link = c.next.to_u32()
         }
     }
+    cast_trees(mut g, beat.bun.at, sprigs)
 }
 
 fn Batch.send(mut b: Batch, mut film: flesh.Film) {
     if b.upload > 0 {
         let at = b.upload.to_u64()
-        let skip = (b.first * 48).to_f64()
+        let skip = (b.first * 64).to_f64()
         // The source is in the page's memory. Move both ends of the
         // write by the same amount, undoing the previous beat's skip.
         film.tape.words[at - 1] += skip - film.tape.words[at - 3]
         film.tape.words[at - 3] = skip
-        film.tape.words[at] = ((b.end - b.first) * 48).to_f64()
+        film.tape.words[at] = ((b.end - b.first) * 64).to_f64()
         b.kept = std.num.max(b.kept, b.count)
         b.first = 0
         b.end = 0
@@ -411,11 +376,11 @@ pub fn Growth.carry(mut g: Growth, old: Growth) {
     if g.mountain { for i in 0..g.shaken.len() { g.shaken[i] = old.shaken[i] } }
     g.havens = old.havens
     g.last = old.last
+    g.detail = old.detail
 }
 
 @budget(max_heap_allocs: 0)
 pub fn Growth.update(mut g: Growth, mut film: flesh.Film, beat: marrow.Beat, beds: [marrow.Bed], sprigs: [marrow.Sprig], sun: math.Vec3, scenery: u32 = 0) {
-    g.shade_step = if g.last <= 0.0 || beat.time < g.last { 1.0 } else { beat.dt / RELEASE }
     remember(mut g, beat)
     let view = gather(mut g, beat.lens, beds, sprigs, sun)
     fill(mut g, beat, sprigs, scenery)

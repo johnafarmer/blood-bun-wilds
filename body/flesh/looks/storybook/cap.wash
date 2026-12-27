@@ -1,0 +1,21 @@
+// The ice steps keep their clear cores. A little light carries beneath the lip even in the violet shade.
+fn fragment() {
+    let p = varying.world
+    let n = normalize(varying.normal)
+    let kind = round(varying.tone.x * 4)
+    let side = side_of(p, by_side(n))
+    let open = varying.tone.y
+    let lit = visibility(p, n)
+    let light = powder_light(p, n, lit, open)
+    let color = light
+    if kind > 2.5 {
+        let skin = ice(p, n, side, kind > 3.5, open, varying.uv.x, varying.uv.y)
+        color = skin.tint * (light + 0.15) + skin.glow + vec3(0.031, 0.114, 0.096)
+    } else if kind < 0.5 {
+        let skin = dry(p, n, side, kind, open, varying.uv.x, varying.uv.y)
+        let snow = max(smoothstep(0.13, 0.4, skin.tint.b), smoothstep(0.56, 0.94, n.y))
+        color = mix(skin.tint * (light + 0.08) + vec3(0.057, 0.035, 0.038), light, snow)
+    }
+    output.color = vec4(fog(color, p), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

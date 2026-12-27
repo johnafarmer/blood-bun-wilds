@@ -1,0 +1,38 @@
+/// Pour each look beside the game. A bag holds only changed programs, with both languages in the same order as in a stain.
+namespace bandage
+
+priv fn pack_looks(dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Unfit } {
+    let ledger = std.sys.Fs.read_text("$dir/ledger.txt")?
+    for name in flesh.LOOKS {
+        if name.is_empty() { continue }
+        for world in ["forest", "coast", "peaks", "ride"] {
+            let ink = std.bytes.Bytes.new()
+            flesh.pack_light(mut ink, flesh.look_lights(name, world))
+            for (shader, layers) in flesh.look_programs(name, world) {
+                let file = "body/flesh/$shader.ichor"
+                let shelf = ichor.read_shelf(std.path.parent(file) ?? ".")?
+                for layer in layers.split(" ") {
+                    let path = "body/flesh/looks/$name/$layer.wash"
+                    shelf.layers.push(ichor.Source { file: path.clone(), text: std.sys.Fs.read_text(path)? })
+                }
+                let source = ichor.Source { file: file.clone(), text: std.sys.Fs.read_text(file)? }
+                let poured = ichor.compile(source, shelf) catch { w => fail Unfit { why: w.text() } }
+                for c in poured.cuts {
+                    let s: view stain.Stain = c.stain
+                    for part in [s.name.clone(), s.wgsl.clone(), s.vert.clone(), s.frag.clone()] {
+                        ink.push_str(part)
+                        ink.push_byte(0)
+                    }
+                }
+            }
+            let bytes = std.bytes.Bytes.into_vec(move ink)
+            let seal = std.crypto.sha256(bytes)
+            let bag = "look-$name-$world"
+            let file = "$bag-${mark_of(bytes)}.bag"
+            std.sys.Fs.write("$dir/$file", bytes)?
+            ledger.push("$bag $file ${bytes.len()} sha256-${std.enc.base64_str(seal, .Standard)} later $world\n")
+            std.sys.Stdio.eprintln("  $file ${bytes.len()} bytes")
+        }
+    }
+    std.sys.write_text("$dir/ledger.txt", ledger)?
+}

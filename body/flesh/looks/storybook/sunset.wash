@@ -1,0 +1,49 @@
+// Stretch the banks of cloud with the wind. Their sunward rims pick up honey against lavender shade.
+fn fragment() {
+    let ray = normalize(varying.ray)
+    let up = max(ray.y, 0)
+    let low = evening()
+    let turn = atan2(ray.x, ray.z) / (2 * PI)
+    let around = fract(turn + 1)
+    let path = if fwidth(turn) <= fwidth(around) { turn } else { around }
+    let sun = saturate(dot(ray, frame.sun))
+    let rose = mix(vec3(1.47, 0.437, 0.263), vec3(0.777, 0.338, 0.47), smoothstep(0, 0.195, up))
+    let lilac = mix(rose, vec3(0.136, 0.168, 0.57), smoothstep(0.046, 0.391, up))
+    let blue = mix(vec3(0.268, 0.523, 1.13), vec3(0.033, 0.232, 0.735), smoothstep(0, 0.25, up))
+    let air = mix(blue, lilac, low)
+    let rough = material.noise.sample(vec2(path * 7, ray.y * 1.1) + frame.time * 0.0006)
+    let fine = material.noise.sample(vec2(path * 34, ray.y * 4.8) - frame.time * 0.0011)
+    let wind = around + material.drift.x
+    let spread = sin((wind - 0.577) * 22 * PI) * 0.0062
+    let angle = asin(ray.y) / REACH
+    // Give each bank a scalloped underside. Let air through between the smaller lobes.
+    let low_edge = 1 - smoothstep(0.06, 0.26, angle)
+    let billow = sin(wind * (PI * 114) + rough.r * 3.8) * 0.012 + (rough.g - 0.5) * 0.081
+    let at = vec2(wind - spread, angle * (1.25 - low * 0.56) + 0.019 + billow * low_edge)
+        + (rough.rg - 0.5) * vec2(0.004, 0.031) + (fine.rg - 0.5) * vec2(0.002, 0.014)
+    let heap = material.heaps.sample_level(vec2(at.x, clamp(at.y, 0.0014, 0.995)), 0)
+    let flank = material.heaps.sample_level(vec2(wind + 0.022, clamp(at.y * 1.22, 0.0014, 0.995)), 0)
+    heap = mix(heap, flank, smoothstep(0.05, 0.68, flank.a - heap.a + 0.11))
+    let base = smoothstep(0, 0.29, heap.b + (rough.r - 0.5) * 0.24)
+    let frayed = heap.a * (0.32 + base * 0.68) + (fine.r - 0.5) * 0.39 + (rough.b - 0.5) * 0.19
+    let solid = smoothstep(0.24 - 0.12 * low, 0.97, frayed) * smoothstep(0.009, 0.16, angle) * (1 - smoothstep(0.85, 0.98, at.y))
+    let right = normalize(vec3(ray.z, 0, -ray.x))
+    let lean = (heap.rg - 0.5) * 2
+    let edge = (1 - smoothstep(0.24, 1.11, frayed)) * (0.35 + pow(sun, 5))
+    let side = lean.x * dot(right, frame.sun) + lean.y * 0.61
+    let lit = side * 0.75 + (heap.b - 0.48) * 0.43 + (fine.g - 0.5) * 0.31
+    let high = smoothstep(-0.32, 0.69, lit + edge * 0.4)
+    let shade = mix(vec3(0.67, 0.841, 1.37), vec3(0.56, 0.202, 0.219), low)
+    let bright = mix(vec3(2.48, 2.43, 2.29), vec3(2.14, 0.772, 0.314), low)
+    let cloud = mix(shade, bright, high * high) + vec3(0.36, 0.164, 0.052) * edge
+    let wisp = smoothstep(0.56, 0.83, rough.r + fine.b * 0.085) * smoothstep(0.06, 0.32, up)
+    let gold = mix(frame.sun_color * 0.19, vec3(1.57, 0.415, 0.038), low)
+    let halo = gold * (pow(sun, 17) * 0.31 + pow(sun, 189) * 0.77)
+    let sky = air + wisp * vec3(0.082, 0.069, 0.057)
+    sky = mix(sky, cloud, solid * (0.66 + smoothstep(0, 0.21, up) * 0.33)) + halo * (1 - solid * 0.42)
+    sky = mix(sky, mix(vec3(9), vec3(5.1, 2.86, 0.54), golden_sun()), smoothstep(0.99972, 0.9998, sun))
+    sky = headland(sky, air, ray, around, vec4(0.712, 0.5, 0.036, 0.45), 0.31)
+    sky = headland(sky, air, ray, around, vec4(0.78, 0.95, 0.024, 0.72), 0.58)
+    output.color = vec4(sky, 1)
+    if MOTION { output.velocity = motion(frame.steady * vec4(ray, 0), frame.clip_before * vec4(ray, 0)) }
+}

@@ -1,0 +1,78 @@
+// A whole plant takes its shape from the same mark in the color, outline and shadow draws.
+fn local_point() -> vec3 {
+    let point = object.origin.xyz + input.point.xyz * object.origin.w
+    let h = object.shore
+    if h < 0 { return rooted(point) * vec3(-h, -h * 0.93, -h) }
+    if h == 0 { return point }
+    point = rooted(point)
+    let uv = atlas() * vec2(10, 8)
+    let tile = floor(uv)
+    let rush = smoothstep(0.39, 0.5, h)
+    let tall = smoothstep(0.14, 0.29, h)
+    let sweep = sin(dot(input.root.xz, vec2(1.18, 0.73)))
+    if tile.x == 5 && tile.y == 0 {
+        // A few outlying blades break the silhouette. The broad fan stays at every root.
+        if h < 0.39 && fract(dot(input.root.xz, vec2(3.21, 7.72))) < 0.84 { return vec3(0) }
+        let tip = 1 - fract(uv.y)
+        let side = vec3(input.normal.z, 0, -input.normal.x)
+        let breadth = (0.009 + tall * 0.006 + rush * 0.012) * (1 - tip * tip)
+        point += side * ((fract(uv.x) - 0.5) * breadth)
+    }
+    if tile.x == 5 && tile.y == 3 {
+        let open = smoothstep(0.01, 0.61, point.y)
+        point.x *= 0.37 + open * 0.72
+        point.z *= 0.37 + open * 0.72
+    }
+    let rise = max(point.y, 0)
+    // The stalks and the crossed fans fall in the same direction. Keep
+    // a straighter stem at the bank where the rushes stand in water.
+    point.y *= 1.12 + tall * 0.23 + sweep * 0.14 - rush * 0.32
+    let bend = rise * rise * (2.63 - 1.22 * tall - 0.94 * rush)
+    let wind = vec3(0.84 + sweep * 0.36, -0.39, 0.09 + sweep * 0.59) * bend
+    let q = input.turn
+    point + wind + 2 * cross(q.xyz, cross(q.xyz, wind) - q.w * wind)
+}
+
+// Draw a small number of ribbons across each fan. The stems overlap at
+// the foot and separate at unequal heights along the crest. In the distance
+// the filtered outline takes over before a ribbon becomes a row of dots.
+fn sprig() -> vec4 {
+    let x = dpdx(varying.uv)
+    let y = dpdy(varying.uv)
+    if !SNOW {
+        if varying.shoot > 0 { return material.shoots.sample_grad(varying.uv, x, y) }
+    }
+    let ink = material.leaves.sample_grad(varying.uv, x, y)
+    let uv = varying.uv * vec2(10, 8)
+    let tile = floor(uv)
+    if object.shore > 0 && tile.y == 3 && (tile.x == 3 || tile.x == 4) {
+        let v = 1 - fract(uv.y)
+        let u = (fract(uv.x) - 0.5) / (0.61 + v * 0.41)
+        let line = u * 14 + v * (0.61 * sin(u * 15) - 2.67) + v * v * 3.78
+        let bend = fract(floor(line) * 0.618 + 0.32)
+        let stem = smoothstep(0.62, 0.72, bend)
+        let height = 0.856 - u * u * 0.76 - bend * 0.16 + stem * 0.264
+        let crest = height - v
+        // A few long stems arc past the blades. Paired grains alternate
+        // along either side of the tip, following the bend of the whole fan.
+        let edge = fract(line) - 0.5
+        let grain = stem * (1 - smoothstep(0.13, 0.21, crest))
+        let husk = fract(crest * 31 + edge * 0.57 - abs(edge) * 1.86)
+        // Open a handful of gaps between the stems at the soil. Each
+        // group grows from the middle and fans out to a different height.
+        let open = smoothstep(0.13, 0.57, v)
+        let foot = 0.092 + 0.101 * bend + open * 0.42
+        let width = min(foot, max(0, crest) * 1.48) + grain * (0.098 + husk * 0.132)
+        let footprint = max(abs(x.x), abs(y.x)) * 190
+        let feather = smoothstep(0.16, 0.61, footprint)
+        let mask = smoothstep(-0.12, 0.14, width - abs(edge)) * smoothstep(0, 0.058, crest)
+        // The small painting takes over the blade edges, never the foot.
+        let spread = smoothstep(0.05, 0.54, v)
+        let fan = 1 - smoothstep(0.067 + spread * 0.42, 0.153 + spread * 0.47, abs(u))
+        ink.a = mix(mask, ink.a, feather) * fan
+        // Ease the gold back into the blade before its grains fall below a pixel.
+        ink.r = grain * (1 - smoothstep(0.08, 0.41, footprint))
+        ink.g = edge * (1 - feather)
+    }
+    ink
+}

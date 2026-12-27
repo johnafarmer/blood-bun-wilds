@@ -1,17 +1,19 @@
-/// The delivery, as the camera tells it: Bun arrives, their noses meet, and they fall asleep in the sun. Three calm shots, and no cuts
+/// The delivery, as the camera tells it: Bun arrives, the two of them nuzzle, and they fall asleep in the sun. Three calm shots, and no cuts
 /// but one through a wall that would be in the way.
 namespace gaze
 
 /// Seconds to come in through a door and round to the first shot, to the other shots, and to a shot when the screen changes its shape.
 priv const WAY_IN_TIME: f64 = 3.6
 priv const ARRIVAL_TIME: f64 = 0.9
-priv const HEADS_TIME: f64 = 1.4
+priv const HEADS_TIME: f64 = 1.1
 priv const RISE_TIME: f64 = 3.0
 priv const RESIZE_TIME: f64 = 0.4
 /// The same for the last shot and for the room it makes for the words, when the player skips ahead, and with less motion.
 priv const SKIP_RISE_TIME: f64 = 0.75
 priv const SKIP_CROP_TIME: f64 = 0.6
 priv const CALM_CROP_TIME: f64 = 0.3
+/// Seconds the camera waits before it comes closer, so that Bun is past Rahn and stays in the picture on his way.
+priv const LETS_HIM_PASS: f64 = 0.75
 /// Seconds before the last beat from which an end counts as its own, and not as skipped.
 priv const DONE_MARGIN: f64 = 0.1
 
@@ -20,6 +22,8 @@ priv struct Delivery {
     pictures: Pictures = Pictures {}
     arrived: bool = false
     met: bool = false
+    /// When the camera may come closer, once the two of them are about to meet, or 0.
+    closer_at: f64 = 0.0
     rising: bool = false
     /// The shape of the screen the shot in force was made for, or 0.
     shaped: f64 = 0.0
@@ -39,6 +43,7 @@ priv struct Delivery {
 priv fn delivery_reset(mut d: Delivery) {
     d.arrived = false
     d.met = false
+    d.closer_at = 0.0
     d.rising = false
     d.shaped = 0.0
     d.in_at = std.f64.NEG_INFINITY
@@ -73,10 +78,9 @@ priv fn play_beat<F: Feeler>(mut d: Delivery, mut shot: Shot, s: Sense<F>, den: 
         d.arrived = true
         let pose = d.pictures.arrival
         go_to(mut d, mut shot, s, den, pose, if skipped > 0.0 { skipped } else { ARRIVAL_TIME }, him, now)
-    } else if beat == .Noses && !d.met {
+    } else if beat == .Nuzzle && !d.met {
         d.met = true
-        let pose = d.pictures.heads
-        go_to(mut d, mut shot, s, den, pose, if skipped > 0.0 { skipped } else { HEADS_TIME }, him, now)
+        d.closer_at = now + LETS_HIM_PASS
     } else if beat == .Sigh && !d.rising {
         d.rising = true
         let pose = d.pictures.rise
@@ -100,6 +104,11 @@ priv fn delivery_step<F: Feeler>(mut d: Delivery, mut shot: Shot, s: Sense<F>, d
     let was_rising = d.rising
     for i in 0..beat.deed_count.to_u64() { play_beat(mut d, mut shot, s, stage.den, beat.deeds[i].what, instead, him, now) }
     if !done { play_beat(mut d, mut shot, s, stage.den, .Arrive, 0.0, him, now) }
+    if d.closer_at > 0.0 && now >= d.closer_at && !d.rising {
+        d.closer_at = 0.0
+        let pose = d.pictures.heads
+        go_to(mut d, mut shot, s, stage.den, pose, HEADS_TIME, him, now)
+    }
     if done { play_beat(mut d, mut shot, s, stage.den, .Sigh, instead, him, now) }
     if skipped && !d.done && was_rising && d.last >= SIGH_TIME {
         take_shot(mut shot, Target { pose: d.pictures.rise, seconds: hurry })
@@ -111,7 +120,7 @@ priv fn delivery_step<F: Feeler>(mut d: Delivery, mut shot: Shot, s: Sense<F>, d
 
 /// The screen has changed its shape, so the shot in force moves to where the new one is.
 priv fn reshape<F: Feeler>(mut d: Delivery, mut shot: Shot, s: Sense<F>, den: Den, calm: bool, him: Spot, now: f64) {
-    let pose = if d.rising { d.pictures.rise } else if d.met { d.pictures.heads } else { d.pictures.arrival }
+    let pose = if d.rising { d.pictures.rise } else if d.met && d.closer_at == 0.0 { d.pictures.heads } else { d.pictures.arrival }
     let target = Target { pose, seconds: if calm { 0.0 } else { RESIZE_TIME } }
     // Halfway through a door the way goes on, or a straight line would lead into the wall.
     let left = d.in_at - now

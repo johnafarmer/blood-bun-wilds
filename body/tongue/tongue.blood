@@ -5,6 +5,8 @@
 /// The arcade comes in through `lips` instead, which knows none of these words.
 namespace tongue
 
+priv const LOOK: i32 = 91
+
 /// Calls for a warp. Everything else is for the heart.
 priv const WARP: i32 = 90
 /// The long wave's page.
@@ -17,6 +19,7 @@ priv const WRITE: u64 = 5
 struct Tongue {
     out: bool
     ready: bool
+    status: u32
     game: u32
     state: u32
     phases: [u32; 5]
@@ -45,7 +48,17 @@ pub fn event(mut w: Whole, code: i32, value: f64) needs { veins.Page } {
         w.body.asked = w.tongue.loosen()
         if w.tongue.out { w.body.wave = veins.Page.open(0, 0, std.bytes.of_str(GILLS), []) }
     }
-    if code == WARP { heart.warp(mut w.body, value) } else { heart.event(mut w.body, code, value) }
+    if code == LOOK && w.tongue.out { w.body.choose_look(veins.event_text()) }
+    else if code == WARP { heart.warp(mut w.body, value) } else { heart.event(mut w.body, code, value) }
+    if w.tongue.out {
+        let status: u32 = match w.body.look_status() { .Ready => 1, .Loading => 2, .Failed => 3 }
+        if w.tongue.status != status {
+            w.tongue.status = status
+            let mark = veins.Page.mark()
+            veins.name(w.tongue.game, "lookStatus", match status { 1 => "ready", 2 => "loading", _ => "failed" })
+            veins.Page.drain(mark)
+        }
+    }
     if w.tongue.out { w.tongue.answer(w.body, code == WARP || code == heart.BEAT) }
 }
 
@@ -58,6 +71,7 @@ priv fn Tongue.loosen(mut t: Tongue) -> u32 needs { veins.Page } {
     t.game = veins.object()
     veins.put(veins.WINDOW, "game", t.game)
     veins.set(t.game, "ready", 0.0)
+    veins.put(t.game, "look", veins.callback(LOOK.to_u32()))
     veins.put(t.game, "warp", veins.callback(WARP.to_u32()))
     let state = veins.object()
     t.state = state

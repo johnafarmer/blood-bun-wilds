@@ -1,0 +1,9 @@
+// The water shows a reflection where a foot meets it. Keep the much smaller contact between the toe and the bed.
+fn occlusion(z: f32, paw: vec3, at: vec2) -> f32 {
+    let spot = 1 - smoothstep(0.07, 0.25, length(paw.xz))
+    let floor = 1 - spot * (1 - smoothstep(0.01, 0.1, abs(paw.y))) * 0.39
+    if z >= 24 { return floor }
+    let radius = clamp(0.063 / z, 0.002, 0.034) * vec2(frame.size.y / frame.size.x, 1)
+    let sum = pair(radius, z) + pair(vec2(-radius.x, radius.y), z)
+    floor * (1 - min(0.32, sum * 0.119) * (1 - smoothstep(8, 24, z)))
+}

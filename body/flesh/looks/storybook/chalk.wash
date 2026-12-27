@@ -1,0 +1,20 @@
+// The faces high above the water catch the midday sun. In the lower strata a blue reflection runs under the lip.
+fn shade(s: Surface) -> vec3 {
+    let p = s.world
+    let n = s.normal
+    let sun = saturate(dot(n, frame.sun) * 0.63 + 0.37)
+    let open = visibility(p, n)
+    let low = 1 - smoothstep(0.19, 0.54, frame.sun.y)
+    let tide = 1 - smoothstep(-0.4, 3.6, p.y)
+    let seam = sin(p.y * 3.3 + sin(p.x * 0.73 + p.z * 0.47) * 0.39)
+    let shelf = smoothstep(-0.31, 0.69, n.y + seam * 0.08)
+    let warm = mix(vec3(0.31, 0.224, 0.153), vec3(0.54, 0.364, 0.207), shelf)
+    let green = smoothstep(0.009, 0.057, s.tint.g - s.tint.r)
+    let dye = mix(warm, vec3(0.217, 0.334, 0.047), green)
+    let pale = mix(dye * (0.53 + s.tint.g * 1.17), s.tint, 0.29)
+    let tint = mix(pale, s.tint, low * 0.92)
+    let air = frame.bounce * (0.84 + n.y * 0.21)
+    let light = frame.sun_color * (sun * open * 0.32 + shelf * 0.047)
+    let sea = vec3(0.012, 0.087, 0.116) * tide * (1 - shelf)
+    (tint * (air + light) + sea) * s.shade
+}

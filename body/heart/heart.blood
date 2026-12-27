@@ -63,6 +63,7 @@ pub struct Body {
     /// The device was given back on purpose, so its loss is none.
     moving: bool
     tier: flesh.Tier
+    looks: flesh.Looks
     stamina: stamina.Stamina
     vigil: stamina.Vigil
     skeleton: dogs.Skeleton
@@ -118,6 +119,9 @@ priv fn schedule(mut h: Body) needs { veins.Page } {
         h.ends.set_playing(mut h.nerves, false)
         return if h.vigil.over { h.voice.lungs.hold_breath(true) } else { h.voice.hush() }
     }
+    // The look somebody has chosen is asked for right behind the bags of the world it is for.
+    if h.larder.read && h.looks.needs_bag() { h.looks.fetch(h.larder.ledger.key, id_of(h.larder.world), "./bags/") }
+    if waits_for_look(h) { h.looks.count_down() }
     // Nothing else goes on while the trial frames are timed.
     if is_ready(h) && !h.stamina.is_ready() { return call_for_frame(mut h) }
     if is_ready(h) {
@@ -148,7 +152,11 @@ priv fn has_work(h: Body) -> bool {
 priv fn wants_photos(h: Body) -> bool { h.wet && h.gallery.album.wants_more() }
 
 /// The title waits for the first recording. A new one is only made for another device or another setting.
-priv fn wants_paint(h: Body) -> bool { h.wet && h.gallery.album.has_all() && (!live(h).shown || wants_change(h)) && !waits_for_shaders(h) }
+priv fn wants_paint(h: Body) -> bool { h.wet && h.gallery.album.has_all() && (!live(h).shown || wants_change(h)) && !waits_for_shaders(h) && !waits_for_look(h) }
+
+/// Everything is there for the first picture of this world but the look it is to have. Whoever chose none never waits here, and neither
+/// does anybody who has seen the world already.
+priv fn waits_for_look(h: Body) -> bool { h.rung == .Awake && h.wet && h.gallery.album.has_all() && !h.open && !live(h).shown && h.looks.is_awaited() }
 
 /// One more piece of a recording beside the picture is made after a frame. A hidden page has no frames.
 priv fn paints_by_frames(h: Body) -> bool { live(h).shown && wants_paint(h) && !h.life.is_hidden() }
@@ -206,6 +214,7 @@ priv fn start(mut h: Body) needs { veins.Page } {
     let calm = veins.call(1, "matchMedia", [veins.text("(prefers-reduced-motion: reduce)")])
     h.calm = veins.Page.number(veins.get(calm, "matches")) != 0.0
     let world = h.face.start(mut h.nerves, h.asked, skin.RIDE_IS_OPEN || h.wave != 0)
+    h.choose_look(h.face.keep.read().settings.look)
     h.stamina.start()
     h.vigil.start()
     let choice = h.face.choice()
@@ -289,6 +298,7 @@ priv fn beat(mut h: Body, stock: Stock, now: f64) needs { veins.Page } {
     h.back = 0
     h.voice.sing(h.larder, h.life.beat, h.life.bones)
     h.face.skin.ask_for_sound(h.voice.lungs.needs_press())
+    h.face.skin.tell_look(arrival_of(h.look_status()))
     h.face.look(h.life.beat, h.life.bones, h.nerves.thumb(), now / 1000.0)
     carry_out(mut h, stock.floor, now / 1000.0)
     h.face.remember(mut h.life.outing.rules)
@@ -298,7 +308,11 @@ priv fn beat(mut h: Body, stock: Stock, now: f64) needs { veins.Page } {
     } else if !is_making(h) && h.stamina.spend(h.life.beat, h.life.is_hidden()) { take_pace(mut h) }
 }
 
-priv fn stand(mut bun: dogs.Bun, beat: marrow.Beat, low: bool, ground: marrow.Ground) { bun.update(beat, low) { x, z => ground_at(ground, x, z) } }
+/// Bun as he stands in this frame, on the ground of his world.
+fn stand(mut bun: dogs.Bun, l: Life, low: bool) {
+    if l.cut { bun.set_down() }
+    bun.update(l.beat, low) { x, z => ground_at(l.bones.ground, x, z) }
+}
 
 priv fn draw(mut h: Body, stock: Stock) needs { veins.Page } {
     if h.whole { change_over(mut h) }
@@ -310,7 +324,7 @@ priv fn draw(mut h: Body, stock: Stock) needs { veins.Page } {
         shape_lens(mut h)
         h.sized = true
     }
-    stand(mut h.bun, h.life.beat, live(h).tier == .Low, h.life.bones.ground)
+    stand(mut h.bun, h.life, live(h).tier == .Low)
     if h.naps { h.rahn.update(h.life.beat) }
     h.wet = if h.flipped { h.other.draw(h.life, h.bun.pose, if h.naps { .Some(h.rahn) } else { .None }, h.larder.world, stock, h.strewer) }
         else { h.one.draw(h.life, h.bun.pose, if h.naps { .Some(h.rahn) } else { .None }, h.larder.world, stock, h.strewer) }
@@ -350,6 +364,10 @@ pub fn event(mut h: Body, code: i32, now: f64) needs { veins.Page } {
         h.face.wait(h.larder.part())
     } else if is_for_face(code) { h.face.hear(code, h.life.outing.rules.best) }
     else if arteries.is_photo(code) { photograph(mut h, code) }
+    else if flesh.for_look(code) {
+        h.looks.hear(code)
+        if is_making(h) && beside(h).look != h.looks.ready() { drop_beside(mut h) }
+    }
     else if code >= NERVES || code <= -NERVES { h.ends.twitch(mut h.nerves, code) }
     else if h.surface.connect(code) { run_wet(mut h) }
     else if h.surface.barren { h.face.skin.fail(.Unable) }

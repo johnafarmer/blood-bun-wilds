@@ -145,6 +145,9 @@ fn Face.bear_loss(mut f: Face, now: f64) -> bool needs { veins.Page } {
     false
 }
 
+/// How the look that was picked stands, in the menu's words.
+fn arrival_of(status: flesh.LookStatus) -> skin.Arrival { match status { .Ready => .There, .Loading => .Coming, .Failed => .Missed } }
+
 /// Everything the player asked for since the last time, in order.
 priv fn carry_out(mut h: Body, floor: skeleton.Floor, now: f64) needs { veins.Page } {
     let asked = false
@@ -173,6 +176,13 @@ priv fn carry_out(mut h: Body, floor: skeleton.Floor, now: f64) needs { veins.Pa
             }
             .Learned(lesson) => h.face.keep.learn(lesson)
             .Settings => new_settings(mut h)
+            .Look => {
+                let s = h.face.skin.settings()
+                h.face.keep.settle(s)
+                // One that did not come is only fetched again after it was let go.
+                if h.look_status() == .Failed { h.choose_look("") }
+                h.choose_look(skin.guise_id(s.guise))
+            }
             .Thumbs => {
                 let at = h.face.skin.layout()
                 h.nerves.lay_out(region_of(at.jump), region_of(at.dash), region_of(at.spin), at.stick_on_right)

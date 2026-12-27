@@ -100,3 +100,13 @@ pub fn name(target: u32, key: str, value: str) needs { Page } { set(target, key,
 pub fn try_send(target: u32, key: str, args: [f64]) -> bool needs { Page } {
     Page.open(9, target, std.bytes.of_str(key), args) != 0
 }
+
+/// A browser callback whose argument is a string.
+pub fn event_text() -> str needs { Page } {
+    let mark = Page.mark()
+    let bytes = call(new("TextEncoder", []), "encode", [at(EVENT)])
+    let copy = Vec.zeroed_u8(Page.number(get(bytes, "length")).to_u64())
+    send(MEMORY, "set", [at(bytes), Page.bytes(copy).to_f64()])
+    Page.drain(mark)
+    std.text.from_utf8_lossy(copy)
+}

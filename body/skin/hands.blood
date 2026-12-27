@@ -2,7 +2,7 @@
 namespace skin
 
 /// Sliders, switches and pictures tell us when they change, so a press on one says nothing new.
-priv fn speaks_for_itself(point: u32) -> bool { is_slider(point) || is_switch(point) || is_picture(point) }
+priv fn speaks_for_itself(point: u32) -> bool { is_slider(point) || is_switch(point) || is_picture(point) || is_guise(point) }
 
 /// One move through the menu that is up.
 fn Mind.go(mut m: Mind, way: Move, now: f64) {
@@ -33,6 +33,12 @@ fn Mind.sideways(mut m: Mind, way: i32) {
         let next = m.settings.quality.place().to_i32() + way
         if next >= 0 && next <= 4 {
             m.pick_picture(next.to_u32())
+            m.stain(FOCUS)
+        }
+    } else if is_guise(point) {
+        let next = m.guise().to_i32() + way
+        if next >= 0 && next < guises().len().to_i32() {
+            m.pick_guise(next.to_u32())
             m.stain(FOCUS)
         }
     } else { m.focus(m.nav.row.to_i32() + way, true) }

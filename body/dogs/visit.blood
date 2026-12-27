@@ -86,8 +86,9 @@ fn Visit.matrix_at(v: Visit, at: u64) -> math.Mat4 {
     mat4_of(m)
 }
 
-/// How far he is from the pose written down for a frame, or nothing at all when he is seen another way or another berry is out.
-pub fn Visit.stray(v: Visit, frame: u64, rahn: Rahn, skeleton: Skeleton) -> Option<Stray> {
+/// How far he is from the pose written down for a frame, or nothing at all when he is seen another way or another berry is out. While the
+/// berries still roll they go a way of their own, so `rolling` leaves out where they are.
+pub fn Visit.stray(v: Visit, frame: u64, rahn: Rahn, skeleton: Skeleton, rolling: bool) -> Option<Stray> {
     let row = frame / v.every * (LAID + v.joints * SHAPE)
     let seen = v.shapes[row]
     let sight: Sight = match seen & 255 { 0 => .Away, 1 => .Far, 2 => .Near, _ => .Beside }
@@ -97,12 +98,12 @@ pub fn Visit.stray(v: Visit, frame: u64, rahn: Rahn, skeleton: Skeleton) -> Opti
         out.see(ROOT, rahn.pose.place, v.place)
         out.see_bones(rahn.pose, skeleton, v.shapes, row + LAID)
         if rahn.treat.shown != ((seen >> 8) & 255 == 1) { return .None }
-        if rahn.treat.shown { out.see(HEAD, rahn.treat.place, v.matrix_at(row + 1)) }
+        if rahn.treat.shown && !rolling { out.see(HEAD, rahn.treat.place, v.matrix_at(row + 1)) }
     }
     let spares = (seen >> 16).to_u64()
     for i in 0..3 {
         if rahn.spares[i].shown != (i < spares) { return .None }
-        if i < spares { out.see(HEAD, rahn.spares[i].place, v.matrix_at(row + 17 + i * 16)) }
+        if i < spares && !rolling { out.see(HEAD, rahn.spares[i].place, v.matrix_at(row + 17 + i * 16)) }
     }
     .Some(out)
 }

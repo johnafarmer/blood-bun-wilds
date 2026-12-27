@@ -11,13 +11,16 @@ priv fn read_goal(d: Vec<f32>, mut bones: marrow.Bones) {
     for i in 0..bones.path_count.to_u64() { bones.path[i] = math.Vec3 { x: d[6 + i * 3], y: d[7 + i * 3], z: d[8 + i * 3] } }
 }
 
+/// Seconds into the delivery at which the two of them nuzzle.
+priv const NUZZLE_TIME: f64 = 8.25
+
 /// The part of a frame only a scene has: the clocks, the shape of the screen and the beats that fell.
 priv fn read_scene(run: Vec<Vec<f32>>, k: u64, i: u64, mut beat: marrow.Beat, mut lens: marrow.Lens) {
     beat.time = run[k][i].to_f64()
     beat.run.phase_time = run[k + 1][i]
     lens.aspect = run[k + 2][i]
     let beats = run[k + 3][i].to_u32()
-    let all: [marrow.What; 3] = [.Arrive, .Noses, .Sigh]
+    let all: [marrow.What; 3] = [.Arrive, .Nuzzle, .Sigh]
     beat.deed_count = 0
     for b in 0..3u32 {
         if beats & (1 << b) == 0 { continue }
@@ -46,10 +49,18 @@ priv fn check_scenes(world: str, name: str, stage: Staging) needs { std.sys.Fs, 
     g.start()
     let worst = Worst { frames: run[0][0].to_u64() }
     let crop_worst = 0.0
+    // From the nuzzle on the camera lets Bun pass before it comes closer, and on an upright screen the first shot is this version's own as
+    // well. Once both sleep it all is the same again.
+    let own = false
+    let settled = 0.0
     for i in 0..worst.frames {
         let fresh = read_frame(run, i, mut beat, mut land)
         read_scene(run, answers - 8, i, mut beat, mut lens)
         if fresh { g.snap(mut lens, beat, bones[0], land, stage) } else { follow_dry(mut g, mut lens, beat, bones[0], land, stage) }
+        let home = beat.run.phase == .Delivery || beat.run.phase == .Done
+        own = home && (own || lens.aspect < 1.0 || beat.run.phase == .Done || beat.run.phase_time.to_f64() >= NUZZLE_TIME)
+        settled = if beat.run.phase == .Done { settled + beat.dt.to_f64() } else { 0.0 }
+        if own && settled < 1.0 { continue }
         crop_worst = std.f64.max(crop_worst, crop_gap(lens.crop, run, answers - 4, i))
         compare(mut worst, run, answers, i, lens, g.yaw)
     }

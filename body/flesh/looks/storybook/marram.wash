@@ -1,0 +1,58 @@
+fn place(p: vec3, bun: vec4, wind: vec3, gust: f32, time: f32) -> vec3 {
+    if FOLD {
+        let spread = smoothstep(0.35, 1.1, length(input.root.xyz - bun.xyz))
+        let shut = object.origin.xyz + input.shut.xyz * object.origin.w
+        return input.root.xyz + turn(mix(shut, p, spread)) * input.root.w
+    }
+    if OPEN {
+        if object.shore < 0 { return input.root.xyz + turn(p) * input.root.w }
+    }
+    let point = p
+    if OPEN && object.shore > 0 {
+        // The tall seed heads and stalks follow the same curve as the wind gathers them.
+        let rise = max(p.y, 0)
+        let bend = rise * rise
+        point.x += bend * 0.29
+        point.y -= bend * 0.083
+        if input.uv.x < 0.18 {
+            point.x *= 1.19
+            point.z *= 1.26
+        }
+    }
+    let world = blade(point, bun, wind, gust, time)
+    if TURF && input.press.w < 0 {
+        // The roots turn with the plant, the tips with the sea wind.
+        world += wind * (max(p.y, 0) * input.root.w * 0.33)
+    }
+    world
+}
+
+// The pale heads catch the last sun even where the blade beneath them falls into shade.
+fn leaf_light(ink: vec4, s: Slopes, turf: bool) -> vec3 {
+    let n = normalize(varying.normal)
+    let world = varying.world
+    let lit = visibility(world, n)
+    let tint = ink.rgb * varying.pigment
+    if OPEN && object.shore < 0 {
+        let detail = relief_of(s)
+        return fog(plant_light(world, facet(s, detail.rg), tint, detail.b, clamp(detail.a, 0.37, 0.97), false), world)
+    }
+    let seed = 0.0
+    let thin = 0.0
+    if OPEN && object.shore > 0 {
+        // The heads occupy one strip between the individual blades and the stalks.
+        let uv = varying.uv
+        thin = smoothstep(0.0016, 0.009, max(abs(s.x.x), abs(s.y.x)))
+        let ear = uv.x > 368.0 / 2048 && uv.x < 496.0 / 2048 && uv.y > 0.875
+        seed = if ear { 0.66 } else { smoothstep(0.26, 0.73, ink.r * 0.74 + ink.g * 0.26) * 0.63 }
+    }
+    let side = smoothstep(-0.39, 0.97, dot(n, frame.sun))
+    let low = 1 - smoothstep(0.19, 0.59, frame.sun.y)
+    let glow = vec3(1.74, 0.782, 0.159) * (seed * (0.26 + side * 0.74) * (0.46 + low * 0.54))
+    // The pale straw and the gold head meet in one midtone when the
+    // individual barbs are too narrow for the eye to separate.
+    let stalk = tint * (vec3(0.69, 0.96, 1.14) + frame.sun_color * (lit * (0.046 + side * 0.14)))
+    let blade = stalk + glow * (0.61 + lit * 0.39) + vec3(0.022, 0.021, 0.043)
+    let straw = vec3(0.48, 0.31, 0.12) * (0.55 + lit * 0.45) + glow * 0.15
+    fog(mix(blade, straw, thin * 0.76), world)
+}

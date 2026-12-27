@@ -103,19 +103,22 @@ priv fn Gap.widen(mut g: Gap, l: Life, film: Film, i: u64) {
     let flags = film.came[0][i].to_u32()
     let b: view marrow.Beat = l.beat
     let phase: u32 = match b.run.phase { .Title => 0, .Playing => 1, .Returning => 2, .Delivery => 3, .Done => 4 }
-    let bun = apart(b.bun.at, film, 1, i)
-    let eye = apart(b.lens.eye, film, 9, i)
-    let look = turned_by(b.lens.look, film, 12, i)
+    // At home with Rahn he goes a way of his own. The camera takes the same one until they nuzzle, and is back in the same place at the end.
+    let home = b.run.phase == .Delivery || b.run.phase == .Done
+    let nuzzles = b.run.phase == .Delivery && b.run.phase_time >= visit.moments()[5]
+    let bun = if home { 0.0 } else { apart(b.bun.at, film, 1, i) }
+    let eye = if nuzzles { 0.0 } else { apart(b.lens.eye, film, 9, i) }
+    let look = if nuzzles { 0.0 } else { turned_by(b.lens.look, film, 12, i) }
     let yaw = std.f64.abs(shortest(l.gaze.yaw - film.came[17][i].to_f64()))
-    let heading = std.f64.abs(shortest(b.bun.heading.to_f64() - film.came[7][i].to_f64()))
-    let along = std.f64.abs(b.along.to_f64() - film.came[18][i].to_f64())
+    let heading = if home { 0.0 } else { std.f64.abs(shortest(b.bun.heading.to_f64() - film.came[7][i].to_f64())) }
+    let along = if home { 0.0 } else { std.f64.abs(b.along.to_f64() - film.came[18][i].to_f64()) }
     g.bun = std.f64.max(g.bun, bun)
     g.eye = std.f64.max(g.eye, eye)
     g.look = std.f64.max(g.look, look)
     g.yaw = std.f64.max(g.yaw, yaw)
     g.heading = std.f64.max(g.heading, heading)
     g.along = std.f64.max(g.along, along)
-    let same = phase == flags & 7 && b.bun.grounded == (flags & 8 != 0) && b.bun.dashing == (flags & 16 != 0) && b.bun.glances == (flags & 32 != 0) && b.paused == (flags & 64 != 0)
+    let same = phase == flags & 7 && b.bun.grounded == (flags & 8 != 0) && b.bun.dashing == (flags & 16 != 0) && (home || b.bun.glances == (flags & 32 != 0)) && b.paused == (flags & 64 != 0)
     let still = b.run.clock == film.came[20][i] && std.f32.abs(b.wind.gust - film.came[22][i]) < 0.0001 && std.f32.abs(b.bun.wade - film.came[19][i]) < 0.001
     if !same || !still || bun > BUN_APART || eye > EYE_APART || look > LOOK_APART || along > ALONG_APART {
         if g.off == 0 { g.first = i * film.every }
@@ -137,7 +140,7 @@ priv fn hold_deeds(film: Film, mut next: u64, frame: u64, beat: marrow.Beat) nee
 priv fn what_number(what: marrow.What) -> u32 {
     let all: [marrow.What; 27] = [
         .Jump, .Hop, .Dash, .Land, .Bounce, .Ledge, .Berry, .Golden, .Haven, .Splash, .Scoop, .Dug, .SpoutWarns, .SpoutOpens
-        .SpoutCalms, .Ride, .Fell, .Returned, .Arrive, .Pour, .Eye, .Tail, .Eat, .Noses, .Sigh, .Curl, .End
+        .SpoutCalms, .Ride, .Fell, .Returned, .Arrive, .Pour, .Eye, .Tail, .Eat, .Nuzzle, .Sigh, .Curl, .End
     ]
     for i in 0..27 { if all[i] == what { return i.to_u32() } }
     27

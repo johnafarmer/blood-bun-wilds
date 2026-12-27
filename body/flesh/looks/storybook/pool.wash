@@ -1,0 +1,48 @@
+// Look through the shallows at the actual pebbles, stars and paws. The moving net lies on the bottom.
+fn fragment() {
+    let world = varying.world
+    let here = pixel.at / frame.size
+    let line = frame.eye - world
+    let away = length(line)
+    let view = line / away
+    let depth = world.y - varying.bed
+    let swell = material.ripples.sample(world.xz * 0.079 + frame.time * vec2(0.01, 0.007)).rgb
+    let fine = material.ripples.sample(world.zx * 0.27 + swell.rg * 0.083 - frame.time * vec2(0.016, 0.019)).rgb
+    let slope = ((swell.rg - 0.5) * 0.048 + (fine.rg - 0.5) * 0.042) * smoothstep(0, 0.12, depth)
+    let n = normalize(vec3(slope.x, 1, slope.y))
+    let mirror = pow(1 - saturate(dot(n, view) + 0.04), 5) * 0.79 + 0.036
+    let ray = reflect(-view, n)
+    let up = normalize(vec3(ray.x, abs(ray.y) + 0.06, ray.z))
+    let bed = world - view * (depth / max(view.y, 0.27))
+    let net = material.ripples.sample(bed.xz * 0.089 + swell.rg * 0.032 + vec2(0.004, -0.002) * frame.time).a
+    let day = daylight(clear_sky(vec3(0, 1, 0)))
+    let overhead = if ROOFED { vec3(0.007, 0.041, 0.064) } else { mix(vec3(0.071, 0.39, 0.76), clear_sky(up), 0.49) }
+    let reflection = if SEES { mirrored(material.behind, material.depth, world, up, overhead) } else { overhead }
+    let glass = if ROOFED { vec3(0.003, 0.053, 0.104) } else { vec3(0.013, 0.289, 0.355) }
+    let look = Look {
+        line, away, view, depth, body: glass, deeper: 3.6, day: if ROOFED { vec3(0.49) } else { day }
+        mirror, slope, light: 0.11
+    }
+    let seen = if SEES { bottom_seen(look, material.behind, material.depth, material.ripples, world, here) } else { bottom_painted(look) }
+    let edge = seen.drop + (fine.b - 0.5) * 0.021
+    let channel = smoothstep(0.02, 0.36, edge)
+    let clear = mix(seen.under * vec3(0.79, 1.03, 1.08), glass, channel * 0.53)
+    let lit = if ROOFED { vec3(0.032, 0.33, 0.44) } else { vec3(0.33, 0.265, 0.131) }
+    let web = smoothstep(0.023, 0.11, depth) * (1 - smoothstep(3, 10, away)) * net
+    let water = mix(clear + lit * web, reflection, mirror)
+    let rock = 1 - smoothstep(0.07, 0.38, varying.rock)
+    let rim = thread(edge, 0.026, 0.019) * (rock * 0.69 + 0.18)
+    let d = distance(frame.bun.xz, world.xz)
+    let ring = fract(frame.time * 0.58)
+    let arc = thread(d + slope.x * 0.5, 0.13 + ring * 0.46, 0.014) * (1 - ring) * smoothstep(0.07, 0.24, ring)
+    let white = max(rim * smoothstep(0.19, 0.67, swell.r), arc * 0.31)
+    let opacity = saturate(max(seen.cover, white)) * smoothstep(0, 0.013, depth)
+    if !SEES && !ROOFED {
+        // Leave the actual pebbles visible through a thin, stronger wash on Low.
+        let clear_depth = smoothstep(0.008, 0.124, depth)
+        water = mix(water, vec3(0.057, 0.252, 0.343) + lit * (0.68 * net), clear_depth * 0.88)
+        opacity = max(opacity, clear_depth * 0.813)
+    }
+    output.color = vec4(mix(water, vec3(1), white), opacity)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, opacity) }
+}

@@ -1,0 +1,99 @@
+/// Each trip for a look has two answers, the envelope and the contents. A late answer from another world is ignored.
+namespace flesh
+
+priv const FIRST_LOOK: i32 = 512
+priv const END_LOOK: i32 = 4094
+/// Nobody waits any longer.
+const LATE: i32 = 4094
+/// Milliseconds the first picture waits for the look once everything else for it is there. It is asked for together with the world, so it
+/// has nearly always come by then.
+priv const GRACE: f64 = 3000.0
+/// The first time the bag may be one the browser kept. That can be a refusal it kept as well, so the second time it is sent for afresh.
+priv const TRIES: u32 = 2
+
+pub fn for_look(code: i32) -> bool {
+    let n = if code < 0 { -code } else { code }
+    n >= FIRST_LOOK && n <= LATE
+}
+
+pub fn Looks.leave(mut l: Looks) {
+    if l.ink != 0 { std.hot.box_drop<stain.Sheet>(l.ink) }
+    l.ink = 0
+    l.here = 0
+    l.waiting = false
+    l.tries = 0
+    l.failed = false
+    l.until = 0.0
+    l.overdue = false
+}
+
+/// Everything but the look is there. From here on the page counts, once for each world.
+pub fn Looks.count_down(mut l: Looks) needs { veins.Page } {
+    if l.until > 0.0 { return }
+    l.until = veins.now() + GRACE
+    let mark = veins.Page.mark()
+    veins.send(veins.WINDOW, "setTimeout", [veins.at(veins.callback(LATE.to_u32())), GRACE])
+    veins.Page.drain(mark)
+}
+
+/// The bell rings. One that was set in another world is none, and a browser may ring a hair too soon.
+fn Looks.ring(mut l: Looks, now: f64) { if l.until > 0.0 && now >= l.until - 20.0 { l.overdue = true } }
+
+/// It did not come. While there is a try left it is asked for once more.
+fn Looks.miss(mut l: Looks) {
+    l.waiting = false
+    l.failed = l.tries >= TRIES
+}
+
+pub fn Looks.needs_bag(l: Looks) -> bool { l.wanted != 0 && l.wanted != l.here && !l.failed && !l.waiting }
+
+pub fn Looks.fetch(mut l: Looks, ledger: u64, world: str, folder: str) needs { veins.Page } {
+    let mark = veins.Page.mark()
+    defer veins.Page.drain(mark)
+    let name = "look-${LOOKS[l.wanted.to_u64()]}-$world"
+    l.code = if l.code == 0 || l.code + 2 >= END_LOOK { FIRST_LOOK } else { l.code + 2 }
+    l.tries += 1
+    let (code, nth) = (l.code.to_u32(), l.tries)
+    l.waiting = std.hot.with_box<Vec<u8>, bool>(ledger) { text => order_look(text, name, folder, code, nth) }
+    l.failed = !l.waiting
+}
+
+priv fn order_look(text: [u8], name: str, folder: str, code: u32, nth: u32) -> bool needs { veins.Page } {
+    let ledger = bank.open_ledger(text) ?? return false
+    let pos: u64 = 0
+    while ledger.next(mut pos) is .Some(entry) {
+        if !std.slice.eq(entry.name, name) { continue }
+        let sealed = veins.object()
+        veins.name(sealed, "integrity", std.text.from_utf8_lossy(entry.seal))
+        veins.name(sealed, "cache", bank.cache_for(nth))
+        let file = "$folder${std.text.from_utf8_lossy(entry.file)}"
+        veins.wait(veins.call(veins.WINDOW, "fetch", [veins.text(file), veins.at(sealed)]), code)
+        return true
+    }
+    false
+}
+
+pub fn Looks.hear(mut l: Looks, code: i32) needs { veins.Page } {
+    if code == LATE { return l.ring(veins.now()) }
+    let which = if code < 0 { -code } else { code }
+    if !l.waiting || (which != l.code && which != l.code + 1) { return }
+    let mark = veins.Page.mark()
+    defer veins.Page.drain(mark)
+    if code == l.code && veins.Page.number(veins.get(veins.EVENT, "ok")) != 0.0 {
+        return veins.wait(veins.call(veins.EVENT, "arrayBuffer", []), (code + 1).to_u32())
+    }
+    l.miss()
+    if code < 0 || code == l.code { return }
+    let bytes = veins.new("Uint8Array", [veins.at(veins.EVENT)])
+    let data = Vec.zeroed_u8(veins.Page.number(veins.get(bytes, "length")).to_u64())
+    veins.send(veins.MEMORY, "set", [veins.at(bytes), veins.Page.bytes(data).to_f64()])
+    let strip = LightStrip {}
+    let .Some(start) = strip.read(data) else { return }
+    let .Some(sheet) = stain.sheet(data[start..data.len()]) else { return }
+    l.strip = strip
+    if l.ink != 0 { std.hot.box_drop<stain.Sheet>(l.ink) }
+    l.ink = std.hot.box_new(move sheet)
+    l.here = l.wanted
+    l.tries = 0
+    l.failed = false
+}

@@ -1,0 +1,284 @@
+/// The end of every path, a sixtieth at a time: where both dogs' heads are, and that they come together as brothers do. Bun arrives from
+/// every side, in all three worlds, by the same steps and the same camera as in the game.
+namespace heart
+
+/// Sides he comes from, and sixtieths from then on: the whole scene and a little of their sleep.
+priv const SIDES: u64 = 8
+priv const WHOLE: u64 = 1020
+
+/// The least room between the two muzzles, in meters. They nuzzle cheek to neck, side by side, and never nearer than this in front.
+priv const A_HAND: f32 = 0.14
+/// And while they look at each other over the berries.
+priv const FACE_TO_FACE: f32 = 0.22
+/// The least between Rahn's nose and Bun's back half, and how near it counts as turned to it, within so much of straight ahead.
+priv const CLEAR: f32 = 0.33
+priv const CLOSE_BY: f32 = 0.55
+priv const TOWARD: f32 = 0.7
+
+/// In the picture there is always this much air left between them, measured at Rahn's nose. On a wide screen, on a phone held upright
+/// and on one held flat.
+priv const AIR: f32 = 0.02
+priv const SCREENS: [f32; 3] = [1.7777778, 0.46, 2.16]
+
+/// Points on a dog as he stands in his model, and the joint each hangs on.
+priv struct Mark { joint: str, at: math.Vec3 }
+
+priv const BUN_MUZZLE: [Mark; 4] = [
+    Mark { joint: "Head", at: math.Vec3 { y: 0.49, z: 0.446 } }, Mark { joint: "Head", at: math.Vec3 { x: 0.045, y: 0.44, z: 0.4 } }
+    Mark { joint: "Head", at: math.Vec3 { x: -0.045, y: 0.44, z: 0.4 } }, Mark { joint: "Jaw", at: math.Vec3 { y: 0.385, z: 0.4 } }
+]
+priv const RAHN_MUZZLE: [Mark; 4] = [
+    Mark { joint: "Head", at: math.Vec3 { y: 0.65, z: 0.652 } }, Mark { joint: "Head", at: math.Vec3 { x: 0.07, y: 0.6, z: 0.59 } }
+    Mark { joint: "Head", at: math.Vec3 { x: -0.07, y: 0.6, z: 0.59 } }, Mark { joint: "Jaw", at: math.Vec3 { y: 0.54, z: 0.58 } }
+]
+priv const BUN_BACK: [Mark; 6] = [
+    Mark { joint: "Nub", at: math.Vec3 { y: 0.367, z: -0.27 } }, Mark { joint: "Pelvis", at: math.Vec3 { y: 0.4, z: -0.16 } }
+    Mark { joint: "Pelvis", at: math.Vec3 { x: 0.1, y: 0.32, z: -0.16 } }, Mark { joint: "Pelvis", at: math.Vec3 { x: -0.1, y: 0.32, z: -0.16 } }
+    Mark { joint: "BackPawL", at: math.Vec3 { x: 0.072, y: 0.04, z: -0.174 } }, Mark { joint: "BackPawR", at: math.Vec3 { x: -0.072, y: 0.04, z: -0.174 } }
+]
+
+/// The same as the camera sees them: round spots, coat and all, big enough to leave no gap between one and the next.
+priv struct Blot { mark: Mark, wide: f32 }
+
+priv fn blot(joint: str, x: f32, y: f32, z: f32, wide: f32) -> Blot { Blot { mark: Mark { joint: joint.clone(), at: math.Vec3 { x, y, z } }, wide } }
+
+priv fn bun_face() -> Vec<Blot> {
+    [blot("Head", 0.0, 0.49, 0.43, 0.03), blot("Head", 0.04, 0.45, 0.39, 0.045), blot("Head", -0.04, 0.45, 0.39, 0.045), blot("Jaw", 0.0, 0.4, 0.38, 0.05)]
+}
+
+priv fn rahn_face() -> Vec<Blot> {
+    [blot("Head", 0.0, 0.65, 0.63, 0.04), blot("Head", 0.06, 0.61, 0.57, 0.06), blot("Head", -0.06, 0.61, 0.57, 0.06), blot("Jaw", 0.0, 0.54, 0.55, 0.07)]
+}
+
+priv fn bun_behind() -> Vec<Blot> {
+    let out = [blot("Nub", 0.0, 0.367, -0.25, 0.035), blot("Pelvis", 0.0, 0.36, -0.16, 0.08), blot("Pelvis", 0.05, 0.28, -0.17, 0.08), blot("Pelvis", -0.05, 0.28, -0.17, 0.08)]
+    for (side, x) in [("L", 0.072f32), ("R", -0.072f32)] {
+        out.push(blot("Thigh$side", x, 0.22, -0.15, 0.07))
+        out.push(blot("Shin$side", x, 0.15, -0.18, 0.05))
+        out.push(blot("Hock$side", x, 0.09, -0.2, 0.04))
+        out.push(blot("BackPaw$side", x, 0.04, -0.17, 0.045))
+    }
+    out
+}
+
+/// Both dogs, and how their models count their joints.
+priv struct Pair { bun: dogs.Bun = dogs.Bun {}, rahn: dogs.Rahn = dogs.Rahn {}, shapes: [dogs.Skeleton; 2] = [dogs.Skeleton {}, dogs.Skeleton {}] }
+
+/// One sixtieth of the scene, in the world.
+@derive(Copy)
+priv struct Seen {
+    at: f32 = 0.0
+    bun: [math.Vec3; 4] = [math.Vec3 {}; 4]
+    rahn: [math.Vec3; 4] = [math.Vec3 {}; 4]
+    back: [math.Vec3; 6] = [math.Vec3 {}; 6]
+    /// The middle of each head and of each pair of hips, and the way each nose points.
+    heads: [math.Vec3; 2] = [math.Vec3 {}; 2]
+    hips: [math.Vec3; 2] = [math.Vec3 {}; 2]
+    looks: [math.Vec3; 2] = [math.Vec3 {}; 2]
+    /// Meters from the middle of Bun to the nearest trunk, stone or wall.
+    room: f64 = 0.0
+    /// Room in the picture between Bun's muzzle and Rahn's, and between his back half and Rahn's muzzle, in meters at Rahn's nose. Below
+    /// zero one covers the other.
+    faces: f32 = 0.0
+    behind: f32 = 0.0
+    /// Bun's head and his hips are both in the picture.
+    in_sight: bool = false
+}
+
+priv fn mark_on(pose: dogs.Pose, shape: dogs.Skeleton, m: Mark) -> math.Vec3 {
+    for joint in 0..shape.hinges.len() {
+        if shape.hinges[joint].there && dogs.joint_name(joint) == m.joint {
+            return pose.place.transform_point3(pose.bones[shape.hinges[joint].number.to_u64()].transform_point3(m.at))
+        }
+    }
+    math.Vec3 { y: -1000.0 }
+}
+
+priv fn look_at_them(p: Pair, at: f32) -> Seen {
+    let s = Seen { at }
+    for i in 0u64..4 {
+        s.bun[i] = mark_on(p.bun.pose, p.shapes[0], BUN_MUZZLE[i])
+        s.rahn[i] = mark_on(p.rahn.pose, p.shapes[1], RAHN_MUZZLE[i])
+    }
+    for i in 0u64..6 { s.back[i] = mark_on(p.bun.pose, p.shapes[0], BUN_BACK[i]) }
+    s.heads = [mark_on(p.bun.pose, p.shapes[0], Mark { joint: "Head", at: math.Vec3 { y: 0.49, z: 0.25 } })
+        mark_on(p.rahn.pose, p.shapes[1], Mark { joint: "Head", at: math.Vec3 { y: 0.7, z: 0.38 } })]
+    s.hips = [mark_on(p.bun.pose, p.shapes[0], Mark { joint: "Pelvis", at: math.Vec3 { y: 0.34, z: -0.15 } })
+        mark_on(p.rahn.pose, p.shapes[1], Mark { joint: "Pelvis", at: math.Vec3 { y: 0.48, z: -0.23 } })]
+    s.looks = [s.bun[0].sub(s.heads[0]).normalize_or_zero(), s.rahn[0].sub(s.heads[1]).normalize_or_zero()]
+    s
+}
+
+/// How much room there is between two sets of spots in the picture. Whatever is behind the lens is not in it.
+priv fn apart_in_picture(lens: marrow.Lens, p: Pair, a: [Blot], b: [Blot]) -> f32 {
+    let back = lens.look.conjugate()
+    let least: f32 = 1000.0
+    for y in b {
+        let there = back.mul_vec3(mark_on(p.rahn.pose, p.shapes[1], y.mark).sub(lens.eye))
+        for x in a {
+            let here = back.mul_vec3(mark_on(p.bun.pose, p.shapes[0], x.mark).sub(lens.eye))
+            if here.z > -0.05 || there.z > -0.05 { continue }
+            let big = there.z / here.z
+            let far = math.Vec2.new(here.x * big - there.x, here.y * big - there.y).length()
+            least = std.f32.min(least, far - x.wide * big - y.wide)
+        }
+    }
+    least
+}
+
+/// Whether a place is inside the picture.
+priv fn shows(lens: marrow.Lens, at: math.Vec3) -> bool {
+    let p = lens.look.conjugate().mul_vec3(at.sub(lens.eye))
+    let high = -p.z * std.f32.tan(lens.fov * 0.5)
+    p.z < 0.0 && std.f32.abs(p.y) < high && std.f32.abs(p.x) < high * lens.aspect
+}
+
+/// Sets him down just inside the ring round Rahn, on one side, looking at him.
+@inline(never)
+priv fn come_from(mut l: Life, mut p: Pair, floor: skeleton.Floor, side: u64, clock: f64) {
+    l.play(floor)
+    l.set_paused(false)
+    // A step at the start of the path, so nothing of the last time is left.
+    let _ = l.tick(clock)
+    for i in 1..4 {
+        let _ = l.tick(clock + i.to_f64() / 60.0)
+        l.live(floor, marrow.Wish {})
+    }
+    l.outing.rules.run.berries = 5
+    let goal = l.bones.goal
+    let turn = side.to_f32() * std.f32.TAU / SIDES.to_f32()
+    let (s, c) = std.f32.sin_cos(turn)
+    let away = goal.radius * 0.97
+    l.set_down(floor, goal.at.add(math.Vec3 { x: s * away, y: 0.05, z: c * away }), turn + std.f32.PI)
+    p.bun.start(p.shapes[0], l.bones.spawn.at, visit.moments())
+    p.rahn.start(p.shapes[1], goal, l.beat.along, visit.moments())
+}
+
+/// One sixtieth. Below zero until he has arrived.
+@inline(never)
+priv fn watch(mut l: Life, mut p: Pair, floor: skeleton.Floor, clock: f64) -> f32 {
+    let _ = l.tick(clock)
+    l.live(floor, marrow.Wish {})
+    let low = l.bones.goal.at.y.to_f64() + 0.05
+    p.bun.update(l.beat, false) { _, _ => low }
+    p.rahn.update(l.beat)
+    match l.beat.run.phase { .Delivery => l.beat.run.phase_time, .Done => visit.moments()[8], _ => -1.0 }
+}
+
+@inline(never)
+priv fn room_about(mut l: Life, at: math.Vec3) -> f64 { l.yard.probe(l.outing.place(l.bones), at.x.to_f64(), at.y.to_f64(), at.z.to_f64()) }
+
+@inline(never)
+priv fn lens_of(mut l: Life) -> marrow.Lens { l.beat.lens }
+
+/// All of it, from one side.
+priv fn whole_scene(mut lives: Vec<Life>, mut pairs: Vec<Pair>, floor: skeleton.Floor, side: u64) -> Vec<Seen> {
+    let began = 100.0 * (side + 1).to_f64()
+    come_from(mut lives[0], mut pairs[0], floor, side, began)
+    let out = Vec.with_capacity<Seen>(WHOLE)
+    let (faces, rahn, behind) = (bun_face(), rahn_face(), bun_behind())
+    let clock: f64 = began + 0.05
+    while out.len() < WHOLE && clock < began + 30.0 {
+        clock += 1.0 / 60.0
+        let t = watch(mut lives[0], mut pairs[0], floor, clock)
+        if t < 0.0 { continue }
+        let seen = look_at_them(pairs[0], t)
+        seen.faces = apart_in_picture(lens_of(mut lives[0]), pairs[0], faces, rahn)
+        seen.behind = apart_in_picture(lens_of(mut lives[0]), pairs[0], behind, rahn)
+        seen.in_sight = shows(lens_of(mut lives[0]), seen.heads[0]) && shows(lens_of(mut lives[0]), seen.hips[0])
+        seen.room = room_about(mut lives[0], seen.hips[0])
+        out.push(seen)
+    }
+    out
+}
+
+priv fn gap(a: [math.Vec3], b: [math.Vec3]) -> f32 {
+    let least: f32 = 1000.0
+    for p in a { for q in b { least = std.f32.min(least, p.distance(q)) } }
+    least
+}
+
+priv fn angle(a: math.Vec3, b: math.Vec3) -> f32 { std.f32.acos(marrow.clamp(a.dot(b), -1.0, 1.0)) }
+
+/// The first thing in a whole scene that is not as it should be.
+priv fn wrong_in(all: [Seen]) -> Option<str> {
+    let score = visit.moments()
+    // From here on they are side by side, cheek to cheek.
+    let leans = score[5] + 0.64 * (score[6] - score[5])
+    if all.len() != WHOLE { return .Some("it stopped after ${all.len()} sixtieths") }
+    for i in 0..all.len() {
+        let s = all[i]
+        let near = gap(s.bun, s.rahn)
+        if near < A_HAND { return .Some("at ${s.at} s the muzzles are $near m from each other") }
+        // Nose toward nose they stay farther apart. Side by side they may be close.
+        if s.looks[0].dot(s.looks[1]) < -0.4 && near < FACE_TO_FACE { return .Some("at ${s.at} s they are face to face at $near m") }
+        // What the player sees is flat, so one may be far in front of the other and still seem to touch him.
+        if s.at > score[1] && s.at < leans && s.faces < AIR { return .Some("at ${s.at} s Bun's muzzle meets Rahn's in the picture, with ${s.faces} m between them") }
+        if s.at > score[1] && s.behind < AIR { return .Some("at ${s.at} s Bun's back half meets Rahn's nose in the picture, with ${s.behind} m between them") }
+        // Coming in through a door the camera needs a moment longer than he does.
+        if s.at > score[2] + 0.6 && !s.in_sight { return .Some("at ${s.at} s Bun is not in the picture") }
+        let behind = gap(s.rahn, s.back)
+        if behind < CLEAR { return .Some("at ${s.at} s Rahn's nose is $behind m from Bun's back half") }
+        let to_back = s.hips[0].sub(s.rahn[0])
+        if to_back.length() < CLOSE_BY && angle(s.looks[1], to_back.normalize_or_zero()) < TOWARD { return .Some("at ${s.at} s Rahn's nose points at Bun's back half") }
+        // From the berries until he comes round he has room about him, all the way round his circle.
+        if s.at > score[4] && s.at < score[5] && gap(s.back, s.rahn) < 0.5 { return .Some("at ${s.at} s there is too little room for his circle") }
+        if s.at > score[1] && s.room < 0.12 { return .Some("at ${s.at} s Bun is ${s.room} m from something solid") }
+        if i == 0 || s.at < 0.1 { continue }
+        let was = all[i - 1]
+        for k in 0u64..2 {
+            let far = if k == 0 { 0.16 } else { 0.02 }
+            let most = if k == 0 { 0.24 } else { 0.06 }
+            if s.heads[k].distance(was.heads[k]) > far || s.hips[k].distance(was.hips[k]) > far { return .Some("at ${s.at} s ${if k == 0 { "Bun" } else { "Rahn" }} jumps") }
+            if angle(s.looks[k], was.looks[k]) > most { return .Some("at ${s.at} s ${if k == 0 { "Bun" } else { "Rahn" }}'s head flicks round by ${angle(s.looks[k], was.looks[k])}") }
+        }
+    }
+    let end = all[all.len() - 1]
+    // Asleep they lie the same way round, head by head and hip by hip.
+    let bun = end.heads[0].sub(end.hips[0]).normalize_or_zero()
+    let rahn = end.heads[1].sub(end.hips[1]).normalize_or_zero()
+    if bun.dot(rahn) < 0.8 { return .Some("they do not lie the same way round") }
+    if end.heads[0].distance(end.heads[1]) > 0.45 { return .Some("their heads are ${end.heads[0].distance(end.heads[1])} m apart in their sleep") }
+    if end.hips[0].distance(end.hips[1]) > end.hips[0].distance(end.heads[1]) { return .Some("Bun's back half is nearer to Rahn's head than to his hip") }
+    .None
+}
+
+/// Rubbing his head on him: how near the two heads come while they nuzzle.
+priv fn nearest_heads(all: [Seen]) -> f32 {
+    let score = visit.moments()
+    let least: f32 = 1000.0
+    for s in all { if s.at > score[5] && s.at < score[7] { least = std.f32.min(least, s.heads[0].distance(s.heads[1])) } }
+    least
+}
+
+priv fn end_of(world: skeleton.World) needs { std.sys.Fs, std.test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, skeleton.UnknownFooting, skeleton.Fracture, dogs.Torn } {
+    let lives: Vec<Life> = []
+    raise(world, mut lives)?
+    let floor = world.floor()
+    lives[0].stage = staging_of(world)
+    lives[0].open(floor)
+    let pairs: Vec<Pair> = [Pair {}]
+    let _ = dogs.read_bones(std.sys.Fs.read("body/dogs/fixtures/bun.bones")?, mut pairs[0].shapes[0])?
+    let _ = dogs.read_bones(std.sys.Fs.read("body/dogs/fixtures/rahn.bones")?, mut pairs[0].shapes[1])?
+    for screen in SCREENS {
+        lives[0].lens.aspect = screen
+        for side in 0..SIDES {
+            let all = whole_scene(mut lives, mut pairs, floor, side)
+            if wrong_in(all) is .Some(what) { std.test.fail_msg("${world.id()}, coming from side $side, on a screen $screen as wide as high: $what") }
+            // And they do nuzzle: head against head.
+            assert nearest_heads(all) < 0.34
+        }
+    }
+}
+
+@tag("native")
+test "under the oak Bun watches Rahn eat, turns for joy, nuzzles his cheek and sleeps head by head with him" {
+    provide { std.sys.Host } { end_of(.Forest)? }
+}
+
+@tag("native")
+test "on the beach as well, from whatever side he comes" { provide { std.sys.Host } { end_of(.Coast)? } }
+
+@tag("native")
+test "and in the cabin" { provide { std.sys.Host } { end_of(.Peaks)? } }

@@ -1,0 +1,29 @@
+// The strip supplies the blue of the shade and the color left in the sun at this bend.
+fn powder_light(world: vec3, n: vec3, lit: f32, sky: f32) -> vec3 {
+    let up = saturate(n.y * 0.5 + 0.5)
+    let facing = smoothstep(-0.15, 0.88, dot(n, frame.sun))
+    let open = 0.67 + 0.33 * sky
+    let day = smoothstep(1.65, 4.8, frame.sun_color.r)
+    let shade = frame.bounce * (0.31 + up * 0.53) * open
+    let under = vec3(0.019, 0.024, 0.057) * (1 - up * 0.61)
+    let edge = 1 - abs(dot(n, normalize(frame.eye - world)))
+    let rim = smoothstep(0.58, 0.93, edge)
+    let gold = frame.sun_color * vec3(0.279, 0.201, 0.161)
+    let hit = lit * (0.13 + facing * 0.69 + rim * 0.19) * (0.21 + up * 0.79)
+    shade + under + gold * (hit * mix(0.48, 1, day) + facing * rim * 0.055)
+}
+
+// Thin air above the trunks, denser at the bottom of the valley.
+fn fog(color: vec3, world: vec3) -> vec3 {
+    let line = world - frame.eye
+    let d = length(line)
+    let ray = line / max(d, 0.001)
+    let low = smoothstep(0.024, 0.29, 0.33 - frame.sun.y)
+    let ray_to_sun = normalize(frame.sun - vec3(0, low * 0.19, 0))
+    let toward = pow(saturate(dot(ray, ray_to_sun)), 297)
+    let gold = frame.sun_color * vec3(0.179, 0.092, 0.034) * (toward * smoothstep(4, 12, d) * smoothstep(1.85, 5, frame.sun_color.r))
+    let hollow = 1 - smoothstep(-3, 11, world.y - frame.eye.y)
+    let near = max(d - 4, 0)
+    let veil = (1 - exp(-near * near * frame.density * (0.53 + hollow * 1.54))) * 0.78
+    mix(color, air_light(ray), veil) + gold
+}

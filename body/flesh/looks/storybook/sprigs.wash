@@ -1,0 +1,21 @@
+// Lift the snow only. Stems still bend and let go of their load when brushed.
+fn place(p: vec3, bun: vec4, wind: vec3, gust: f32, time: f32) -> vec3 {
+    let point = p
+    if SNOW && input.point.w > 0 {
+        let thick = min(0.039, object.origin.y * 0.154)
+        point += (input.normal.xyz * vec3(1.37, 0.68, 1.37) - vec3(0, 0.13, 0)) * thick
+    }
+    blade(point, bun, wind, gust, time)
+}
+
+fn leaf_light(ink: vec4, s: Slopes, turf: bool) -> vec3 {
+    let p = varying.world
+    let n = normalize(varying.normal)
+    let lit = visibility(p, n)
+    if SNOW {
+        if varying.load.x > 0.5 { return fog(powder_light(p, n, lit, varying.load.z), p) }
+    }
+    let warm = frame.sun_color * (lit * (0.067 + 0.074 * abs(dot(n, frame.sun))))
+    let base = ink.rgb * varying.pigment * (vec3(0.71, 0.63, 0.74) + warm) + vec3(0.036, 0.018, 0.026)
+    fog(base, p)
+}

@@ -26,9 +26,9 @@ fn Twigs.new(kind: Leaf) -> Twigs {
     Twigs { kind, side: n, color: [0u8 for _ in 0..n*n*16], relief: [0u8 for _ in 0..n*n*16] }
 }
 
-fn Twigs.paint(mut t: Twigs, flowering: bool = false) {
+fn Twigs.paint(mut t: Twigs, flowering: bool = false, leaf_span: f32 = 1.0) {
     let n = t.side
-    let shoot = spray_tile(t.kind, t.count.to_u32(), n)
+    let shoot = spray_tile(t.kind, t.count.to_u32(), n, leaf_span)
     if flowering { heath_detail(mut shoot, t.count) }
     let left = (t.count % 2) * n
     let top = (t.count / 2) * n
@@ -98,4 +98,18 @@ fn dress(mut points: [bank.Scab], parent: [u32], kind: Leaf, middle: bool, world
         points[i].uv = [((side + 65535 * (id%2))/2).to_u16(), ((v + 65535 * (id/2))/2).to_u16()]
         points[i].at[3] = 1 + (dice.next() * 32766.0).to_i16()
     }
+}
+
+// Each shoot has one wind phase. Leave whole gaps between the broad
+// sprays in both the tree and its shadow. Wood always has phase zero.
+fn space_shoots(mut tray: bank.Tray, gap: f32) {
+    let edge = (gap * 32767.0).to_i16()
+    let n = 0u64
+    for i in 0..tray.wide_corners.len()/3 {
+        let phase = tray.scabs[tray.wide_corners[i*3].to_u64()].at[3]
+        if phase > 0 && phase < edge { continue }
+        for j in 0..3 { tray.wide_corners[n+j] = tray.wide_corners[i*3+j] }
+        n += 3
+    }
+    tray.wide_corners.truncate(n)
 }

@@ -1,0 +1,90 @@
+/// The empty name always means the picture that comes with the game. A save may know a name this page does not.
+namespace flesh
+
+pub const LOOKS: [str; 2] = ["", "storybook"]
+
+pub fn look_named(name: str) -> u32 {
+    for i in 0..LOOKS.len() { if LOOKS[i] == name { return i.to_u32() } }
+    0
+}
+
+@repr(u8) @derive(Copy, Eq)
+pub enum LookStatus { Ready, Loading, Failed }
+
+/// A choice belongs to the player. A recording only knows the look it was made with.
+@repr(C)
+pub struct Looks {
+    wanted: u32 = 0
+    here: u32 = 0
+    pub ink: u64 = 0
+    strip: LightStrip = LightStrip {}
+    code: i32 = 0
+    waiting: bool = false
+    /// How often its bag was asked for.
+    tries: u32 = 0
+    pub failed: bool = false
+    /// When the first picture stops waiting for it, on the page's clock, or 0 while nobody counts. Then the page opens without it.
+    until: f64 = 0.0
+    overdue: bool = false
+}
+
+pub fn Looks.choose(mut l: Looks, name: str) {
+    let which = look_named(name)
+    if l.wanted == which { return }
+    l.waiting = false
+    l.tries = 0
+    l.wanted = which
+    l.failed = false
+}
+
+/// The first picture of a world waits for it: it was chosen, it may still come, and nobody has waited too long.
+pub fn Looks.is_awaited(l: Looks) -> bool { l.wanted != 0 && l.wanted != l.here && !l.failed && !l.overdue }
+
+pub fn Looks.ready(l: Looks) -> u32 { if l.failed || l.wanted != l.here { 0 } else { l.wanted } }
+
+pub fn Looks.status(l: Looks, shown: u32) -> LookStatus {
+    if l.failed { .Failed } else if l.wanted == shown { .Ready } else { .Loading }
+}
+
+/// Sizes for the pictures made as a recording opens.
+@derive(Copy)
+pub struct Brush {
+    pub look: u32 = 0
+    pub leaf_span: f32 = 1.0
+    pub crown_distance: f32 = 1.0
+    pub fir_distance: f32 = 1.0
+    pub shoot_gap: f32 = 0.0
+    pub part_plants: bool = false
+}
+
+pub fn brush(id: u32, tier: Tier) -> Brush {
+    let b = match LOOKS[id.to_u64()] {
+        "storybook" => looks.storybook.brush(tier)
+        _ => Brush {}
+    }
+    b.look = id
+    b
+}
+
+/// One mark for the whole plant, shared by every distance and every draw.
+pub fn Brush.meadow(b: Brush, plant: str) -> f32 {
+    match LOOKS[b.look.to_u64()] {
+        "storybook" => looks.storybook.meadow(plant)
+        _ => 0.0
+    }
+}
+
+pub fn look_lights(name: str, world: str) -> Vec<Wash> {
+    match name {
+        "storybook" => looks.storybook.lights(world)
+        _ => []
+    }
+}
+
+/// Only the packer asks which programs to make. The page asks for one sealed bag by name.
+pub fn look_programs(name: str, world: str) -> Vec<(str, str)> {
+    match name {
+        "storybook" => looks.storybook.programs(world)
+        _ => []
+    }
+}

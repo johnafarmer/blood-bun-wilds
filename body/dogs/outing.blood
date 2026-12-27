@@ -276,3 +276,19 @@ pub fn Stray.widen(mut s: Stray, more: Stray) {
 
 /// Back to the first frame.
 pub fn Outing.rewind(mut o: Outing) { o.next = 0 }
+
+/// The longest his left and right legs ever are, in front and behind, from the chest or the hips to the farthest joint, in meters. That
+/// is what `legs_reach` gives, over every run written down and tens of thousands of the wildest romps.
+pub const LONGEST_LEGS: [f64; 4] = [0.8, 0.8, 0.42, 0.42]
+
+/// How far the farthest joint of each leg is from the chest or the hips it hangs on: his left and right in front, then behind.
+pub fn Bun.legs_reach(d: Bun) -> [f64; 4] {
+    let out: [f64; 4] = [0.0; 4]
+    for i in 0u64..4 {
+        let l = d.legs[i]
+        let from = d.rig.joints[if l.front { CHEST } else { PELVIS }].at
+        if l.front { out[i] = d.rig.joints[l.blade].at.minus(from).length() }
+        for joint in [l.upper, l.lower, l.end, l.paw] { out[i] = bigger(out[i], d.rig.joints[joint].at.minus(from).length()) }
+    }
+    out
+}

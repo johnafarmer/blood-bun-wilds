@@ -8,7 +8,7 @@ priv enum View { Lens, Sun, WinterSun }
 priv fn reaching(b: Batch, rows: [f32], view: flesh.Window, eye: View) -> u32 {
     let n = b.count
     while n > 0 {
-        let i = (b.from + n - 1).to_u64() * 12
+        let i = (b.from + n - 1).to_u64() * 16
         let press = rows[i + 9]
         // A crown can finish giving up its shade before its color fades.
         if eye == .Lens || !b.tree || press < 1.0 {
@@ -33,7 +33,7 @@ fn trim_rows(g: Growth, mut film: flesh.Film, view: flesh.Window, lens: marrow.L
     // camera draw first, then give each sun map its own share of the rows.
     if !g.mountain {
         for b in g.batches[0..g.batch_count.to_u64()] {
-            if b.tree && !b.last && b.count > 0 && b.ball.w > 0.0 {
+            if b.tree && !b.casts && !b.last && b.count > 0 && b.ball.w > 0.0 {
                 film.instances(b.flow, reaching(b, g.poses, view, .Lens))
             }
         }
@@ -43,8 +43,10 @@ fn trim_rows(g: Growth, mut film: flesh.Film, view: flesh.Window, lens: marrow.L
         let map = flesh.window(g.budget.fit_sun(lens, sun, i))
         for b in g.batches[0..g.batch_count.to_u64()] {
             // Checkpoint bushes spread out from the root as they open.
-            if !b.casts || b.count == 0 || b.ball.w <= 0.0 { continue }
-            film.casters(b.flow, i, reaching(b, g.poses, map, eye))
+            if !b.casts || b.count == 0 { continue }
+            let batch = b
+            if !b.tree { batch.count = b.shaded }
+            film.casters(b.flow, i, if b.ball.w > 0.0 { reaching(batch, g.poses, map, eye) } else { batch.count })
         }
     }
 }
@@ -52,29 +54,29 @@ fn trim_rows(g: Growth, mut film: flesh.Film, view: flesh.Window, lens: marrow.L
 test "a bent stem reaches the map and a faded tip lets it go" {
     let view = flesh.window(math.Mat4.IDENTITY)
     let b = Batch { count: 3, from: 1, ball: math.Vec4 { w: 0.2 } }
-    let rows = [0.0f32; 48]
+    let rows = [0.0f32; 64]
     for j in 1u64..4 {
-        let i = j * 12
-        pose(mut rows[i..i + 12], math.Vec3.new(j.to_f32() - 0.1, 0.0, 0.5), 1.0, math.Quat.IDENTITY)
+        let i = j * 16
+        pose(mut rows[i..i + 16], math.Vec3.new(j.to_f32() - 0.1, 0.0, 0.5), 1.0, math.Quat.IDENTITY)
     }
     assert reaching(b, rows, view, .Sun) == 1
-    rows[32] = -0.8
+    rows[40] = -0.8
     assert reaching(b, rows, view, .Sun) == 2
-    rows[32] = 0.0
-    rows[35] = 0.3
+    rows[40] = 0.0
+    rows[43] = 0.3
     assert reaching(b, rows, view, .WinterSun) == 2
     b.tree = true
-    rows[33] = 1.0
+    rows[41] = 1.0
     assert reaching(b, rows, view, .WinterSun) == 1
-    rows[21] = 1.0
+    rows[25] = 1.0
     assert reaching(b, rows, view, .WinterSun) == 0
 }
 
 test "a trunk behind the lens still casts while a visible crown gives up its shade" {
     let b = Batch { count: 2, tree: true, ball: math.Vec4 { w: 0.5 } }
-    let rows = [0.0f32; 24]
-    pose(mut rows[0..12], math.Vec3 { z: 0.5 }, 1.0, math.Quat.IDENTITY)
-    pose(mut rows[12..24], math.Vec3 { x: 5.0, z: 0.5 }, 1.0, math.Quat.IDENTITY)
+    let rows = [0.0f32; 32]
+    pose(mut rows[0..16], math.Vec3 { z: 0.5 }, 1.0, math.Quat.IDENTITY)
+    pose(mut rows[16..32], math.Vec3 { x: 5.0, z: 0.5 }, 1.0, math.Quat.IDENTITY)
     rows[9] = 1.0
     let lens = flesh.window(math.Mat4.IDENTITY)
     let sun = flesh.window(math.Mat4.from_translation(math.Vec3 { x: -5.0 }))

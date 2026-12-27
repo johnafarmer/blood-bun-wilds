@@ -1,0 +1,23 @@
+// The curtain rises in a long fold above the rim of the valley.
+// Sky and ice use the same direction on the map.
+fn northern_lights(lights: texture, ray: vec3) -> vec3 {
+    let high = max(ray.y, 0)
+    let fold = 1 - smoothstep(-0.75, 0.84, ray.x + ray.z * 0.28)
+    let lift = (0.012 + fold * 0.173) * (1 - smoothstep(0.21, 0.82, high))
+    let raised = ray.xz * (RIM / (1 + high - lift))
+    lights.sample_level(vec2(raised.x, -raised.y) * 0.5 + 0.5, 0).rgb * vec3(0.78, 0.98, 1.31)
+}
+
+// The last band of apricot lives below a wash of lilac. Night still brings its stars and northern lights.
+fn evening(ray: vec3, zenith: vec3, horizon: vec3, glow: vec3) -> vec3 {
+    let high = max(ray.y, 0)
+    let toward = saturate(dot(ray, frame.sun))
+    let warm = pow(toward, 5)
+    let late = mix(vec3(1.32, 0.417, 0.247), vec3(0.263, 0.188, 0.463), smoothstep(0.006, 0.354, high))
+    let gold = vec3(2.36, 0.883, 0.289) * pow(toward, 98) + vec3(0.261, 0.069, 0.017) * warm
+    let blue = mix(vec3(0.006, 0.093, 0.191), vec3(0.001, 0.022, 0.087), smoothstep(0, 0.32, high))
+    let night = 1 - smoothstep(0.93, 2.67, frame.sun_color.r)
+    let twilit = mix(mix(horizon, zenith, sqrt(saturate(high * 1.45))), glow, warm * exp(high * -4.2) * 0.85)
+    let dark = mix(twilit, blue, night)
+    mix(dark, late + gold, smoothstep(2.1, 7.3, frame.sun_color.r))
+}

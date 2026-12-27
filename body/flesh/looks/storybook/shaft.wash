@@ -1,0 +1,33 @@
+// A few breaks in the canopy above the path. The eye ray must reach the light before hitting the bank.
+fn sunbreak(ray: vec3, far: f32) -> f32 {
+    let meadow = frame.eye.z > -40
+    let oak = frame.eye.z < -360
+    let source = if meadow { vec3(-6.48, 3.06, 9.15) } else { if oak { vec3(-18.84, 7.07, -418.53) } else { vec3(-8.52, -0.61, -123.12) } }
+    let d = source - frame.eye
+    let along = dot(d, ray)
+    let beam = normalize(if oak { vec3(-0.84, -0.52, -0.16) } else { vec3(0.84, -0.52, -0.16) })
+    let cosine = dot(beam, ray)
+    let t = clamp((along - dot(d, beam) * cosine) / max(0.01, 1 - cosine * cosine), 0, far)
+    let q = ray * t - d
+    let slide = dot(q, beam)
+    let side = q - beam * slide
+    let r = length(side)
+    let u = dot(side, vec3(if oak { -0.53 } else { 0.53 }, 0.84, 0))
+    let flare = 1 - smoothstep(-1.51, 0.91, slide)
+    let fringe = 0.25 + flare * 0.34 + 0.28 * (1 - smoothstep(0.03, 0.18, abs(u + 0.11)))
+    let fine = 1 - smoothstep(0.017, 0.055, abs(u - 0.19))
+    let taper = smoothstep(-2.2, -0.42, slide) * (1 - smoothstep(-0.28, 2.49, slide))
+    (1 - smoothstep(0.06, 1.06, r)) * (fringe + fine * 0.21) * taper * 0.106
+}
+
+// The other openings follow the moving shadow of the leaves.
+fn shafts(ray: vec3, far: f32, at: vec2, width: f32) -> f32 {
+    let span = min(far, 15)
+    let start = (frame.shadows[1] * vec4(frame.eye, 1)).xyz
+    let stride = (frame.shadows[1] * vec4(ray * (span / 6), 0)).xyz
+    let phase = fract(grain(at) + frame.phase * 0.375)
+    let light = six(start, stride, phase, 0, 0) / 6
+    let toward = saturate(dot(ray, frame.sun))
+    let bright = 0.00024 + pow(toward, 5) * 0.004
+    light * (1 - light) * 4 * span * bright + sunbreak(ray, far)
+}

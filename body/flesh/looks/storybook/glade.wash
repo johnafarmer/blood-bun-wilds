@@ -1,0 +1,21 @@
+// The gap over the ridge is the bluest part of the opening. Leave just a few clouds on the warm side.
+fn fragment() {
+    let ray = normalize(varying.ray)
+    let up = max(ray.y, 0)
+    let sun = saturate(dot(ray, frame.sun))
+    let blue = mix(vec3(0.31, 0.66, 0.92), vec3(0.046, 0.29, 0.84), smoothstep(0, 0.51, up))
+    let plane = ray.xz * (0.126 / (0.126 + up))
+    let cover = material.cloud.sample(plane - material.drift)
+    let detail = material.cloud.sample(plane * 3.1 - material.drift * 2)
+    let depth = cover.r * 0.8 + detail.g * 0.2
+    let veil = smoothstep(0.623, 0.729, depth) * smoothstep(0.061, 0.17, up)
+    let rim = saturate((depth - cover.g) * 2 + 0.61)
+    let cloud = mix(vec3(0.67, 0.82, 0.95), vec3(1.7, 1.48, 1.26), rim)
+    let sky = mix(blue, cloud, veil) + frame.sun_color * (pow(sun, 17) * 0.16 + pow(sun, 450) * 0.8)
+    let height = (ray.y + 0.13 + frame.eye.y * 0.0026) * 2.04
+    let hills = mix(vec4(0.32, cover.g * 0.35 + 0.29, 0, 1), mountains(ray, height), smoothstep(0, 0.065, height))
+    let valley = mix(vec3(0.055, 0.18, 0.115) * (hills.g * 2), vec3(0.37, 0.61, 0.84), hills.b)
+    let far = mix(valley, air_light(ray), air_opacity(hills.r * 255, frame.eye.y + ray.y * hills.r * 128))
+    output.color = vec4(mix(sky, far, hills.a), 1)
+    if MOTION { output.velocity = motion(frame.steady * vec4(ray, 0), frame.clip_before * vec4(ray, 0)) }
+}

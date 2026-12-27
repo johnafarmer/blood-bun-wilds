@@ -13,7 +13,7 @@ let scenery = woods.update(mut film, beat.lens, stands, cards)
 growth.update(mut film, beat, beds, sprigs, sun, scenery)
 ```
 
-All beds share one stream per shape. Each trunk gets a place before the closest crowns and blades spend the rest of the triangle budget. One middle shape feeds two draws so only nearby trees enter the shadow maps. A single profile turns toward the lens. Crossed profiles keep their original turn.
+All beds share one stream per shape. Each trunk gets a place before the closest crowns and blades spend the rest of the triangle budget. The middle branches serve both the detailed and the simpler lighting draws. A single profile turns toward the lens. Crossed profiles keep their original turn.
 
 WebGPU sends just the occupied rows of each shape. WebGL2 takes all the shapes together in one fresh buffer.
 
@@ -21,11 +21,11 @@ On WebGPU from Medium through Ultra, the meadow, the marram on the dunes and nea
 
 The broadleaf sprays and the coastal heath are original paintings made in Blood. `leaflet.blood` grows the twigs, veins and blades. `twigs.blood` puts four paintings of each kind on a sheet with matching relief. One connected spray picks one painting and moves together in the wind. The bark and fruit keep their place on the bank's sheet in the same draw.
 
-On High and Ultra, mature broadleaf trees keep the four corners of each close spray on their lighter branches. Eight views of that tree go onto one sheet at opening time. Its flat shape faces the eye and blends the two nearest views around the tree's own turn. Where two shapes meet they cover complementary pixels, including in the shadow.
+On High and Ultra, mature broadleaf trees keep the four corners of each close spray on their lighter branches. Eight views of that tree go onto one sheet at opening time. Its flat shape faces the eye and blends the two nearest views around the tree's own turn. Where two shapes meet they cover complementary pixels.
 
 On High and Ultra the thinnest twigs use one strip of bark. Another layer of small leaves grows on the closest branches. The forest floor has its own original paintings, the fern, young beech, bramble and wood sorrel in `underwood.blood`. Each clump takes its position, tilt, wind and bend from the patch where it grows.
 
-The sun sees the lighter branches even on a close broadleaf tree. The first draw keeps the close tree's rows until the next shape arrives. Both shapes then cast with that lighter wood and the same set of sprays, each on its own rows. The smallest new leaves let light through to the ground.
+The sun has its own rows of middle branches, chosen by the trees’ distance from Bun. The light through their leaves stays on the same patch of ground as the camera turns or a tree changes detail. The western stands beside the meadow leave an opening for the morning sun. The birches along the path and the young trees still cast their own shade.
 
 The farther woods share one draw. A change of view repacks the stream from the first stand that moved. WebGPU keeps the rows before it on the card. WebGL2 takes the whole visible stretch. When the order holds, only the count has to change.
 

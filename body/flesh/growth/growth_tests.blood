@@ -72,7 +72,7 @@ test "two beds share a shape, share its shade and change detail without a gap" {
     let sprigs = [
         marrow.Sprig { at: math.Vec3 { x: 0.8, z: -2.0 }, density: 0.1 }
         marrow.Sprig { at: math.Vec3 { z: -1.0 }, density: 0.4 }
-        marrow.Sprig { at: math.Vec3 { x: -0.8, z: -3.0 } }
+        marrow.Sprig { at: math.Vec3 { x: -0.8, z: -2.7 } }
     ]
     tray.plants[0] = Plant { looks: 2, radius: 0.5, range: 0.74 }
     tray.batches[0] = Batch { flow: 1, room: 20, triangles: 42, until: 7.2, casts: true }
@@ -102,7 +102,7 @@ test "a shape keeps its rows through a pause, a bend and a shorter draw" {
     film.tape.words[0] = 123.0
     film.tape.words[7] = 1024.0
     let batch = Batch { flow: 1, upload: 8, room: 20 }
-    let rows = [0.0f32; 36]
+    let rows = [0.0f32; 48]
     let turn = math.Quat.IDENTITY
     for pass in 0..4 {
         batch.count = 0
@@ -110,12 +110,12 @@ test "a shape keeps its rows through a pause, a bend and a shorter draw" {
             batch.count += 1
             let bend = if i == 1 && pass >= 2 { 0.3f32 } else { 0.0 }
             let scale = if i == 0 && pass == 3 { 0.7f32 } else { 1.0 }
-            plant_row(mut batch, mut rows[i * 12..i * 12 + 12], math.Vec3.Y, scale, turn, math.Vec4 { x: bend })
+            plant_row(mut batch, mut rows[i * 16..i * 16 + 16], math.Vec3.Y, scale, turn, math.Vec4 { x: bend })
         }
         batch.send(mut film)
-        let skip = if pass == 2 { 48.0 } else { 0.0f64 }
+        let skip = if pass == 2 { 64.0 } else { 0.0f64 }
         assert film.tape.words[5] == skip && film.tape.words[7] == 1024.0 + skip
-        assert film.tape.words[8] == (if pass == 0 { 144.0 } else if pass == 1 { 0.0 } else { 48.0 })
+        assert film.tape.words[8] == (if pass == 0 { 192.0 } else if pass == 1 { 0.0 } else { 64.0 })
     }
     batch.count = 1
     batch.send(mut film)

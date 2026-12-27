@@ -1,19 +1,22 @@
 use spray
 use caster
 use stem
+use scatter
 variants {
     plain: SNOW = false
     frost: SNOW = true
 }
 input {
     point: vec4, normal: vec4, uv: vec2, tone: vec2
-    root: vec4, turn: vec4, press: vec4
+    root: vec4, turn: vec4, press: vec4, sweep: vec4
 }
 
 material { leaves: texture, shoots: texture if !SNOW }
-varying { shoot: f32 if !SNOW, uv: vec2, load: vec2 if SNOW }
+varying { share: u32, shoot: f32 if !SNOW, uv: vec2, load: vec2 if SNOW }
 
 fn vertex() -> vec4 {
+    let shade = 1 - smoothstep(object.shade * 0.85, object.shade, length(frame.eye - input.root.xyz))
+    varying.share = portion(input.sweep.x, min(shade, input.sweep.y))
     varying.uv = atlas()
     if !SNOW { varying.shoot = if object.bush > 0.5 || object.garden > 0 { input.point.w } else { 0.0 } }
     if SNOW { varying.load = release(input.point.w, 0) }
@@ -26,5 +29,5 @@ fn fragment() {
     if SNOW {
         if varying.load.x > 0.5 { alpha = whole(varying.load.y) }
     }
-    if alpha <= 0.35 { discard }
+    if !owns(pixel.at, varying.share, alpha) { discard }
 }

@@ -1,0 +1,17 @@
+// Treat a whole painted clump as one surface. The soft edge of the
+// shadow sampler is enough between needles and across a spray of leaves.
+fn visibility(world: vec3, normal: vec3) -> f32 {
+    let d = (frame.steady * vec4(world, 1)).w
+    if d > frame.ends[i32(frame.cascades) - 1] { return 1.0 }
+    let layer = 0
+    if d > frame.ends.x {
+        layer = 1
+        if d > frame.ends.y {
+            layer = 2
+            if d > frame.ends.z { layer = 3 }
+        }
+    }
+    let p = (frame.shadows[layer] * vec4(world + normal * 0.003, 1)).xyz
+    let uv = p.xy * vec2(0.5, -0.5) + 0.5
+    frame.shadow.nearer(uv, layer, p.z - 0.000006)
+}

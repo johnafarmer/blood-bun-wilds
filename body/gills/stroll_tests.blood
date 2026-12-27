@@ -16,10 +16,15 @@ priv struct Eve {
     /// The least the eye had to him.
     near: f32 = 100.0
     told: u32 = 0
+    /// The longest any of his legs was, in shares of the longest it may be.
+    legs: f64 = 0.0
 }
 
 /// `hands` is what somebody does on the sand: 0 nothing, 1 runs there, 2 runs back to the sea, 3 off to the side, 4 plays about.
-priv fn evening(hands: u32, had: u32, rate: u64) -> Eve {
+priv fn evening(hands: u32, had: u32, rate: u64) -> Eve { evening_of(hands, had, rate, []) }
+
+/// The same with Bun drawn as well, if his bones are there.
+priv fn evening_of(hands: u32, had: u32, rate: u64, bones: [dogs.Skeleton]) -> Eve {
     let worlds: Vec<marrow.Bones> = [marrow.Bones {}]
     lay_way(mut worlds[0])
     let sand = warm_sand()
@@ -32,6 +37,8 @@ priv fn evening(hands: u32, had: u32, rate: u64) -> Eve {
     let dice = marrow.Seed.new(77)
     let dt = 1.0 / rate.to_f64()
     let was = lens
+    let bun = dogs.Bun {}
+    if !bones.is_empty() { bun.start(bones[0], math.Vec3 { z: -500.0 }, visit.moments()) }
     let (at, wish) = (math.Vec3 {}, marrow.Wish {})
     for i in 0..rate * 60 {
         trip.live(marrow.Wish {}, dt, false, mut beat, mut lens)
@@ -53,13 +60,18 @@ priv fn evening(hands: u32, had: u32, rate: u64) -> Eve {
         e.eye = std.f32.max(e.eye, lens.eye.sub(was.eye).length())
         e.look = std.f32.max(e.look, lens.look.mul_vec3(math.Vec3.Z).sub(was.look.mul_vec3(math.Vec3.Z)).length())
         was = lens
+        if !bones.is_empty() {
+            if strolls[0].off { let _ = strolls[0].move_him(mut bun, mut beat) } else { bun.update(beat, false) { _, _ => 0.0 } }
+            let reach = bun.legs_reach()
+            for k in 0u64..4 { e.legs = std.f64.max(e.legs, reach[k] / dogs.LONGEST_LEGS[k]) }
+        }
         if !strolls[0].off { continue }
         if before { e.leaps = std.f32.max(e.leaps, beat.bun.at.sub(at).length()) } else { e.leaps = beat.bun.at.sub(trip.seat.at).length() }
         at = beat.bun.at
         // Round Rahn he walks in a bow of his own.
         if e.came < 0.0 { e.aside = std.f32.max(e.aside, std.f32.abs(at.x - rush.REST.x)) }
         e.near = std.f32.min(e.near, lens.eye.sub(at.add(math.Vec3 { y: 0.25 })).length())
-        for k in 0..beat.deed_count.to_u64() { if beat.deeds[k].what is .Arrive | .Pour | .Eye | .Tail | .Eat | .Noses | .Sigh | .Curl | .End { e.told += 1 } }
+        for k in 0..beat.deed_count.to_u64() { if beat.deeds[k].what is .Arrive | .Pour | .Eye | .Tail | .Eat | .Nuzzle | .Sigh | .Curl | .End { e.told += 1 } }
         e.berries = beat.run.berries
         if e.came < 0.0 && beat.run.phase == .Delivery { e.came = strolls[0].since }
         if strolls[0].is_over() {
@@ -95,6 +107,18 @@ test "from the wave to the nap neither he nor the eye ever jumps" {
         let share = 60.0 / rate.to_f32()
         assert e.leaps < 0.16 * share && e.near > 0.6
         assert e.eye < 0.16 * share && e.look < 0.05 * share
+    }
+}
+
+@tag("native")
+test "off the board, over the sand and home, whatever the hands do, all four paws come along" {
+    provide { std.sys.Host } {
+        let bones: Vec<dogs.Skeleton> = [dogs.Skeleton {}]
+        let _ = dogs.read_bones(std.sys.Fs.read("body/dogs/fixtures/bun.bones")?, mut bones[0])?
+        for hands in 0u32..5 {
+            let e = evening_of(hands, 60, 60, bones)
+            assert e.legs > 0.3 && e.legs < 1.0
+        }
     }
 }
 

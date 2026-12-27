@@ -39,6 +39,7 @@ fn open_lids(mut g: Gills) needs { veins.Page } {
     let save = g.lids.keep.read()
     g.lids.calm = g.calm
     g.lids.skin.start(skin.shown_settings(save.settings), save.prompts)
+    g.choose_look(save.settings.look)
     g.lids.skin.set_world(skin.RIDE, 0, 0)
     // A word in the page's address comes before what the player chose.
     if !asked("low") && !asked("medium") && !asked("ultra") { g.tier = choice(g.lids) ?? g.tier }
@@ -77,6 +78,7 @@ fn lids_look(mut g: Gills, now: f64) needs { veins.Page } {
     // What is taught is the jump off the top. A hop on the wall, always the last deed there is, is not that yet.
     if g.trip.did == .Hopped && !g.swim.paused && g.beat.deed_count > 0 { g.beat.deed_count -= 1 }
     if g.swim.is_riding() { feel_wave(mut g) }
+    g.lids.skin.tell_look(match g.look_status() { .Ready => .There, .Loading => .Coming, .Failed => .Missed })
     let thumb = g.nerves.thumb()
     g.lids.skin.update(g.beat, skin.Thumb { active: thumb.active, origin_x: thumb.origin_x, origin_y: thumb.origin_y, x: thumb.x, y: thumb.y }, now)
     if g.swim.stage == .Home && g.swim.since >= SETTLED && !g.lids.ended {
@@ -144,6 +146,13 @@ priv fn carry_out(mut g: Gills) needs { veins.Page } {
                 g.lids.keep.settle(g.lids.skin.settings())
                 take_settings(mut g)
                 if g.stamina.heed(choice(g.lids), g.tier) { take_pace(mut g) }
+            }
+            .Look => {
+                let s = g.lids.skin.settings()
+                g.lids.keep.settle(s)
+                // One that did not come is only fetched again after it was let go.
+                if g.look_status() == .Failed { g.choose_look("") }
+                g.choose_look(skin.guise_id(s.guise))
             }
             .Thumbs => {
                 let at = g.lids.skin.layout()

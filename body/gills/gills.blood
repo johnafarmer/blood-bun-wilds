@@ -36,6 +36,7 @@ pub struct Gills {
     pair: Pair
     /// The picture as it is asked for. The scenes say what each of them is.
     tier: flesh.Tier
+    looks: flesh.Looks
     /// The pictures, those of the land in two stacks, and which of them were asked for.
     pictures: [arteries.Picture; 20]
     stacks: [arteries.Picture; 2]
@@ -147,12 +148,19 @@ pub fn event(mut g: Gills, code: i32, value: f64) needs { veins.Page } {
     else if code == arteries.ROOM || code == -arteries.ROOM { hear_scope(mut g, arteries.has_room(code)) }
     else if code == arteries.LOST { lose(mut g) }
     else if code >= LIDS && code <= LAST_LID { lids_hear(mut g, code) }
+    else if flesh.for_look(code) {
+        g.looks.hear(code)
+        if is_making(g) && beside(g).look != g.looks.ready() { drop_beside(mut g) }
+    }
     else if code >= NERVES || code <= -NERVES { g.ends.twitch(mut g.nerves, code) }
     else if g.surface.connect(code) {
         g.wet = true
         g.surface.brew_aside()
         if !g.stamina.is_ready() { try_from_the_start(mut g) }
     } else if g.surface.barren { g.lids.skin.fail(.Unable) }
+    // The look somebody has chosen is asked for right behind the bags.
+    if g.net.ledger.key != 0 && !g.net.torn && g.looks.needs_bag() { g.looks.fetch(g.net.ledger.key, "ride", "../bags/") }
+    if waits_for_look(g) { g.looks.count_down() }
     if live(g).shown && g.wet && !g.hidden {
         if !g.pending { g.pending = g.next.run() }
         g.vigil.expect(g.surface)

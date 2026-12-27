@@ -92,6 +92,7 @@ priv fn mark_of(parts: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(parts))[
 /// The game and the ride beside it. The ordinary build is swabbed as well, or nobody would notice when the words change.
 priv fn build(arcade: bool, out: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Unfit } {
     if !seal(if arcade { .Lips } else { .Tongue }, out)? || !fill(out)? || !build_gills(arcade, out)? { return false }
+    pack_looks("$out/bags")?
     if arcade { check_sealed(out)? } else { check_loose(out, .Tongue)? }
     std.sys.Stdio.eprintln("Bandage sealed around $out/. Needle ${std.sys.Fs.read("$out/needle.js")?.len()} bytes, heart ${std.sys.Fs.read("$out/heart.wasm")?.len()} bytes. No leaks.")
     true

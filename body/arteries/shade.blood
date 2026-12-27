@@ -97,17 +97,25 @@ priv fn outputs(s: Surface, style: Style, ink: stain.Stain) -> u32 needs { veins
 pub fn Surface.pipeline(s: Surface, ink: stain.Stain, move style: Style, move layout: Vec<Layout>) -> Pipeline needs { veins.Page } {
     assert style.colors.len() == ink.outputs.len() || (style.colors.is_empty() && ink.outputs.len() == 1)
     let p = Pipeline { id: 0, style, layout, surface: s, ink: ink.clone() }
+    if s.ink != 0 { std.hot.with_box<stain.Sheet, ()>(s.ink) { sheet => sheet.apply(mut p.ink) } }
+    compile_pipeline(mut p)
+    p
+}
+
+priv fn compile_pipeline(mut p: Pipeline) needs { veins.Page } {
+    let s = p.surface
+    let ink: view stain.Stain = p.ink
     p.ready = s.brew == 0
     if s.device == 0 {
         if s.brew != 0 {
             p.id = link(s.context, ink)
-            return p
+            return
         }
         p.id = program(s.context, ink)
         if p.id != 0 {
             locations(s.context, p.id, ink)
         }
-        return p
+        return
     }
     let source = veins.object()
     veins.name(source, "code", ink.wgsl)
@@ -144,5 +152,4 @@ pub fn Surface.pipeline(s: Surface, ink: stain.Stain, move style: Style, move la
         veins.send(coming, "catch", [veins.at(veins.get(veins.WINDOW, "Object"))])
         veins.send(s.brew, "push", [p.id.to_f64(), veins.at(coming)])
     } else { p.id = veins.call(s.device, "createRenderPipeline", [veins.at(recipe)]) }
-    p
 }

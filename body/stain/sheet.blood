@@ -1,0 +1,41 @@
+/// The programs on a sheet share their bindings with the programs already in the game.
+/// Each row is a name, WGSL, and the two stages of GLSL. No shader text contains a zero byte.
+namespace stain
+
+pub struct Sheet { priv parts: Vec<str> = [] }
+
+pub fn sheet(bytes: [u8]) -> Option<Sheet> {
+    let parts: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] != 0 { continue }
+        if i == from { return .None }
+        parts.push(std.text.from_utf8_slice(bytes[from..i]) ?? return .None)
+        from = i + 1
+    }
+    if from != bytes.len() || parts.is_empty() || parts.len() % 4 != 0 { return .None }
+    .Some(Sheet { parts })
+}
+
+pub fn Sheet.apply(s: Sheet, mut ink: Stain) {
+    for row in 0..s.parts.len() / 4 {
+        let i = row * 4
+        if s.parts[i] != ink.name { continue }
+        ink.wgsl = s.parts[i + 1].clone()
+        ink.vert = s.parts[i + 2].clone()
+        ink.frag = s.parts[i + 3].clone()
+        return
+    }
+}
+
+test "a sheet changes only a named program and refuses torn rows" {
+    let data: [u8; 8] = ['a', 0, 'w', 0, 'v', 0, 'f', 0]
+    let ink = Stain { name: "b", wgsl: "day", vert: "sky", frag: "air" }
+    let .Some(paper) = sheet(data) else { assert false; return }
+    paper.apply(mut ink)
+    assert ink.wgsl == "day" && ink.vert == "sky" && ink.frag == "air"
+    ink.name = "a"
+    paper.apply(mut ink)
+    assert ink.wgsl == "w" && ink.vert == "v" && ink.frag == "f"
+    for i in 0..data.len() { assert sheet(data[0..i]) is .None }
+}

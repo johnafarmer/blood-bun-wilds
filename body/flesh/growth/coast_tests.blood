@@ -10,6 +10,41 @@ test "a drift folds between the lens and Bun, but the tips by his feet stay up" 
     assert clearance(math.Vec3.new(1.6, 0.0, 2.0), eye, bun) == 1.0
 }
 
+test "broad plants draw in about the same root in both drawings" {
+    let book = flesh.brush(flesh.look_named("storybook"), .High)
+    let g = Growth { part_plants: book.part_plants }
+    let beat = marrow.Beat {}
+    beat.lens.eye = math.Vec3.new(0.0, 1.6, 4.0)
+    g.detail = 1.0
+    g.plants[0] = Plant { looks: 2 }
+    g.batches[0] = Batch { room: 1, until: 3.0 }
+    g.batches[1] = Batch { from: 1, room: 1, last: true }
+    let c = Candidate { distance: 2.76, reach: 30.0 }
+    let s = marrow.Sprig { at: math.Vec3.Z, size: 1.25 }
+    grow(mut g, beat, s, c, 1.0)
+    s.at = math.Vec3.new(0.1, 0.0, 3.94)
+    grow(mut g, beat, s, c, 1.0)
+    assert g.batches[0].count == 0 && g.batches[1].count == 0
+    s.at = math.Vec3.new(1.3, 0.0, 2.0)
+    grow(mut g, beat, s, c, 1.0)
+    assert g.batches[0].count == 1 && g.batches[1].count == 1
+    assert g.poses[0] == s.at.x && g.poses[16] == s.at.x
+    assert g.poses[3] > 0.0 && g.poses[3] < s.size && g.poses[19] == g.poses[3]
+    assert g.poses[12] == 0.0 && g.poses[13] == g.poses[28] && g.poses[29] == 1.0
+    // The last drawing folds away without holes even at the far edge.
+    g.batches[1].count = 0
+    s.at = math.Vec3.new(0.0, 0.0, -26.0)
+    grow(mut g, beat, s, Candidate { distance: 28.0, reach: 30.0 }, 1.0)
+    assert g.poses[19] > 0.0 && g.poses[19] < s.size && g.poses[29] == 1.0
+    // A shell beside the lens keeps its full span.
+    s.at = math.Vec3.new(1.3, 0.0, 2.0)
+    g.batches[0].count = 0
+    g.batches[1].count = 0
+    g.plants[0].shore = .Still
+    grow(mut g, beat, s, c, 1.0)
+    assert g.poses[3] == s.size && g.poses[19] == s.size
+}
+
 test "a shell sinks with its mound, outside the wind that bows the grass" {
     let g = Growth {}
     let beat = marrow.Beat {}

@@ -1,0 +1,75 @@
+// Cover the underside of a spray in one color. Its lighter veins and tips catch the sun first.
+fn plant_light(world: vec3, n: vec3, tint: vec3, through: f32, rough: f32, thin: bool) -> vec3 {
+    let lit = visibility(world, n)
+    let value = dot(tint, vec3(0.26, 0.65, 0.09))
+    let leaf = smoothstep(-0.005, 0.038, tint.g - tint.r * 0.91)
+    let turn = saturate(0.57 + 0.43 * dot(n, frame.sun))
+    let high = smoothstep(0.65, 3.11, world.y - frame.bun.y)
+    let gap = clearing(world)
+    // Keep an opening together across the two faces of every leaf.
+    let bough = sin(world.y * 1.62 + world.z - world.x * 0.87)
+    let crown = smoothstep(0.33, 0.66, gap * 0.47 + turn * 0.13 + lit * 0.29 + bough * 0.23)
+    let open = (0.12 + 0.88 * lit) * (0.105 + gap * 0.895)
+    let wood = tint * (frame.bounce * 0.86 + frame.sun_color * turn * (open * 0.47 + high * 0.08))
+    let patch = sin(dot(world.xz, vec2(0.71, 2.67)) + sin(world.y * 1.72))
+    let strip = sin(dot(world, vec3(2.61, 4.93, 1.58)) + patch)
+    wood += tint * frame.sun_color * smoothstep(0.69, 0.97, strip) * (0.046 + lit * 0.34) * smoothstep(-0.49, 0.86, patch)
+    let blade = smoothstep(0.018, 0.34, value * (0.82 + through * 0.56))
+    let dye = mix(vec3(0.025, 0.081, 0.055), vec3(0.163, 0.275, 0.055), blade)
+    let side = 0.55 + turn * 0.45
+    let shade = frame.bounce * (dye * 0.87 + vec3(0.007, 0.015, 0.013))
+    let light = open * side * (0.21 + blade * 0.25) + high * turn * (0.062 + gap * 0.13)
+    let fresh = shade + frame.sun_color * (dye + blade * blade * vec3(0.052, 0.016, 0.002)) * light
+    let cool = shade * vec3(0.41, 0.68, 1.14) + vec3(0.007, 0.018, 0.038)
+    let sunlit = fresh + frame.sun_color * vec3(0.34, 0.218, 0.012) * (0.32 + blade * 0.68)
+    fresh = mix(fresh, mix(cool, sunlit, crown), high)
+    mix(wood, fresh, if thin { 1.0 } else { leaf })
+}
+
+// Light the broad face of the spray. The small veins share its light.
+fn crown_light(world: vec3, ink: vec4, s: Slopes, leaf: f32) -> vec3 {
+    let tint = ink.rgb * varying.pigment
+    let color = plant_light(world, normalize(varying.normal), tint, 0.49, 0.8, leaf > 0.5)
+    // The ivy on a sunny trunk picks up the gold of the bark beneath it.
+    let tile = floor(varying.uv * vec2(10, 8))
+    if tile.x == 3 && tile.y == 2 {
+        let edge = abs(fract(varying.uv * vec2(10, 8)) - 0.5)
+        let rim = smoothstep(0.24, 0.51, max(edge.x, edge.y))
+        color = mix(color, vec3(0.13, 0.147, 0.049) + tint * frame.sun_color * 0.38, 0.76)
+        color += vec3(0.095, 0.034, 0.016) * rim
+    }
+    fog(color, world)
+}
+
+fn leaf_light(ink: vec4, s: Slopes, turf: bool) -> vec3 {
+    let world = varying.world
+    let tint = ink.rgb * varying.pigment
+    let n = normalize(varying.normal)
+    let color = vec3(0)
+    // A broad band of light runs through each clump, right across its blades.
+    let uv = varying.uv * vec2(10, 8)
+    let tile = floor(uv)
+    let grass = (tile.x == 5 && tile.y == 0) || (tile.y == 3 && tile.x >= 3 && tile.x <= 6)
+    if object.shore > 0 && grass {
+        let tip = 1 - fract(uv.y)
+        let wave = 0.5 + 0.5 * sin(world.x * 1.24 + world.z * 0.73)
+        let top = smoothstep(0.18, 0.76, tip)
+        let green = frame.bounce * mix(vec3(0.043, 0.103, 0.056), vec3(0.137, 0.245, 0.065), top)
+        let spots = clearing(world)
+        let sun = 0.12 + wave * 0.33 + spots * 0.55
+        let band = frame.sun_color * vec3(0.058, 0.077, 0.016) * (sun * top)
+        color = (green + band) * (0.81 + wave * 0.19 + spots * 0.31)
+        let grain = smoothstep(0.61, 0.89, tip)
+        let seed = if tile.x == 6 { grain } else { 0.0 }
+        if tile.y == 3 && (tile.x == 3 || tile.x == 4) {
+            color += vec3(0.054, 0.045, 0.009) * (1 - smoothstep(0.11, 0.52, tip))
+            color *= 1 + ink.g * 0.16
+            seed = ink.r * grain
+        }
+        let cluster = smoothstep(0.36, 0.76, wave * 0.69 + spots * 0.47)
+        color += frame.sun_color * vec3(0.41, 0.259, 0.068) * (seed * (0.044 + 0.82 * cluster))
+    } else {
+        color = plant_light(world, n, tint, 0.69, 0.8, false)
+    }
+    fog(color, world)
+}

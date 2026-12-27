@@ -1,0 +1,106 @@
+// Grains drift into the low spots and over the sides of the stones.
+// The outline closes inside its own patch so two neighbours never share a straight edge.
+fn gravel(at: vec2, seed: vec3) -> vec3 {
+    let xy = at * vec2(7.7, 9.4) + (seed.rg - 0.5) * 1.26
+    let step = vec2(1, 1.732)
+    let a = xy - step * round(xy / step)
+    let b = xy - step * (floor(xy / step) + 0.5)
+    let cell = if dot(a, a) < dot(b, b) { a } else { b }
+    let site = fract((xy - cell) * vec2(0.103, 0.267))
+    let id = fract((site.x + site.y * 0.79) * (site.x * 17.1 + site.y * 37.7))
+    let size = fract(id * 19.7)
+    let center = cell + (site - 0.5) * (0.32 - size * 0.29)
+    let slope = vec2(center.x + center.y * (id - 0.5) * 0.75, center.y * (1.07 + 0.42 * site.x))
+    let radius = 0.27 + size * 0.21
+    let edge = length(slope) - radius
+    let cover = smoothstep(0.21, 0.453, seed.b + (id - 0.5) * 0.27 - slope.x * 0.26)
+    let crest = 1 - smoothstep(0.01, radius + 0.11, length(slope + vec2(0.071, 0.089)))
+    let stone = mix(vec3(0.039, 0.108, 0.123), vec3(0.206, 0.193, 0.115), id)
+    let sand = vec3(0.154, 0.152, 0.092) * (0.51 + seed.g * 0.62 - cover * 0.48)
+    mix(sand, stone * (0.29 + crest * 1.38), cover * (1 - smoothstep(-0.09, 0.025, edge)))
+}
+
+// Look through the moving surface onto the bed, then back up into the trees.
+// The folds are much longer across the current than along it.
+fn fragment() {
+    let p = varying.world
+    let c = varying.channel
+    let uv = pixel.at / frame.size
+    let deep = if MOTION { varying.now.w } else { (frame.steady * vec4(p, 1)).w }
+    let view = normalize(frame.eye - p)
+    let time = frame.time
+    let current = vec2(c.x, c.y - time * c.z * 0.63)
+    let long = material.ripples.sample(current * vec2(0.13, 0.42))
+    let small = material.ripples.sample((current + long.bg * 0.039) * vec2(0.39, 1.07) + vec2(0.03, 0.17) * time)
+    let slope = (long.rg - 0.5) * 0.42 + (small.rg - 0.5) * 0.13
+    let chop = varying.flow.w
+    let skew = slope * (1 + chop * 0.51)
+    let path = max(meters_behind(uv) - deep, 0)
+    let depth = path * max(view.y, 0.12)
+    let bent = uv + skew * vec2(0.054, 0.085) * min(path, 1.3) / max(deep, 1)
+    let bed = color_behind(if meters_behind(bent) - deep > 0.036 { bent } else { uv })
+
+    // Two travelling webs meet on the gravel. They only light up in the gaps between boughs.
+    let floor_at = p.xz - view.xz * min(path * distance(p, frame.eye) / deep, 3)
+    let wave = material.ripples.sample(floor_at * 0.119 + long.bg * 0.022 + time * 0.008)
+    let web = material.ripples.sample(floor_at.yx * 0.188 - wave.gb * 0.032 - time * 0.012)
+    let sun = material.ripples.sample(floor_at * 0.187 + vec2(0.16, 0.04)).b
+    let gap = smoothstep(0.445, 0.68, sun + wave.b * 0.086) * (1 - smoothstep(3.1, 8.3, deep))
+    let gold = smoothstep(0.21, 0.69, c.w) * gap * (0.018 + smoothstep(0.08, 0.64, wave.a + web.a * 0.56) * 0.116 + wave.a * web.a * 0.33)
+    let center = smoothstep(0, 1.34, c.w)
+    let grit = material.ripples.sample(floor_at * vec2(0.37, 0.4))
+    let stones = gravel(floor_at + skew * 0.044, grit.rgb)
+    let floor = stones * 0.79 + min(bed, 0.41) * vec3(0.29, 0.36, 0.4) + vec3(1.53, 0.87, 0.23) * gold
+    let glass = mix(vec3(0.004, 0.035, 0.033), vec3(0.007, 0.089, 0.103), center)
+    let through = glass + floor * exp(-depth * vec3(1.74, 1.17, 1.47)) * (0.53 + center * 0.47)
+
+    // One long look catches the real tree line. Beyond the edge of the picture the same opening continues in the water.
+    let ray = reflect(-view, normalize(vec3(skew.x * 0.055, 1, skew.y * 0.108)))
+    let far = p + ray * 11
+    let where = on_screen(frame.steady * vec4(far, 1))
+    let mirror = color_behind(clamp(where, vec2(0.003), vec2(0.997)))
+    let stripe = dot(ray.xz, vec2(1.09, 0.15)) + slope.x * 0.055
+    let trees = material.ripples.sample(vec2(stripe, ray.y * 0.046 + 0.46))
+    let open = smoothstep(0.411, 0.571, trees.b + slope.y * 0.17 + center * 0.008)
+    let leaf = vec3(0.039, 0.131, 0.084) * (trees.g + 0.48) + vec3(0.87, 0.59, 0.076) * smoothstep(0.555, 0.842, trees.g + slope.x * 0.32 + mirror.g * 0.091)
+    let blue = vec3(0.086, 0.468, 0.892) * (0.48 + long.g * 0.81)
+    let reflected = mix(leaf, blue, open * center) + min(mirror, 1) * 0.23
+    let face = saturate(view.y - skew.y * 0.26)
+    let turn = 1 - smoothstep(0.143, 0.53, face)
+    let strength = (turn * 0.65 + 0.047) * (0.46 + center * 0.54)
+    let glint = smoothstep(0.19, 0.34, slope.y + small.a * 0.059)
+    let color = mix(through, reflected, strength) + vec3(0.115, 0.185, 0.21) * (glint * center)
+
+    // Slide two broken silver arcs around each rock. Its actual edge darkens the glass just under the rim.
+    let edge = varying.eddy.z + (long.b - 0.5) * 0.048
+    let arc = 1 - smoothstep(0.006, 0.036, abs(edge - 0.064))
+    let outer = 1 - smoothstep(0.007, 0.032, abs(edge - 0.225 - sin(time * 2.4) * 0.039))
+    let line = (arc * 0.41 + outer * 0.22) * smoothstep(0.19, 0.73, small.b + long.b * 0.23)
+    let rim = (1 - smoothstep(0, 0.057, depth)) * (1 - smoothstep(0.13, 0.35, edge))
+    let bubbles = smoothstep(0.95, 1.87, chop) * (small.b + 0.19)
+    color = mix(color, bed * 0.43, rim * 0.77) + vec3(0.7, 0.96, 1) * (line + rim * 0.28 + bubbles)
+    // Look up from the glass along the reflected ray. Only a point between the paws and ears belongs in the reflection.
+    let to_bun = frame.bun.xz - p.xz
+    let reach = max(0, dot(to_bun, ray.xz) / max(0.15, dot(ray.xz, ray.xz)))
+    let above = p + ray * reach
+    let y = above.y - frame.bun.y
+    let across = length(above.xz - frame.bun.xz)
+    let reflection = color_behind(clamp(on_screen(frame.steady * vec4(above, 1)), vec2(0.004), vec2(0.996)))
+    let figure = (1 - smoothstep(0.065, 0.18, across)) * (1 - smoothstep(0.16, 0.67, y)) * smoothstep(0.03, 0.18, reach)
+    color = mix(color, reflection * vec3(0.68, 0.79, 0.83), figure * 0.35)
+    let foot = color_behind(uv)
+    // A paw just under the surface is nearer than the bed. The pebbles
+    // under and between the paws keep the same cool glass as the channel.
+    let near = 1 - smoothstep(0.15, 0.30, distance(floor_at, frame.bun.xz))
+    let toe = (1 - smoothstep(0.034, 0.135, depth)) * near
+    color = mix(color, foot * vec3(0.61, 0.82, 0.89) + glass * 0.56, toe)
+    // A reed just below the surface still shows its own colour. Let the moving
+    // light reach the bed only once the ray has passed clear of the stems.
+    let margin = 1 - smoothstep(0.27, 0.98, c.w)
+    let stem = (1 - smoothstep(0.043, 0.18, depth)) * margin
+    color = mix(color, foot * vec3(0.58, 0.83, 0.76) + glass * 0.48, stem)
+    let wet = smoothstep(-0.04, 0.008, varying.bank)
+    let opacity = smoothstep(0, 0.18, c.w) * (1 - smoothstep(0.01, 0.09, varying.bank)) * water_fade(p)
+    output.color = vec4(mix(color, bed * vec3(0.47, 0.68, 0.61), wet), opacity)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, opacity) }
+}

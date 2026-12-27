@@ -161,3 +161,15 @@ test "a save with a hundred thousand worlds nobody has heard of is read in one w
     assert save.worlds.len() == 100000
     assert save.worlds[99999].bests.berries == 99999
 }
+
+test "a save without a look stays without one, and any name in it comes back to the letter" {
+    let old = r#"{"version":1,"bestTime":null,"mostBerries":0,"goldenFound":[],"promptsLearned":[],"settings":{"master":0.8,"music":0.6,"sound":0.8,"lookSpeed":1,"invert":false,"quality":"auto","reducedMotion":false,"biggerText":false,"leftHanded":false}}"#
+    assert Save.read(old).settings.look.is_empty() && Save.read(old).write() == old
+    for name in ["storybook", "frost", "say \\\"hi\\\""] {
+        let text = old.replace("\"leftHanded\":false", "\"leftHanded\":false,\"look\":\"$name\"")
+        assert Save.read(text).write() == text
+    }
+    for wrong in ["7", "null", "\"\"", "\"a name far too long for any look\""] {
+        assert Save.read(old.replace("\"leftHanded\":false", "\"leftHanded\":false,\"look\":$wrong")).write() == old
+    }
+}

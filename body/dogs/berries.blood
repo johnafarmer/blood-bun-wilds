@@ -54,7 +54,7 @@ const SPARE_SIZE: f64 = 0.5
 /// Seconds a spare one rolls.
 const ROLLS: f64 = 1.05
 /// Bun's mouth as he pours.
-const MOUTH: Spot = Spot { x: -0.3, y: 0.2, z: 0.84 }
+const MOUTH: Spot = Spot { x: -0.66, y: 0.15, z: 1.04 }
 
 @repr(C) @derive(Copy)
 struct Berries {
@@ -104,10 +104,10 @@ fn treat_turn(roll: f64) -> Turn { Turn.tumbled(1.07 - 4.0 * roll, -0.47, -0.39)
 /// The one he eats. It rolls out of Bun's mouth, waits by his nose, meets his lips while the chin is down and goes along with the jaw.
 fn Berries.treat(b: Berries, t: f64, score: [f32; 9], berry: bool, head: Knuckle) -> Fruit {
     let tip = (t - score[POUR].to_f64()) / (score[EYE_OPENS].to_f64() - score[POUR].to_f64())
-    let bite = (t - score[EAT].to_f64()) / (score[NOSES].to_f64() - score[EAT].to_f64())
+    let bite = (t - score[EAT].to_f64()) / (score[NUZZLE].to_f64() - score[EAT].to_f64())
     if !(berry && tip > 0.38 && bite < 0.32) { return Fruit {} }
     let roll = 1.0 - soft(0.38, 0.88, tip)
-    let at = b.treat_rest.plus(Spot.new(-0.068 * roll, 0.11 * roll * roll, 0.147 * roll))
+    let at = b.treat_rest.plus(Spot.new(-0.47 * roll, 0.11 * roll * roll, 0.39 * roll))
     let gone = soft(0.215, 0.32, bite)
     let lips = Spot.new(0.0, mix(-0.086, -0.068, gone), mix(0.318, 0.242, gone)).turned(head.turn).plus(head.at)
     Fruit { shown: true, place: sized(at.toward(lips, soft(0.075, 0.17, bite)), treat_turn(roll), TREAT_SIZE) }

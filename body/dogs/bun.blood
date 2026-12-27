@@ -37,6 +37,9 @@ pub fn Bun.start(mut d: Bun, skeleton: Skeleton, spawn: math.Vec3, score: [f32; 
     d.pose.take(d.rig)
 }
 
+/// Somebody has set him down elsewhere at once. The next frame begins anew there.
+pub fn Bun.set_down(mut d: Bun) { d.stride.first = true }
+
 /// One frame. `floor` is the height of the ground at a place in the world, x and z. `low` leaves out the smallest movements, for the
 /// lightest pictures.
 pub fn Bun.update(mut d: Bun, beat: marrow.Beat, low: bool, floor: (f64, f64) -> f64) {
@@ -44,7 +47,9 @@ pub fn Bun.update(mut d: Bun, beat: marrow.Beat, low: bool, floor: (f64, f64) ->
     if beat.paused { return }
     let real = Moment.of(beat)
     let b = real
-    d.stride.whirl.lead(mut b, d.stride.first || is_back(beat), real.at.y - floor(real.at.x, real.at.z))
+    let anew = d.stride.first || is_back(beat)
+    if anew { for i in 0..4 { d.legs[i].let_go() } }
+    d.stride.whirl.lead(mut b, anew, real.at.y - floor(real.at.x, real.at.z))
     d.stride.update(beat, b, real, d.height, d.spawn, d.score)
     pose_back(mut d.rig, d.stride, b.time)
     for i in 0..4 { d.legs[i].update(mut d.rig, d.stride, b, floor) }

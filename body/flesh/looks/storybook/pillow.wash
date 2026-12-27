@@ -1,0 +1,48 @@
+// A soft cap over a dark fringe of needles. The bark below catches light bounced off the banks.
+fn crown_light(world: vec3, ink: vec4, s: Slopes, leaf: f32) -> vec3 {
+    let n = normalize(varying.normal)
+    let tint = ink.rgb * varying.pigment
+    let sun = visibility(world, n)
+    if SNOW {
+        if varying.load.x > 0.5 {
+            let up = smoothstep(-0.71, 0.88, n.y)
+            let crown = smoothstep(0.14, 0.88, varying.load.z)
+            let upper = up * 0.71 + crown * 0.29
+            let side = smoothstep(-0.32, 0.92, dot(n, frame.sun))
+            let hem = mix(vec3(0.51, 0.52, 0.77), vec3(1.22, 1.19, 1.14), upper)
+            let lit = (0.25 + 0.75 * sun) * (0.23 + 0.57 * upper)
+            let light = powder_light(world, n, lit, upper)
+            let edge = smoothstep(0.25, 0.79, upper)
+            let scatter = frame.sun_color * vec3(0.12, 0.073, 0.051) * side * edge
+            return fog(light * hem + scatter, world)
+        }
+    }
+    let rim = smoothstep(0.38, 0.96, abs(dot(n, frame.sun))) * sun
+    let bark = tint * (vec3(0.68, 0.61, 0.91) + frame.sun_color * (0.052 + 0.19 * rim))
+    let fir = vec3(0.009, 0.015, 0.023) + vec3(0.212, 0.323, 0.425) * sqrt(tint) * (0.49 + rim)
+    let green = smoothstep(-0.006, 0.025, ink.g - ink.r * 0.82)
+    fog(mix(bark + vec3(0.024, 0.012, 0.017), fir, green), world)
+}
+
+// An interpolated normal is shortest between corners. Its projection
+// across the view traces a rounded lip inside the swollen shell. Both
+// the depth pass and the paint cut that same lip as a load comes loose.
+fn whole(age: f32) -> f32 {
+    let held = 1 - smoothstep(0.12, 0.5, age)
+    if SNOW {
+        let n = varying.normal
+        let view = normalize(frame.eye - varying.world)
+        let face = dot(n, view)
+        let edge = dot(n, n) - face * face
+        return held * (1 - smoothstep(0.347, 0.527, edge))
+    }
+    held
+}
+
+// A branch can pass over the camera while its root is still clear.
+// Part the wood, needles and snow together in the camera pass.
+fn outline() -> f32 {
+    let point = input.root.xyz + turn(local_point()) * input.root.w
+    let near = smoothstep(1.05, 2.13, length(point - frame.eye))
+    near * (if paired() { 1.0 } else { min(1, 1.45 * input.press.x + 0.26) })
+}

@@ -40,3 +40,9 @@ The [grey proof](light/grey.ichor) uses the same light as the final materials. C
 - Give Ichor `choice MOTION = false` and variants `still` and `moving`. Choose `.Moving` when `tray.budget.motion`, otherwise `.Still`. Opaque surfaces use `output { color: vec4, velocity: vec2 if MOTION }`. Under `if MOTION` write `output.velocity = motion(varying.now, varying.before)`. The [grey shader](light/grey.ichor) shows both positions. Omit those varyings too when still.
 - Blended surfaces use `velocity: vec4 if MOTION` and write `vec4(motion(varying.now, varying.before), 0, opacity)`. WebGPU needs source alpha to blend even when the target stores only the first two channels.
 - Use `if !dissolve(pixel.at, 0, coverage) { discard }` after any texture samples for a fade or leaves across the lens. Hand the other level of detail the complementary interval `coverage, 1`.
+
+## Looks
+
+The empty name keeps the programs packed into the page. A look has one folder under `looks/` and an entry in [looks.blood](looks.blood). Its brush sets the size of the leaves painted while recording. Its program list pairs each material with the names of its washes, in order, for each world. A `.wash` file holds Ichor functions. It can replace a function or add a helper. All stages keep the material's inputs, bindings and variants. Functions marked `@both` stay shared with the game.
+
+Bandage compiles the changed programs into a separate bag per world. After the title, `choose_look(name)` asks for the chosen bag. The current picture stays in play while it arrives and the next recording is made. `look_status()` says `.Loading` through the change, `.Ready` when shown or `.Failed` if the bag or recording failed. On a tools page, use `game.look("storybook")`, `game.lookStatus` and `game.look("")`.

@@ -1,4 +1,5 @@
-/// Bringing Rahn his berries: Bun trots up, tips them out, touches noses, turns once around and curls up beside him.
+/// Bringing Rahn his berries: Bun trots up, tips them out, watches him eat, turns once around for joy, nuzzles
+/// him and curls up beside him.
 namespace dogs
 
 // The nine moments in order. When each one comes is the rules' to say: they hand over the score, in seconds from reaching Rahn.
@@ -7,7 +8,7 @@ const POUR: u64 = 1
 const EYE_OPENS: u64 = 2
 const PLUME_THUMPS: u64 = 3
 const EAT: u64 = 4
-const NOSES: u64 = 5
+const NUZZLE: u64 = 5
 const SIGH: u64 = 6
 const CURL: u64 = 7
 const END: u64 = 8
@@ -17,7 +18,13 @@ struct Delivery {
     active: bool = false
     approach: f64 = 0.0
     tip: f64 = 0.0
-    touch: f64 = 0.0
+    /// His head against Rahn's, and the small rub of it to and fro, -1 to 1.
+    nuzzle: f64 = 0.0
+    rub: f64 = 0.0
+    /// How glad he is to see him eat, 0 to 1.
+    glad: f64 = 0.0
+    /// How low he carries his head as he steps back from the berries, and again as he trots past Rahn, 0 to 1.
+    low: f64 = 0.0
     /// Turns around on the spot, 0 to 1.
     spin: f64 = 0.0
     lie: f64 = 0.0
@@ -45,10 +52,20 @@ fn Delivery.update(mut d: Delivery, run: marrow.Run, score: [f32; 9]) {
     d.active = true
     d.approach = if beat == ARRIVE { 1.0 - soft(0.7, 1.0, t) } else { 0.0 }
     d.tip = if beat == POUR { half } else { 0.0 }
-    d.touch = if beat == NOSES { half } else { 0.0 }
-    d.spin = if beat == SIGH { t } else { 0.0 }
+    let at = if done { score[END].to_f64() } else { now }
+    let joy = turns_for_joy(score)
+    d.spin = if at < joy.to { joy.share(at) } else { 0.0 }
+    d.glad = soft(joy.from - 0.6, joy.from, at) * (1.0 - soft(joy.to, joy.to + 0.5, at))
     let rest = if beat == END { 1.0 } else if beat == CURL { t } else { 0.0 }
     d.lie = soft(0.0, 0.39, rest)
     d.curl = soft(0.23, 0.79, rest)
     d.sleep = soft(0.71, 1.0, rest)
+    // He goes down out of it, and never lifts his head away first.
+    let round = comes_round(score)
+    let back = steps_back(score)
+    d.low = soft(score[POUR].to_f64() + 0.4, score[POUR].to_f64() + 1.0, at) * (1.0 - soft(back.to - 0.35, back.to + 0.35, at))
+        + soft(joy.to - 0.35, joy.to, at) * (1.0 - soft(round.from + 0.62 * (round.to - round.from), round.to - 0.1, at))
+    let lean = leans_in(score)
+    d.nuzzle = lean.share(at) * (1.0 - soft(0.3, 1.0, d.lie))
+    d.rub = rubs(score, at)
 }

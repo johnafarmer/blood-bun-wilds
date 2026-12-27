@@ -1,0 +1,12 @@
+// A whole number reaches the pixel unchanged, even on a sloping leaf.
+@both fn portion(low: f32, high: f32) -> u32 {
+    u32(low * 16384) | (u32(high * 16384) << 16)
+}
+
+// Adjacent shapes divide a single stationary pattern. A turn of
+// the clock never gives a pixel to a different shape.
+@both fn owns(at: vec2, share: u32, alpha: f32) -> bool {
+    let grain = fract(52.9829189 * fract(dot(at, vec2(0.06711056, 0.00583715))))
+    let value = grain * 16384
+    value >= f32(share & 65535) && value < f32(share >> 16) && alpha > 0.35
+}

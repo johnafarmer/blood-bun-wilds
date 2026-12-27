@@ -1,0 +1,91 @@
+/// The first part of a look's bag holds its light along the path. Only the packer needs the artist's tables.
+/// Each stop is four groups of four floats, in linear light. The sun keeps the direction used to cast the world's shadows.
+namespace flesh
+
+@repr(C) @derive(Copy)
+pub struct Wash {
+    /// Light and its place on the path.
+    sun: math.Vec4 = math.Vec4 {}
+    /// Skylight under cover and exposure.
+    shade: math.Vec4 = math.Vec4 {}
+    /// Color in the distance and optical depth per squared meter.
+    haze: math.Vec4 = math.Vec4 {}
+    /// Strength of color in shade and light, contrast and the share of open sky.
+    finish: math.Vec4 = math.Vec4 {}
+}
+
+pub fn Wash.new(at: f32, sun: u32, strength: f32, shade: u32, depth: f32, haze: u32, reach: f32,
+    exposure: f32, dark: f32, bright: f32, contrast: f32, open: f32) -> Wash {
+    Wash {
+        sun: light.color(sun).scale(strength).extend(at)
+        shade: light.color(shade).scale(depth).extend(exposure)
+        haze: light.color(haze).extend(1.0 / (reach * reach))
+        finish: math.Vec4.new(dark, bright, contrast, open)
+    }
+}
+
+@repr(C) @derive(Copy)
+struct LightStrip {
+    count: u64 = 0
+    stops: [Wash; 12] = [Wash {}; 12]
+}
+
+pub fn pack_light(mut out: std.bytes.Bytes, stops: [Wash]) {
+    out.push_u32_le(stops.len().to_u32())
+    for stop in stops {
+        for v in [stop.sun, stop.shade, stop.haze, stop.finish] {
+            for x in [v.x, v.y, v.z, v.w] { out.push_u32_le(x.to_bits()) }
+        }
+    }
+}
+
+priv fn four(bytes: [u8], at: u64) -> math.Vec4 {
+    math.Vec4.new(std.f32.from_bits(std.bytes.load_u32_le(bytes, at)), std.f32.from_bits(std.bytes.load_u32_le(bytes, at + 4)),
+        std.f32.from_bits(std.bytes.load_u32_le(bytes, at + 8)), std.f32.from_bits(std.bytes.load_u32_le(bytes, at + 12)))
+}
+
+fn LightStrip.read(mut strip: LightStrip, bytes: [u8]) -> Option<u64> {
+    if bytes.len() < 4 { return .None }
+    let count = std.bytes.load_u32_le(bytes, 0).to_u64()
+    let end = 4 + 64 * count
+    if count > strip.stops.len() || end > bytes.len() { return .None }
+    for i in 0..count {
+        let p = 4 + 64 * i
+        let sun = four(bytes, p)
+        if i > 0 && sun.w <= strip.stops[i - 1].sun.w { return .None }
+        strip.stops[i] = Wash { sun, shade: four(bytes, p + 16), haze: four(bytes, p + 32), finish: four(bytes, p + 48) }
+    }
+    strip.count = count
+    .Some(end)
+}
+
+/// Hold the nearest light outside the painted stretch. Both ends of every blend have zero slope.
+fn LightStrip.at(s: LightStrip, along: f32) -> Wash {
+    let i: u64 = 0
+    while i + 1 < s.count && along > s.stops[i + 1].sun.w { i += 1 }
+    let a = s.stops[i]
+    if i + 1 == s.count { return a }
+    let b = s.stops[i + 1]
+    let t = marrow.smoothstep(a.sun.w, b.sun.w, along)
+    Wash {
+        sun: a.sun.lerp(b.sun, t), shade: a.shade.lerp(b.shade, t)
+        haze: a.haze.lerp(b.haze, t), finish: a.finish.lerp(b.finish, t)
+    }
+}
+
+/// A recording keeps its own light while the next recording is being made beside it.
+pub fn Film.illuminate(mut f: Film, looks: Looks) {
+    if looks.ready() == 0 { f.strip.count = 0 } else { f.strip = looks.strip }
+}
+
+fn LightStrip.light(s: LightStrip, mut w: [f32], along: f32) {
+    let wash = s.at(along)
+    put(mut w, 152, wash.sun.truncate().extend(wash.shade.w))
+    put(mut w, 164, wash.shade.truncate().extend(w[167]))
+    put(mut w, 168, wash.haze)
+    w[159] *= wash.finish.w
+    // Spare alpha in the three lamp colors carries the finish without changing the shared frame layout.
+    w[227] = wash.finish.x
+    w[231] = wash.finish.y
+    w[235] = wash.finish.z
+}

@@ -1,0 +1,133 @@
+namespace flesh
+
+test "a choice waits for its picture and a name from a later save gets the ordinary one" {
+    let l = Looks {}
+    l.choose("storybook")
+    assert l.status(0) == .Loading
+    assert l.needs_bag() && l.ready() == 0
+    l.here = l.wanted
+    let shown = l.ready()
+    assert l.status(shown) == .Ready
+    l.choose("unknown")
+    assert l.status(shown) == .Loading && l.ready() == 0
+    assert l.status(0) == .Ready
+    l.choose("storybook")
+    l.failed = true
+    assert l.status(0) == .Failed && l.ready() == 0
+    l.choose("")
+    assert l.status(0) == .Ready
+}
+
+@tag("native")
+test "the choice travels to the next world and its old picture stays behind" {
+    let l = Looks {}
+    l.choose("storybook")
+    l.here = l.wanted
+    assert l.ready() != 0 && !l.needs_bag()
+    l.leave()
+    assert l.ready() == 0 && l.needs_bag() && l.status(0) == .Loading
+    l.waiting = true
+    l.choose("")
+    assert !l.waiting && !l.needs_bag() && l.status(0) == .Ready
+}
+
+test "one refusal is not the end of it, two are, and the next choice begins anew" {
+    let l = Looks {}
+    l.choose("storybook")
+    l.tries = 1
+    l.miss()
+    assert !l.failed && l.needs_bag() && l.status(0) == .Loading
+    l.tries = 2
+    l.miss()
+    assert l.status(0) == .Failed && !l.needs_bag()
+    l.choose("")
+    l.choose("storybook")
+    assert l.tries == 0 && l.needs_bag()
+}
+
+test "the same patch of shade comes back when Bun turns round, and the ends hold their light" {
+    let a = Wash.new(10.0, 0xff0000, 2.0, 0x00ff00, 0.6, 0x0000ff, 30.0, 1.0, 0.8, 1.2, 1.0, 1.0)
+    let b = Wash.new(30.0, 0x0000ff, 4.0, 0xff0000, 0.4, 0x00ff00, 80.0, 0.5, 0.6, 1.0, 1.1, 0.8)
+    let ink = std.bytes.Bytes.new()
+    pack_light(mut ink, [a, b])
+    let bytes = std.bytes.Bytes.into_vec(move ink)
+    let strip = LightStrip {}
+    for i in 0..bytes.len() { assert strip.read(bytes[0..i]) is .None }
+    assert strip.read(bytes) == .Some(bytes.len())
+    assert strip.at(0.0).sun == a.sun && strip.at(40.0).haze == b.haze
+    let middle = strip.at(20.0)
+    assert middle.sun.x == 1.0 && middle.sun.z == 2.0 && middle.shade.w == 0.75
+    assert strip.at(11.0).sun.z < 0.05 && strip.at(29.0).sun.z > 3.95
+    assert strip.at(20.0).finish == middle.finish
+}
+
+test "a new recording keeps its own light while carrying the other one's camera" {
+    let l = Looks {}
+    l.choose("storybook")
+    l.here = l.wanted
+    l.strip.count = 1
+    l.strip.stops[0] = Wash.new(0.0, 0xff0000, 2.0, 0x00ff00, 0.6, 0x0000ff, 30.0, 1.0, 0.8, 1.2, 1.0, 1.0)
+    let wild = Film {}
+    let book = Film {}
+    book.illuminate(l)
+    book.carry(wild)
+    assert book.strip.count == 1
+    book.strip.light(mut book.block, 55.0)
+    assert book.block[152] == 2.0 && book.block[227] == 0.8
+    l.choose("")
+    wild.illuminate(l)
+    wild.carry(book)
+    assert wild.strip.count == 0 && wild.block[227] == 0.0 && wild.block[155] == 0.0
+}
+
+@tag("native")
+test "whoever chose a look has it in the first picture, and in the first one of the next world" {
+    let l = Looks {}
+    l.choose("storybook")
+    for _ in 0..2 {
+        // It is asked for before anything is drawn, and the picture waits.
+        assert l.needs_bag() && l.is_awaited()
+        l.waiting = true
+        l.until = 5000.0
+        l.ring(4000.0)
+        assert l.is_awaited()
+        l.here = l.wanted
+        assert !l.is_awaited() && l.ready() == l.wanted
+        l.leave()
+    }
+}
+
+@tag("native")
+test "a look that does not come holds nobody up, and one that comes late is still welcome" {
+    let refused = Looks {}
+    refused.choose("storybook")
+    for _ in 0..TRIES {
+        assert refused.is_awaited()
+        refused.tries += 1
+        refused.miss()
+    }
+    assert !refused.is_awaited() && refused.status(0) == .Failed
+    let slow = Looks {}
+    slow.choose("storybook")
+    slow.waiting = true
+    slow.until = 5000.0
+    slow.ring(5000.0)
+    assert !slow.is_awaited() && slow.ready() == 0 && slow.status(0) == .Loading
+    slow.here = slow.wanted
+    assert slow.ready() == slow.wanted
+    // The bell of a world that was left says nothing about the next one.
+    slow.leave()
+    slow.ring(5000.0)
+    assert slow.is_awaited()
+}
+
+@tag("native")
+test "whoever chose nothing asks for nothing and waits for nothing" {
+    for name in ["", "a look of some later version"] {
+        let l = Looks {}
+        l.choose(name)
+        assert !l.needs_bag() && !l.is_awaited() && l.status(0) == .Ready
+        l.leave()
+        assert !l.needs_bag() && !l.is_awaited()
+    }
+}

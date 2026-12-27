@@ -1,0 +1,110 @@
+namespace flesh.growth
+
+test "a sweep through both shapes keeps every blade at its planted size" {
+    let g = Growth {}
+    g.budget = flesh.Tier.High.budget()
+    g.plants[0] = Plant { looks: 2, radius: 0.55, range: 0.74 }
+    g.batches[0] = Batch { room: 1, triangles: 170, until: 7.2, casts: true }
+    g.batches[1] = Batch { room: 1, triangles: 4, last: true }
+    g.batch_count = 2
+    let beds = [marrow.Bed { x: 8.0, z: -8.0, wild: 1 }]
+    let roots = [marrow.Sprig { at: math.Vec3 { z: -7.0 }, size: 1.15, density: 0.3 }]
+    assert fit(mut g, roots) == 2
+    let beat = marrow.Beat {}
+    let overlap = 0u32
+    for d in [6.3f32, 6.9, 7.1, 8.0] {
+        beat.lens.eye.z = d - 7.0
+        gather(mut g, beat.lens, beds, roots, math.Vec3.Y)
+        fill(mut g, beat, roots)
+        let close = g.batches[0].count > 0
+        let far = g.batches[1].count > 0
+        assert close || far
+        if close { assert g.poses[3] == roots[0].size }
+        if far { assert g.poses[19] == roots[0].size }
+        if close && far {
+            overlap += 1
+            assert g.poses[12] == 0.0 && g.poses[13] == g.poses[28] && g.poses[29] == 1.0
+        }
+    }
+    assert overlap >= 3
+}
+
+test "a nearer clump cannot spend the place of another in the same bed" {
+    let g = Growth {}
+    g.budget = flesh.Tier.High.budget()
+    g.plants[0] = Plant { looks: 2, radius: 0.55, range: 0.74 }
+    g.batches[0] = Batch { room: 3, triangles: 170, until: 7.2 }
+    g.batches[1] = Batch { room: 3, triangles: 4, last: true }
+    g.batch_count = 2
+    let beds = [marrow.Bed { x: 8.0, z: -8.0, wild: 3 }]
+    let roots = [
+        marrow.Sprig { at: math.Vec3 { z: -2.0 }, density: 0.1 }
+        marrow.Sprig { at: math.Vec3 { z: -8.0 }, density: 0.2 }
+        marrow.Sprig { at: math.Vec3 { z: -9.0 }, density: 0.3 }
+    ]
+    assert fit(mut g, roots) > 0
+    let beat = marrow.Beat { dt: 0.016 }
+    gather(mut g, beat.lens, beds, roots, math.Vec3.Y)
+    fill(mut g, beat, roots, 1399826)
+    assert g.batches[1].count == 3
+}
+
+test "the same pixels pass from one shape to the other, including on an unsteady edge" {
+    for line in [0.0f32, 0.05, 0.37, 0.82, 1.0] {
+        let near = scatter.portion(0.0, line)
+        let far = scatter.portion(line, 1.0)
+        for i in 0u32..80 {
+            let at = math.Vec2.new(i.to_f32()+0.5, 23.5)
+            assert scatter.owns(at, near, 1.0) != scatter.owns(at, far, 1.0)
+            assert !scatter.owns(at, near, 0.0) && !scatter.owns(at, far, 0.0)
+        }
+    }
+}
+
+test "a small turn holds the boundary and a large one moves it by the clock" {
+    let bed = Meadow {}
+    bed.cost[15] = 100
+    bed.cost[16] = 100
+    let at = boundary(bed, 120, -1.0, 0.0)
+    assert boundary(bed, 80, at, 0.04) == at
+    let step = boundary(bed, 300, at, 0.04)
+    assert step > at && step < at+0.02
+    let half = boundary(bed, 300, at, 0.02)
+    assert (step - boundary(bed, 300, half, 0.02)).abs() < 0.00001
+}
+
+test "a blade moving into its neighbour's row brings its own bend" {
+    let g = Growth { detail: 1.0 }
+    g.plants[0] = Plant { looks: 1 }
+    g.batches[0] = Batch { room: 2, last: true }
+    let a = marrow.Sprig { at: math.Vec3 { x: 0.2 } }
+    let b = marrow.Sprig { at: math.Vec3 { x: -0.2 } }
+    let first = Candidate { root: 0, distance: 3.0, reach: 10.0 }
+    let second = Candidate { root: 1, distance: 3.0, reach: 10.0 }
+    let beat = marrow.Beat { time: 3.0 }
+    remember(mut g, beat)
+    grow(mut g, beat, a, first, 1.0)
+    grow(mut g, beat, b, second, 1.0)
+    let bend = g.poses[24]
+    assert bend < 0.0 && g.poses[8] > 0.0
+    beat.time = 3.15
+    beat.bun.at.x = -1.0
+    remember(mut g, beat)
+    g.batches[0].count = 0
+    grow(mut g, beat, b, second, 1.0)
+    assert g.poses[14] == bend && g.poses[8] != bend
+    grow(mut g, beat, a, first, 1.0)
+    assert g.poses[30] == -bend
+}
+
+test "a blade keeps its two edges from root to tip" {
+    let points = [
+        bank.Scab { uv: [20, 40] }, bank.Scab { uv: [30, 40] }
+        bank.Scab { uv: [20, 22] }, bank.Scab { uv: [30, 22] }
+        bank.Scab { uv: [20, 10] }, bank.Scab { uv: [30, 10] }
+    ]
+    let corners: Vec<u32> = [0,1,2,2,1,3,2,3,4,4,3,5,0,1,3]
+    join_blades(points, mut corners)
+    assert corners.len() == 9
+    for i in 0..9 { assert corners[i] == [0u32,1,4,4,1,5,0,1,3][i] }
+}

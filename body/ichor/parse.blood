@@ -236,3 +236,26 @@ priv fn parse_fn(mut v: Vat) fails { Wound } {
     }
     v.fns.push(f)
 }
+
+/// A layer can give an existing function another body or lend it helpers. It cannot change the layout, choices or shared physics.
+priv fn paint_over(mut v: Vat, layer: Source) fails { Wound } {
+    v.pos = v.toks.len()
+    add_page(mut v, layer.file, layer.text)?
+    while peek(v).cut != .End {
+        need(mut v, "fn", "at the start of a layer function")?
+        let name = word_at(v, here(v))
+        let count = v.fns.len()
+        let (vertex, fragment) = (v.vertex, v.fragment)
+        parse_fn(mut v)?
+        let found = for i in 0..count { if word_at(v, v.fns[i].at) == name { break i } } else { count }
+        if found == count {
+            if name is "vertex" | "fragment" { fail wound(v, v.fns[count].at, "A layer cannot add a stage.", "") }
+            continue
+        }
+        let f = v.fns.pop() ?? fail wound(v, here(v), "Missing layer function.", "")
+        if v.fns[found].both { fail wound(v, f.at, "A layer cannot change a function shared with Blood.", "") }
+        v.vertex = vertex
+        v.fragment = fragment
+        v.fns[found] = f
+    }
+}

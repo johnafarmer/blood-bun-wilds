@@ -1,0 +1,9 @@
+// A distant drop adds light to the sea. Let only the large drops
+// carry a full glint as the arc of spray falls back into the water.
+fn fragment() {
+    let pixel_span = max(length(dpdx(varying.corner)), length(dpdy(varying.corner)))
+    let light = 0.55 - 0.48 * smoothstep(0.16, 0.91, pixel_span)
+    let opacity = (1 - smoothstep(0, 1, length(varying.corner))) * light
+    output.color = vec4(fog(frame.sun_color * 0.1 + vec3(0.16, 0.19, 0.22), varying.world), opacity)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before) - motion(varying.now, varying.stood), 0, opacity) }
+}

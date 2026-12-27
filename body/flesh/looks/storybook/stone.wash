@@ -1,0 +1,10 @@
+// Rough surfaces pick up the sky under the trees. The patches of direct light are widest on top.
+fn shade(s: Surface) -> vec3 {
+    let n = s.normal
+    let face = saturate(dot(n, frame.sun) * 0.69 + 0.31)
+    let lit = visibility(s.world, n)
+    let sky = frame.bounce * (0.60 + n.y * 0.29)
+    let gap = clearing(s.world)
+    let light = frame.sun_color * face * (0.036 + gap * gap * 0.074 + lit * (0.049 + 0.54 * gap))
+    s.tint * (sky * s.shade + light) + frame.bounce * 0.014
+}

@@ -1,0 +1,51 @@
+/// One set of brush strokes per world. Unlisted materials keep their own ink.
+namespace flesh.looks.storybook
+
+pub fn brush(tier: flesh.Tier) -> flesh.Brush {
+    // Both high settings reach the blue haze at about 31 m. Ultra keeps
+    // the individual sprays and their shadows longer in the foreground.
+    let reach = if tier == .Ultra { 0.61f32 } else { 0.74f32 }
+    flesh.Brush { leaf_span: 4.85, crown_distance: reach, fir_distance: 0.58, shoot_gap: 0.38, part_plants: true }
+}
+
+/// Half the height of a swept clump, or the negative span of a fern fan.
+/// A flower keeps its stem and petals together even when it shares ink with the grass.
+pub fn meadow(name: str) -> f32 {
+    match name {
+        "grass-short" => 0.125
+        "grass-tall" => 0.35
+        "seedhead" => 0.4
+        "reeds" | "reeds-b" | "reeds-c" => 0.64
+        "fern-a" | "fern-b" | "bracken" => -1.43
+        _ => 0.0
+    }
+}
+
+pub fn programs(world: str) -> Vec<(str, str)> {
+    let parts: Vec<(str, str)> = [("light/finish", "paper")]
+    if world == "forest" {
+        parts.append_move([
+            ("water/creek", "stream"), ("light/resolve", "contact")
+            ("growth/crown", "distance leaves canopy dapple"), ("growth/herb", "distance leaves roots reeds dapple")
+            ("growth/gaps", "canopy"), ("growth/hillside", "distance canopy")
+            ("growth/blades", "roots reeds"), ("growth/silhouette", "roots reeds")
+            ("growth/grove", "distance"), ("growth/thicket", "distance"), ("stone/wood", "distance timber")
+            ("growth/skyline", "distance"), ("light/air", "shaft"), ("stone/rock", "distance stone stepping")
+            ("ground/floor", "distance stone bank"), ("sky/forest", "distance glade")
+        ])
+    } else if world == "peaks" {
+        parts.append_move([
+            ("growth/crown", "fir winter pillow dapple"), ("growth/gaps", "fir silhouette"), ("growth/hillside", "fir winter pine_far")
+            ("growth/herb", "winter roots tuft sprigs dapple"), ("growth/silhouette", "roots tuft"), ("ground/snow", "winter powder"), ("stone/frost", "winter cap")
+            ("light/resolve", "grounding")
+            ("sky/peaks", "dusk"), ("water/rink", "dusk lake"), ("sky/flake", "flakes")
+        ])
+    } else if world == "coast" {
+        parts.append_move([
+            ("ground/sand", "dunes turf"), ("stone/cliff", "turf"), ("sky/coast", "sunset"), ("water/surface", "surf"), ("life/splash", "splash")
+            ("growth/herb", "roots tuft marram"), ("growth/silhouette", "roots tuft"), ("stone/wall", "chalk"), ("water/pool", "pool")
+        ])
+    }
+    if world == "ride" { parts.push(("swell/roller", "syrup")) }
+    parts
+}

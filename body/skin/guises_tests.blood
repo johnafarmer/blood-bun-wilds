@@ -1,0 +1,103 @@
+/// Picking a look for the whole game, with every hand, and what is kept of it.
+namespace skin
+
+/// The settings are up, opened from the pause, and nothing is asked for yet.
+priv fn in_the_settings() -> Mind {
+    let m = Mind {}
+    m.show_pause(0, 0.0)
+    m.show_settings(0.0)
+    m.focus(6, false)
+    m
+}
+
+test "the list has the usual look first, a name and a picture for each, and room for all of them" {
+    let all = guises()
+    assert all[0].id.is_empty() && all.len() <= GUISES_MOST.to_u64()
+    let (page, seen) = (markup(), Set.new<str>())
+    for i in 0..all.len() {
+        assert seen.insert(all[i].id.clone()) && seen.insert("name ${all[i].name}")
+        assert guise_named(all[i].id) == i.to_u32() && guise_id(i.to_u32()) == all[i].id
+        assert page.contains("data-point=\"${GUISE + i.to_u32()}\"") && page.contains("<span>${all[i].name}</span>") && page.contains(view_of(all[i]))
+    }
+    // No more places in the line than there are looks.
+    assert !page.contains("data-point=\"${GUISE + all.len().to_u32()}\"")
+}
+
+test "left and right pick the look, and it stops at both ends" {
+    let m = in_the_settings()
+    assert m.point() == GUISE
+    m.go(.Left, 1.0)
+    assert m.next() is .None
+    m.go(.Right, 1.0)
+    assert m.next() == Option.Some(Errand.Look) && m.point() == GUISE + 1 && guise_id(m.settings.guise) == "storybook"
+    for _ in 0..3 { m.go(.Right, 1.0) }
+    assert m.next() is .None && m.point() == GUISE + guises().len().to_u32() - 1
+    // The run is still there, and so is the menu.
+    assert m.screen == .Settings
+    m.go(.Down, 1.0)
+    assert m.point() == LESS_MOTION
+    m.go(.Up, 1.0)
+    assert m.point() == GUISE + 1
+}
+
+test "a tap on the picture is the same pick, and a second one says nothing new" {
+    let m = in_the_settings()
+    m.pick_guise(1)
+    m.pick_guise(1)
+    assert m.next() == Option.Some(Errand.Look) && m.next() is .None
+    // A place in the line that nobody has filled.
+    m.pick_guise(5)
+    assert m.next() is .None && m.settings.guise == 1
+}
+
+test "a look that did not come leaves the usual one picked, and can be asked for once more" {
+    let m = in_the_settings()
+    m.pick_guise(1)
+    let _ = m.next()
+    assert arrival_words(.Coming, "Storybook") == "Storybook is on its way." && arrival_words(.There, "Storybook").is_empty()
+    m.stains = 0
+    m.hear_of_look(.Missed)
+    // The words under the pictures come into view, and the focus goes back to the one that is picked.
+    assert m.stains & (GUISES | FOCUS | REVEAL) == GUISES | FOCUS | REVEAL
+    assert m.point() == GUISE && m.guise() == 0
+    m.stains = 0
+    m.hear_of_look(.Missed)
+    assert m.stains == 0
+    // It is still what the player wants, the next time the game is opened as well.
+    assert m.settings.guise == 1
+    m.go(.Right, 1.0)
+    assert m.next() == Option.Some(Errand.Look) && m.point() == GUISE + 1
+    // Whoever plays or is on another line is not disturbed.
+    m.focus(2, false)
+    m.stains = 0
+    m.hear_of_look(.Coming)
+    assert m.stains == GUISES
+}
+
+test "the look goes into the save by its name, and out again" {
+    let save = pulse.Save.read("")
+    let shown = shown_settings(save.settings)
+    assert shown.guise == 0
+    settle_in(mut save.settings, shown)
+    assert !save.write().contains("look\"")
+    shown.guise = 1
+    settle_in(mut save.settings, shown)
+    assert save.write().contains("\"look\":\"storybook\"")
+    let again = shown_settings(pulse.Save.read(save.write()).settings)
+    assert again.guise == 1
+    again.guise = 0
+    settle_in(mut save.settings, again)
+    assert !save.write().contains("look\"")
+}
+
+test "a look of another version shows as the usual one and stays in the save, until the player picks one" {
+    let save = pulse.Save.read(r#"{"version":1,"settings":{"music":0.5,"look":"frost"}}"#)
+    let shown = shown_settings(save.settings)
+    assert shown.guise == 0
+    shown.less_motion = true
+    settle_in(mut save.settings, shown)
+    assert save.write().contains("\"look\":\"frost\"") && save.write().contains("\"reducedMotion\":true")
+    shown.guise = 1
+    settle_in(mut save.settings, shown)
+    assert save.settings.look == "storybook"
+}

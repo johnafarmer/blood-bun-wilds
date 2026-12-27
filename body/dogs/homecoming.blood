@@ -1,14 +1,52 @@
-/// The way home: how Bun comes up to Rahn, where he stands while they touch noses, and where he curls up beside him. He walks round him
-/// in a bow and never steps across. Paws and picture both go by this while the delivery runs, so whoever moves Bun asks here.
+/// The way home: how Bun comes up to Rahn, where he stands to pour, how he steps back to watch, and how he comes round to lie down beside
+/// him. He walks round him in a bow and never steps across. Paws and picture both go by this while the delivery runs, so whoever moves Bun
+/// asks here.
 namespace dogs
 
-/// Where Bun stands to watch Rahn wake, and where he curls up, in Rahn's frame.
-const WATCHES: Spot = Spot { x: -0.416, y: 0.006, z: 1.111 }
-const WATCHES_HEADING: f64 = 2.698
-const RESTS: Spot = Spot { x: -0.348, y: 0.006, z: 0.109 }
-const RESTS_HEADING: f64 = -3.09
+/// Where Bun tips the berries out, and a good step farther back, where he watches Rahn eat and turns his circle for joy. Both in Rahn's
+/// frame, and both face him.
+const POURS: Spot = Spot { x: -0.88, y: 0.006, z: 1.29 }
+const POURS_HEADING: f64 = 2.47
+const WATCHES: Spot = Spot { x: -1.22, y: 0.006, z: 1.42 }
+const WATCHES_HEADING: f64 = 2.75
+/// Beside Rahn's shoulder, facing the same way as he does: where they nuzzle, and where Bun lies down.
+const BESIDE: Spot = Spot { x: -0.46, y: 0.006, z: 0.0 }
+const RESTS: Spot = Spot { x: -0.45, y: 0.006, z: -0.05 }
+/// The two points that pull his way from the one place to the other into a bow, past Rahn's paws and round to his shoulder from behind.
+const BOW_OUT: Spot = Spot { x: -2.3, y: 0.006, z: 0.35 }
+const BOW_IN: Spot = Spot { x: -0.46, y: 0.006, z: -0.75 }
+/// The end of Rahn's nose while his chin is on his paws. Bun looks there from the berries until he turns for joy.
+const LOOKS_AT: Spot = Spot { x: -0.19, y: 0.24, z: 0.62 }
 /// Seconds into the last moment before the end at which he has settled.
 const SETTLED: f64 = 0.3
+
+/// The small things he does between two moments of the score, in seconds: from when to when.
+@derive(Copy)
+struct Span { from: f64, to: f64 }
+
+fn Span.of(score: [f32; 9], moment: u64, from: f64, to: f64) -> Span {
+    let begins = score[moment].to_f64()
+    let long = score[moment + 1].to_f64() - begins
+    Span { from: begins + long * from, to: begins + long * to }
+}
+
+fn Span.share(s: Span, t: f64) -> f64 { soft(s.from, s.to, t) }
+
+/// He makes room before Rahn's eye opens, turns his circle once the berry is gone, comes round, and nuzzles until he lies down.
+fn steps_back(score: [f32; 9]) -> Span { Span.of(score, EYE_OPENS, -0.35, 0.8) }
+
+fn turns_for_joy(score: [f32; 9]) -> Span { Span.of(score, EAT, 0.5, 1.12) }
+
+fn comes_round(score: [f32; 9]) -> Span { Span { from: turns_for_joy(score).to - 0.12, to: Span.of(score, NUZZLE, 0.0, 0.76).to } }
+
+fn leans_in(score: [f32; 9]) -> Span { Span.of(score, NUZZLE, 0.64, 0.96) }
+
+/// The rub of his head against Rahn's, -1 to 1: twice to and fro, and still before he lies down.
+fn rubs(score: [f32; 9], t: f64) -> f64 {
+    let lean = leans_in(score)
+    let ends = Span.of(score, SIGH, 0.6, 1.15)
+    lean.share(t) * (1.0 - ends.share(t)) * std.f64.sin(ROUND * 1.05 * (t - lean.from))
+}
 
 /// Where Bun is at one moment of the delivery. His speed is what this covers from frame to frame, at most 7 m/s, and once both sleep
 /// it is 0. His turn rate is 0 all the while.
@@ -16,7 +54,7 @@ const SETTLED: f64 = 0.3
 pub struct Homecoming {
     pub at: math.Vec3 = math.Vec3 {}
     pub heading: f32 = 0.0
-    /// The end of Rahn's nose, which he looks at from the berries to the sigh.
+    /// The end of Rahn's nose, which he looks at from the berries until he turns for joy.
     pub glance: math.Vec3 = math.Vec3 {}
     pub glances: bool = false
 }
@@ -30,29 +68,51 @@ pub fn Homecoming.at(goal: marrow.Haven, from: math.Vec3, facing: f32, t: f32, s
     let heading = way + ON_QUILT_HEADING
     let frame = Turn.heading(heading)
     let pour = score[POUR].to_f64()
-    let sigh = score[SIGH].to_f64()
-    let at = WATCHES
-    let turned = WATCHES_HEADING
+    let round = comes_round(score)
+    let joy = turns_for_joy(score)
+    let at = POURS
+    let turned = POURS_HEADING
     if now <= pour {
         let u = soft(0.0, pour, now)
         let start = Spot.of(from).minus(origin).turned(frame.back())
         let begins = std.f64.atan2(start.z, start.x)
-        let angle = begins + way_round(begins, std.f64.atan2(WATCHES.z, WATCHES.x)) * u
-        let away = mix(far(start.x, start.z), far(WATCHES.x, WATCHES.z), u)
-        at = Spot { x: std.f64.cos(angle) * away, y: mix(start.y, WATCHES.y, u), z: std.f64.sin(angle) * away }
+        let angle = begins + way_round(begins, std.f64.atan2(POURS.z, POURS.x)) * u
+        let away = mix(far(start.x, start.z), far(POURS.x, POURS.z), u)
+        at = Spot { x: std.f64.cos(angle) * away, y: mix(start.y, POURS.y, u), z: std.f64.sin(angle) * away }
         let faced = facing.to_f64() - heading
-        turned = faced + way_round(faced, WATCHES_HEADING) * u
-    } else if now >= sigh {
-        // Once around himself on the way down, as dogs do.
-        let u = soft(sigh, score[CURL].to_f64() + SETTLED, now)
-        at = WATCHES.toward(RESTS, u)
-        at.x -= 0.262 * std.f64.sin(std.f64.PI * u)
-        turned = mix(WATCHES_HEADING, RESTS_HEADING + ROUND, u)
+        turned = faced + way_round(faced, POURS_HEADING) * u
+    } else if now < round.from {
+        let u = steps_back(score).share(now)
+        at = POURS.toward(WATCHES, u)
+        // The circle itself is his body's to turn. It ends the way he sets off.
+        turned = mix(mix(POURS_HEADING, WATCHES_HEADING, u), bow_heading(0.0), joy.share(now))
+    } else {
+        let u = round.share(now)
+        at = bow(u).toward(RESTS, soft(score[CURL].to_f64(), score[CURL].to_f64() + SETTLED * 5.0, now))
+        turned = mix(mix(WATCHES_HEADING, bow_heading(0.0), joy.share(now)), bow_heading(u), soft(round.from, joy.to, now))
     }
     Homecoming {
         at: at.turned(frame).plus(origin).to_vec3()
         heading: (heading + turned).to_f32()
-        glance: NOSES_MEET.turned(frame).plus(origin).to_vec3()
-        glances: now >= pour && now < sigh
+        glance: LOOKS_AT.turned(frame).plus(origin).to_vec3()
+        glances: now >= pour && now < joy.from
     }
+}
+
+/// Along the bow, from where he watched to Rahn's shoulder.
+fn bow(u: f64) -> Spot {
+    let a = WATCHES.toward(BOW_OUT, u)
+    let b = BOW_OUT.toward(BOW_IN, u)
+    let c = BOW_IN.toward(BESIDE, u)
+    a.toward(b, u).toward(b.toward(c, u), u)
+}
+
+/// The way the bow leads there: past Rahn, in behind him, and up along his side.
+fn bow_heading(u: f64) -> f64 {
+    let a = WATCHES.toward(BOW_OUT, u)
+    let b = BOW_OUT.toward(BOW_IN, u)
+    let c = BOW_IN.toward(BESIDE, u)
+    let way = b.toward(c, u).minus(a.toward(b, u))
+    let heading = std.f64.atan2(way.x, way.z)
+    if heading < -1.0 { heading + ROUND } else { heading }
 }

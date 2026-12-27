@@ -46,7 +46,10 @@ fn has_work(g: Gills) -> bool {
 }
 
 /// The first picture, or another one for a new setting.
-priv fn wants_paint(g: Gills) -> bool { g.wet && g.album.has_all() && (!live(g).shown || wants_change(g)) && !(g.steeping && g.surface.device != 0) }
+priv fn wants_paint(g: Gills) -> bool { g.wet && g.album.has_all() && (!live(g).shown || wants_change(g)) && !(g.steeping && g.surface.device != 0) && !waits_for_look(g) }
+
+/// Everything is there for the first wave but the look it is to have. Whoever chose none never waits here.
+fn waits_for_look(g: Gills) -> bool { g.wet && g.here && has_shore(g) && g.album.has_all() && g.swim.stage == .Waiting && !live(g).shown && g.looks.is_awaited() }
 
 /// One more piece of a recording beside the picture is made after a frame. A hidden page has no frames.
 fn paints_by_frames(g: Gills) -> bool { live(g).shown && wants_paint(g) && !g.hidden }
@@ -91,7 +94,11 @@ fn paint(mut g: Gills) needs { veins.Page } {
     if (if other { g.other.piece } else { g.one.piece }) == 0 { begin_recording(mut g, other) }
     g.steeping = false
     match weave(mut g, other, until) {
-        .Spoiled => give_up(mut g)
+        .Spoiled => {
+            if (if other { g.other.look } else { g.one.look }) == 0 { return give_up(mut g) }
+            g.looks.failed = true
+            if aside { drop_beside(mut g) } else { start_over(mut g) }
+        }
         .Warm => {}
         .Steeping => { g.steeping = true }
         // On a lost card nothing is whole, and word of the loss is on its way.

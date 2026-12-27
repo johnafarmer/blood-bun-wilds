@@ -1,0 +1,89 @@
+/// The looks the whole game can put on, as the settings speak of them. In here a look is a guise, since looking is already what the camera
+/// does. `flesh` knows how each is drawn, and `id` is its name there and in the save.
+///
+/// The line in the settings is as long as this list. One more look is one more entry, and its picture `ui/look-ID.webp`, where the usual one is
+/// `look-usual.webp`.
+namespace skin
+
+pub struct Guise {
+    /// Empty for the look the game has when nobody chose one.
+    pub id: str
+    pub name: str
+}
+
+/// In the order the settings show them. A look's number is its place here.
+pub fn guises() -> Vec<Guise> {
+    [
+        Guise { id: "", name: "Wild" }
+        Guise { id: "storybook", name: "Storybook" }
+    ]
+}
+
+/// How the chosen look stands: the game wears it, it is on its way, or it did not come and the game stays as it was.
+@repr(u8) @derive(Copy, Eq)
+pub enum Arrival { There, Coming, Missed }
+
+/// The place of a look by its name. One this version does not know shows as the usual one.
+priv fn guise_named(id: str) -> u32 {
+    let all = guises()
+    for i in 0..all.len() { if all[i].id == id { return i.to_u32() } }
+    0
+}
+
+/// What `flesh` and the save call the look at a place.
+pub fn guise_id(place: u32) -> str { guises()[place.to_u64()].id.clone() }
+
+/// The file with its picture.
+priv fn view_of(guise: Guise) -> str { "look-${if guise.id.is_empty() { "usual" } else { guise.id.clone() }}.webp" }
+
+/// The line under the pictures. Nothing while all is well.
+priv fn arrival_words(arrival: Arrival, name: str) -> str {
+    match arrival {
+        .There => ""
+        .Coming => "$name is on its way."
+        .Missed => "$name did not arrive. Pick it again to try once more."
+    }
+}
+
+priv fn is_guise(point: u32) -> bool { point >= GUISE && point < GUISE + GUISES_MOST }
+
+/// The one that is picked in the menu: what the player chose, unless it did not come.
+fn Mind.guise(m: Mind) -> u32 { if m.arrival == .Missed { 0 } else { m.settings.guise } }
+
+/// A pick asks for the look, also for one that did not come the last time.
+fn Mind.pick_guise(mut m: Mind, place: u32) {
+    if place == m.guise() || place >= guises().len().to_u32() { return }
+    m.settings.guise = place
+    m.arrival = .There
+    m.stain(GUISES)
+    m.ask(.Look)
+}
+
+/// How the last pick stands. May be told every frame.
+pub fn Skin.tell_look(mut s: Skin, arrival: Arrival) { s.mind.hear_of_look(arrival) }
+
+fn Mind.hear_of_look(mut m: Mind, arrival: Arrival) {
+    if arrival == m.arrival { return }
+    // Whoever is on that line stays on whichever is picked now, and sees the words that came under it.
+    let there = m.screen == .Settings && is_guise(m.point())
+    m.arrival = arrival
+    m.stain(GUISES)
+    if there { m.stain(FOCUS | REVEAL) }
+}
+
+/// A small picture of each, the same place in every look.
+priv fn push_guises(mut out: str) {
+    out.push("<div class=\"warm-row warm-row-tall\" role=\"radiogroup\" aria-labelledby=\"warm-guise-label\"><span class=\"bloody-label\" id=\"warm-guise-label\">Look</span><div class=\"warm-guises\">")
+    let all = guises()
+    for i in 0..all.len() {
+        // The browser fetches them once somebody opens the settings.
+        out.push("<label class=\"warm-guise\"><input class=\"bloody-choice\" type=\"radio\" name=\"warm-guise\" data-point=\"${GUISE + i.to_u32()}\" aria-describedby=\"warm-guise-line\"><img src=\"./ui/${view_of(all[i])}\" width=\"240\" height=\"150\" alt=\"\" loading=\"lazy\"><span>${all[i].name}</span></label>")
+    }
+    out.push("</div><p class=\"bloody-hint-line\" id=\"warm-guise-line\" role=\"status\"></p></div>")
+}
+
+fn Skin.draw_guises(s: Skin) needs { veins.Page } {
+    veins.set(s.handle(GUISE + s.mind.guise()), "checked", 1.0)
+    let chosen = guises()[s.mind.settings.guise.to_u64()].name.clone()
+    veins.name(by_id(s.parts.doc, "warm-guise-line"), "textContent", arrival_words(s.mind.arrival, chosen))
+}

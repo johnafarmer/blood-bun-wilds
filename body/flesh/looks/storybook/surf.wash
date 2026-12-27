@@ -1,0 +1,75 @@
+// Look along the crests. Ripples at two scales comb the reflection in the wind.
+// The crest is thin enough to let light through just before it breaks.
+fn fragment() {
+    let world = varying.world
+    let wave = varying.wave
+    let p = world.xz
+    let s = here(p)
+    let arrival = max(s.arrival, 0)
+    let line = frame.eye - world
+    let away = length(line)
+    let view = line / away
+    let depth = wave.x - s.bed
+    let dusk = evening()
+    let along = normalize(frame.sun.xz)
+    let across = vec2(-along.y, along.x)
+    let comb = vec2(dot(p, across), dot(p, along))
+    let broad = material.ripples.sample(comb * vec2(0.042, 0.108) + frame.time * vec2(0.007, -0.019)).rgb
+    let fine = material.ripples.sample(comb * vec2(0.168, 0.296) + broad.rg * 0.073 + frame.time * vec2(-0.014, 0.022)).rg
+    // High on the horizon a ripple covers a fraction of a pixel. Let
+    // the long swell carry the reflection out there.
+    let far = smoothstep(7, 29, away)
+    let stroke = (broad.rg - 0.5) * 0.54 + (fine - 0.5) * (0.46 - 0.37 * far)
+    let slope = vec2(stroke.x * 0.3336, stroke.y * 0.4) * smoothstep(0, 0.23, depth)
+    let n = normalize(vec3(slope.x - wave.y, 1, slope.y - wave.z))
+    let reflected = saturate(0.4 + (0.32 - dot(view, n)) * 1.75 + stroke.x * 1.44)
+    let sky = clear_sky(vec3(0, 1, 0))
+    let fathoms = 1 + max(arrival - 2.5, 0) * 0.23
+    let bay = mix(vec3(0.007, 0.428, 0.452), vec3(0.006, 0.089, 0.325), smoothstep(0.23, 4.1, depth * fathoms))
+    let sea = mix(bay, vec3(0.088, 0.082, 0.179), dusk)
+    let mirror = mix(0.048, 0.31, reflected) * (0.48 + 0.52 * far)
+    let look = Look { line, away, view, depth, body: sea, deeper: fathoms, day: daylight(sky), mirror, slope, light: 0.41 }
+    let seen = if SEES { bottom_seen(look, material.behind, material.depth, material.ripples, world, pixel.at / frame.size) } else { bottom_painted(look) }
+    let lilac = mix(vec3(0.042, 0.066, 0.214), vec3(0.751, 0.345, 0.41), reflected * (1 - 0.937 * far))
+    let air = mix(vec3(0.054, 0.329, 0.68), lilac, dusk)
+    let water = mix(seen.under, sea, smoothstep(0.03, 1.46, depth) * (0.77 + dusk * 0.08))
+    water = mix(water, air, mirror) * (0.91 + stroke.y * 2.19 + reflected * 0.16)
+
+    let facing = max(0, -dot(view.xz, along))
+    let miss = dot(view.xz, across) + stroke.x * 0.33
+    let road = exp(-miss * miss * 262) * facing * (0.071 + dusk * 0.929)
+    let sun = mix(vec3(1.48, 1.58, 1.63), vec3(2.62, 1.125, 0.273), dusk)
+    let fleck = smoothstep(0.35, 0.56, reflected * 0.23 + stroke.y * 1.67 + 0.19)
+    let bright = sun * (road * (0.19 + 1.41 * fleck) + pow(facing, 39) * 0.043)
+
+    let phase = fract(surf_beat(p, frame.time) + arrival / PERIOD + 0.5) - 0.5
+    let curl = smoothstep(0.14, 0.44, arrival) * (1 - smoothstep(1.2, 3.42, depth)) * s.open
+    let fold = phase + stroke.x * 0.046 + (broad.b - 0.5) * 0.018
+    let face = smoothstep(-0.181, -0.088, fold) * (1 - smoothstep(0.002, 0.107, fold))
+    let lip = smoothstep(-0.066, -0.022, fold) * (1 - smoothstep(-0.019, 0.012, fold))
+    let glass = mix(vec3(0.008, 0.21, 0.29), vec3(0.026, 0.074, 0.122), dusk) * (0.82 + reflected * 0.63 + stroke.y * 1.78)
+    let through = vec3(0.071, 0.344, 0.178) * lip * (0.45 + facing * 0.71 + stroke.y)
+    water = mix(water, glass + through, face * curl * 0.86) + bright
+    let white = white_water(
+        Swash { at: p, sun: frame.sun.xz, depth, edge: depth / varying.bank, arrival, open: s.open, rock: s.rock, gust: broad.b, height: wave.x, away },
+        material.foam, material.ripples
+    )
+    // White threads spill over the front, with spaces to see the shadow under the lip.
+    let rim = (1 - smoothstep(0.002, 0.015 + far * 0.012, abs(fold))) * curl
+    let spray = (1 - smoothstep(0.006, 0.055, abs(fold + 0.115))) * smoothstep(0.436, 0.754, broad.b + stroke.x * 2.26) * curl
+    let froth = mix(vec3(0.372, 0.318, 0.508), vec3(1.68, 0.962, 0.58), saturate(white.y * 0.76 + rim * 0.68)) + bright * 0.32
+    // Broken white lines against the headland and a few small crests on the open sea.
+    let fringe = (1 - smoothstep(0.38, 4.6, s.rock + (broad.r - 0.5) * 2.79)) * smoothstep(0.05, 0.56, depth)
+    let breaker = smoothstep(0.38, 0.77, broad.b + stroke.x) * fringe
+    let tops = smoothstep(0.59, 0.71, broad.b + stroke.y * 1.71) * smoothstep(0.04, 0.21, wave.x)
+    let whitecap = (breaker * 0.83 + tops * 0.51) * (1 - dusk)
+    froth = mix(froth, vec3(1.17, 1.64, 1.74), 1 - dusk)
+    let foam = max(white.x * (1 - curl * face * 0.75), max(rim * (0.69 - far * 0.38), spray * (0.77 - far * 0.31)))
+    let painted = mix(water, froth, max(foam, whitecap)) * (1 - white.z * 0.46)
+    let hazy = mix(painted, air_light(-view), smoothstep(150, 5000, away) * 0.36)
+    let opacity = max(mix(seen.cover, 1.0, foam), white.z * 0.42)
+    // Where the bed shows through the sheet itself, keep the color of the rising lip.
+    if !SEES { opacity = max(opacity, face * curl * smoothstep(0.004, 0.08, depth)) }
+    output.color = vec4(hazy, opacity)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, opacity) }
+}

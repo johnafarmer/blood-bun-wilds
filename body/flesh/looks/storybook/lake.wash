@@ -1,0 +1,62 @@
+// The bank, the swaying wood and the mountains cross the glass at different distances.
+fn followed(world: vec3, ray: vec3, other: vec3, calm: vec3, fallback: vec3, level: f32, at: vec2) -> vec3 {
+    // The projected bank is deep enough to hold a whole trunk. A slight ripple
+    // in the height breaks the reflection without shearing the tree sideways.
+    let view = normalize(world - frame.eye)
+    let flat = vec3(view.x, -view.y + (ray.y - other.y) * 0.19, view.z)
+    let from = frame.steady * vec4(world, 1)
+    let way = frame.steady * vec4(mix(calm, flat, level * 0.89), 0)
+    let edge = vec2(0.001)
+    let reach = 15 + smoothstep(0.04, 0.32, flat.y) * 13
+    let far = on_screen(from + way * reach)
+    let wood = material.behind.sample_level(clamp(far, edge, 1 - edge), 0).rgb
+    let blur = vec2(0, 0.006 + flat.y * 0.041)
+    let below = material.behind.sample_level(clamp(far + blur, edge, 1 - edge), 0).rgb
+    let above = material.behind.sample_level(clamp(far - blur, edge, 1 - edge), 0).rgb
+    let softened = wood * 0.38 + (below + above) * 0.31
+    let reflected = mix(fallback, softened, well_inside(far) * 0.83)
+    // The sloping side sees the sky, while the level ice carries the trees down to their feet.
+    let ice = vec3(0.083, 0.128, 0.261)
+    let shore = smoothstep(0.03, 0.25, calm.y) * (1 - smoothstep(0.25, 0.45, calm.y))
+    let gleam = frame.sun_color * vec3(0.108, 0.059, 0.023) * shore * smoothstep(0.073, 0.32, reflected.r)
+    let purple = mix(ice, min(reflected, 1.4) * vec3(0.82, 0.77, 0.79) + gleam, level * 0.71)
+    mix(reflected, purple, smoothstep(2, 5, frame.sun_color.r))
+}
+
+// Without the view across the lake, carry the blue of the far bank through the reflected sky.
+fn sky_over(lights: texture, ray: vec3) -> vec3 {
+    if !SEES {
+        let back = evening(ray, frame.dusk_top.xyz, frame.dusk_low.xyz, frame.dusk_glow.xyz)
+        let bank = vec3(0.054, 0.045, 0.122) + back * vec3(0.124, 0.147, 0.51)
+        return mix(back, bank, smoothstep(2, 7, frame.sun_color.r)) + northern_lights(lights, ray)
+    }
+    evening(ray, frame.dusk_top.xyz, frame.dusk_low.xyz, frame.dusk_glow.xyz) + northern_lights(lights, ray)
+}
+
+// On Low the bank is outside the picture. Cast the same ray into a broken
+// line of snow and timber, with a warm side to each reflected trunk.
+fn around_it(p: vec2, ray: vec3, calm: vec3, reach: f32) -> vec3 {
+    let span = max(length(ray.xz), 0.02)
+    let away = reach + 5
+    let met = p + ray.xz * (away / span)
+    let high = ray.y * (away / span)
+    let crown = material.marks.sample(met * 0.021).b
+    let branch = material.marks.sample(met * 0.23).b
+    let tree = (1 - smoothstep(-6, 3, high - crown * 13 - branch * 5 + 1.5)) * smoothstep(0.24, 0.42, crown)
+    let bank = 1 - smoothstep(0.3, 1.5, high - crown * 1.6)
+    let sky = sky_over(material.lights, ray)
+    if SHARP { sky += stars(calm) }
+    let boughs = frame.haze * (branch * 0.24 + 0.05) + frame.sun_color * vec3(0.012, 0.009, 0.005) * smoothstep(0.5, 0.8, branch)
+    let snow = frame.haze * 0.62 + frame.sun_color * 0.035
+    let lake = mix(mix(sky, boughs, tree * 0.86), snow, bank * 0.85)
+    if !SEES {
+        let across = dot(calm.xz / span, vec2(11.9, 6.37))
+        let stripe = sin(across * 5 + sin(across * 1.74) * 2.8)
+        let trunk = smoothstep(0.56, 1.12, stripe + (branch - 0.5) * 0.61)
+        let blue = vec3(0.124, 0.158, 0.311)
+        let gold = frame.sun_color * vec3(0.121, 0.081, 0.054)
+        let floe = blue * (0.73 + 0.59 * crown) + gold * trunk * (1 - bank * 0.77) * (1 - smoothstep(0.28, 0.56, calm.y))
+        lake = mix(lake, floe, smoothstep(2, 6, frame.sun_color.r) * 0.86)
+    }
+    lake
+}

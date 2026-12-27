@@ -1,0 +1,23 @@
+// The oak keeps its ivy when the nearer branches give way to the whole tree.
+fn leaves_in_sun(pigment: vec3, leaf: f32) -> vec3 {
+    let tile = floor(varying.uv * vec2(10, 8))
+    if tile.x == 3 && tile.y == 2 { return pigment * 0.47 + vec3(0.155, 0.163, 0.046) }
+    pigment * (1 - vec3(0.39, 0.23, 0.42) * (leaf * smoothstep(0.056, 0.23, pigment.g)))
+}
+
+// Broad sprays move on their stems and fold when the camera brushes them.
+fn limb(bun: vec3, wind: vec3, gust: f32, time: f32, eye: vec3) -> vec3 {
+    let point = local_point()
+    let base = input.root.xyz + turn(point - input.spray) * input.root.w
+    let near = smoothstep(0.72, 1.96, length(base - eye))
+    let open = if paired() { near } else { near * min(1, input.press.x * 1.55) }
+    let world = base + turn(input.spray) * (input.root.w * open)
+    if frame.reduced > 0 { return world }
+    let flex = input.tone.y
+    let wave = sin(input.point.w * 6.28 + time * 3.4 + dot(input.root.xz, vec2(0.13, 0.67)))
+    let delta = world - bun - vec3(0, 0.29, 0)
+    let d = length(delta)
+    let press = delta.xz / max(d, 0.12) * ((1 - smoothstep(0.08, frame.bun.w + 0.56, d)) * smoothstep(0.24, 0.9, flex) * 0.47)
+    let sway = wind * (max(0, point.y) * 0.003 * (gust + 0.56))
+    world + vec3(press.x, -0.52 * length(press), press.y) + sway + (wind * 0.043 + vec3(0, 0.027, 0)) * (wave * flex * (0.46 + gust) * open)
+}

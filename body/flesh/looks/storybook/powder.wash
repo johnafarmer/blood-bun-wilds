@@ -1,0 +1,75 @@
+// Look along a soft edge across the sun, with a much smaller span down the slope.
+// In a low sun a little movement up the shadow map goes a long way across the snow.
+fn penumbra(uv: vec2, z: f32) -> f32 {
+    let angle = (frame.phase + 0.5) * 1.1781
+    let shift = vec2(cos(angle), sin(angle)) * vec2(2.59, 0.48) * frame.texel
+    let p = vec2(2.11, 0.29) * frame.texel + shift
+    let q = vec2(5.67, -0.87) * frame.texel + shift
+    let r = vec2(11.13, 1.47) * frame.texel + shift
+    let h = z - 0.027 / 259.5
+    let inner = frame.shadow.nearer(uv + p, 0, h) + frame.shadow.nearer(uv - p, 0, h)
+    let middle = frame.shadow.nearer(uv + q, 0, h) + frame.shadow.nearer(uv - q, 0, h)
+    let outer = frame.shadow.nearer(uv + r, 0, h) + frame.shadow.nearer(uv - r, 0, h)
+    inner * 0.208 + middle * 0.174 + outer * 0.118
+}
+
+// A drift is one fold of wind. Only tracks disturb that surface. Slate, the ice and the cabin's light still meet it.
+fn fragment() {
+    let world = varying.world
+    let p = world.xz
+    let map = (p - material.map_from) * material.map_size
+    let under = material.footing.sample(map)
+    let slopes = material.slopes.sample(map)
+    let wind = vec2(p.x + p.y * 0.42, p.y - p.x * 0.42)
+    let fold = material.marks.sample_level(wind / vec2(64, 17), 4.15).b - 0.35
+    let wide = material.marks.sample(p / 33.7).b
+    let rime = material.marks.sample(p / 2.74).b
+    let d = depths(material.marks, world, wide)
+    let marks = vec4(0)
+    if !HILLS {
+        let off = abs(p - frame.bun.xz)
+        marks = material.trail.sample(p / SPAN) * (1 - smoothstep(29, 31.5, max(off.x, off.y)))
+    }
+    let n = normalize(varying.normal + vec3(-0.15, 0, 0.32) * fold)
+    let stone = material.slate.sample(vec2(p.x + world.y * 0.57, p.y - world.y * 0.63) / 8).rgb
+    let ice = under.r + (rime - 0.5) * 0.08
+    let frozen = smoothstep(0.46, 0.54, ice)
+    let bank = (under.g * 2 - 1) * REACH
+    let blue = vec3(0)
+    if frozen > 0 { blue = ice_body(material.marks, d, p, wide, rime, 1 - smoothstep(0.5, 0.995, ice), under.b * 5, marks.b, material.stars) }
+    if HILLS {
+        if THIN { if varying.far < MELTS.x || varying.far >= MELTS.y { discard } }
+        else if varying.far >= MELTS.x { discard }
+    }
+    let lit = visibility(world, n)
+    let open = under.a
+    let soft = mix(lit, 0.18 + lit * 0.6, (1 - smoothstep(1.8, 6, distance(world, frame.eye))) * 0.56)
+    // Bands of evening light pass between the shadows of the trunks.
+    let dusk = smoothstep(2.1, 4.8, frame.sun_color.r) * (1 - smoothstep(0.19, 0.51, frame.sun.y))
+    let side = dot(world.xz, normalize(vec2(frame.sun.z, -frame.sun.x)))
+    let sweep = side * 3.58 + sin(side * 1.91) + wide * 1.24
+    let streak = smoothstep(0.12, 0.99, cos(sweep)) * (0.43 + wide * 0.63)
+    let beam = dusk * smoothstep(0.82, 0.97, n.y) * (1 - smoothstep(3, 10, abs(world.y - frame.bun.y)))
+    let rays = soft * (1 - 0.82 * dusk) + streak * beam * 0.78
+    let light = powder_light(world, n, rays, open)
+    let track = saturate(marks.r * (slopes.b * 3 + 0.35))
+    let hollow = mix(vec3(1), vec3(0.57, 0.64, 0.88), track)
+    let drift = light * hollow * ((0.79 + open * 0.21) * (0.934 + fold * 0.33 + wide * 0.123) + marks.g * 0.21)
+    let foot = smoothstep(-0.14, 0.09, bank + (rime - 0.5) * 0.24)
+    let bare = (1 - smoothstep(0.31, 0.54, n.y + (wide - 0.5) * 0.2)) * (1 - smoothstep(-1.22, -0.75, bank))
+    let ground = mix(drift, stone_tone(stone) * light + vec3(0.029, 0.028, 0.062), bare)
+    let day = smoothstep(1.7, 4.7, frame.sun_color.r)
+    let glass = blue * (light * 0.69 + vec3(0.098, 0.22, 0.38))
+    let slope = smoothstep(0.16, 0.67, 1 - n.y)
+    let core = mix(vec3(0.028, 0.089, 0.172), vec3(0.087, 0.23, 0.38), slope)
+    let ice_light = mix(glass, glass * 0.64 + core, day)
+    let color = mix(ground, ice_light, frozen)
+    color = mix(color, vec3(0.051, 0.073, 0.136), foot * 0.88)
+    if frame.home.w > 0 {
+        let fire = gather(world, n)
+        color = color * (1 - fire.shut) + fire.diffuse * 0.37
+    }
+    let left = if THIN { 1 - smoothstep(MELTS.x, MELTS.y, varying.far) } else { 1.0 }
+    output.color = vec4(fog(color, world), left)
+    if MOTION { output.velocity = vec4(motion(varying.now, varying.before), 0, left) }
+}

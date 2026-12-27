@@ -1,0 +1,70 @@
+namespace flesh.growth
+
+/// Sweep the ground in meter squares. Each root covers a disc of possible eye
+/// positions. Count every square touched by that disc, including its rim.
+fn fit(mut g: Growth, sprigs: [marrow.Sprig]) -> u32 {
+    let lo = math.Vec3.ZERO
+    let hi = math.Vec3.ZERO
+    for s in sprigs {
+        lo.x = std.num.min(lo.x, s.at.x)
+        lo.z = std.num.min(lo.z, s.at.z)
+        hi.x = std.num.max(hi.x, s.at.x)
+        hi.z = std.num.max(hi.z, s.at.z)
+    }
+    let width = (hi.z - lo.z).to_u64() + 2
+    let depth = (hi.x - lo.x).to_u64() + 1
+    let size = width * depth
+    let changes: Vec<i32> = [0i32 for _ in 0..size * g.batch_count.to_u64()]
+    let scale = detail(g.budget)
+    g.tree_count = 0
+    for root in 0..sprigs.len() {
+        let s = sprigs[root]
+        if s.density > g.budget.density { continue }
+        let plant = g.plants[s.piece.to_u64()]
+        let x = s.at.x - lo.x
+        let z = s.at.z - lo.z
+        let reach = range(plant, s, g.budget)
+        let sun = plant.sun > 0
+        if sun && !open_meadow(g, plant, s.at) {
+            if g.tree_count.to_u64() == g.trees.len() { return 0 }
+            g.trees[g.tree_count.to_u64()] = root.to_u32()
+            g.tree_count += 1
+        }
+        let count = plant.looks + (if sun { 1 } else { 0 })
+        for lod in 0u32..count {
+            let id = (if lod == plant.looks { plant.sun } else { plant.first + lod }).to_u64()
+            let end = g.batches[id].until * (if plant.tree { 1.0 } else { scale })
+            let d = if lod + 1 == plant.looks { reach } else { std.num.min(reach, end) }
+            // Clamping an eye outside the garden to its edge can only
+            // bring it nearer to every root.
+            let first = std.num.max(0.0, x - d).to_u64()
+            let last = std.num.min(depth - 1, (x + d).to_u64())
+            for j in first..last + 1 {
+                let left = j.to_f32()
+                let dx = x - std.num.clamp(x, left, left + 1.0)
+                let span = std.num.max(0.0, d * d - dx * dx).sqrt()
+                let base = id * size + j * width
+                changes[base + std.num.max(0.0, z - span).to_u64()] += 1
+                changes[base + std.num.min(width - 1, (z + span).to_u64() + 1)] -= 1
+            }
+        }
+    }
+    let room = 0u32
+    let candidates = 0u64
+    for i in 0..g.batch_count.to_u64() {
+        let n = 0i32
+        let most = 0i32
+        for delta in changes[i * size..(i + 1) * size] {
+            n += delta
+            most = std.num.max(most, n)
+        }
+        let b = g.batches[i]
+        // The last shape spans the full reach, even where a nearer one
+        // is chosen. Its uncapped sweep also bounds the waiting line.
+        if b.last { candidates += most.to_u64() }
+        g.batches[i].from = room
+        g.batches[i].room = if b.tree && !b.casts { std.num.min(b.room, most.to_u32()) } else { most.to_u32() }
+        room += g.batches[i].room
+    }
+    if candidates > g.line.len() { 0 } else { room }
+}

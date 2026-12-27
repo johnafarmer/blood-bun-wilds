@@ -27,7 +27,10 @@ priv const ENDING_TITLE: u32 = 30
 /// These two sit in no menu.
 priv const SKIP: u32 = 31
 priv const PAUSE_MARK: u32 = 32
-priv const POINTS: u32 = 33
+/// As many in a row as there are looks, with room for a few more.
+priv const GUISE: u32 = 33
+priv const GUISES_MOST: u32 = 6
+priv const POINTS: u32 = 39
 /// Nothing that can be pressed.
 priv const NOWHERE: u32 = 63
 
@@ -40,17 +43,17 @@ priv fn screen_name(screen: Screen) -> str {
 
 priv fn is_menu(screen: Screen) -> bool { screen != .None && screen != .Loading }
 
-/// What the rows hold right now: how many worlds there are to pick from, which of them is open, which picture is chosen, and whether Bun
-/// is out on a wave, where there is no checkpoint to go back to.
+/// What the rows hold right now: how many worlds there are to pick from, which of them is open, which picture and which look are chosen,
+/// and whether Bun is out on a wave, where there is no checkpoint to go back to.
 @derive(Copy)
-priv struct Shown { worlds: u32 = 0, open: u32 = 0, picture: u32 = 0, rides: bool = false }
+priv struct Shown { worlds: u32 = 0, open: u32 = 0, picture: u32 = 0, guise: u32 = 0, rides: bool = false }
 
 priv fn row_count(screen: Screen, shown: Shown) -> u32 {
     match screen {
         .None | .Loading => 0
         .Title => if shown.worlds > 0 { 3 } else { 2 }
         .Pause => if shown.rides { 4 } else { 5 }
-        .Settings => 10
+        .Settings => 11
         .Ending => 2
     }
 }
@@ -65,7 +68,7 @@ priv fn point_in(screen: Screen, row: u32, shown: Shown) -> u32 {
         .Pause => RESUME + row + if shown.rides && row > 0 { 1 } else { 0 }
         .Ending => AGAIN + row
         .Settings => {
-            if row < 5 { MASTER + row } else if row == 5 { PICTURE + shown.picture } else { LESS_MOTION + row - 6 }
+            if row < 5 { MASTER + row } else if row == 5 { PICTURE + shown.picture } else if row == 6 { GUISE + shown.guise } else { LESS_MOTION + row - 7 }
         }
     }
 }
@@ -74,6 +77,7 @@ priv fn point_in(screen: Screen, row: u32, shown: Shown) -> u32 {
 priv fn row_of(screen: Screen, point: u32, shown: Shown) -> u32 {
     if point < WORLDS_MOST { return if screen == .Title { 0 } else { NOWHERE } }
     if screen == .Settings && point >= PICTURE && point < LESS_MOTION { return 5 }
+    if screen == .Settings && is_guise(point) { return 6 }
     for row in 0..row_count(screen, shown) { if point_in(screen, row, shown) == point { return row } }
     NOWHERE
 }

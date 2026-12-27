@@ -29,6 +29,10 @@ fn brush(mut s: Spring, at: math.Vec3, beat: marrow.Beat) -> math.Vec2 {
             s.release = time + RELEASE
         }
     }
+    relax(s, time)
+}
+
+fn relax(s: Spring, time: f32) -> math.Vec2 {
     let age = time - s.release
     if age <= 0.0 { return s.bend }
     if age > 0.85 { return math.Vec2.ZERO }
@@ -51,10 +55,12 @@ fn open_bush(h: Haven, id: u32, beat: marrow.Beat) -> f32 {
 /// A restart unwinds every bend. Haven events count even behind the lens.
 fn remember(mut g: Growth, beat: marrow.Beat) {
     if beat.time < g.last {
+        g.detail = -1.0
         for s in mut g.springs { s = Spring {} }
         if g.mountain { g.shaken = [0.0; 65536] }
         g.havens = [Haven {}; 16]
     }
+    g.previous = g.last.to_f32()
     g.last = beat.time
     for d in beat.deeds[0..beat.deed_count.to_u64()] {
         if d.what == .Haven { g.havens[d.id.to_u64()] = Haven { raised: true, at: beat.time.to_f32() } }

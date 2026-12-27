@@ -3,6 +3,7 @@ use facet
 use foliage
 use motion
 use stem
+use scatter
 choice MOTION = false
 choice OUTLINE = false
 choice PAIRED = false
@@ -12,7 +13,7 @@ choice FOLD = false
 choice CUT = true
 input {
     point: vec4, normal: vec4, uv: vec2, tone: vec2
-    root: vec4, turn: vec4, press: vec4
+    root: vec4, turn: vec4, press: vec4, sweep: vec4
     shut: vec4 if FOLD
 }
 
@@ -31,7 +32,7 @@ variants {
 }
 
 material { leaves: texture, relief: texture if !OUTLINE, shoots: texture if !SNOW, veins: texture if !SNOW && !OUTLINE }
-varying { shoot: f32 if !SNOW,
+varying { share: u32, shoot: f32 if !SNOW,
     world: vec3, normal: vec3, uv: vec2, pigment: vec3
     load: vec3 if SNOW, turf: f32 if TURF
     now: vec4 if MOTION, before: vec4 if MOTION
@@ -57,6 +58,7 @@ fn place(p: vec3, bun: vec4, wind: vec3, gust: f32, time: f32) -> vec3 {
 
 @invariant(!CUT || PAIRED) fn vertex() -> vec4 {
     let p = local_point()
+    varying.share = portion(input.sweep.x, input.sweep.y)
     varying.uv = atlas()
     if !SNOW { varying.shoot = if object.bush > 0.5 || object.garden > 0 { input.point.w } else { 0.0 } }
     if TURF { varying.turf = input.press.w }
@@ -124,11 +126,7 @@ fn fragment() {
                 alpha = smoothstep(0.33, 0.65, depth) * whole(varying.load.y)
             }
         }
-        if MOTION || OUTLINE {
-            if !dissolve(pixel.at, 0, (alpha - 0.35) / 0.045 + 0.5) { discard }
-        } else {
-            if alpha + 0.082 <= 0.35 { discard }
-        }
+        if !owns(pixel.at, varying.share, alpha + object.thicken) { discard }
     }
     if !OUTLINE {
         output.color = vec4(leaf_light(ink, s, turf), 1)

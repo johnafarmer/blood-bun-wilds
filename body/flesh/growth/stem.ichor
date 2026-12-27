@@ -3,7 +3,7 @@ use snow
 
 // The first twenty bytes come straight from the bank. One turn, root and
 // impulse per plant, however many blades it has.
-object { origin: vec4, patch: vec4, bush: f32, thicken: f32, card: f32, shore: f32, columns: f32, needles: f32, garden: f32 }
+object { origin: vec4, patch: vec4, bush: f32, thicken: f32, card: f32, shore: f32, columns: f32, needles: f32, garden: f32, shade: f32 }
 
 fn local_point() -> vec3 { object.origin.xyz + input.point.xyz * object.origin.w }
 fn atlas() -> vec2 { object.patch.xy + input.uv * object.patch.zw }
@@ -12,10 +12,11 @@ fn atlas() -> vec2 { object.patch.xy + input.uv * object.patch.zw }
 // The one-pixel inset on the mesh stops protecting it at smaller sizes.
 // Drop the rim where a filter tap could pick up a neighbouring plant.
 fn coverage(uv: vec2, alpha: f32) -> f32 {
+    if object.card != 1 { return alpha }
     let tile = uv * vec2(object.columns, 8)
     let edge = abs(fract(tile) - 0.5)
     let step = max(length(dpdx(tile)), length(dpdy(tile)))
-    if object.card == 1 && max(edge.x, edge.y) + step * 0.5 >= 0.5 { return 0.0 }
+    if max(edge.x, edge.y) + step * 0.5 >= 0.5 { return 0.0 }
     alpha
 }
 
@@ -48,7 +49,8 @@ fn blade(p: vec3, bun: vec4, wind: vec3, gust: f32, time: f32) -> vec3 {
     let d = length(delta)
     let push = delta.xz / max(d, 0.08) * ((1 - smoothstep(0, bun.w, d)) * 0.16 * max(1, bun.w / 0.55))
     let height = max(p.y, 0)
-    let bend = (input.press.xy + push) * min(height, 0.83)
+    let spring = if time == frame.time { input.press.xy } else { input.sweep.zw }
+    let bend = (spring + push) * min(height, 0.83)
     let fall = vec3(bend.x, -0.52 * length(bend), bend.y)
     resting + fall + sway(root, height, input.tone.y, false, wind, gust, time)
 }

@@ -1,0 +1,242 @@
+/// Bun is carried somewhere else in the middle of anything he does: back after a fall, to the start of a run, to the title, or home.
+/// None of his paws may stay behind.
+namespace heart
+
+/// What he is in the middle of.
+priv enum Doing { Standing, Running, Turning, Dashing, Jumping, Falling, Whirling, WhirlingInTheAir, Digging, Sliding, Wading, Shaking }
+
+priv const EVERYTHING: [Doing; 12] = [
+    .Standing, .Running, .Turning, .Dashing, .Jumping, .Falling, .Whirling, .WhirlingInTheAir, .Digging, .Sliding, .Wading, .Shaking
+]
+
+/// How somebody else moves him.
+priv enum Way { Checkpoint, Restart, Title, Put }
+
+/// How long the longest leg was, in shares of the longest it may be, which one it was, and for how many frames.
+priv struct Watch { clock: f64 = 10.0, worst: f64 = 0.0, leg: u64 = 0, long: u32 = 0 }
+
+@inline(never)
+priv fn frames(mut l: Life, mut bun: Vec<dogs.Bun>, floor: skeleton.Floor, mut w: Watch, wish: marrow.Wish, n: u32, dt: f64) {
+    for _ in 0..n {
+        w.clock += dt
+        let _ = l.tick(w.clock)
+        l.live(floor, wish)
+        see(mut l, mut bun[0], mut w)
+    }
+}
+
+@inline(never)
+priv fn see(mut l: Life, mut bun: dogs.Bun, mut w: Watch) {
+    stand(mut bun, l, false)
+    let reach = bun.legs_reach()
+    let over = false
+    for i in 0u64..4 {
+        over = over || reach[i] > dogs.LONGEST_LEGS[i]
+        if reach[i] / dogs.LONGEST_LEGS[i] > w.worst {
+            w.worst = reach[i] / dogs.LONGEST_LEGS[i]
+            w.leg = i
+        }
+    }
+    if over { w.long += 1 }
+}
+
+priv fn on_the_ground(l: Life, at: math.Vec3) -> math.Vec3 { math.Vec3 { y: ground_at(l.bones.ground, at.x.to_f64(), at.z.to_f64()).to_f32(), ..at } }
+
+priv fn deep_snow(floor: skeleton.Floor, at: math.Vec3) -> bool { floor.snow(at.x.to_f64() + 3.0, at.z.to_f64()) > 0.1 }
+
+/// The first place along the path that will do, in meters from the start.
+priv fn first_place(l: Life, floor: skeleton.Floor, from: f64, fits: (math.Vec3, marrow.Footing, f64) -> bool) -> f64 {
+    let m = from
+    while m < 540.0 {
+        let (at, _) = spot_on_path(l.bones, m)
+        if fits(at, floor.footing(at.x.to_f64(), at.z.to_f64()), pulse.water_at(l.bones, on_the_ground(l, at)).depth) { return m }
+        m += 0.5
+    }
+    -1.0
+}
+
+@inline(never)
+priv fn where_to(mut l: Life, floor: skeleton.Floor, doing: Doing) -> f64 {
+    match doing {
+        .Digging => if l.bones.mound_count > 0 { 0.0 } else { -1.0 }
+        .Sliding => first_place(l, floor, 0.0) { _, footing, _ => footing == .Ice }
+        .Shaking => first_place(l, floor, 0.0) { at, _, _ => deep_snow(floor, at) }
+        .Wading => first_place(l, floor, 0.0) { _, _, deep => deep > 0.08 && deep < 0.3 }
+        _ => 60.0
+    }
+}
+
+/// Sets him down where he can do it. False where this world has no such place.
+@inline(never)
+priv fn go_there(mut l: Life, floor: skeleton.Floor, doing: Doing) -> bool {
+    let m = where_to(mut l, floor, doing)
+    if m < 0.0 { return false }
+    let (at, heading) = spot_on_path(l.bones, m)
+    if doing is .Digging { at = l.bones.mounds[0].at.add(math.Vec3 { y: 0.02 }) }
+    if doing is .Falling { at.y += 9.0 }
+    if doing is .Wading { at = on_the_ground(l, at) }
+    if doing is .Shaking { at = on_the_ground(l, at.add(math.Vec3 { x: 3.0 })) }
+    l.set_down(floor, at, heading)
+    true
+}
+
+/// The way ahead along the path from where he is, as the stick has it.
+@inline(never)
+priv fn ahead(mut l: Life, turn: f32) -> math.Vec2 {
+    let at = l.outing.bun.stance.at
+    let (to, _) = spot_on_path(l.bones, l.beat.along.to_f64() + 4.0)
+    let way = math.Vec2.new(to.x - at.x, to.z - at.z).normalize_or_zero()
+    let (s, c) = std.f32.sin_cos(l.gaze.yaw.to_f32() + turn)
+    math.Vec2 { x: -(way.x * c - way.y * s), y: way.x * s + way.y * c }
+}
+
+/// Lets him do it, for so many frames more or less, so that every paw has its turn on the ground when he is taken away.
+priv fn go_on_with(mut l: Life, mut bun: Vec<dogs.Bun>, floor: skeleton.Floor, doing: Doing, late: u32, dt: f64) {
+    let w = Watch { clock: l.last }
+    let runs: u32 = match doing { .Shaking => 60, .Sliding => 45, .Digging => 0, .Standing => 0, .Falling => 0, _ => 30 }
+    for _ in 0..runs {
+        // Off the path the snow is deep.
+        let wish = marrow.Wish { stick: ahead(mut l, if doing is .Shaking { std.f32.PI } else { 0.0 }) }
+        frames(mut l, mut bun, floor, mut w, wish, 1, dt)
+    }
+    // The snow has to be on him first, and then he stands a while before he shakes it off.
+    if doing is .Shaking { frames(mut l, mut bun, floor, mut w, marrow.Wish {}, (1.4 / dt).to_u32(), dt) }
+    for i in 0..18 + late {
+        let wish = marrow.Wish {}
+        match doing {
+            .Standing | .Falling | .Shaking => {}
+            .Running | .Sliding | .Wading => { wish.stick = ahead(mut l, 0.0) }
+            .Turning => { wish.stick = ahead(mut l, if (i / 9) % 2 == 0 { 1.9 } else { -1.9 }) }
+            .Dashing => {
+                wish.stick = ahead(mut l, 0.0)
+                wish.dash = i > 14
+            }
+            .Jumping => {
+                wish.stick = ahead(mut l, 0.0)
+                wish.jump = i > 6
+            }
+            .Whirling => { wish.spin = i % 12 < 6 }
+            .WhirlingInTheAir => {
+                wish.jump = i < 14
+                wish.spin = i > 5 && i % 12 < 6
+            }
+            .Digging => { wish.dash = i > 3 }
+        }
+        frames(mut l, mut bun, floor, mut w, wish, 1, dt)
+    }
+}
+
+@inline(never)
+priv fn is_at_it(mut l: Life, doing: Doing) -> bool {
+    let b: view marrow.Beat = l.beat
+    match doing {
+        .Standing => b.bun.speed == 0.0 && b.bun.grounded
+        .Running | .Turning => b.bun.speed > 2.0 && b.bun.grounded
+        .Dashing => b.bun.dashing
+        .Jumping | .Falling => !b.bun.grounded
+        .Whirling => b.bun.spin > 0.0 && b.bun.grounded
+        .WhirlingInTheAir => b.bun.spin > 0.0 && !b.bun.grounded
+        .Digging => b.dig.digging >= 0
+        .Sliding => b.bun.footing == .Ice && b.bun.speed > 2.0
+        .Wading => b.bun.wade > 0.03
+        .Shaking => b.bun.shake > 0.0
+    }
+}
+
+@inline(never)
+priv fn take_away(mut l: Life, floor: skeleton.Floor, way: Way) {
+    match way {
+        .Checkpoint => l.outing.rules.to_haven()
+        .Restart => l.play(floor)
+        .Title => l.to_title(floor)
+        .Put => {
+            let (at, heading) = spot_on_path(l.bones, l.beat.along.to_f64() + 90.0)
+            l.set_down(floor, at, heading)
+        }
+    }
+}
+
+/// One world, everything he can be doing in it, and every way to take him from it. Counts what he really was in the middle of.
+priv fn take_him_from(world: skeleton.World, dt: f64, mut done: [u32; 12], mut wrong: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.test.Asserts }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, skeleton.UnknownFooting, skeleton.Fracture, dogs.Torn } {
+    let lives: Vec<Life> = []
+    raise(world, mut lives)?
+    let floor = world.floor()
+    lives[0].stage = staging_of(world)
+    lives[0].open(floor)
+    let skeletons: Vec<dogs.Skeleton> = [dogs.Skeleton {}]
+    let _ = dogs.read_bones(std.sys.Fs.read("body/dogs/fixtures/bun.bones")?, mut skeletons[0])?
+    let bun: Vec<dogs.Bun> = [dogs.Bun {}]
+    for i in 0..EVERYTHING.len() {
+        for way in [Way.Checkpoint, .Restart, .Title, .Put] {
+            let worst = Watch {}
+            for late in 0u32..8 {
+                bun[0].start(skeletons[0], math.Vec3 { z: -500.0 }, visit.moments())
+                lives[0].play(floor)
+                if !go_there(mut lives[0], floor, EVERYTHING[i]) { break }
+                go_on_with(mut lives[0], mut bun, floor, EVERYTHING[i], late, dt)
+                if is_at_it(mut lives[0], EVERYTHING[i]) { done[i] += 1 }
+                take_away(mut lives[0], floor, way)
+                let w = Watch { clock: lives[0].last }
+                // Whoever holds the stick runs on at once in the new place, and whoever does not stands there.
+                frames(mut lives[0], mut bun, floor, mut w, marrow.Wish { stick: math.Vec2 { y: (late % 2).to_f32() } }, (1.2 / dt).to_u32(), dt)
+                if w.worst > worst.worst { worst = w }
+            }
+            if worst.worst > 1.0 { wrong.push("${world.id()}, taken away from ${name_of_it(EVERYTHING[i])} by ${name_of_way(way)}: leg ${worst.leg} reaches ${worst.worst * dogs.LONGEST_LEGS[worst.leg]} m for ${worst.long} frames") }
+        }
+    }
+}
+
+priv fn name_of_it(d: Doing) -> str {
+    match d {
+        .Standing => "standing", .Running => "running", .Turning => "turning", .Dashing => "a dash", .Jumping => "a jump", .Falling => "a fall", .Whirling => "a whirl"
+        .WhirlingInTheAir => "a whirl in the air", .Digging => "digging", .Sliding => "sliding", .Wading => "wading", .Shaking => "a shake"
+    }
+}
+
+priv fn name_of_way(w: Way) -> str { match w { .Checkpoint => "the way back after a fall", .Restart => "a new run", .Title => "the title", .Put => "somebody's hand" } }
+
+@tag("native")
+test "whatever Bun is doing when he is set down elsewhere, all four paws come along" {
+    provide { std.sys.Host } {
+        let done: [u32; 12] = [0; 12]
+        let wrong: Vec<str> = []
+        for world in [skeleton.World.Forest, skeleton.World.Coast, skeleton.World.Peaks] {
+            // On a slow device as well.
+            for dt in [1.0f64 / 60.0, 1.0 / 24.0] { take_him_from(world, dt, mut done, mut wrong)? }
+        }
+        for line in wrong { std.test.fail_msg(line) }
+        for i in 0..EVERYTHING.len() { if done[i] == 0 { std.test.fail_msg("he never got round to ${name_of_it(EVERYTHING[i])}") } }
+    }
+}
+
+/// Home with Rahn, and somebody who has seen it before skips ahead after so many frames.
+@inline(never)
+priv fn skip_home(mut l: Life, mut bun: Vec<dogs.Bun>, floor: skeleton.Floor, after: u32) -> Watch {
+    l.play(floor)
+    let goal = l.bones.goal
+    l.set_down(floor, goal.at.add(math.Vec3 { x: 0.6, y: 0.05, z: goal.radius * 0.9 }), 3.0)
+    let w = Watch { clock: l.last }
+    frames(mut l, mut bun, floor, mut w, marrow.Wish {}, 125 + after, 1.0 / 60.0)
+    frames(mut l, mut bun, floor, mut w, marrow.Wish { jump: true }, 1, 1.0 / 60.0)
+    frames(mut l, mut bun, floor, mut w, marrow.Wish {}, 60, 1.0 / 60.0)
+    w
+}
+
+@tag("native")
+test "whoever skips ahead at Rahn's side finds Bun asleep there with all of his legs" {
+    provide { std.sys.Host } {
+        let lives: Vec<Life> = []
+        raise(.Forest, mut lives)?
+        let floor = skeleton.World.Forest.floor()
+        lives[0].open(floor)
+        let bones: Vec<dogs.Skeleton> = [dogs.Skeleton {}]
+        let _ = dogs.read_bones(std.sys.Fs.read("body/dogs/fixtures/bun.bones")?, mut bones[0])?
+        for i in 0u32..40 {
+            let bun: Vec<dogs.Bun> = [dogs.Bun {}]
+            bun[0].start(bones[0], math.Vec3 { z: -500.0 }, visit.moments())
+            let w = skip_home(mut lives[0], mut bun, floor, i * 19)
+            if w.worst > 1.0 { std.test.fail_msg("after ${125 + i * 19} frames leg ${w.leg} reaches ${w.worst * dogs.LONGEST_LEGS[w.leg]} m") }
+        }
+    }
+}

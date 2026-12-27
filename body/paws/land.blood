@@ -25,6 +25,7 @@ priv fn move_and_land(mut p: Paws, place: Place, now: Now) {
     }
     let velocity = speed
     let hit = push_out(place, p.near, tune, snap, mut at, mut velocity)
+    stay_out_of_the_earth(place, p.near.patch, p.stance.at, mut at, mut velocity)
     p.stance.at = at
     p.stance.velocity = velocity
     p.stance.lift = hit.lift
@@ -47,6 +48,23 @@ priv fn move_and_land(mut p: Paws, place: Place, now: Now) {
     }
     if hit.walled { climb(mut p, place, now, hit, speed) }
     mind_hanging(mut p, place, now, hit.held, now.jumped || now.hopped)
+}
+
+/// Where the ground rises under a rock, the rock presses him down and he would run on into the earth. He goes no farther up there than he
+/// fits, as if he had come to a wall.
+priv fn stay_out_of_the_earth(place: Place, patch: Patch, from: math.Vec3, mut at: math.Vec3, mut velocity: math.Vec3) {
+    let deep = depth(place, patch, at)
+    if !(deep > DEEP && deep > depth(place, patch, from)) { return }
+    let n = ground_touch(place, patch, at.x, at.z).normal
+    at = from
+    let across = root(n.x, n.z)
+    if across > 0.0 { stop_into(mut velocity, math.Vec3 { x: n.x / across, z: n.z / across }) }
+}
+
+/// How deep his paws are in the earth, straight through its surface. Below zero over it.
+priv fn depth(place: Place, patch: Patch, at: math.Vec3) -> f32 {
+    let t = ground_touch(place, patch, at.x, at.z)
+    (t.far - at.y) * t.normal.y
 }
 
 /// Takes a floor for his own: which way it faces, which solid it is and how that moves.

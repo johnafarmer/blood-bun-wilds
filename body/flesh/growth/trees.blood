@@ -20,15 +20,17 @@ fn rings(b: flesh.Budget) -> Rings {
 
 fn bands(g: Growth) -> Rings {
     let band = rings(g.budget)
-    if g.mountain && g.budget.cascades >= 3 { band.full += 4.0 }
+    if g.budget.cascades >= 3 {
+        if g.mountain { band.full += 4.0 }
+        // Broad crowns meet their painted outlines sooner. Keep the same
+        // trees in view and leave room for the old oak's full branches.
+        if g.crowns < 1.0 {
+            band.full *= g.crowns
+            band.shade *= g.crowns
+            band.middle = std.num.max(if g.mountain { 20.0 } else { 28.0 }, band.middle * g.crowns)
+        }
+    }
     band
-}
-
-// A crown leaving the view can still cover the whole path. Give its
-// shadow the same release as a bent stem. A turn can reverse the fade.
-fn shade_loss(mut strength: f32, casting: bool, step: f32) -> u16 {
-    strength = std.num.clamp(strength + (if casting { step } else { -step }), 0.0, 1.0)
-    ((1.0 - ease(0.0, 1.0, strength)) * 65535.0).to_u16()
 }
 
 fn tree_in_wood(name: str) -> bool {
@@ -58,12 +60,15 @@ priv fn release(mut g: Growth, id: u64) {
     g.triangles += b.triangles.to_i64()
 }
 
-fn reserve_trees(mut g: Growth, beat: marrow.Beat, sprigs: [marrow.Sprig], band: Rings) -> Nearest {
+fn reserve_view(mut g: Growth, beat: marrow.Beat, sprigs: [marrow.Sprig], band: Rings, mut field: Meadow, scale: f32) -> Nearest {
     let near = Nearest {}
     for c in g.line[0..g.waiting.to_u64()] {
         let s = sprigs[c.root.to_u64()]
         let p = g.plants[s.piece.to_u64()]
-        if !p.tree { continue }
+        if !p.tree {
+            price(mut field, mut g, p, s, c, scale)
+            continue
+        }
         let card = (p.first + p.looks - 1).to_u64()
         if c.distance < band.middle + 3.0 { reserve(mut g, card - 1) }
         if c.distance > band.middle { reserve(mut g, card) }
@@ -84,24 +89,6 @@ fn reserve_trees(mut g: Growth, beat: marrow.Beat, sprigs: [marrow.Sprig], band:
 
 priv fn place_tree(mut g: Growth, beat: marrow.Beat, s: marrow.Sprig, c: Candidate, plant: Plant, lod: u32, share: f32, first: bool) {
     let .Some((i, id)) = claim(mut g, plant, lod) else { return }
-    // A close crown taking its full shape can spend the allowance for
-    // several other shadows at once. Let each finish fading in the
-    // casting draw of the same mesh. Keep the charge on the chosen draw
-    // so the fade itself cannot push another tree out of the picture.
-    let hidden = c.hidden
-    if first && lod + 2 < plant.looks {
-        let loss = shade_loss(mut g.springs[c.root.to_u64()].bend.x, g.batches[id].casts, g.shade_step)
-        hidden = std.num.max(hidden, loss)
-        if hidden < 65535 && id == (plant.first + plant.looks - 2).to_u64() {
-            let casting = g.batches[id - 1]
-            if casting.count < casting.room {
-                g.batches[id].count -= 1
-                i = (casting.from + casting.count).to_u64() * 12
-                g.batches[id - 1].count += 1
-                id -= 1
-            }
-        }
-    }
     // A single profile follows the eye. Crossed profiles already have
     // two faces, and keep the sun on the side where the tree was sown.
     let sweep = if g.mountain { age(g, c) } else { 0.0f32 }
@@ -115,8 +102,8 @@ priv fn place_tree(mut g: Growth, beat: marrow.Beat, s: marrow.Sprig, c: Candida
         }
         math.Quat.from_euler(.Yxz, angle, s.pitch, s.roll)
     } else { turn(mut g.turns, c.root, s) }
-    let press = math.Vec4.new(share, hidden.to_f32() / 65535.0, s.tint, sweep)
-    plant_row(mut g.batches[id], mut g.poses[i..i + 12], s.at, s.size, q, press)
+    let press = math.Vec4.new(share, 0.0, s.tint, sweep)
+    plant_row(mut g.batches[id], mut g.poses[i..i + 16], s.at, s.size, q, press)
     if first && s.size >= 0.45 { spot(mut g, s, c, plant.radius, q) }
 }
 
@@ -134,12 +121,45 @@ fn grow_tree(mut g: Growth, beat: marrow.Beat, s: marrow.Sprig, c: Candidate, p:
     if full > 0.0 { place_tree(mut g, beat, s, c, p, 0, full, true) }
     if middle > full {
         release(mut g, card - 1)
-        let fading = c.hidden < 65535 && !p.landmark
-        let lod = if d < band.shade || fading { last - 2 } else { last - 1 }
+        let lod = if d < band.shade { last - 2 } else { last - 1 }
         place_tree(mut g, beat, s, c, p, lod, middle - full, full == 0.0)
     }
     if d > band.middle {
         release(mut g, card)
         if visible > middle { place_tree(mut g, beat, s, c, p, last, visible - middle, middle == 0.0) }
+    }
+}
+
+// Morning sun comes across the western hillside. Leave a window
+// through the overlapping groves above the meadow. The two birches
+// at the path and the young trees still throw their own patches.
+fn open_meadow(g: Growth, p: Plant, at: math.Vec3) -> bool {
+    g.forest && !p.young && at.x < -10.0 && at.z < -24.0 && at.z > -65.0
+}
+
+// The sun has its own rows of middle branches. A turn, a full draw
+// budget or a change of detail can never take a tree out of them.
+fn cast_trees(mut g: Growth, bun: math.Vec3, sprigs: [marrow.Sprig]) {
+    for root in g.trees[0..g.tree_count.to_u64()] {
+        let s = sprigs[root.to_u64()]
+        let p = g.plants[s.piece.to_u64()]
+        let id = p.sun.to_u64()
+        let b = g.batches[id]
+        let end = std.num.min(b.until, range(p, s, g.budget))
+        // The tall stands along the western bank and the high snow
+        // throw long shadows. Keep shade there under the nearby trees.
+        if g.mountain || (g.forest && s.at.z < -24.0 && s.at.z > -265.0 && s.at.x < -10.0) {
+            end = std.num.min(15.0, end)
+        }
+        let d = s.at.sub(bun)
+        let d2 = d.x * d.x + d.z * d.z
+        if d2 >= end * end { continue }
+        let i = (b.from + b.count).to_u64() * 16
+        let q = turn(mut g.turns, root, s)
+        let snow = if g.mountain { age(g, Candidate { root }) } else { 0.0f32 }
+        let fade = ease(end - 4.0, end, d2.sqrt())
+        let press = math.Vec4.new(1.0, fade, s.tint, snow)
+        g.batches[id].count += 1
+        plant_row(mut g.batches[id], mut g.poses[i..i + 16], s.at, s.size, q, press)
     }
 }

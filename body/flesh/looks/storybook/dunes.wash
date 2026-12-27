@@ -1,0 +1,23 @@
+// The breeze gathers sand across the trail in long, shallow folds. The center is worn smooth.
+fn sand(colors: texture<layers>, reliefs: texture<layers>, bent: vec2, land: Land, weight: f32) -> Layer {
+    let p = varying.world.xz
+    let across = dot(p, vec2(0.934, -0.357))
+    let along = dot(p, vec2(0.357, 0.934))
+    let roll = along * 13.8 + sin(across * 0.79 + along * 0.27) * 2.38 + sin(across * 0.43) * 2.83
+    let gust = sin(across * 1.46 + along * 1.8) * 0.53 + land.broad.r * 2
+    let lift = smoothstep(0.19, 1.05, gust)
+    let shoulder = smoothstep(0.28, 2.8, varying.away)
+    let reach = 1 - smoothstep(3.2, 11, distance(frame.eye, varying.world))
+    let bent_light = sin(roll + gust * 0.91 + sin(roll) * 0.28) * reach * (0.44 + shoulder * 0.56) * (0.18 + lift * 0.78)
+    let sunset = 1 - smoothstep(0.2, 0.55, frame.sun.y)
+    let pink = mix(vec3(0.528, 0.328, 0.139), vec3(0.633, 0.349, 0.287), sunset)
+    let warm = mix(vec3(0.722, 0.438, 0.223), vec3(0.821, 0.436, 0.224), sunset)
+    let dune = mix(pink, warm, smoothstep(0.19, 0.75, land.broad.r))
+    let tint = dune * (0.981 + land.patches.r * 0.032) + vec3(0.088, 0.061, 0.031) * bent_light
+    Layer { tint: tint, relief: vec3(vec2(-0.013, -0.022) * bent_light, 0.925) }
+}
+
+fn gilded(color: vec3, wet: f32) -> vec3 {
+    let tide = color * vec3(0.76, 0.57, 0.72) + vec3(0.271, 0.132, 0.152)
+    mix(color, tide, wet * (1 - smoothstep(0.2, 0.56, frame.sun.y)))
+}

@@ -42,3 +42,43 @@ test "somebody who knows the jump after a whirl gets over a wall that a hop does
     let visit = go_out(land, Guest { most: 6.0, whirls: true })
     assert visit.stretches[2].reached && visit.extras == 1 && visit.places[0].hop == 2
 }
+
+/// Straight on from a place on the path, in one of 48 directions: where the ground rises under a low rock.
+priv const UNDER_ROCKS: [(skeleton.World, f64, u64); 9] = [
+    (.Forest, 240.0, 29), (.Forest, 243.0, 30), (.Forest, 258.0, 39), (.Forest, 272.0, 21), (.Forest, 276.0, 20), (.Forest, 225.0, 29)
+    (.Coast, 119.0, 31), (.Coast, 127.0, 36), (.Coast, 128.0, 36)
+]
+
+/// How deep in the earth he ever is, and the farthest he goes in one step beyond what his speed takes him, both in meters.
+priv fn run_straight(land: Land, mut w: Minder, meter: f64, way: u64) -> (f64, f64) {
+    let i: u64 = 0
+    while i + 1 < land.points() && land.miles[i] < meter { i += 1 }
+    let p = land.point(i)
+    w.game.start(land.world(), land.floor)
+    w.game.set_him_down(land.floor, above(land, p.x, p.y, p.z), 0.0)
+    let turn = way.to_f64() * PI / 24.0
+    let want = marrow.Intent { x: std.f64.sin(turn).to_f32(), z: std.f64.cos(turn).to_f32() }
+    let (deep, leap) = (0.0f64, 0.0f64)
+    for _ in 0..420 {
+        let was = w.game.bun.stance
+        press(mut w.game, land, w.yard[0], want)
+        let now = w.game.bun.stance
+        let at = Spot.of(now.at)
+        deep = std.f64.max(deep, land.height(at.x, at.z) - at.y)
+        let own = std.f64.max(was.velocity.length().to_f64(), now.velocity.length().to_f64()) * STEP
+        leap = std.f64.max(leap, far(Spot.of(was.at), at) - own - std.f32.abs(now.lift).to_f64())
+    }
+    (deep, leap)
+}
+
+@tag("native")
+test "where the ground rises under a rock he stops as at a wall, and neither runs into the earth nor leaps up onto the rock" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for (world, meter, way) in UNDER_ROCKS {
+            let land = open_land(world)?
+            let w = Minder.new(land)
+            let (deep, leap) = run_straight(land, mut w, meter, way)
+            if deep > 0.2 || leap > 0.45 { std.test.fail_msg("${world.id()}, from $meter m, way $way: ${fixed(deep, 2)} m deep, and ${fixed(leap, 2)} m in one step") }
+        }
+    }
+}

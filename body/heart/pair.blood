@@ -17,7 +17,7 @@ fn beside(h: Body) -> view Scene { if h.flipped { h.one } else { h.other } }
 fn is_making(h: Body) -> bool { beside(h).step > 0 }
 
 /// The picture is not as it was asked for, and nobody is busy with it.
-fn wants_change(h: Body) -> bool { live(h).shown && live(h).tier != h.tier && !h.whole && !h.asks && (h.naps || live(h).guest == 0) }
+fn wants_change(h: Body) -> bool { live(h).shown && (live(h).tier != h.tier || live(h).look != h.looks.ready()) && !h.whole && !h.asks && (h.naps || live(h).guest == 0) }
 
 /// Where a recording begins on the tray.
 priv fn base_of(h: Body, other: bool) -> u32 { h.dry + if other { SLOTS } else { 0 } }
@@ -37,6 +37,7 @@ fn begin_recording(mut h: Body, other: bool) needs { veins.Page } {
         h.surface.drain(base_of(h, other))
     }
     h.fresh = h.surface
+    h.fresh.ink = if h.looks.ready() != 0 { h.looks.ink } else { 0 }
     h.fresh.begin_kin()
     // The canvas keeps its size, and with it the last picture, until this one is there.
     let ratio = ratio_of(h.stamina.pace)
@@ -44,7 +45,7 @@ fn begin_recording(mut h: Body, other: bool) needs { veins.Page } {
     h.fresh.measure()
     if !aside { h.surface.kin = h.fresh.kin }
     let (tier, kin) = (h.tier, h.fresh.kin)
-    if other { h.other.set_up(tier, ratio, kin) } else { h.one.set_up(tier, ratio, kin) }
+    if other { h.other.set_up(tier, ratio, kin, h.looks) } else { h.one.set_up(tier, ratio, kin, h.looks) }
 }
 
 fn ratio_of(pace: flesh.Pace) -> f64 needs { veins.Page } {
@@ -229,3 +230,11 @@ fn fit_live(mut h: Body) needs { veins.Page } {
 }
 
 fn is_room(code: i32) -> bool { code == arteries.ROOM || code == -arteries.ROOM }
+
+/// Use the same change of recording as a change of quality, without changing the pace.
+pub fn Body.choose_look(mut h: Body, name: str) needs { veins.Page } {
+    h.looks.choose(name)
+    if is_making(h) && beside(h).look != h.looks.ready() { drop_beside(mut h) }
+}
+
+pub fn Body.look_status(h: Body) -> flesh.LookStatus { h.looks.status(if live(h).shown { live(h).look } else { 0 }) }

@@ -49,7 +49,7 @@ fn Face.update(mut f: Face, mut r: Rig, s: Stride, b: Moment, low: bool, mut coa
     f.focus = near(f.focus, see, 12.0, dt)
     f.yaw = near(f.yaw, see * limit(angle, -0.93, 0.93) * reach, 10.0, dt)
     f.pitch = near(f.pitch, see * limit(aim, -0.68, 0.51) * reach, 10.0, dt)
-    let free = rest * (1.0 - s.dig.amount) * (1.0 - s.shed.amount) * (1.0 - s.bow) * (1.0 - size(s.sneeze))
+    let free = rest * (1.0 - d.nuzzle) * (1.0 - s.dig.amount) * (1.0 - s.shed.amount) * (1.0 - s.bow) * (1.0 - size(s.sneeze))
         * (1.0 - soft(0.0, 0.35, size(s.back)))
     let sniff = free * (1.0 - f.focus) * soft(0.3, 0.92, std.f64.sin(time * 1.53 - 0.6))
     let tilt = free * (0.27 * f.focus + 0.32 * soft(0.59, 0.93, std.f64.sin(time * 1.15 - 2.5))) * std.f64.cos(0.57 * time)
@@ -60,7 +60,7 @@ fn Face.update(mut f: Face, mut r: Rig, s: Stride, b: Moment, low: bool, mut coa
     let rush = if low { s.skid } else { f.cheeks.move_to(s.skid + 0.54 * s.sneeze, 25.0, dt) }
     f.flight = near(f.flight, s.arc, 28.0, dt)
     let look = 0.094 * nod + 0.53 * s.sneeze + 0.26 * s.bow - 0.22 * s.skid + 0.125 * rush + (0.75 - 0.52 * s.air) * f.pitch
-        + 0.064 * stream - lift + 0.54 * d.tip + 0.21 * d.touch + 0.23 * d.lie + 0.74 * f.flight
+        + 0.064 * stream - lift + 0.54 * d.tip + 0.1 * d.nuzzle + 0.3 * d.low + 0.23 * d.lie + 0.74 * f.flight
         + s.dig.amount * (0.34 + 0.07 * std.f64.cos(2.0 * s.dig.turn(1.0))) - 0.1 * s.slide.amount + 0.2 * s.shed.amount
     // The game turns the body gradually towards the new heading. The muzzle gets there ahead of the chest and the eyes lead both.
     f.lead = near(f.lead, limit(0.11 * b.turn_rate, -0.62, 0.62), 37.0, dt)
@@ -72,16 +72,16 @@ fn Face.update(mut f: Face, mut r: Rig, s: Stride, b: Moment, low: bool, mut coa
     let long = r.joints[HEAD].length
     let counter = (r.joints[NECK].at.y - r.joints[NECK].rest.y + 0.28 * long) / long
     let carry = limit(counter * 0.93, -0.46, 0.38) * s.bound * s.moving
-    r.hold(NECK, 0.58 * look + 0.27 * s.bow + 0.34 * s.dig.amount + 0.25 * s.skid + 0.51 * stream + carry + 0.34 * s.dash + 0.31 * d.touch
-        + 0.66 * d.lie + 0.51 * s.arc, 0.5 * glance + 1.11 * d.curl, -0.45 * s.bank + 0.4 * tilt + 0.34 * s.shake)
+    r.hold(NECK, 0.58 * look + 0.27 * s.bow + 0.34 * s.dig.amount + 0.25 * s.skid + 0.51 * stream + carry + 0.34 * s.dash + 0.35 * d.nuzzle + 0.55 * d.low
+        + 0.66 * d.lie + 0.51 * s.arc, 0.5 * glance - 0.15 * d.curl + 0.12 * d.nuzzle + 0.08 * d.rub, -0.45 * s.bank + 0.4 * tilt + 0.34 * s.shake)
     r.follow(HEAD)
-    r.hold(HEAD, look + 0.014 * wave, glance + 1.96 * d.curl,
-        tilt - 0.62 * s.bank + 0.12 * s.kick + 0.65 * s.shake + 0.085 * s.back + 0.24 * d.curl)
+    r.hold(HEAD, look + 0.014 * wave, glance - 0.95 * d.curl - 0.05 * d.nuzzle + 0.1 * d.rub,
+        tilt - 0.62 * s.bank + 0.12 * s.kick + 0.65 * s.shake + 0.085 * s.back - 0.2 * d.curl - 0.3 * d.nuzzle - 0.1 * d.rub)
 
     // Three blinks every seven seconds, two of them close together, and one for a sneeze, a hard landing or a shake.
     let close = time % 7.3
     let soon = smaller(size(close - 2.35), smaller(size(close - 5.57), size(close - 5.88)))
-    let blink = bigger(bigger(bigger(d.sleep, s.sneeze), bigger(0.92 * s.shed.amount, 0.36 * s.thump)), 1.0 - soft(0.017, 0.103, soon))
+    let blink = bigger(bigger(bigger(bigger(d.sleep, 0.9 * soft(0.35, 0.9, d.nuzzle + d.lie)), s.sneeze), bigger(0.92 * s.shed.amount, 0.36 * s.thump)), 1.0 - soft(0.017, 0.103, soon))
     let mood = Mood {
         dt, low, stream, aloft: b.aloft, interest, glance, tilt, blink
         eye_yaw: limit(see * (angle - f.yaw * 0.8) + 0.29 * f.lead + 0.1 * s.back, -0.23, 0.23)
@@ -93,7 +93,7 @@ fn Face.update(mut f: Face, mut r: Rig, s: Stride, b: Moment, low: bool, mut coa
     eye_and_lids(mut r, mood, -1.0)
 
     let panting = s.pant * (0.5 + 0.5 * std.f64.sin(time * 19.0))
-    let open = (1.0 - d.lie) * limit(0.72 * pace + 0.72 * s.pride + 0.88 * d.tip + s.pant * 0.21 + 0.21 * panting + 0.3 * s.whirl.run + 0.7 * s.whirl.loose, 0.0, 1.0)
+    let open = (1.0 - d.lie) * limit(0.72 * pace + 0.72 * s.pride + 0.88 * d.tip + 0.5 * d.glad + s.pant * 0.21 + 0.21 * panting + 0.3 * s.whirl.run + 0.7 * s.whirl.loose, 0.0, 1.0)
     r.bend(JAW, open * 0.53, 0.0, 0.0)
     // Let the tongue clear the bottom lip. Its second joint curls over the edge while the back stays high against the palate.
     r.joints[TONGUE].own_at = f.tongue.along(f.tongue_out, open * (0.73 + 0.33 * panting))

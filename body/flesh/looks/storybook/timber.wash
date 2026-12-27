@@ -1,0 +1,17 @@
+// The same slant of light runs over the round of a trunk and onto its fallen neighbour.
+fn shade(s: Surface) -> vec3 {
+    let p = s.world
+    let n = s.normal
+    let lit = visibility(p, n)
+    let gap = clearing(p)
+    let face = saturate(dot(n, frame.sun) * 0.62 + 0.38)
+    let stripe = p.y * 3.32 - p.x * 1.68 + p.z * 1.2 + sin(p.z * 4.1 + p.x) * 0.42
+    let glint = smoothstep(0.61, 0.98, sin(stripe)) * (0.68 + 0.32 * sin(p.x * 1.4 + p.z * 2.5))
+    let bark = s.tint
+    let green = smoothstep(0.001, 0.029, bark.g - bark.r)
+    let moss = mix(bark * vec3(0.83, 0.59, 0.89), vec3(0.087, 0.107, 0.032), 0.41)
+    let tint = mix(bark * vec3(0.88, 0.96, 1.03), moss, green)
+    let sky = frame.bounce * (0.48 + n.y * 0.22)
+    let sun = (0.027 + gap * lit * 0.58) * face + glint * (0.274 + saturate(n.y + 0.35) * 0.49) * (0.67 + gap * 0.33)
+    tint * (sky * s.shade + frame.sun_color * sun) + frame.bounce * 0.014
+}

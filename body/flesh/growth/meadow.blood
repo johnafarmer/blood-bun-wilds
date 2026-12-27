@@ -1,0 +1,112 @@
+/// The floor keeps its cover. Every root has room for its simplest shape
+/// before the nearest blades and crowns spend the rest.
+namespace flesh.growth
+
+// Count the cost of detail by distance as a fraction of each shape's
+// reach. A single moving boundary keeps adjoining beds together.
+@derive(Copy)
+struct Meadow {
+    cost: [i64; 32] = [0; 32]
+}
+
+fn turf(p: Plant, s: marrow.Sprig) -> bool {
+    p.tuft && s.at.z < -150.0 && s.at.y > 14.75 && s.pitch.abs() + s.roll.abs() < 0.32
+}
+
+fn passes(b: Batch, budget: flesh.Budget) -> i64 {
+    // Price rich leaves at the full cost of their shape in every map.
+    1 + (if b.casts || b.lit { budget.cascades.to_i64() } else { 0 }) + (if b.layered { 1 } else { 0 })
+}
+
+fn price(mut field: Meadow, mut g: Growth, p: Plant, s: marrow.Sprig, c: Candidate, scale: f32) {
+    let last = (p.first + p.looks - 1).to_u64()
+    let b = g.batches[last]
+    let draws = passes(b, g.budget)
+    if b.reserved == 0 { g.calls -= draws }
+    g.batches[last].reserved += 1
+    let casts = c.distance < g.batches[p.first.to_u64()].until * scale
+    g.triangles -= b.triangles.to_i64() * (if b.casts && !casts { draws - g.budget.cascades.to_i64() } else { draws })
+    let extent = if turf(p, s) { 0.36 } else { scale }
+    for i in p.first.to_u64()..last {
+        let fine = g.batches[i]
+        let end = fine.until * extent
+        if c.distance >= end { continue }
+        let ring = (c.distance / end * 32.0).to_u64()
+        field.cost[ring] += fine.triangles.to_i64() * passes(fine, g.budget)
+    }
+}
+
+fn boundary(field: Meadow, left: i64, old: f32, dt: f32) -> f32 {
+    let room = left
+    let target = 1.0f32
+    for i in 0..field.cost.len() {
+        room -= field.cost[i]
+        if room < 0 {
+            target = i.to_f32() / 32.0
+            break
+        }
+    }
+    if old < 0.0 { return target }
+    // A one-ring change cannot reverse the last step. A sudden view
+    // into a dense bed can borrow a little time to finish the exchange.
+    if std.f32.abs(target - old) <= 0.04 { return old }
+    let step = dt * 0.4
+    old + std.num.clamp(target - old, -step, step)
+}
+
+fn grow(mut g: Growth, beat: marrow.Beat, s: marrow.Sprig, c: Candidate, scale: f32) {
+    if c.hidden > 0 { return }
+    let plant = g.plants[s.piece.to_u64()]
+    let distance = c.distance
+    let part = g.part_plants && plant.shore != .Still
+    let visible = 1.0 - ease(c.reach * 0.79, c.reach, distance)
+    // Draw the whole spray in towards its root, including its shadow and
+    // both levels of detail. A half-open plant still has solid leaves.
+    let tuft = s
+    if part {
+        tuft.size *= visible * clearance(s.at, beat.lens.eye, beat.bun.at)
+        if tuft.size <= 0.0 { return }
+        visible = 1.0
+    } else if plant.shore == .Blade { visible *= clearance(s.at, beat.lens.eye, beat.bun.at) }
+    if visible <= 0.0 { return }
+    let root = c.root.to_u64()
+    // Springs are indexed by planted root. Read the old bend before
+    // Bun can push this stem, even when it just changed rows.
+    let before = relax(g.springs[root], g.previous)
+    let bend = if plant.shore == .Still { math.Vec2.ZERO } else { brush(mut g.springs[root], s.at, beat) }
+    let droop = if s.haven < 0 { 0.0f32 } else { open_bush(g.havens[s.haven.to_u64()], s.haven.to_u32(), beat) }
+    let fan = turf(plant, s)
+    let tint = if g.mountain && plant.bush { age(g, c) } else { s.tint }
+    let lift = if fan { -1.0 } else if g.mountain && !plant.bush { age(g, c) } else { droop }
+    let press = math.Vec4.new(bend.x, bend.y, tint, lift)
+    let rotation = turn(mut g.turns, c.root, s)
+    let extent = (if fan { 0.36 } else { scale }) * g.detail
+    let low = 0.0f32
+    for lod in 0u32..plant.looks {
+        let id = (plant.first + lod).to_u64()
+        let b = g.batches[id]
+        let end = b.until * extent
+        let high = if b.last { visible }
+            else if distance >= end { continue }
+            else if part { std.num.min(visible, 1.0 - ease(end * 0.89, end * 0.95, distance)) }
+            else { std.num.min(visible, 1.0 - ease(end * 0.84, end, distance)) }
+        if high <= low { continue }
+        if !b.last {
+            let draws = passes(b, g.budget)
+            if b.count == 0 { g.calls -= draws }
+            g.triangles -= draws * b.triangles.to_i64()
+        }
+        let q = if plant.bush && b.triangles == 2 {
+            let ray = beat.lens.eye.sub(s.at)
+            math.Quat.from_rotation_y(std.f32.atan2(ray.x, ray.z))
+        } else { rotation }
+        let i = (b.from + b.count).to_u64() * 16
+        g.batches[id].count += 1
+        if b.casts && distance < g.batches[plant.first.to_u64()].until * scale { g.batches[id].shaded = b.count + 1 }
+        let sweep = math.Vec4.new(low, high, before.x, before.y)
+        plant_row(mut g.batches[id], mut g.poses[i..i + 16], s.at, tuft.size, q, press, sweep)
+        if low == 0.0 { spot(mut g, tuft, c, plant.radius, q) }
+        low = high
+        if low >= visible { break }
+    }
+}

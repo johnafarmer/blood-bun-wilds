@@ -1,0 +1,26 @@
+// Daylight filters through openings between the tree tops. Project the same soft shapes onto
+// the floor, bark and foliage so a patch of sun continues over the edge of a bank.
+fn clearing(p: vec3) -> f32 {
+    let q = p.xz - frame.sun.xz * (p.y * 0.53)
+    let bend = sin(dot(q, vec2(0.57, 0.92))) * 0.85
+    let a = sin(dot(q, vec2(0.81, -0.46)) + bend)
+    let b = sin(dot(q, vec2(1.39, 2.31)) - a * 1.7)
+    let spots = a + b * 0.57 + sin(q.x * 4.1 + q.y * 2.93 + b) * 0.29
+    smoothstep(-0.18, 1.05, spots)
+}
+
+fn air_light(ray: vec3) -> vec3 {
+    let gap = saturate(dot(ray, frame.sun))
+    frame.haze + frame.sun_color * (0.048 * gap * gap * gap * gap)
+}
+
+fn air_opacity(meters: f32, altitude: f32) -> f32 {
+    let d = max(meters - 10, 0)
+    let low = 1 - smoothstep(0, 9, altitude - frame.mist)
+    (1 - exp(-d * d * frame.density * (1.31 + 1.36 * low))) * 0.88
+}
+
+fn fog(color: vec3, world: vec3) -> vec3 {
+    let ray = world - frame.eye
+    mix(color, air_light(normalize(ray)), air_opacity(length(ray), (world.y + frame.eye.y) * 0.5))
+}

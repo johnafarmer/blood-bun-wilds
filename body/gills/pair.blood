@@ -32,7 +32,7 @@ fn start_over(mut g: Gills) { if g.pair.flipped { g.other.begin_again() } else {
 fn is_making(g: Gills) -> bool { beside(g).piece > 0 }
 
 /// The picture is not as it was asked for, and nobody is busy with that.
-fn wants_change(g: Gills) -> bool { live(g).shown && live(g).tier != g.tier && !g.pair.whole && !g.pair.asks }
+fn wants_change(g: Gills) -> bool { live(g).shown && (live(g).tier != g.tier || live(g).look != g.looks.ready()) && !g.pair.whole && !g.pair.asks }
 
 /// Where a recording begins on the tray.
 priv fn base_of(g: Gills, other: bool) -> u32 { g.dry + if other { SLOTS } else { 0 } }
@@ -58,6 +58,7 @@ fn begin_recording(mut g: Gills, other: bool) needs { veins.Page } {
         g.surface.drain(base_of(g, other))
     }
     g.fresh = g.surface
+    g.fresh.ink = if g.looks.ready() != 0 { g.looks.ink } else { 0 }
     g.fresh.begin_kin()
     // The canvas keeps its size, and with it the last picture, until this one is there.
     let ratio = ratio_of(g.stamina.pace)
@@ -65,10 +66,12 @@ fn begin_recording(mut g: Gills, other: bool) needs { veins.Page } {
     g.fresh.measure()
     if !aside { g.surface.kin = g.fresh.kin }
     let (tier, kin) = (g.tier, g.fresh.kin)
-    if other { g.other.set_up(tier, ratio, kin) } else { g.one.set_up(tier, ratio, kin) }
+    if other { g.other.set_up(tier, ratio, kin, g.looks) } else { g.one.set_up(tier, ratio, kin, g.looks) }
 }
 
-priv fn Scene.set_up(mut s: Scene, tier: flesh.Tier, ratio: f64, kin: [u32; 2]) {
+priv fn Scene.set_up(mut s: Scene, tier: flesh.Tier, ratio: f64, kin: [u32; 2], looks: flesh.Looks) {
+    s.look = looks.ready()
+    s.film.illuminate(looks)
     s.tier = tier
     s.ratio = ratio
     s.kin = kin
@@ -225,3 +228,11 @@ priv fn Scene.forget(mut s: Scene) {
     s.top = 0
     s.begin_again()
 }
+
+/// Use the same change of recording as a change of quality, without changing the pace.
+pub fn Gills.choose_look(mut g: Gills, name: str) needs { veins.Page } {
+    g.looks.choose(name)
+    if is_making(g) && beside(g).look != g.looks.ready() { drop_beside(mut g) }
+}
+
+pub fn Gills.look_status(g: Gills) -> flesh.LookStatus { g.looks.status(if live(g).shown { live(g).look } else { 0 }) }

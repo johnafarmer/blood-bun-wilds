@@ -1,0 +1,51 @@
+// The same closed shells cast and catch the light. The painted load swells out from its own surface.
+// A bough that lets go of its snow keeps the shape and height of the landing.
+fn fir(p: vec3) -> vec3 {
+    let seed = fract(dot(input.root.xz, vec2(0.347, 0.641))) - 0.5
+    let height = max(1, object.origin.y * 2)
+    let top = smoothstep(0.17, 1, p.y / height)
+    let rake = vec3(seed * 0.091, 0, (0.25 - abs(seed)) * 0.13)
+    let width = 0.97 + seed * 0.44
+    let point = p
+    if object.card < 0.5 {
+        let span = min(length(p.xz), height * 0.23)
+        let sweep = sin(dot(p, vec3(1.29, 1.76, -1.21)) * (8 / height) + seed * 12)
+        width += sweep * 0.095
+        point.y += span * (0.083 * sweep - 0.061)
+        if input.point.w > 0 {
+            // Each ring follows its own smooth normal. Keep the hanging load inside the reach of the needles.
+            let bow = smoothstep(0.035, 0.22, span / height)
+            let mound = min(height * 0.019, 0.265) * (0.84 + 0.19 * sweep + bow * 0.26)
+            let round = normalize(input.normal.xyz)
+            let loose = smoothstep(0.45, 0.56, input.point.w)
+            point += round * vec3(0.94, 1.35, 0.94) * (mound * (1 - loose * 0.27))
+            point.y -= mound * (0.12 + 0.39 * bow)
+        }
+    }
+    vec3(point.x * width, point.y, point.z * width) + rake * (height * top)
+}
+
+// A branch Bun can stand on keeps its reach. Just puff the cap over its needles.
+fn loaded(point: vec3) -> vec3 {
+    if object.needles > 0 { return fir(point) }
+    if input.point.w > 0 && object.card < 0.5 {
+        return point + input.normal.xyz * vec3(0.09, 0.136, 0.09)
+    }
+    point
+}
+
+// Snow and needles on the same bough sway as one. Keep the soft tips
+// folded near the eye, and let the loose load fall with the branch's clock.
+fn limb(bun: vec3, wind: vec3, gust: f32, time: f32, eye: vec3) -> vec3 {
+    let point = local_point()
+    point = loaded(point)
+    let base = input.root.xyz + turn(point - input.spray) * input.root.w
+    let near = smoothstep(0.72, 1.96, length(base - eye))
+    let open = near * min(1, input.press.x * 1.55)
+    let p = base + turn(input.spray) * (input.root.w * open)
+    p = p - drop(release(input.point.w, 0.5).y)
+    if frame.reduced > 0 { return p }
+    let wave = sin(dot(input.root.xz, vec2(0.24, 0.13)) - time * 0.78)
+    let drift = max(0, point.y) * 0.003 * (0.62 + wave * 0.38 + gust * 0.44)
+    p + vec3(wind.x, 0, wind.z) * drift
+}

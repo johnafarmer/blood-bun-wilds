@@ -1,0 +1,36 @@
+namespace flesh.growth
+
+// Two successive panels of a narrow blade can share one face.
+// Keep the two edges, the tip, the planted foot and the full painting.
+// A broad fan, seed head or separate leaf keeps its own corners.
+priv fn panel(points: [bank.Scab], corners: [u32], i: u64) -> bool {
+    if i + 6 > corners.len() || corners[i+3] != corners[i+2] || corners[i+4] != corners[i+1] { return false }
+    let a = points[corners[i].to_u64()].uv
+    let b = points[corners[i+1].to_u64()].uv
+    let c = points[corners[i+2].to_u64()].uv
+    let d = points[corners[i+5].to_u64()].uv
+    a[1] == b[1] && c[1] == d[1] && a[0] == c[0] && b[0] == d[0]
+}
+
+fn join_blades(points: [bank.Scab], mut corners: Vec<u32>) {
+    let i = 0u64
+    let out = 0u64
+    while i < corners.len() {
+        if panel(points, corners, i) && panel(points, corners, i+6)
+            && corners[i+2] == corners[i+6] && corners[i+5] == corners[i+7] {
+            corners[out] = corners[i]
+            corners[out+1] = corners[i+1]
+            corners[out+2] = corners[i+8]
+            corners[out+3] = corners[i+8]
+            corners[out+4] = corners[i+1]
+            corners[out+5] = corners[i+11]
+            out += 6
+            i += 12
+        } else {
+            for j in 0u64..3 { corners[out+j] = corners[i+j] }
+            out += 3
+            i += 3
+        }
+    }
+    corners.truncate(out)
+}

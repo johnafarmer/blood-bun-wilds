@@ -1,0 +1,27 @@
+// The highest part of a landing keeps a soft cap of moss. The
+// waterline follows the real shore, even on stones below a waterfall.
+fn fragment() {
+    let p = varying.world
+    let n = normalize(varying.normal)
+    let open = varying.tone.y
+    let level = material.shore.sample((p.xz - material.shore_from) * material.shore_size)
+    let land = p.xz + p.y * vec2(0.52, -0.83)
+    let mottled = material.patches.sample(land * 0.53).rgb
+    let uv = land * 1.57 + mottled.rg * 0.11
+    let fibers = material.moss.sample(uv).rgb
+    let slate = material.slate.sample(uv * 0.52).rgb
+    let stem = near(varying.tone.x, 0.365, 0.018)
+    let tuft = smoothstep(0.61, 0.97, n.y + (mottled.r - 0.5) * 0.63)
+    let rising = smoothstep(-0.02, 0.23, p.y - level.r + (mottled.g - 0.5) * 0.11)
+    let wet = max((1 - smoothstep(0.012, 0.17, p.y - level.g)) * level.a, level.b)
+    let moss = vec3(0.058, 0.071, 0.021) + fibers * vec3(0.61, 0.57, 0.42)
+    let rock = slate * (0.57 + 0.64 * mottled.g) * vec3(0.74, 0.84, 0.97)
+    let tint = mix(rock, moss, if stem { 0.67 } else { tuft * (0.21 + 0.52 * mottled.b) * (1 - 0.8 * wet) })
+    let color = shade(Surface {
+        world: p, normal: n, tint: tint * open * (0.74 + 0.26 * rising)
+        rough: 0.8, metal: 0, shade: 1, through: 0, coat: 0, coat_rough: 0
+    })
+    let foot = mix(color, color * vec3(0.37, 0.64, 0.75) + vec3(0.002, 0.017, 0.022), wet)
+    output.color = vec4(fog(foot, p), 1)
+    if MOTION { output.velocity = motion(varying.now, varying.before) }
+}

@@ -1,0 +1,60 @@
+/// Bun as he is drawn, all through his romps: back after a fall, and brought out of the few pockets where he cannot get out by himself.
+namespace friends
+
+/// Faster than this over the ground, in m/s, he is brought out by somebody. A dash is slower.
+priv const BROUGHT: f64 = 14.0
+/// Romps in which that happens: the world, the playground and the mood.
+priv const POCKETS: [(skeleton.World, u64, u32); 8] = [
+    (.Forest, 596, 6), (.Coast, 1548, 0), (.Coast, 1661, 6), (.Coast, 1667, 4), (.Coast, 1727, 1), (.Coast, 1733, 4), (.Coast, 1762, 11), (.Coast, 1948, 1)
+]
+
+priv struct Carried { rescues: u32 = 0, falls: u32 = 0, wrong: Vec<str> = [] }
+
+/// One romp at sixty pictures a second.
+@inline(never)
+priv fn draw_romp(mut w: Minder, land: Land, ground: Playground, seed: u32, bones: dogs.Skeleton, mut out: Carried) {
+    let merry = Merry.new(seed)
+    let (bun, beat) = (dogs.Bun {}, marrow.Beat {})
+    bun.start(bones, math.Vec3 { z: -500.0 }, [0.0f32, 1.25, 3.0, 4.25, 6.0, 8.25, 10.5, 12.25, 16.0])
+    w.game.start(land.world(), land.floor)
+    w.game.set_him_down(land.floor, ground.at, 0.0)
+    let brought = false
+    for _ in 0..360 {
+        for _ in 0..2 {
+            press(mut w.game, land, w.yard[0], merry.next(w.game.bun.stance, 1.0))
+            let v = w.game.bun.stance.velocity
+            let fast = std.f64.hypot(v.x.to_f64(), v.z.to_f64()) > BROUGHT
+            brought = brought || (fast && w.game.bun.stance.grounded && w.game.rules.run.phase == .Playing)
+        }
+        beat.time += 1.0 / 60.0
+        beat.dt = 1.0 / 60.0
+        w.game.show(land.world(), land.floor, beat.dt, 0.0, mut beat)
+        for k in 0..beat.deed_count.to_u64() { if beat.deeds[k].what is .Returned { out.falls += 1 } }
+        bun.update(beat, false) { x, z => land.height(x, z) }
+        let reach = bun.legs_reach()
+        for i in 0u64..4 {
+            if reach[i] <= dogs.LONGEST_LEGS[i] { continue }
+            out.wrong.push("${ground.name}, seed $seed: leg $i reaches ${reach[i]} m after ${beat.time} s")
+            return
+        }
+    }
+    if brought { out.rescues += 1 }
+}
+
+@tag("native")
+test "brought out of a pocket or back after a fall, Bun never leaves a paw behind" {
+    provide { std.sys.Host } {
+        let bones: Vec<dogs.Skeleton> = [dogs.Skeleton {}]
+        let _ = dogs.read_bones(std.sys.Fs.read("body/dogs/fixtures/bun.bones")?, mut bones[0])?
+        let out = Carried {}
+        for world in [skeleton.World.Forest, skeleton.World.Coast, skeleton.World.Peaks] {
+            let land = open_land(world)?
+            let grounds = playgrounds(land)
+            let w = Minder.new(land)
+            for (there, which, mood) in POCKETS { if there == world { draw_romp(mut w, land, grounds[which], which.to_u32() * 31 + mood, bones[0], mut out) } }
+            for which in 0..grounds.len() / 12 { draw_romp(mut w, land, grounds[which * 12], which.to_u32(), bones[0], mut out) }
+        }
+        for line in out.wrong { std.test.fail_msg(line) }
+        assert out.rescues >= 5 && out.falls > 20
+    }
+}

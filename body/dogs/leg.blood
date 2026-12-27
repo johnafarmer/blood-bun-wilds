@@ -2,6 +2,10 @@
 /// it. `reach.blood` holds the special places a paw goes: through the air, over the ice, into the sand.
 namespace dogs
 
+/// A planted paw farther than this from its own place beside him is out of his reach, in meters. It is a little more than he is long from
+/// his nose to his nub. At a run, and with the slowest picture, a paw is left behind by 0.75.
+const REACH: f64 = 0.85
+
 @repr(C) @derive(Copy)
 struct Leg {
     front: bool = false
@@ -42,7 +46,21 @@ fn Leg.new(r: Rig, front: bool, side: f64) -> Leg {
 /// One of two numbers: the front legs' or the hind legs'.
 @inline fn Leg.pick(l: Leg, front: f64, hind: f64) -> f64 { if l.front { front } else { hind } }
 
+/// Lets go of the ground. Nothing is left of where the paw was, and it is put down anew where it is wanted next.
+fn Leg.let_go(mut l: Leg) {
+    l.planted = false
+    l.correction = Spot {}
+    l.delay = -1.0
+}
+
+/// How far the spot a paw is pinned to is from the paw's own place beside him.
+fn Leg.strays(l: Leg, s: Stride, b: Moment) -> f64 {
+    let own = Spot { x: l.rest.x, y: 0.0, z: l.rest.z }.turned(s.facing).plus(b.at)
+    far(l.anchor.x - own.x, l.anchor.z - own.z)
+}
+
 fn Leg.update(mut l: Leg, mut r: Rig, s: Stride, b: Moment, floor: (f64, f64) -> f64) {
+    if l.planted && l.strays(s, b) > REACH { l.let_go() }
     let d = s.delivery
     let side = l.side
     let span = l.span
@@ -80,7 +98,7 @@ fn Leg.update(mut l: Leg, mut r: Rig, s: Stride, b: Moment, floor: (f64, f64) ->
     let pose = bigger(s.sit, d.lie)
     target.z += span * l.pick(-0.19 * s.sit + 0.46 * d.lie, 0.32 * pose)
     target.x += side * span * l.pick(0.01, 0.12) * pose
-    target.x += span * d.curl * l.pick(0.33, 0.04)
+    target.x += span * d.curl * l.pick(0.06, 0.12)
     let brace = if s.idle > 0.0 { 0.0 } else { s.skid }
     target.z += span * l.pick(0.43 * s.bow + 0.17 * brace, 0.18 * brace)
     target.x += side * span * l.pick(0.13 * s.bow, 0.09 * brace)

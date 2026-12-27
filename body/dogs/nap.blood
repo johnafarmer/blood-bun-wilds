@@ -1,5 +1,5 @@
 /// Rahn's nap. He lies in the warm with his chin on his paws and breathes slow and even, no two breaths quite alike. When Bun comes home
-/// he opens one eye, thumps his tail twice, eats his berry, touches noses, sighs, and makes room.
+/// he opens one eye, thumps his tail twice, eats his berry, leans his head against Bun's, sighs, and makes room.
 namespace dogs
 
 /// How far along everything is, each 0 to 1.
@@ -15,7 +15,9 @@ struct Nap {
     take: f64 = 0.0
     chew: f64 = 0.0
     lick: f64 = 0.0
-    touch: f64 = 0.0
+    /// His head against Bun's, who has come in beside him.
+    lean: f64 = 0.0
+    rub: f64 = 0.0
     /// He shifts over so there is room for two, and settles again.
     room: f64 = 0.0
     settle: f64 = 0.0
@@ -39,9 +41,9 @@ fn since(t: f64, score: [f32; 9], moment: u64) -> f64 {
 fn Nap.at(clock: f64, t: f64, score: [f32; 9], berry: bool) -> Nap {
     let open = soft(score[EYE_OPENS].to_f64(), score[PLUME_THUMPS].to_f64(), t)
     let eat = since(t, score, EAT)
-    let meet = since(t, score, NOSES)
     let sigh = since(t, score, SIGH)
     let curl = since(t, score, CURL)
+    let leans = leans_in(score)
     let awake = open * (1.0 - soft(0.04, 0.76, sigh))
     let has = as_one(berry)
     let take = has * swell(eat, 0.0, 0.17, 0.34)
@@ -57,7 +59,8 @@ fn Nap.at(clock: f64, t: f64, score: [f32; 9], berry: bool) -> Nap {
         wag: since(t, score, PLUME_THUMPS)
         chew: has * (swell(eat, 0.34, 0.42, 0.49) + 0.68 * swell(eat, 0.49, 0.56, 0.65))
         lick: swell(eat, 0.66, 0.81, 0.99)
-        touch: soft(0.0, 0.4, meet) * (1.0 - soft(0.6, 1.0, meet))
+        lean: soft(leans.from + 0.25, leans.to + 0.25, t) * (1.0 - 0.45 * soft(0.1, 0.8, curl))
+        rub: rubs(score, t - 0.12)
         room: soft(0.03, 0.53, curl)
         settle: soft(0.29, 0.87, curl)
         puff: swell((phase / (2.0 * std.f64.PI)) % 1.0, 0.56, 0.71, 0.89) * (1.0 - awake)
@@ -66,9 +69,6 @@ fn Nap.at(clock: f64, t: f64, score: [f32; 9], berry: bool) -> Nap {
         rise: 0.016 * breath + 0.02 * exhale
     }
 }
-
-/// Where the two noses meet, in Rahn's frame. He holds it still while his ribs go on breathing.
-const NOSES_MEET: Spot = Spot { x: -0.19, y: 0.318, z: 0.68 }
 
 /// The tongue at rest in the jaw's own frame, and which way is out and up from there.
 @repr(C) @derive(Copy)
@@ -90,26 +90,23 @@ fn Nap.pose(n: Nap, mut r: Rig, mouth: Mouth) {
     r.place(CHEST, Spot.new(0.032 * n.room, 0.219 + n.rise, 0.11))
     r.hold(CHEST, 0.038, -0.07, 0.106)
     r.place(NECK, Spot.new(0.015 * n.room, 0.224 + n.rise, 0.22))
-    r.hold(NECK, 1.26 - 0.47 * n.up, -0.28 - 0.3 * n.settle, 0.11)
+    r.hold(NECK, 1.26 - 0.47 * n.up, -0.28 + 0.04 * n.settle, 0.11 + 0.1 * n.lean)
     rest_legs(mut r, 1.0, n.room, n.dream)
     rest_legs(mut r, -1.0, n.room, n.dream)
     rest_plume(mut r, n.wag, n.room)
 
-    r.hold(HEAD, 0.089 + 0.076 * n.take - 0.112 * n.up - 0.13 * n.touch + 0.022 * n.chew,
-        -0.467 + 0.015 * n.awake - 0.93 * n.settle, 0.205 - 0.164 * n.up + 0.035 * n.settle)
-    // Keep the contact still at the tip of the nose even as the chest rises.
-    let nose = Spot.new(0.0, 0.0025, 0.3428).turned(r.joints[HEAD].turn)
+    r.hold(HEAD, 0.089 + 0.076 * n.take - 0.112 * n.up + 0.05 * n.lean + 0.022 * n.chew,
+        -0.467 + 0.015 * n.awake + 0.16 * n.lean - 0.44 * n.settle, 0.205 - 0.164 * n.up + 0.2 * n.lean + 0.035 * n.rub)
     r.place(HEAD, Spot {
-        x: mix(-0.046 - 0.015 * n.settle, NOSES_MEET.x - nose.x, n.touch)
-        y: mix(0.166 + 0.18 * n.rise + 0.063 * n.up - 0.024 * n.take + 0.06 * n.settle + 0.047 * swell(n.curl, 0.12, 0.49, 0.87),
-            NOSES_MEET.y - nose.y, n.touch)
-        z: mix(0.345 + 0.009 * n.up - 0.06 * n.settle, NOSES_MEET.z - nose.z, n.touch)
+        x: -0.046 - 0.02 * n.lean + 0.006 * n.rub
+        y: 0.166 + 0.18 * n.rise + 0.063 * n.up + 0.03 * n.lean - 0.024 * n.take + 0.047 * swell(n.curl, 0.12, 0.49, 0.87)
+        z: 0.345 + 0.009 * n.up - 0.01 * n.settle
     })
     // The eye on Bun's side opens. The other one sleeps on.
     rest_face(mut r, -1.0, n.awake, n.look, n.up, n.twitch)
     rest_face(mut r, 1.0, 0.0, 0.0, n.up, 0.43 * n.twitch)
     r.bend(FORELOCK, -0.151 * n.awake, 0.045 * n.awake, 0.024 - 0.103 * n.awake)
-    r.bend(JAW, 0.021 * n.puff + 0.293 * n.take + 0.164 * n.chew + 0.22 * n.lick + 0.104 * n.touch + 0.033 * n.exhale, 0.0, 0.0)
+    r.bend(JAW, 0.021 * n.puff + 0.293 * n.take + 0.164 * n.chew + 0.22 * n.lick + 0.033 * n.exhale, 0.0, 0.0)
     r.joints[TONGUE].own_at = mouth.rest.along(mouth.out, -0.71 + 1.76 * n.take + 3.42 * n.lick)
         .along(mouth.up, 0.024 * n.lick + 0.003 * n.take)
     r.bend(TONGUE, -0.28 * n.take - 1.15 * n.lick, -0.12 * n.lick, 0.0)

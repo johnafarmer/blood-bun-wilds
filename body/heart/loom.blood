@@ -47,7 +47,7 @@ fn Scene.weave(mut s: Scene, world: u32, mut l: Loom, gallery: Gallery, rahn: do
             l.combing = flesh.coat.Combing.new()
             l.guest = flesh.coat.Combing.new()
             l.quilt = flesh.coat.Folds.new()
-            l.planting = flesh.growth.Planting.new()
+            l.planting = flesh.growth.Planting.new(flesh.brush(s.look, yarn.tier))
             l.laying = flesh.ground.Laying {}
             l.masonry = flesh.stone.Masonry {}
             l.knot = 0
@@ -215,7 +215,12 @@ priv fn paint(mut h: Body, stock: Stock) -> bool needs { veins.Page } {
     h.steeping = false
     loop {
         match weave_one(mut h, other, stock) {
-            .Spoiled => return false
+            .Spoiled => {
+                if (if other { h.other.look } else { h.one.look }) == 0 { return false }
+                h.looks.failed = true
+                if aside { drop_beside(mut h) } else if other { h.other.begin_again() } else { h.one.begin_again() }
+                return true
+            }
             .Steeping => {
                 h.steeping = true
                 return true

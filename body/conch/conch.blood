@@ -5,6 +5,8 @@
 /// The arcade comes in through `clam` instead, which knows none of these words.
 namespace conch
 
+priv const LOOK: i32 = 91
+
 /// The way back to the title, for whoever came with the test words.
 priv const BACK: str = "../?tools=1"
 /// A write on a tape: whose, which, nowhere, a write, and the number.
@@ -19,6 +21,7 @@ priv const SPLASHES: u64 = 10
 struct Conch {
     tells: bool
     ready: bool
+    status: u32
     game: u32
     tape: [f64; 115]
 }
@@ -40,7 +43,17 @@ pub fn event(mut w: Whole, code: i32, value: f64) needs { veins.Page } {
         w.conch.listen()
         if w.conch.tells { w.gills.back = veins.Page.open(0, 0, std.bytes.of_str(BACK), []) }
     }
-    gills.event(mut w.gills, code, value)
+    if code == LOOK && w.conch.tells { w.gills.choose_look(veins.event_text()) }
+    else { gills.event(mut w.gills, code, value) }
+    if w.conch.tells {
+        let status: u32 = match w.gills.look_status() { .Ready => 1, .Loading => 2, .Failed => 3 }
+        if w.conch.status != status {
+            w.conch.status = status
+            let mark = veins.Page.mark()
+            veins.name(w.conch.game, "lookStatus", match status { 1 => "ready", 2 => "loading", _ => "failed" })
+            veins.Page.drain(mark)
+        }
+    }
     if w.conch.tells && code == gills.BEAT && w.gills.swim.stage != .Waiting { w.conch.tell(w.gills) }
 }
 
@@ -51,6 +64,7 @@ priv fn Conch.listen(mut c: Conch) needs { veins.Page } {
     c.game = veins.object()
     veins.put(veins.WINDOW, "game", c.game)
     veins.set(c.game, "ready", 0.0)
+    veins.put(c.game, "look", veins.callback(LOOK.to_u32()))
     let state = veins.object()
     let itself = veins.get(veins.get(veins.get(veins.WINDOW, "Object"), "prototype"), "valueOf")
     veins.put(c.game, "state", veins.call(itself, "bind", [veins.at(state)]))

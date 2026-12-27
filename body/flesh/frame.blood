@@ -22,6 +22,7 @@ pub struct Film {
     priv height: u32 = 0
     priv block: [f32; 280] = [0.0; 280]
     pub curtains: Curtains = Curtains {}
+    strip: LightStrip = LightStrip {}
     priv hearth: Hearth = Hearth {}
     priv evening: Evening = Evening {}
     priv cast: [[f32; 32]; 4] = [[0.0; 32]; 4]
@@ -105,6 +106,11 @@ pub fn Film.cut(mut f: Film) {
 /// Goes on from the light, the lens and the evening of another recording. Its own pictures are empty yet, so everything is drawn at first.
 pub fn Film.carry(mut f: Film, old: Film) {
     f.block = old.block
+    if old.strip.count > 0 && f.strip.count == 0 {
+        // The exposure and finish belong to the incoming recording.
+        f.block[155] = 0.0
+        for i in [227u64, 231, 235] { f.block[i] = 0.0 }
+    }
     f.curtains = old.curtains.clone()
     f.hearth = old.hearth.clone()
     f.evening = old.evening
@@ -180,6 +186,7 @@ pub fn Film.update(mut f: Film, beat: marrow.Beat, bones: marrow.Bones, plan: ma
     if f.ready { remember(mut f.block) }
     fill(mut f.block, beat, day, steady, clip, f.budget)
     if f.hearth.on { f.night(beat) } else { f.hearth.has_evening = false }
+    if f.strip.count > 0 { f.strip.light(mut f.block, beat.along) }
     // Once more after they have gone, and the picture is black.
     let out = f.block[207] > 0.002
     f.shining = out || f.lit
